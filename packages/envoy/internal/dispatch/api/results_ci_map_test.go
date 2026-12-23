@@ -29,34 +29,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The CI jobs of these tests: c1 names ciMapOldJob, a job CI renamed or split, and the map of its
-// repository gives that name, in the file's order, the jobs that prove it now.
 const (
 	ciMapOldJob = "test / test"
 	ciMapUnit   = "go / unit"
 	ciMapRace   = "go / race"
 )
 
-// ciMapCommit is the commit whose .dispatch/ci-checks.yaml these tests store as a map's version.
 const ciMapCommit = "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1"
 
-// ciMapCheck is c1, a check CI proves whose ci_check names ciMapOldJob.
 var ciMapCheck = ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`)
 
-// storeCIChecksMap stores the version of repo's .dispatch/ci-checks.yaml the architecture
-// importer read at commit as the importer writes it, with no workflows (storeCIChecksMapWith).
 func storeCIChecksMap(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string) {
 	t.Helper()
 	storeCIChecksMapWith(t, database, repo, commit, appID, apps, checks, nil)
 }
 
-// storeCIChecksMapWith stores the version of repo's .dispatch/ci-checks.yaml the architecture
-// importer read at commit as the importer writes it, and makes it the version in force: a row of
-// ci_check_maps with its app_id, nil where the file names none, its apps, its checks and its
-// workflows, an empty object where any is nil, under a blob id of its own for each distinct text,
-// unless the table holds that text already, and repo's row of ci_check_map_heads pointed at it, at
-// commit, under the next read of the sequence the importer orders its reads by. So each later call
-// is the version in force.
 func storeCIChecksMapWith(t *testing.T, database *store.Store, repo, commit string, appID *int64, apps map[string]int64, checks map[string][]string, workflows map[string]string) {
 	t.Helper()
 	if apps == nil {
@@ -102,24 +89,17 @@ func storeCIChecksMapWith(t *testing.T, database *store.Store, repo, commit stri
 	}
 }
 
-// storeCIJobMap stores the CI checks map of acme/widgets that gives ciMapOldJob names in its
-// place, in that order.
 func storeCIJobMap(t *testing.T, database *store.Store, names ...string) {
 	t.Helper()
 	storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, nil, map[string][]string{ciMapOldJob: names})
 }
 
-// ciMappedRun is one run a result derived through the map is made of.
 type ciMappedRun struct {
 	id         int64
 	name       string
 	conclusion string
 }
 
-// assertMappedDerived asserts that check, c1, reads verdict for the case ciCase at sha through the
-// map: its ci still names ciMapOldJob, and names the one result derived from runs, the mapped runs
-// that concluded, in the file's order. That result's id joins their ids with `+`, its run names
-// each, its observed text holds each one's conclusion and URL, and its actor is GitHub Actions.
 func assertMappedDerived(t *testing.T, check displaymodel.CheckBlock, verdict, ciCase, sha string, runs ...ciMappedRun) {
 	t.Helper()
 	ids, names, observed := make([]string, len(runs)), make([]string, len(runs)), make([]string, len(runs))
@@ -148,8 +128,6 @@ func assertMappedDerived(t *testing.T, check displaymodel.CheckBlock, verdict, c
 	}
 }
 
-// assertNoMappedResult asserts that c1 reads no result for the case ciCase, and that its detail
-// names each of words: the mapped runs with their states.
 func assertNoMappedResult(t *testing.T, check displaymodel.CheckBlock, ciCase string, words ...string) {
 	t.Helper()
 	assertCI(t, check, ciMapOldJob, model.CIStateNoResult, ciCase, ciUnconcludedLineOf("c1", ciMapOldJob, ciCase))
@@ -253,8 +231,6 @@ func TestAnInFlightCheckResolvesTheSameAtAnOldHeadBeforeAndAfterTheMap(t *testin
 	}
 }
 
-// ciMapRow is one head of the split-job tests: the runs Dispatch's CI record holds there, and what
-// c1 reads.
 type ciMapRow struct {
 	name    string
 	runs    []map[string]any
@@ -264,10 +240,6 @@ type ciMapRow struct {
 	detail  []string
 }
 
-// readMapRows reads each row at a head of its own, of an issue of its own whose c1 names
-// ciMapOldJob, after the CI checks map of acme/widgets gives that name ciMapUnit and ciMapRace in
-// that order: a row whose derived is empty reads no result for its case, naming each of its
-// detail's words, and every other one reads its verdict through the result made of derived.
 func readMapRows(t *testing.T, project string, rows []ciMapRow) {
 	t.Helper()
 	handler, database, record, _ := resultsGitHubCI(t)
@@ -362,8 +334,6 @@ func TestACheckMappedToSeveralNamesWithOneMissingIsAbsent(t *testing.T) {
 	})
 }
 
-// ciMapReads is how many statements counter recorded since mark that read the CI checks maps:
-// each statement that names ci_check_map_heads or ci_check_maps.
 func ciMapReads(counter *statementCounter, since int) int {
 	counter.mu.Lock()
 	defer counter.mu.Unlock()
@@ -376,10 +346,6 @@ func ciMapReads(counter *statementCounter, since int) int {
 	return reads
 }
 
-// requestStatements is a statementCounter that records only the statements sent on a request's
-// context, those the request's access-log line counts (accesslog.TimingOf): the server's own work,
-// a settle or a document's upkeep among it, sends statements beside a request's, which a count of
-// every statement a read sent would take for the read's.
 type requestStatements struct{ statementCounter }
 
 func (c *requestStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -426,8 +392,6 @@ func TestTheRulesAddNoGitHubRequestAndOneStatementToTheResultsRead(t *testing.T)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", plain)
 	deliverCIRuns(t, record, "acme/widgets", ciEachHeadH2, []map[string]any{completedRun(94, "go-checks", "success")})
 	headless := issueOfProject(t, handler, "RESMS", "A check CI proves with no head", ciEachHeadVerification)
-	// The first read learns what later reads keep, an installation token among them where it asks
-	// GitHub anything, so the reads counted below make only the requests each read makes.
 	readResults(t, handler, issue.Key)
 
 	read := func(key string) (issueResults, int, int) {

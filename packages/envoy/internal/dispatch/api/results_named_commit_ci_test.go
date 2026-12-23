@@ -51,7 +51,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 	ciEachHeadWants(t, "B failed, read with no commit", ciEachHeadRead(t, handler, issue.Key), namedCIOpenHead, "no", "fail")
 	atMerged(t, "B failed")
 
-	// B's newer run passed, so each subtest below reads B's pass, run alone or after another.
 	github.deliver(t, "acme/widgets", namedCIOpenHead, completedRun(64, "go-checks", "success"))
 
 	t.Run("a named commit that heads no pull request", func(t *testing.T) {
@@ -75,7 +74,6 @@ func TestACheckCIProvesReadAtANamedCommitAnswersFromTheRunsThere(t *testing.T) {
 		github.requireNoCIRead(t, "the read at B, a head it selects")
 	})
 
-	// It runs last: the record keeps run 63, the newest at A, so A reads its fail from then on.
 	t.Run("a fail at the named commit", func(t *testing.T) {
 		github.deliver(t, "acme/widgets", namedCIMergedHead, completedRun(63, "go-checks", "failure"))
 		stands := checkOf(t, readResultsAt(t, handler, issue.Key, namedCIMergedHead), "c1").PassStands

@@ -13,27 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// The backfill's pace (plan D15): the hours it may send in, each installation's allowance in any
-// 60 minutes, at most one call a second, the pause while GitHub's remaining count is at or under
-// 60 % of the limit, and the stop on an answer that names no limit.
-
-// backfillShare is the share of an installation's hourly limit every caller together may spend in
-// a backfill hour, in percent; the backfill's allowance is that share less the busiest steady hour.
 const backfillShare = 40
 
-// backfillPausedAt is the remaining count, in percent of the limit, at or under which the backfill
-// waits for the reset.
 const backfillPausedAt = 60
 
-// backfillWindow is the hours of each UTC day the backfill sends in: from start up to end (1 to 24),
-// which wraps past midnight where end is before start; every hour where all is set.
 type backfillWindow struct {
 	start, end int
 	all        bool
 }
 
-// parseBackfillWindow reads --hours, HH-HH: "" is every hour; 00-06 is from 00:00 up to 06:00 UTC;
-// 22-04 from 22:00 up to 04:00 the next day. An end of 24 is midnight.
 func parseBackfillWindow(value string) (backfillWindow, error) {
 	if value == "" {
 		return backfillWindow{all: true}, nil
@@ -48,7 +36,6 @@ func parseBackfillWindow(value string) (backfillWindow, error) {
 	return backfillWindow{start: start, end: end}, nil
 }
 
-// open reports whether at falls inside the window.
 func (w backfillWindow) open(at time.Time) bool {
 	if w.all {
 		return true
@@ -60,7 +47,6 @@ func (w backfillWindow) open(at time.Time) bool {
 	return hour >= w.start || hour < end
 }
 
-// next is the window's next opening after at, a moment at which the window is closed.
 func (w backfillWindow) next(at time.Time) time.Time {
 	day := at.UTC().Truncate(24 * time.Hour)
 	opening := day.Add(time.Duration(w.start) * time.Hour)
@@ -77,8 +63,6 @@ func (w backfillWindow) String() string {
 	return fmt.Sprintf("%02d-%02d UTC", w.start, w.end)
 }
 
-// steadyHours are the --steady-hour readings, each installation's owner (lower case) with the
-// largest core_used of its steady hours; a flag.Value, given once for each installation.
 type steadyHours map[string]int
 
 func (s steadyHours) String() string { return fmt.Sprint(map[string]int(s)) }
@@ -97,38 +81,28 @@ func (s steadyHours) Set(value string) error {
 	return nil
 }
 
-// backfillInstallation is the pace of one installation, named by its owner: its reading, the
-// limit GET /rate_limit answered at the start, its allowance, the times of the calls made with its
-// token in the last 60 minutes, and what GitHub's newest answer to its token said of its limit.
-// refused is set where its allowance is zero or less; stop where its run stopped, with the cause.
 type backfillInstallation struct {
-	owner     string
-	reading   int
-	limit     int
-	allowance int
-	refused   bool
-	// heads counts the heads of the installation the run listed; unread, those it did not read
-	// because the installation was refused or stopped.
+	owner         string
+	reading       int
+	limit         int
+	allowance     int
+	refused       bool
 	heads, unread int
 
-	mu    sync.Mutex
-	stop  error
-	calls []time.Time
-	last  time.Time
-	// answeredLimit and remaining are the limit and the remaining count of GitHub's newest answer
-	// to the installation's token, and reset that answer's reset.
+	mu                       sync.Mutex
+	stop                     error
+	calls                    []time.Time
+	last                     time.Time
 	answeredLimit, remaining int
 	reset                    time.Time
 }
 
-// stopped is the cause the installation's run stopped with, nil while it goes on.
 func (inst *backfillInstallation) stopped() error {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
 	return inst.stop
 }
 
-// halt stops the installation's run with cause, unless it stopped already.
 func (inst *backfillInstallation) halt(cause error) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
@@ -137,7 +111,6 @@ func (inst *backfillInstallation) halt(cause error) {
 	}
 }
 
-// sent records a call made with the installation's token at at.
 func (inst *backfillInstallation) sent(at time.Time) {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
@@ -145,9 +118,6 @@ func (inst *backfillInstallation) sent(at time.Time) {
 	inst.last = at
 }
 
-// observe reads GitHub's answer to a call made with the installation's token: an answer that names
-// no limit or no remaining count stops the installation's run; any other moves the remaining count
-// and the reset the pause reads.
 func (inst *backfillInstallation) observe(header http.Header) {
 	for _, name := range []string{"Limit", "Remaining"} {
 		if header.Get("X-RateLimit-"+name) == "" {
@@ -171,10 +141,6 @@ func (inst *backfillInstallation) observe(header http.Header) {
 	inst.answeredLimit, inst.remaining, inst.reset = limit, remaining, reset
 }
 
-// due is the earliest moment at or after now at which the installation may make its next call:
-// one second after its last, past the reset while GitHub's remaining count is at or under 60 % of
-// the limit, and an hour after the oldest of its calls in the last 60 minutes while those already
-// fill its allowance.
 func (inst *backfillInstallation) due(now time.Time) time.Time {
 	inst.mu.Lock()
 	defer inst.mu.Unlock()
@@ -200,13 +166,11 @@ func (inst *backfillInstallation) due(now time.Time) time.Time {
 	return at
 }
 
-// backfillPace waits on clk for the window and for each installation's due time.
 type backfillPace struct {
 	clock  clock.Clock
 	window backfillWindow
 }
 
-// open waits until the window is open.
 func (p *backfillPace) open(ctx context.Context) error {
 	for {
 		now := p.clock.Now()
@@ -219,8 +183,6 @@ func (p *backfillPace) open(ctx context.Context) error {
 	}
 }
 
-// ready waits until inst may make its next call inside the window, or answers the cause its run
-// stopped with.
 func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation) error {
 	for {
 		if err := inst.stopped(); err != nil {
@@ -242,14 +204,8 @@ func (p *backfillPace) ready(ctx context.Context, inst *backfillInstallation) er
 	}
 }
 
-// errBackfillStopped refuses a call of an installation whose run stopped, without sending it.
 var errBackfillStopped = errors.New("ci-backfill: the installation's run stopped")
 
-// backfillWire is the network under the backfill's GitHub client. It records the time of every
-// request it sends (the last line's last call), and for each request made with an installation's
-// token (register): refuses it while that installation's run is stopped, records it among the
-// installation's calls unless it is GET /rate_limit, which GitHub does not count, and hands the
-// answer's rate-limit headers to the installation (observe).
 type backfillWire struct {
 	base  http.RoundTripper
 	clock clock.Clock
@@ -267,14 +223,12 @@ func newBackfillWire(base http.RoundTripper, clk clock.Clock) *backfillWire {
 	return &backfillWire{base: base, clock: clk, tokens: map[string]*backfillInstallation{}}
 }
 
-// register names inst as the installation whose token token is.
 func (w *backfillWire) register(token string, inst *backfillInstallation) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.tokens[token] = inst
 }
 
-// lastCall is the time of the last request sent, and whether one was.
 func (w *backfillWire) lastCall() (time.Time, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

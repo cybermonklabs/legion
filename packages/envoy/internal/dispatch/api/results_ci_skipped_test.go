@@ -22,17 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The runs of testdata/check-runs-skipped-run.jsonl: the pass of test-tasks-root-and-lint and the
-// later run that skipped it.
 const (
 	ciSkippedTasksJob   = "test-tasks-root-and-lint"
 	ciSkippedTasksPass  = 149628693495
 	ciSkippedTasksLater = 149633837049
 )
 
-// The runs of testdata/check-runs-dispatched-pass.jsonl: the hand-dispatched pass of the
-// dispatch-ui job and fail of the lint job, each beside the pull request's later run that skipped
-// it, all of .github/workflows/ci.yaml.
 const (
 	ciSkippedShareJob   = "dispatch-ui / dispatch-ui-share"
 	ciSkippedSharePass  = 150523306409
@@ -42,33 +37,26 @@ const (
 	ciDispatchedFile    = ".github/workflows/ci.yaml"
 )
 
-// skippedRunRuns is the 146 check runs of testdata/check-runs-skipped-run.jsonl.
 func skippedRunRuns(t *testing.T) []map[string]any {
 	t.Helper()
 	return checkRunsFixture(t, "check-runs-skipped-run.jsonl", 146)
 }
 
-// skippedRunWorkflows is the 5 workflow runs GitHub listed at the head of
-// testdata/check-runs-skipped-run.jsonl.
 func skippedRunWorkflows(t *testing.T) []ciWorkflowRun {
 	t.Helper()
 	return workflowRunsFixture(t, "workflow-runs-skipped-run.jsonl", 5)
 }
 
-// skippedUIRuns is the 239 check runs of testdata/check-runs-dispatched-pass.jsonl.
 func skippedUIRuns(t *testing.T) []map[string]any {
 	t.Helper()
 	return checkRunsFixture(t, "check-runs-dispatched-pass.jsonl", 239)
 }
 
-// skippedUIWorkflows is the 5 workflow runs GitHub listed at the head of
-// testdata/check-runs-dispatched-pass.jsonl.
 func skippedUIWorkflows(t *testing.T) []ciWorkflowRun {
 	t.Helper()
 	return workflowRunsFixture(t, "workflow-runs-dispatched-pass.jsonl", 5)
 }
 
-// ciFixtureRun is the run of runs whose id is id.
 func ciFixtureRun(t *testing.T, runs []map[string]any, id int64) map[string]any {
 	t.Helper()
 	for _, run := range runs {
@@ -80,15 +68,10 @@ func ciFixtureRun(t *testing.T, runs []map[string]any, id int64) map[string]any 
 	return nil
 }
 
-// ciRunIDOf is the id of run, a check run a fixture decoded or completedRun built (ciNumberOf).
 func ciRunIDOf(run map[string]any) int64 {
 	return ciNumberOf(run["id"])
 }
 
-// skippedRow is one head of these tests: the check c1 at it, the runs Dispatch's CI record holds
-// there, the workflow runs it holds of their suites (deliverCIRuns: each other suite a pull
-// request's run), and what c1 reads. A row with a run reads that run's verdict through the one
-// result derived from it; a row with none reads no result for its case.
 type skippedRow struct {
 	name      string
 	check     string
@@ -99,10 +82,6 @@ type skippedRow struct {
 	ciCase    string
 }
 
-// readSkippedRows reads each row at a head of acme/widgets of its own, of an issue of its own, the
-// open head of its pull request, whose record holds the row's runs and workflow runs, and holds
-// each read to no CI read of GitHub. workflows, where it is not nil, is the `workflows` member of
-// the CI checks map of acme/widgets.
 func readSkippedRows(t *testing.T, project string, workflows map[string]string, rows []skippedRow) {
 	t.Helper()
 	handler, database, rig, github := resultsGitHubCI(t)
@@ -134,9 +113,6 @@ func readSkippedRows(t *testing.T, project string, workflows map[string]string, 
 	}
 }
 
-// assertFixtureDerived asserts that check, c1, reads verdict at sha from run, a check run of a
-// fixture by GitHub Actions: its ci names the one result derived from run, which names run's own
-// name, conclusion, URL and completion.
 func assertFixtureDerived(t *testing.T, check displaymodel.CheckBlock, verdict, sha string, run map[string]any) {
 	t.Helper()
 	id := ciRunIDOf(run)
@@ -172,7 +148,6 @@ func assertFixtureDerived(t *testing.T, check displaymodel.CheckBlock, verdict, 
 	}
 }
 
-// skippedCheck is c1, a check CI proves whose ci_check names job.
 func skippedCheck(job string) string {
 	return ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+job+`"`)
 }

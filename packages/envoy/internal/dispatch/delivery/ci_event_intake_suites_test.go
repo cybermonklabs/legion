@@ -10,13 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// suiteDeliveryBody is a check_suite delivery of suite 77 at head abc123, completed with one run.
 const suiteDeliveryBody = `{"action":"completed","check_suite":{"id":77,"head_sha":"abc123","head_branch":"feature",` +
 	`"status":"completed","conclusion":"success","latest_check_runs_count":1,"updated_at":"2026-12-19T05:02:00Z",` +
 	`"app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":5}]},` +
 	`"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`
 
-// workflowRunDeliveryBody is a workflow_run delivery of run 88's attempt 1, of suite 77 at abc123.
 const workflowRunDeliveryBody = `{"action":"completed","workflow_run":{"id":88,"run_attempt":1,"check_suite_id":77,` +
 	`"head_sha":"abc123","path":".github/workflows/ci.yaml","event":"pull_request","head_branch":"feature",` +
 	`"status":"completed","conclusion":"success","run_started_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T05:02:00Z"},` +

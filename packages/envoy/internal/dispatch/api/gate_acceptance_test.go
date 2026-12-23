@@ -444,7 +444,6 @@ func TestTheMergeBotDoesNotCarryAcceptanceAcrossAMergeOfAnotherTask(t *testing.T
 	requireAcceptanceReadiness(t, r, accepted, true)
 	work := h.Origin.Clone(t)
 	h.Origin.Git(t, work, "checkout", "--quiet", "--detach", accepted)
-	// p14 is another pull request's head, not a commit of main.
 	h.Origin.Git(t, work, "merge", "--quiet", "--no-ff", "--no-edit", h.Origin.SHA("p14"))
 	head := h.Origin.Git(t, work, "rev-parse", "HEAD")
 	h.Origin.Push(t, work, head)

@@ -45,7 +45,6 @@ const tables = [
   "ci_commit_statuses",
   "ci_check_maps",
   "ci_lane_controls",
-  // Durable receipts and recovery cursors have no foreign keys to the CI lane tables.
   "ci_receipt_debts",
   "ci_loss_recovery",
   "ci_loss_interior_scan",

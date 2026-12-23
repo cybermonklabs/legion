@@ -209,11 +209,6 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-// gateResultsOf fails each applicable before_merge check without a standing pass at the stored
-// open head. A read failure also makes the results unread; undecided evidence does not.
-// In either CI mode, the branchless waiver covers only a check with no CI side or one whose only
-// absent answers came from ci-ok runs that prove nothing. It never covers a stale head or an
-// unreadable ci_repo.
 func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
@@ -246,20 +241,13 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 	return results, unread
 }
 
-// gateReadAtHead names, on the gate's line, the read that decides a check at the gate: the read of
-// the issue's checks at the judged pull request's head, the gate's one read of them.
 const gateReadAtHead = "at head"
 
-// gateUnread is a check whose answer at head a read that failed decided (gateResultsOf): block is
-// the check as that read answered it.
 type gateUnread struct {
 	check string
 	block displaymodel.CheckBlock
 }
 
-// cause names what u's read answered for read_failed: its CI read's case and detail, each subject
-// that read failed with its pull request and commit, and each result whose commit could not be
-// placed; "no failed read named" where the block carries none of them.
 func (u gateUnread) cause() string {
 	var causes []string
 	subjects := u.block.PassStands.Subjects

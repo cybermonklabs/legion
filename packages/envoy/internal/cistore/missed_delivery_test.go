@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// missedRig is a held rig (newHeldRig) whose store runs with verify off on a fake clock the row
-// moves: the summarizer's own pass settles a head from the webhooks alone, as the listener does once
-// ENVOY_CI_VERIFY is gone.
 type missedRig struct {
 	*heldRig
 	fake *clocktest.Fake
@@ -28,8 +25,6 @@ func newMissedRig(t *testing.T) *missedRig {
 	return &missedRig{heldRig: newHeldRig(t, WithClock(fake), WithVerify(false)), fake: fake}
 }
 
-// actionsRun is a check run of GitHub Actions' (App 15368) at h in suite, started at started and,
-// where ended is not empty, completed then with the conclusion success.
 func actionsRun(h head, name string, id uint64, suite, started, ended string) contracts.CIObservation {
 	run := contracts.CIObservation{
 		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
@@ -43,16 +38,12 @@ func actionsRun(h head, name string, id uint64, suite, started, ended string) co
 	return run
 }
 
-// completedSuite is GitHub Actions' check suite of h completed at updated, its newest attempt
-// holding count check runs (latest_check_runs_count).
 func completedSuite(h head, suite string, count int, updated string) contracts.CIObservation {
 	observation := suiteObservation(h, suite, contracts.GithubActionsAppID, "completed", "success", updated)
 	observation.SuiteLatestRuns = count
 	return observation
 }
 
-// attempt records what a workflow_run delivery of attempt n of suite's workflow run says at h, its
-// start among it.
 func (r *missedRig) attempt(h head, suite string, n int, started string) {
 	r.t.Helper()
 	if err := r.store.RecordSuiteEvent(r.t.Context(), contracts.SuiteEventObservation{
@@ -64,7 +55,6 @@ func (r *missedRig) attempt(h head, suite string, n int, started string) {
 	}
 }
 
-// job notes what a workflow_job delivery of job id says at h: it ran in attempt n of its suite.
 func (r *missedRig) job(h head, id uint64, n int) {
 	r.t.Helper()
 	if err := r.store.NoteJobAttempt(r.t.Context(), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: id, Attempt: n}); err != nil {
@@ -72,9 +62,6 @@ func (r *missedRig) job(h head, id uint64, n int) {
 	}
 }
 
-// answer folds one repair or backfill answer of Dispatch's onto the records the store holds of its
-// commit, as the listener's durable listener-ci-repairs folds it: the observation with no pull
-// request, written by RecordHeld. It answers the heads it changed.
 func (r *missedRig) answer(observation contracts.CIObservation) []contracts.CIHead {
 	r.t.Helper()
 	observation.Number = ""
@@ -85,8 +72,6 @@ func (r *missedRig) answer(observation contracts.CIObservation) []contracts.CIHe
 	return heads
 }
 
-// listing folds the answers of Dispatch's read of a suite's newest-attempt runs (filter=latest), one
-// for each run, each placing its run in attempt n.
 func (r *missedRig) listing(n int, runs ...contracts.CIObservation) {
 	r.t.Helper()
 	for _, run := range runs {
@@ -95,8 +80,6 @@ func (r *missedRig) listing(n int, runs ...contracts.CIObservation) {
 	}
 }
 
-// settle runs the summarizer's pass over h once the copy holds h's record as the bucket does, and
-// again twice the debounce later, and answers how many settlements the rig has published in all.
 func (r *missedRig) settle(h head) int {
 	r.t.Helper()
 	awaitRowAtStored(r.t, r.store, h)
@@ -106,8 +89,6 @@ func (r *missedRig) settle(h head) int {
 	return r.pub.count()
 }
 
-// wantHeld runs the pass heldBound after h's last event and fails unless its held line names reason
-// among what holds h.
 func (r *missedRig) wantHeld(h head, reason heldReason) {
 	r.t.Helper()
 	r.fake.Advance(heldBound)
@@ -126,7 +107,6 @@ func (r *missedRig) wantHeld(h head, reason heldReason) {
 	r.t.Fatalf("no held line of %s names %q:\n%s", h.key(), reason, r.logs.String())
 }
 
-// settled is the payload of the rig's last settlement.
 func (r *missedRig) settled() Summary {
 	r.t.Helper()
 	var sum Summary
@@ -136,9 +116,6 @@ func (r *missedRig) settled() Summary {
 	return sum
 }
 
-// awaitRowAtStored waits until the copy holds h's record at the revision the bucket holds it at, so
-// a pass judges the record's last write, a write that moved neither its snapshot nor its last event
-// among them.
 func awaitRowAtStored(t *testing.T, s *Store, h head) {
 	t.Helper()
 	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), h.key())
@@ -151,7 +128,6 @@ func awaitRowAtStored(t *testing.T, s *Store, h head) {
 	})
 }
 
-// missedHead is the head of row n of TestAHeadWithAMissedDeliveryIsNeverPublishedSettled.
 func missedHead(n int) head {
 	return head{"example-org", "example-repo", fmt.Sprint(60 + n), fmt.Sprintf("%040x", 0xa60+n)}
 }
@@ -233,8 +209,6 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 	})
 
-	// rerun records a suite re-run as attempt 2: attempt 1's runs 100 (a) and 101 (b) and its
-	// completion, then attempt 2's start.
 	rerun := func(r *missedRig, h head, suite string) {
 		r.attempt(h, suite, 1, "2026-11-19T15:30:00Z")
 		r.record(
@@ -387,10 +361,6 @@ func TestAHeadWithAMissedDeliveryIsNeverPublishedSettled(t *testing.T) {
 		}
 	})
 
-	// tie records a partial re-run whose attempt 1 completed at the second attempt 2 started, its
-	// completion folded before attempt 2's first fact, and attempt 2's two runs, GitHub's copies of
-	// attempt 1's, placed in attempt 2; the second of them began at secondStarted and ended at
-	// secondEnded.
 	tie := func(r *missedRig, h head, suite, secondStarted, secondEnded string) {
 		r.attempt(h, suite, 1, "2026-11-19T15:30:00Z")
 		r.record(
@@ -450,7 +420,6 @@ func TestANoteMovesNoSnapshot(t *testing.T) {
 	}
 }
 
-// rerunNote records the attempt-1 run of suite 20001 at h and attempt 2's start.
 func rerunNote(r *missedRig, h head) {
 	r.attempt(h, "20001", 1, "2026-11-19T15:30:00Z")
 	r.record(actionsRun(h, "a", 100, "20001", "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z"))

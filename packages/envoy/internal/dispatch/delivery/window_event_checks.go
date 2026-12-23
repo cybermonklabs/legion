@@ -1,7 +1,5 @@
 package delivery
 
-// The intake and reconcile project a head's checks from a committed snapshot.
-
 import (
 	"context"
 	"encoding/json"
@@ -18,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowView is the window's view of head, Dispatch's CI record of a pull request's head, judged
-// by the newest run of each App of each name (cievents.WindowView), without the merge window's and
-// merge bot's own checks (mergewindow.IsMergeOutputCheck), which requiring would make readiness
-// circular.
 func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	view := cievents.WindowView(head, verdictAppID)
 	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
@@ -47,7 +41,6 @@ func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Rea
 	if err != nil {
 		return cievents.Head{}, cievents.WindowChecks{}, err
 	}
-	// Store-backed reads take the same snapshot as the evidence stamp.
 	switch reader.(type) {
 	case cievents.StoreReader, *cievents.StoreReader:
 		reader = cievents.StoreReader{Queryer: tx}
@@ -61,9 +54,6 @@ func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Rea
 	return head, view, tx.Commit(ctx)
 }
 
-// windowCheckLists is what view says of each check name, as the merge window's readiness reads
-// them (mergewindow.PullRequest), each sorted: failed, never nil, passed, running, and strict, the
-// passed names whose detail is success, which the merge bot requires.
 func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, strict []string) {
 	failed = slices.Sorted(maps.Keys(view.Failed))
 	if failed == nil {
@@ -78,15 +68,6 @@ func windowCheckLists(view cievents.WindowChecks) (failed, passed, running, stri
 	return failed, passed, running, strict
 }
 
-// windowPullRequestCheckRuns is each run of view's AppRuns, the newest run of each check name by
-// each App, as the window's readiness reads one (mergewindow.CheckRun), in the order of name and
-// then App: its App, its conclusion ("" while it has not completed), and whether that conclusion
-// failed or was cancelled (cievidence.Conclusion.Class), read from the run itself and not from the
-// set of its name. A required check that the base branch's rules pin to an App is judged by its
-// App's run alone (mergewindow.FirstUnsuccessfulCheck), which the four lists of windowCheckLists,
-// merging every producer of a name, cannot tell. A name the view reads not passed, one a gap of the
-// record touches, gives no run, so no pinned check passes on a record that cannot decide it. nil
-// where it gives no run.
 func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckRun {
 	var runs []mergewindow.CheckRun
 	for _, ref := range view.AppRuns {
@@ -104,7 +85,6 @@ func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckR
 	return runs
 }
 
-// Reject a stale observation before clearing its unread marker or asking for an approval read.
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -138,7 +118,6 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		}
 		return false, err
 	}
-	// The insert may have waited on a concurrent projection. Judge freshness again after locking.
 	var current bool
 	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
 		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)

@@ -298,7 +298,6 @@ interface Stack {
   readonly proxy_url: string;
   readonly github_url: string;
   readonly nats_url: string;
-  /** The real Envoy listener of a head stack, publishing the CI copies; "" on a base stack. */
   readonly listener_url: string;
   readonly server_log: string;
   readonly exchanges_dir: string;
@@ -356,8 +355,6 @@ async function callJson(
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
 }
 
-/** Polls `read` every quarter second until it answers a reason of "", or fails the step naming
- *  `what` and the last reason once `ms` have passed. */
 async function awaitFact(what: string, ms: number, read: () => Promise<string>): Promise<void> {
   const deadline = Date.now() + ms;
   for (;;) {
@@ -368,24 +365,8 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
   }
 }
 
-/** The time of the CI lane's activation feedCIRecord records: long before every GitHub time the
- *  case's CI deliveries carry. */
 const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
 
-/** Feeds a head stack's Dispatch the case's CI as GitHub delivers it: every delivery of each CI run
- *  of the manifest (ciDeliveriesOf), posted signed to the stack's real listener, which publishes
- *  each one's copy on the CI lane. The head build reads a check CI proves only from Dispatch's CI
- *  record, which only its CI intake writes from those copies, so without them c-ci would read
- *  unread at every head where the base reads the same runs at GitHub. It first waits until the
- *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and records
- *  an activation of the CI lane at ciLaneActivatedAt, generation 1, as the intake writes one from
- *  the operator's lane control but for its time, which the intake takes from the database's clock
- *  (packages/envoy/internal/dispatch/cievents/lanestart.go): the record reads no head whole before
- *  an activation, nor a fact whose GitHub time is not more than 5 minutes after it. Each cell's
- *  database is a fresh copy of the seeded one, which holds no control. It returns once the intake
- *  has applied every delivery: applied_deliveries holds its ci_* claim, with no hold of it pending
- *  in ci_event_held. A delivery the intake parked (ci_event_parked) never applies, and fails the
- *  step at once. Answers the cell's note. */
 async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   if (stack.listener_url === "") throw new Error("a head stack runs no listener");
   await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
@@ -448,7 +429,6 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
       return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
     }
   );
-  // This proof exercises reads after cutover; the operator cutover has its own live test.
   if (
     (await psql(
       databaseUrl,
@@ -1265,10 +1245,6 @@ function faultProblems(
     return problems;
   }
   if (fault === "5e") {
-    // The head build reads c-ci only from Dispatch's CI record, so the check-runs fault reaches
-    // none of its reads: its answer is the undelayed oracle's, with c-ci's pass standing at every
-    // head. The base, which lists the check runs at GitHub, reads c-ci without a pass under the
-    // same fault, so the two builds share no answer in this cell.
     const problems: string[] = [];
     if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
     else {
@@ -1524,10 +1500,6 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
   await Bun.sleep(1_000);
-  // A head cell's reads take c-ci from Dispatch's CI record, so the case's CI reaches it first, as
-  // GitHub's webhooks deliver it; a base cell lists the same runs at the fake GitHub. Cell 7 reads
-  // no check's answer, and counts the events around its first read, which the check states the
-  // feed owes would append to, so it is fed nothing.
   const fed =
     cell.server === "head" && cell.credentials !== true
       ? await feedCIRecord(stack, manifest)

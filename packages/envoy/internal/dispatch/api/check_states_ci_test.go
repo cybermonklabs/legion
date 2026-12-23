@@ -36,8 +36,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// stateCheckBlock is a `before_merge` check of ACME-1 that CI proves where its `ci_check`, as given,
-// names a run, and that holds results.
 func stateCheckBlock(id, ciCheck string, results ...displaymodel.CheckResult) displaymodel.CheckBlock {
 	return displaymodel.CheckBlock{BlockID: id, IssueKey: "ACME-1", ArtifactID: "verification", Text: "The unit tests pass.",
 		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break a unit test.", CICheck: ciCheck, Version: 1, Results: results}
@@ -79,8 +77,6 @@ func stateOfCheck(check displaymodel.CheckBlock, head checkStateHead, answer che
 	return want
 }
 
-// fixtureCheckRuns are the check runs packages/contracts/fixtures/checks-settlement/listener-rules.json
-// lists, by id, each with its name built as the fixture writes a long one ({repeat, times, then}).
 func fixtureCheckRuns(t *testing.T) map[int64]map[string]any {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "checks-settlement", "listener-rules.json"))
@@ -161,7 +157,6 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 		reader cievents.Reader
 		want   map[string]ciStateWant
 		failed bool
-		// detail, where not empty, is words k3's detail holds.
 		detail string
 	}
 	rows := []row{
@@ -313,7 +308,6 @@ func TestEachCIRecordCaseGivesItsState(t *testing.T) {
 	t.Run("what a settle does with the marks it read", ciRecordCasesSettle)
 }
 
-// countProved is how many checks of want CI proves.
 func countProved(want map[string]ciStateWant) int {
 	count := 0
 	for _, w := range want {
@@ -324,11 +318,6 @@ func countProved(want map[string]ciStateWant) int {
 	return count
 }
 
-// ciRecordCasesSettle is the settler's half of TestEachCIRecordCaseGivesItsState: what a settle
-// does with the marks it read where its read of the record fails, a read a later one may mend. It
-// publishes k3 unknown for read_failed, deletes the marks it read and leaves one new mark,
-// counting one failure, due 30 s on. It fails where the settle reads a failed read as a head with
-// no row, which leaves no mark.
 func ciRecordCasesSettle(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -428,14 +417,11 @@ func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T
 	}
 }
 
-// checkStatesJobB is the CI job k4 names in checkStatesWithTwoJobs, beside k3's checkStatesJob.
 const checkStatesJobB = "acme-integration"
 
 var checkStatesWithTwoJobs = checkStatesWithCI + "\n" +
 	checkStatesBlock("k4", ciCheckOrdinary+` ci_check="`+checkStatesJobB+`"`, "CI runs the integration tests at the head.")
 
-// dueMarks is how many due marks of any issue there are: a retry mark a failed read left (due
-// later) is no write's.
 func dueMarks(t *testing.T, database *store.Store) int {
 	t.Helper()
 	return dueCheckStateMarks(t, database)
@@ -451,8 +437,6 @@ func dueMarksHeld(t *testing.T, database *store.Store, issue string) int {
 	return count
 }
 
-// wantCISuccess fails the test unless events are exactly one event of k3 at head, yes, from ci,
-// with the CI case success.
 func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head string) {
 	t.Helper()
 	wantEvents(t, what, events, stateWant{"k3", head, "yes", ""})
@@ -461,12 +445,6 @@ func wantCISuccess(t *testing.T, what string, events []checkStatesEvent, head st
 	}
 }
 
-// checkStatesIntakeRig is the check states rig with Dispatch's delivery intake beside it, as a
-// server process runs it (delivery.StartIntakes, with the settler's server's GitHub client, a
-// stand-in that answers every request 500 and fails the test on any), on a NATS server of the rig's
-// own whose notification stream the listener's publisher owns: the intake takes the pull request
-// events off it, and marks every issue with an open head owed at each take-over of its durable
-// (cievents.MarkOpenHeadsOwed).
 type checkStatesIntakeRig struct {
 	*checkStatesRig
 	uri       string
@@ -485,10 +463,6 @@ func newCheckStatesIntakeRig(t *testing.T, verification string) *checkStatesInta
 	return &checkStatesIntakeRig{checkStatesRig: rig, uri: uri, publisher: publisher}
 }
 
-// startIntake settles every mark the case's writes left, starts the delivery intake as a server
-// process does, waits for the mark every issue with an open head gets at its take-over, before it
-// binds the durable, and settles it, failing unless it changes no state and leaves no mark: a write
-// after this is marked by its own path alone. holder is an issue holding an open head.
 func (r *checkStatesIntakeRig) startIntake(t *testing.T, holder string) {
 	t.Helper()
 	settleOwed(t, r.checkStatesRig)
@@ -508,9 +482,6 @@ func (r *checkStatesIntakeRig) startIntake(t *testing.T, holder string) {
 	}
 }
 
-// runIntake starts the delivery intakes on the rig's database and NATS server until the test ends,
-// on a reservation of the rig's lease pool, with the settler's server's GitHub client, event broker
-// and attributor, as cmd/dispatch starts them.
 func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 	t.Helper()
 	leases, err := delivery.ReserveIntakeLeases(r.callers)
@@ -531,8 +502,6 @@ func (r *checkStatesIntakeRig) runIntake(t *testing.T) {
 	})
 }
 
-// awaitAcked waits until the delivery durable has acknowledged every message up to stream
-// sequence last, and holds none outstanding.
 func (r *checkStatesIntakeRig) awaitAcked(t *testing.T, last uint64, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (bool, bool) {
@@ -541,9 +510,6 @@ func (r *checkStatesIntakeRig) awaitAcked(t *testing.T, last uint64, what string
 	})
 }
 
-// pushed publishes the listener's `pull_request` envelope of a push to pull request number of
-// ciJobRepository, from before to head at at, its title naming issue, and answers the stream
-// sequence it was stored at.
 func (r *checkStatesIntakeRig) pushed(t *testing.T, number int, before, head, issue string, at time.Time) uint64 {
 	t.Helper()
 	owner, name, _ := strings.Cut(ciJobRepository, "/")
@@ -568,9 +534,6 @@ func (r *checkStatesIntakeRig) pushed(t *testing.T, number int, before, head, is
 	return stored.Sequence
 }
 
-// holderBefore binds the delivery durable to a subscriber that acknowledges every message and
-// marks nothing, as the build before this one delivers from it during a rolling release, and
-// answers what lets it go and waits until the durable is unbound.
 func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 	t.Helper()
 	inbox := natsgo.NewInbox()
@@ -596,7 +559,6 @@ func (r *checkStatesIntakeRig) holderBefore(t *testing.T) (letGo func()) {
 	}
 }
 
-// formerHeads is the former heads of pull request number of ciJobRepository, in order.
 func (r *checkStatesIntakeRig) formerHeads(t *testing.T, number int) []string {
 	t.Helper()
 	rows, err := r.database.Pool.Query(t.Context(),
@@ -855,8 +817,6 @@ func TestTheSettlerTakesCIResultsFromDispatchsRecordAlone(t *testing.T) {
 		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", formerH0, "")
 		storedResult(t, rig.checkStatesRig, "k1", "tester", "pass", eachHeadH1, "")
-		// The push that made H1 the head came before the deploy, and a build with no former heads
-		// acknowledged it: it stays on the stream, behind the delivery durable's ack floor.
 		letGo := rig.holderBefore(t)
 		before := rig.pushed(t, 70, formerH0, eachHeadH1, rig.issue, time.Now().Add(-time.Hour))
 		rig.awaitAcked(t, before, "the holder before acknowledging the pre-deploy push")
@@ -1197,7 +1157,7 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	rig := newLegacyCheckStatesRig(t, checkStatesWithTwoJobs, false)
 	pool := rig.database.Pool
 	ctx := t.Context()
-	const generation = int64(1) // The event fixture activates generation 1 without enabling serving.
+	const generation = int64(1)
 	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 	rig.legacySuccess(t, ciJobRepository, eachHeadH1, checkStatesJob, 900)
 	rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 901, "completed", "failure", ciRunCompletedAt)
@@ -1237,8 +1197,6 @@ func TestCheckStatesSwitchAndRollbackUseOnlyTheSelectedCIRecord(t *testing.T) {
 	settleOwed(t, rig.checkStatesRig)
 	wantLegacy("after rollback")
 
-	// The completed backfill belongs to this activation, but it did not cover H1.
-	// Facts at H1 from before the new activation must not prove a check.
 	rig.exec(t, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
 		values (2, 'activate', 'second-activation', 'test', $1, 1, 1, 'lane-control:2:second-activation', '{}')`,
 		ciTime(t, ciRunCompletedAt).Add(time.Hour))

@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// pendingRun is a GitHub Actions run of attempt 2 of suite 61001 at h, which a job of id ran as.
 func pendingRun(h head, name string, id uint64) contracts.CIObservation {
 	return actionsRun(h, name, id, "61001", "2026-11-19T16:01:00Z", "2026-11-19T16:05:00Z")
 }
 
-// noteBeforeRecord notes, on s, that job id ran in attempt 2 at h, a commit s holds no record of.
 func noteBeforeRecord(t *testing.T, s *Store, h head, id uint64) {
 	t.Helper()
 	if err := s.WaitForCacheReady(t.Context()); err != nil {

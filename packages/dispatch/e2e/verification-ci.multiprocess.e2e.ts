@@ -27,35 +27,17 @@ import { asUser } from "./users";
 const repository = "acme/widgets";
 const head = "2".repeat(40);
 
-/** The spec the check serves. A `serves` pointer is refused unless it names a block that exists,
- *  so the requirement is written with the issue, before the check points at it. */
 const spec = `:::requirement{#r1}
 Every check of the Verification document is listed.
 :::
 `;
 
-/** The CI run the `ci_check` check names: a job of its own, since a check naming ci-ok, the
- *  verdict over every job, is refused, and a ci-ok run from 2026-12-19T02:00:00Z proves nothing. */
 const ciRun = "go-checks";
 
-/** GitHub Actions' App, whose check suite Dispatch's CI record holds whole only beside the suite's
- *  workflow run: here the one attempt of the pull_request run of `.github/workflows/ci.yaml`. */
 const actionsApp = { id: 15368, slug: "github-actions" };
 
-/** When GitHub created check suite 41: when its workflow run's one attempt started, before the
- *  suite's run started. Each check_run and check_suite delivery carries it, as GitHub's do; it is
- *  the GitHub time Dispatch's CI record reads the run and the suite as made at, long after the
- *  lane's activation (activateCILane). */
 const suiteCreatedAt = "2026-11-12T09:00:00Z";
 
-/** Delivers the one check run `run` of `ciRun` at `head`, the head of pull request 7, to the real
- *  listener as GitHub delivers a whole head, and returns once Dispatch's CI record holds every
- *  delivery (waitForCIApplied): the run's completed check_run, in check suite 41; the suite's
- *  workflow_run, attempt 1 of workflow run 40, the pull_request run of `.github/workflows/ci.yaml`,
- *  completed; and the suite's completed check_suite, which counts the one run. Without the
- *  workflow_run or the check_suite the record holds a gap at the head, and the check reads unread
- *  for read_failed. Each row starts from an emptied database (e2e/reset.ts empties the record's
- *  tables and the lane's controls), so the ids are the row's own. */
 async function feedHead(run: { conclusion: string; output: { title: string; summary: string } }) {
   const [owner = "", name = ""] = repository.split("/");
   const fields = {
@@ -150,13 +132,6 @@ async function feedHead(run: { conclusion: string; output: { title: string; summ
   await waitForCIApplied(posted);
 }
 
-/** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
- *  `ciRun`; the issue's open pull request 7 at `head`; an activation of Dispatch's CI lane long
- *  before the run (activateCILane); and the one check run `run` there, fed to Dispatch's CI record
- *  through the listener (feedHead). No `pull_request` delivery reaches the server and the results
- *  read only reads the heads Dispatch holds, so the head is staged as the `pull_request` envelope
- *  would have stored it: one `pull_request_heads` row, attributed to the issue by its title. The
- *  fake GitHub holds the pull request and serves no check runs. */
 async function seedCICheck(
   title: string,
   run: { conclusion: string; output: { title: string; summary: string } }
@@ -193,8 +168,6 @@ Every check of the document is listed.
 }
 
 // SLOW(>=2s): a project, its default repository, a Verification document, a staged pull request
-// head, a seeded fake GitHub, the CI lane's activation and three signed deliveries the CI intake
-// applies, before one load of the tab, whose results read takes the run from Dispatch's CI record.
 test("a check with ci_check shows the pass its CI run concluded at the issue's open head", async ({
   browser,
 }) => {
@@ -216,12 +189,10 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
     const check = page.getByTestId("verification-check");
     await expect(check).toHaveCount(1);
 
-    // The check names the run that proves it, and a pass of it stands, from ci.
     await expect(check.getByTestId("verification-check-ci")).toHaveText(ciRun);
     await expect(check).toHaveAttribute("data-pass-stands", "yes");
     await expect(check.getByTestId("verification-check-roles")).toHaveText("from ci");
 
-    // Its one result is the one derived from that run, drawn as a recorded one is.
     const result = check.getByTestId("verification-result");
     await expect(result).toHaveCount(1);
     await expect(result.getByTestId("verification-result-role")).toHaveText("ci");
@@ -235,9 +206,6 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
       `At the head of pull request 7 ${head}`
     );
 
-    // No answer of the results route asked GitHub for the head's check runs: the run came from
-    // Dispatch's CI record. The fake counts every check-runs read since its seed, so a results
-    // read that listed them at GitHub would show here.
     expect(answers.length).toBeGreaterThan(0);
     expect(await fakeGithubCheckRunReads()).toEqual({});
   } finally {
@@ -246,7 +214,6 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
 });
 
 // SLOW(>=2s): the same seeding and the same one load of the tab as the row above, with the run
-// skipped rather than passed.
 test("a check with ci_check whose CI run was skipped says its run proved nothing", async ({
   browser,
 }) => {

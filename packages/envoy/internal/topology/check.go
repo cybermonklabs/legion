@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Difference is one way the hub differs from the table: a stream or a consumer the hub lacks
-// (Field ""), or a key of one's configuration that the hub holds at another value than its row
-// declares or, for a key no row declares, than nats-server gives a create that omits it.
 type Difference struct {
 	Stream             string
 	Consumer           string
@@ -30,7 +27,6 @@ type Difference struct {
 	Declared, Deployed string
 }
 
-// String is the line that names the difference.
 func (d Difference) String() string {
 	if d.Field == "" {
 		return named(d.Stream, d.Consumer) + " is missing"
@@ -58,18 +54,6 @@ func showField(field string) string {
 	return field
 }
 
-// Check reads, through conn, the raw configuration of the stream of each of stores and of each of
-// its declared consumers, as nats-server returns it in the config object of $JS.API.STREAM.INFO
-// and $JS.API.CONSUMER.INFO, and compares every key of it. It returns one difference for each key
-// that differs, named by its JSON key, and one for each stream and consumer the hub lacks; a
-// missing stream's consumers are missing too. A key the row declares is compared with the row
-// (streamFields, consumerFields); every other key with the value nats-server gives a create that
-// omits it (StreamRules, ConsumerRules), absent counting as a value; and each metadata key the row
-// does not declare, but those that start "_nats.", which the server sets itself, with absence
-// (metadata.<key>). A key the hub holds that the rule tables hold no rule for is a difference too,
-// whose Declared reads that it has no rule, and which Apply refuses to change. It sends each
-// stream's and consumer's info request alone and no create, update or delete. ctx bounds each
-// read.
 func Check(ctx context.Context, conn Requester, stores []topology.Store) ([]Difference, error) {
 	var differences []Difference
 	for _, store := range stores {
@@ -410,23 +394,13 @@ type none struct{}
 
 func (none) String() string { return "none" }
 
-// RuleKind is how Check compares one JSON key of a stream's or a consumer's configuration as
-// nats-server returns it.
 type RuleKind int
 
 const (
-	// RuleDeclared is a key a row declares, compared with the row (streamFields, consumerFields),
-	// or the name Check reads the stream or the consumer by, which the server's answer carries.
-	// Of the metadata, the keys the row declares are compared with the row, the keys that start
-	// "_nats." are the server's own (bus.OwnMetadata) and compared with nothing, and every other
-	// key differs (metadata.<key>).
 	RuleDeclared RuleKind = iota + 1
-	// RuleServerDefault is a key no row declares, which differs where the hub holds another value
-	// than the one nats-server gives a create that omits it.
 	RuleServerDefault
 )
 
-// Rule is the rule of one JSON key of a configuration.
 type Rule struct {
 	Kind    RuleKind
 	Default json.RawMessage
@@ -547,11 +521,8 @@ var consumerRules = map[string]Rule{
 	"priority_timeout":   serverDefault(""),
 }
 
-// StreamRules is a copy of the rule of each JSON key of a stream's configuration (streamRules).
 func StreamRules() map[string]Rule { return maps.Clone(streamRules) }
 
-// ConsumerRules is a copy of the rule of each JSON key of a consumer's configuration
-// (consumerRules).
 func ConsumerRules() map[string]Rule { return maps.Clone(consumerRules) }
 
 type keyDifference struct {

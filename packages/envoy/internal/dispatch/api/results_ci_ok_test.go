@@ -37,8 +37,6 @@ func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
 		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break the build.", CICheck: ciCheck, Version: 1, Results: []displaymodel.CheckResult{}}
 }
 
-// New Verification documents cannot name ci-ok. Build the check a stored
-// document can still contain, then use the results route's derivation.
 func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}

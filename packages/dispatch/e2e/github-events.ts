@@ -275,19 +275,8 @@ export async function waitForApplied(delivery: string, timeout = 30_000): Promis
     .toBeGreaterThan(0);
 }
 
-/** The time of the CI lane's activation that activateCILane records: long before every GitHub time
- *  a row's CI deliveries carry. */
 const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
 
-/** Records an activation of Dispatch's CI lane at ciLaneActivatedAt, generation 1, as the CI intake
- *  writes one from the operator's lane control (LaneControlHandler,
- *  packages/envoy/internal/dispatch/cievents/lanestart.go), but for its time, which the intake takes
- *  from the database's clock. Until an activation is recorded, Dispatch's CI record reads no head
- *  whole; after one, a fact whose GitHub source time (a check run's or check suite's
- *  `check_suite.created_at`, a workflow run attempt's `run_started_at`) is not more than 5 minutes
- *  after it, or unknown, reads incomplete. Without it every name a row feeds reads unread for
- *  read_failed. The browser rows exercise the event reader, not the cutover, so each seeds an
- *  already-serving generation instead of running the backfill. The reset empties the lane's controls. */
 export async function activateCILane(): Promise<void> {
   await sql(
     `insert into ci_lane_controls
@@ -298,10 +287,6 @@ export async function activateCILane(): Promise<void> {
   );
 }
 
-/** How far Dispatch's CI intake has applied `deliveries` to Dispatch's CI record: `applied`, how
- *  many of them hold the intake's claim (an effect named ci_* in applied_deliveries, written in the
- *  transaction that writes the record's rows) with no hold of it pending (ci_event_held); and
- *  `parked`, how many it parked (ci_event_parked), which never apply. */
 export async function ciApplied(
   deliveries: readonly string[]
 ): Promise<{ applied: number; parked: number }> {
@@ -324,9 +309,6 @@ export async function ciApplied(
   return { applied: applied ?? 0, parked: parked ?? 0 };
 }
 
-/** Waits until Dispatch's CI intake has applied every one of `deliveries`, CI deliveries the row
- *  posted, to Dispatch's CI record, and parked none (ciApplied): a wait for the committed fact,
- *  never a delay. A wait given no delivery is refused, since it would wait for nothing. */
 export async function waitForCIApplied(
   deliveries: readonly string[],
   timeout = 30_000

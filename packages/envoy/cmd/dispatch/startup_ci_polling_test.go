@@ -46,7 +46,6 @@ func TestLegacyCIPollingRetriesModeReadWithoutWake(t *testing.T) {
 			leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
 			boot:                boot,
 		}
-		// No listener or wake channel can start the next attempt.
 		startLegacyPollingForTest(t, s)
 		deadline := time.After(30 * time.Second)
 		var lastEnd time.Time
@@ -98,7 +97,9 @@ func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.runLegacyCIPolling(ctx, nil)
+		if endWatch := s.runLegacyCIPolling(ctx, nil); endWatch != nil {
+			endWatch(time.Time{})
+		}
 	}()
 	stop := func() {
 		cancel()
@@ -112,8 +113,6 @@ func startLegacyPollingForTest(t *testing.T, s *startupState) func() {
 	return stop
 }
 
-// PostgreSQL itself fails the first three reads. A sequence advances even when the read fails.
-// The tracer observes only those queries; neither it nor the fixture sends a serving wake.
 func legacyPollingFaultStore(t *testing.T) (*store.Store, <-chan legacyPollingRead) {
 	t.Helper()
 	database := storetest.Open(t)

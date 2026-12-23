@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// failingStore is a ciRepairsStore whose every write answers err and counts itself.
 type failingStore struct {
 	err    error
 	writes int
@@ -44,7 +43,6 @@ func (s *failingStore) NoteJobAttempt(context.Context, contracts.JobAttempt) err
 	return s.err
 }
 
-// settledMessage keeps how the fold settled it.
 type settledMessage struct {
 	acked, nacked int
 	delay         time.Duration

@@ -23,34 +23,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciBackfillCaller is the caller kind of every call the backfill makes to GitHub
-// (githubrate.WithCaller), which Dispatch's counter counts its calls under.
 const ciBackfillCaller = "ci_backfill"
 
-// backfillStatusPages is the most pages of a commit's status list the backfill reads.
 const backfillStatusPages = 10
 
-// backfillPerPage is the page size of every list the backfill reads, GitHub's largest.
 const backfillPerPage = 100
 
-// backfillLane is the backfill's way onto the CI lane: boundary reads the notification stream's
-// last sequence and epoch, publish publishes one read on subject and answers the stream sequence of
-// its last message and the message id of each answer it stored (contracts.RepairMessageID), and
-// durable names the CI intake's durable, whose applied position the run waits for.
 type backfillLane struct {
 	boundary func(ctx context.Context) (seq uint64, epoch int64, err error)
 	publish  func(ctx context.Context, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
 	durable  string
 }
 
-// backfillList is one of a head's lists the full backfill reads: the kind of its objects, the
-// member of the answer that holds them, and its path.
 type backfillList struct {
 	kind, member string
 	path         func(owner, name, sha string) string
 }
 
-// backfillLists are a head's check runs (every attempt's), check suites and workflow runs.
 var backfillLists = []backfillList{
 	{contracts.GithubCheckRun, "check_runs", func(owner, name, sha string) string {
 		return githubapp.RepoPath(owner, name) + "/commits/" + url.PathEscape(sha) + "/check-runs?filter=all"
@@ -63,7 +52,6 @@ var backfillLists = []backfillList{
 	}},
 }
 
-// ciBackfillRun is one run of envoy-dispatch ci-backfill.
 type ciBackfillRun struct {
 	pool         *store.Pool
 	github       *githubapp.Client
@@ -72,9 +60,8 @@ type ciBackfillRun struct {
 	lane         backfillLane
 	readings     steadyHours
 	statusesOnly bool
-	// calls is how many calls Dispatch's counter counted under ciBackfillCaller.
-	calls    func() int64
-	out, err io.Writer
+	calls        func() int64
+	out, err     io.Writer
 
 	started       time.Time
 	installations map[string]*backfillInstallation
@@ -90,8 +77,6 @@ type ciBackfillRun struct {
 	failed        bool
 }
 
-// backfillRead is what the run read of one head: how many objects GitHub answered for it, whether
-// its read failed, and whether it published the head's lane_start_cover answer.
 type backfillRead struct {
 	head     backfillHead
 	answered int
@@ -99,10 +84,6 @@ type backfillRead struct {
 	covered  bool
 }
 
-// run lists the heads, computes each installation's allowance, reads each head as the run reaches
-// it, waits for the intake to apply what it published, and writes its last line. It answers the
-// process's exit code: 2 where a head's installation has no reading, 1 where an installation was
-// refused or stopped or a head's read failed, else 0.
 func (r *ciBackfillRun) run(ctx context.Context) int {
 	ctx = githubrate.WithCaller(ctx, ciBackfillCaller)
 	generation, err := laneAdmits(ctx, r.pool)
@@ -217,7 +198,6 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 	return 0
 }
 
-// owners are the run's installations' owners, sorted.
 func (r *ciBackfillRun) owners() []string {
 	owners := make([]string, 0, len(r.installations))
 	for owner := range r.installations {
@@ -227,11 +207,6 @@ func (r *ciBackfillRun) owners() []string {
 	return owners
 }
 
-// allow reads inst's limit from GET /rate_limit with the token of h's repository, inside the
-// window, and computes its allowance: 40 % of the limit less its reading. An allowance of zero or
-// less refuses the installation, which the run then sends nothing more for. A token GitHub does
-// not mint, or a limit it does not answer, stops the installation. allow answers an error only
-// where the run cannot go on, its context ended.
 func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h backfillHead) error {
 	if err := r.pace.open(ctx); err != nil {
 		return err
@@ -270,19 +245,6 @@ func (r *ciBackfillRun) allow(ctx context.Context, inst *backfillInstallation, h
 	return nil
 }
 
-// readHead reads h, inside the window and inst's allowance: with the full backfill its check runs,
-// suites and workflow runs, then its status list until every context the record holds at h has been
-// seen, and publishes each object it read as its own cold-start answer, each status context's
-// newest status alone. Every answer carries the stream's last sequence and epoch when the read of
-// h began, and the run's start as its read time.
-//
-// A head of the lane's start set that no backfill read has covered (cievents.GapLaneStart, INFRA-7179
-// spec v23) is read whole: with the full backfill, its status list to the list's end (no next page)
-// within backfillStatusPages, whatever contexts the record holds. Where every list was read to its
-// end and every answer was stored, the run then publishes the head's lane_start_cover answer, last,
-// naming each answer's message id, so the intake clears the head's mark once each is applied. A
-// cut, a failed page or a failed publish publishes no cover, and the head stays not whole;
-// --statuses-only publishes none.
 func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation, h backfillHead) backfillRead {
 	read := backfillRead{head: h}
 	activation, err := laneStartOwed(ctx, r.pool, h)
@@ -351,12 +313,9 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 		return fail("read the contexts the record holds", err)
 	}
 	if cold {
-		// No context to stop at: the list is read to its end, or to backfillStatusPages.
 		want = nil
 	}
 	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
-	// The list is newest first: the first status of a context is its newest, the one status of it
-	// the run publishes.
 	seen := map[string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()
@@ -399,14 +358,8 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	return read
 }
 
-// ciBackfillWait is how long after the latest activation's time a run may start, by the database's
-// clock, strictly (INFRA-7179 spec v26): so its listing includes the heads pushed within the
-// activation's 5-minute margin.
 const ciBackfillWait = 10 * time.Minute
 
-// laneAdmits refuses a run, full or --statuses-only, before the CI lane's first activation, while
-// its latest control is a suspension, and until the database's clock is more than ciBackfillWait
-// past the latest activation's time.
 func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 	var generation int64
 	var op string
@@ -430,9 +383,6 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 	return generation, nil
 }
 
-// stillHeld counts the open pull requests' current heads that the lane's activation rule still
-// holds (cievents.GapHeadBeforeActivation or GapBeforeActivation), whether the run listed them or
-// not: each reads unread with the rule named until a later run reads it or a newer fact clears it.
 func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	rows, err := pool.Query(ctx, `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`)
 	if err != nil {
@@ -460,10 +410,6 @@ func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
 	return held, nil
 }
 
-// laneStartOwed answers the generation of the latest activation where an activation marked h and no
-// backfill read has covered it (cievents.GapLaneStart), and 0 otherwise: before any activation,
-// while the lane is suspended, or where h holds no uncovered mark. It reads the generation before
-// the head, so the activation is applied before the read's boundary is taken.
 func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64, error) {
 	var activation int64
 	if err := pool.QueryRow(ctx, `select coalesce(max(generation), 0) from ci_lane_controls where op = 'activate'`).Scan(&activation); err != nil {
@@ -481,9 +427,6 @@ func laneStartOwed(ctx context.Context, pool *store.Pool, h backfillHead) (int64
 	return activation, nil
 }
 
-// publishCover publishes h's lane_start_cover answer (contracts.LaneStartCover) after every other
-// answer of its read: of activation, complete, naming components, the message ids of those answers,
-// with the read's boundary (seq, epoch) and the run's start as its read time.
 func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h backfillHead, seq uint64, epoch, activation int64, components []string) error {
 	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: true, Components: slices.Clip(components)})
 	if err != nil {
@@ -503,14 +446,11 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, subject string, h back
 	return nil
 }
 
-// listedObject is one object of a list's page: its id and its body as GitHub answered it, byte for
-// byte.
 type listedObject struct {
 	id   int64
 	body json.RawMessage
 }
 
-// listedObjects are the objects of page, a list's answer that holds them under member.
 func listedObjects(page []byte, member string) ([]listedObject, error) {
 	var answer map[string]json.RawMessage
 	if err := json.Unmarshal(page, &answer); err != nil {
@@ -537,10 +477,6 @@ func listedObjects(page []byte, member string) ([]listedObject, error) {
 	return objects, nil
 }
 
-// awaitApplied waits until the CI intake's applied position passes the stream sequence of the
-// run's last publish, read once a second on the wall clock, since the intake is another process.
-// It says once a minute what it waits for. A position on a later stream epoch than the run's means
-// the stream was created again and lost what the run published, which ends the wait.
 func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -571,8 +507,6 @@ func (r *ciBackfillRun) awaitApplied(ctx context.Context) error {
 	}
 }
 
-// writeLastLine writes the run's last line: its counts, then the window and each installation's
-// reading, limit and allowance.
 func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 	last := "none"
 	if at, sent := r.wire.lastCall(); sent {
@@ -600,9 +534,6 @@ func (r *ciBackfillRun) writeLastLine(read, notWhole, running, noCI int) {
 	fmt.Fprintln(r.out)
 }
 
-// statusAnswerBody is the body of the one status answer the backfill publishes for status, a status
-// of the commit's status list (contracts.StatusListAnswerBody), with the creator GitHub lists left
-// out: the record keeps none.
 func statusAnswerBody(status github.RepoStatus) (json.RawMessage, error) {
 	encoded, err := json.Marshal(status)
 	if err != nil {

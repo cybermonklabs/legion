@@ -30,11 +30,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The settler publishes changed states of before_merge checks at the current and
-// former heads of open pull requests. It uses the listener's CI record before
-// the switch and after rollback, and Dispatch's event record after the switch.
-// It never asks GitHub for evidence.
-
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
 // 20261216210824) each time a mark due later is inserted: the wake of the settler's loop
@@ -487,17 +482,12 @@ type checkStatesComputed struct {
 	expiresAt time.Time
 }
 
-// checkStateSubject is one head the settler computes states at: a commit (head) of a repository
-// (repo, lower-cased, so two spellings of one repository that differ in case alone are one
-// subject), with each open pull request of the issue at it now (isFormer false) or that was at it
-// (isFormer true), in number order. current is whether an open pull request is at it now.
 type checkStateSubject struct {
 	repo, head   string
 	pullRequests []checkStatePullRequest
 	current      bool
 }
 
-// Compute selects one CI source for every subject of the issue.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -532,9 +522,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	reads := make([]subjectCI, len(subjects))
 	var mapRepos []string
 	for index, subject := range subjects {
-		// A check has a state at a subject where it applies to a pull request at it, by the pull
-		// request's branch (checkapply.ChecksForPR); its CI is read there where its `ci_repo` reads
-		// as a repository or names none (checkapply.RepoScope).
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.pullRequests {
 			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
@@ -566,7 +553,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if event && modeErr == nil {
 		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	}
-	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
+	derived := map[string]map[string][]displaymodel.CheckResult{}
 	for index, subject := range subjects {
 		head := checkStateHead{repo: subject.repo, sha: subject.head, checks: reads[index].ciChecks,
 			pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed}
@@ -909,14 +896,9 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 		sameStringSet(p.roles, state.roles)
 }
 
-// noResultYet reports whether state is no for no result while no CI run of its check has ended at
-// the head (cicase.Ended): an ordinary check's, or that of a check CI proves whose run has not
-// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled), and
-// runs that ended and give no one outcome, are a change a follower acts on.
 func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
 		!cicase.Ended(state.ciCase) &&
-		// cicase counts ambiguous as not ended, but it comes only once the counting runs ended.
 		state.ciCase != cichecks.CaseAmbiguous
 }
 
@@ -937,31 +919,6 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 	return false
 }
 
-// publish appends one check.state_changed event for each state of computed that differs from the
-// one published at that head, or whose row no event carried (event_seq 0), and the set form for
-// each head whose set of checks moved, or whose row no event carried, with no check's event to
-// carry it, in one transaction under the issue's owner lock: it raises the issue's serial by one
-// for each event, stores what each event published, in check_states for a check and in
-// check_state_sets for a head's set of checks, deletes the rows of heads it computed no state at
-// (no open pull request is or was at them) and of checks no longer in a head's set, with no event,
-// and deletes the marks the round read, by id. A head that names no repository is refused before
-// it takes a serial, and the whole transaction rolls back with every mark kept, so the next settle
-// numbers on with no gap.
-//
-// Where a read of the CI record failed in a way a later read may mend (computed.retry), the
-// states it read publish unknown for read_failed, the marks read are deleted all the same, and one
-// new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
-// That mark notifies CheckStatesOwedChannel at the commit, through the trigger
-// check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
-// and holds a timer for it, and the mark is settled when it falls due though this process stops
-// first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
-// rows it reads here are the newest published. The event of a row the backlog holds as it is
-// (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
-// check held no state at the head, or where its row already held no result, the yes of a check new
-// at a head that holds a set, and the set form of a set that lost checks; but at a head the loss
-// made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
-// once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {

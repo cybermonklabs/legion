@@ -146,8 +146,6 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 			if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded {
 				t.Fatalf("the record of run 8001's read = %+v, %v; want recorded: the other workflow's runs are listed", stored, found)
 			}
-			// Run 8001, created an hour before the pass, is listed by the hour's listing, which
-			// reads it (readRecentRuns), and again by the sweep.
 			if got, want := runCounts(t, h.passLine()), [6]int{2, 1, 1, 0, 0, 0}; got != want {
 				t.Fatalf("the pass line's run counts = %v, want %v", got, want)
 			}
@@ -155,7 +153,6 @@ func TestAListingOfAWorkflowTheRepositoryDoesNotHoldIsNoFailure(t *testing.T) {
 	}
 }
 
-// clearLimits forgets every rate limit the shared ledger holds, as their end passing does.
 func (h *harness) clearLimits() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
@@ -217,8 +214,6 @@ func TestARunTheListingDidNotFinishIsListedAndReadInTheNextPass(t *testing.T) {
 		unread func(*harness, *ciResultsRuns)
 		mend   func(*harness, *ciResultsRuns)
 	}{
-		// Run 8004, created an hour before the first pass, is listed by the hour's listing, which
-		// reads it (readRecentRuns), and again by the sweep.
 		{
 			name:   "a run not completed",
 			first:  [6]int{3, 2, 2, 0, 0, 0},
@@ -408,8 +403,6 @@ func TestAPassReadsAtMostCIResultsReadsPerPassRuns(t *testing.T) {
 	if read, capped := number(t, line, "ci_results_runs_read"), number(t, line, "ci_results_runs_capped"); read != CIResultsReadsPerPass || capped == 0 {
 		t.Fatalf("the first pass read %d runs and left %d to the cap, want %d read and some left", read, capped, CIResultsReadsPerPass)
 	}
-	// The hour's listing read run 8999, created an hour before the pass, and the sweep the oldest
-	// CIResultsReadsPerPass less one, runs 8895 to 8993; the cap left runs 8994 to 8998.
 	for k := int64(1); k <= 105; k++ {
 		if 1 < k && k <= 6 {
 			continue
@@ -462,7 +455,7 @@ func TestTheDailySweepReadsAReRunOfARunOlderThanTheWatermark(t *testing.T) {
 			for k := int64(1); k <= 25; k++ {
 				runs.addAt(8000+k, "completed", start.Add(-time.Duration(k)*6*time.Hour))
 			}
-			const rerun = 8020 // created 120 hours before start
+			const rerun = 8020
 			created := start.Add(-120 * time.Hour)
 			readOfSecond := func() bool {
 				t.Helper()
@@ -582,10 +575,6 @@ func TestTheDailySweepReadsAReRunOfARunCreatedMoreThanSevenDaysAgo(t *testing.T)
 	}
 }
 
-// restart stands for a restart of the process h's repair runs in: h's repair is a new one, with a
-// GitHub client and a reader of CI-results runs of its own over the same stand-in, database and
-// shared rate limits, on h's log and clock, and with nothing the passes before it kept in memory:
-// no listing's watermark, sweep position or sweep time.
 func (h *harness) restart() {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)
@@ -624,7 +613,6 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			moveTo := func(when time.Time) { advance(when.Sub(now)); now = when }
 			runs := newCIResultsRuns(t, h)
 			const rerun = 8001
-			// The run's re-run limit ends an hour before the day's sweep after the first pass is due.
 			created := start.Add(CIResultsSweepInterval - time.Hour - CIResultsRerunLimit)
 			limit := created.Add(CIResultsRerunLimit)
 			runs.addAt(rerun, "completed", created)
@@ -671,7 +659,6 @@ func TestTheSweepReadsAReRunThatCompletedPastTheRerunLimit(t *testing.T) {
 			want, from := created, "the run's creation, where the sweep stopped"
 			next := runs.windows(asked)
 			if row.restart {
-				// The restarted process's first listing lists its recent window first.
 				want, from = now.Add(-CIResultsSweepReach), "CIResultsSweepReach ago: the restarted process's first pass is a sweep"
 				next = afterTheRecentListing(t, h.reconcile, next, now)
 			}
@@ -726,7 +713,6 @@ func TestAPassRecordsACIResultsRunTheIntakeAcknowledgedWithoutARead(t *testing.T
 
 			runs.addAt(8002, "completed", start.Add(time.Minute))
 			row.unread(h, runs)
-			// The intake's reader, as newIntake builds it: on the same pool and App client.
 			intake := NewCIResults(h.pool, h.reconciler.GitHub)
 			read, err := intake.Read(h.ctx, "CIR1", specresults.RunKey{Repository: rowRepository, RunID: 8002, Attempt: 1})
 			if row.pending && (err != nil || read.Outcome != CIRunPending) || !row.pending && err == nil {
@@ -777,8 +763,6 @@ func TestTheDeliveryReconcileRunsTheCIResultsRepairWithNoDeliverySettings(t *tes
 	if stored, found := h.readOf(8001); !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 1 {
 		t.Fatalf("the record of run 8001's read = %+v, %v; want recorded with 1 result by the leased pass", stored, found)
 	}
-	// Run 8001, created an hour before the pass, is listed by the hour's listing, which reads it,
-	// and again by the sweep.
 	if lines := h.lines("dispatch: CI-results repair pass"); len(lines) != 1 || runCounts(t, lines[0]) != [6]int{2, 1, 1, 0, 0, 0} {
 		t.Fatalf("the repair logged the pass lines %v, want one, with run 8001 listed twice and read once", lines)
 	}
@@ -809,7 +793,6 @@ func TestTheCIResultsRepairsShareEndsAFifthOfThePassBoundAfterThePassBegan(t *te
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := NewReconcile(nil, nil, nil, nil)
-			// The repair begins a second into the pass, after the head pass and the close step.
 			r.clock = clocktest.New(began.Add(time.Second))
 			row.set(r)
 			if until := r.ciResultsUntil(began); !until.Equal(row.until) {

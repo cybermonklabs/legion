@@ -48,12 +48,6 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run, check-suite and commit status observations, and what a workflow_run
-// delivery says of its check suite, into CI state, each within ctx. Record and RecordSuite take a
-// delivery that names the record's pull request; RecordHeld takes one that names no pull request
-// and folds it into every record the store already holds of its commit, answering those records'
-// heads (cistore.Store.RecordHeld); RecordStatusHeld does the same with a commit status, answering
-// how many records it changed (cistore.Store.RecordStatusHeld).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
@@ -68,14 +62,10 @@ type ciSuiteNotes interface {
 	NoteJobAttempt(context.Context, contracts.JobAttempt) error
 }
 
-// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
-// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
-// read that a push owed again.
 type MergeStateObserver interface {
 	Observe(ctx context.Context, event string, body map[string]any) error
 }
 
-// WithMergeState tells observer of each delivery the route published; a nil observer is none.
 func WithMergeState(observer MergeStateObserver) GitHubOption {
 	return func(o *githubOptions) { o.mergeState = observer }
 }
@@ -91,14 +81,8 @@ var (
 	githubHandleDeadline = 15 * time.Second
 )
 
-// githubResponseWriteReserve leaves the same half second as the Slack route to handle a bus
-// timeout, log it and flush the short HTTP failure response.
 const githubResponseWriteReserve = 500 * time.Millisecond
 
-// GitHubHandler verifies signed deliveries before recording or publishing them.
-// Verdict runs and suites use the App identity in the signed body. Status
-// deliveries use the hook target to select the configured App's webhook; that
-// target is not part of the signature and does not identify the status creator.
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
@@ -223,10 +207,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
-		// A workflow_run names its check suite's event, workflow file and attempt. Dispatch reads
-		// those facts from the CI record. Fold them before publishing the run, into either the
-		// pull requests it lists or the records already held for its commit. A permanent refusal
-		// is logged but does not stop publication: redelivery cannot resolve it.
 		recordedEvents := 0
 		logSuiteEvent := func(o contracts.SuiteEventObservation, number string) {
 			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
@@ -256,10 +236,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				logSuiteEvent(o, o.Number)
 			}
 		}
-		// A held write that a record past its bounds refuses meets the same refusal on every
-		// redelivery, as every write of that record does: the refusal is logged on the line the
-		// webhook-refused alarm counts, and the delivery goes on. Any other failed held write
-		// answers the delivery as a failed attributed write does, and nothing is published.
 		heldFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}
 			if errors.Is(err, bus.ErrTooLarge) {
@@ -281,11 +257,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				return
 			}
 		}
-		// A CI delivery that names no pull request goes onto every record the store already holds
-		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on
-		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
-		// It makes no record, and a finished default-branch Actions job is published below all the
-		// same.
 		heldRecords := 0
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
@@ -303,15 +274,10 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			}
 			heldRecords = len(heads)
 		}
-		// A commit status names a commit and no pull request either. One the webhook of the
-		// listener's App delivered goes onto every record the store already holds of its commit,
-		// where the record keeps its state (cistore.Store.RecordStatusHeld); any other is recorded
-		// nowhere.
 		if event == "status" && githubAppWebhook(targetType, targetID, options.statusApp) {
 			if o, ok := contracts.GithubStatusEventObservation(payload); ok {
 				records, err := ci.RecordStatusHeld(answer, o)
 				if records > 0 {
-					// A commit status has one state and no conclusion.
 					logRecorded(contracts.CIObservation{SHA: o.SHA, Status: o.State}, false)
 				}
 				if heldFailed("github ci status record", err) {

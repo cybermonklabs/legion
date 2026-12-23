@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The Verification documents of TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository: one check
-// each, under a block id of its own, so the result the child records against k1 names the
-// parent's check alone.
 const (
 	ownerRepoParentChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 		"The parent's work holds.\n" +
@@ -28,16 +25,11 @@ const (
 		":::\n"
 )
 
-// ownerRepoReads are the two answers each check of which names its issue's repository: GET
-// /api/v1/issues/{key}/results, which holds the checks under checks, and GET
-// /api/v2/issues/{key}/checks, whose page holds them under items.
 var ownerRepoReads = []struct{ name, target, list string }{
 	{name: "v1", target: "/api/v1/issues/%s/results", list: "checks"},
 	{name: "v2", target: "/api/v2/issues/%s/checks", list: "items"},
 }
 
-// checksByBlockID is each check of the answer to a GET of target, as its JSON gives it, by block
-// id, from the array the answer holds under list.
 func checksByBlockID(t *testing.T, handler http.Handler, target, list string) map[string]map[string]any {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

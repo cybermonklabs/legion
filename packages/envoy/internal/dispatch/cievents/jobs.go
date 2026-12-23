@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// workflowJobEffect is the workflow_job handler's claim of a message in applied_deliveries.
 const workflowJobEffect = "ci_workflow_job"
 
 func init() { Register(WorkflowJobHandler()) }
@@ -35,7 +34,6 @@ func WorkflowJobHandler() Handler {
 		Lock: lockWorkflowJobs}
 }
 
-// jobRow is a ci_workflow_jobs row.
 type jobRow struct {
 	ID                              int64
 	Repo, HeadSHA                   string
@@ -50,12 +48,9 @@ type jobRow struct {
 	Delivery                        string
 }
 
-// jobColumns are ci_workflow_jobs's columns in jobRow's order.
 const jobColumns = `job_id, repo, head_sha, run_id, run_attempt, status, conclusion, started_at, completed_at,
 	first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery`
 
-// upsertJob writes a row whole; its last argument says whether the apply read the row for update,
-// as upsertRun's does.
 const upsertJob = `insert into ci_workflow_jobs (` + jobColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 	on conflict (job_id) do update set repo = excluded.repo, head_sha = excluded.head_sha, run_id = excluded.run_id,
@@ -77,7 +72,6 @@ func (r *jobRow) values() []any {
 		r.FirstStoredAt, r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
 }
 
-// jobState is the state a message carries of a job.
 type jobState struct {
 	runID       int64
 	attempt     int32
@@ -87,7 +81,6 @@ type jobState struct {
 	completedAt *time.Time
 }
 
-// jobMessage is one workflow_job message as the handler applies it; nil state where it carries none.
 type jobMessage struct {
 	id          int64
 	repo, sha   string
@@ -98,8 +91,6 @@ type jobMessage struct {
 	claim       string
 }
 
-// jobMessageOf reads msg: a delivery ({"workflow_job": …, "repository": …}), a marker, or a repair
-// answer whose body is the job. ok is false for a message that carries no job state.
 func jobMessageOf(msg Message) (jobMessage, bool, error) {
 	in := jobMessage{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
 	var job object
@@ -152,8 +143,6 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 	return in, true, nil
 }
 
-// jobRank orders a job's statuses within one attempt: queued, waiting and any other before
-// in_progress, and completed last.
 func jobRank(status string) int {
 	switch status {
 	case "in_progress":
@@ -164,8 +153,6 @@ func jobRank(status string) int {
 	return 0
 }
 
-// lockWorkflowJobs locks the held row of each job msgs name in job_id order, as lockCheckRuns locks
-// runs, so two batches that share jobs take their locks in one order.
 func lockWorkflowJobs(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	ids := make([]int64, 0, len(msgs))
 	for _, msg := range msgs {
@@ -184,7 +171,6 @@ func lockWorkflowJobs(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	return nil
 }
 
-// applyWorkflowJob applies msg to the job it names in tx. A message it cannot read is ErrPoison.
 func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, ok, err := jobMessageOf(msg)
 	if err != nil {
@@ -218,8 +204,6 @@ func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	return Applied{}, fmt.Errorf("cievents: workflow job %d was inserted under its apply twice", in.id)
 }
 
-// onto is the row the message leaves of held (found false: no row), and whether the job's state
-// changed.
 func (in jobMessage) onto(held jobRow, found bool) (jobRow, bool) {
 	next := held
 	if !found {

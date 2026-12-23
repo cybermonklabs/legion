@@ -696,10 +696,6 @@ func resultsGitHubOptions(
 	return options
 }
 
-// resultsGitHubCountedOptions is resultsGitHubOptions with the Counter its stand-in is served
-// through, which keeps each request the server sends with the kind of CI read it is
-// (githubtest.Kind), so a test holds the results reads to no CI read of GitHub
-// (requireNoCIReadOfGitHub). The stand-in answers no CI read: such a request reaches the mux's 404.
 func resultsGitHubCountedOptions(
 	t *testing.T,
 	repos, held map[string]bool,
@@ -763,16 +759,9 @@ func resultsGitHubCountedOptions(
 	}, upstream
 }
 
-// ciReadKinds are the kinds of request a githubtest.Counter keeps that read CI: each kind but
-// githubtest.Other.
 var ciReadKinds = []githubtest.Kind{githubtest.CheckRuns, githubtest.CheckSuites, githubtest.Statuses,
 	githubtest.Rollups, githubtest.GraphQLCheckSuites, githubtest.WorkflowRuns}
 
-// requireNoCIReadOfGitHub fails t with each problem ciReadProblems finds in counter, the GitHub a
-// results test's server reads (resultsGitHubCountedOptions): a request that reads CI (ciReadKinds),
-// since the results routes and the merge bot gate take CI from Dispatch's record alone, or no
-// request at all, since a counter that saw nothing the server sent cannot say the server sent no CI
-// read.
 func requireNoCIReadOfGitHub(t *testing.T, counter *githubtest.Counter, what string) {
 	t.Helper()
 	if problems := ciReadProblems(counter); len(problems) != 0 {
@@ -780,11 +769,6 @@ func requireNoCIReadOfGitHub(t *testing.T, counter *githubtest.Counter, what str
 	}
 }
 
-// probeGitHubOf has served's GitHub client ask its GitHub for an installation token of repo, a
-// request that reads no CI, so the counter of that GitHub has seen the server's own client reach it
-// before the reads a test holds to no CI read (requireNoCIReadOfGitHub). A read may send GitHub
-// nothing at all; the counter's control is then still met, and a server whose client reaches
-// another GitHub fails here.
 func probeGitHubOf(t *testing.T, served *server, repo string) {
 	t.Helper()
 	owner, name, _ := strings.Cut(repo, "/")
@@ -3221,17 +3205,11 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 	}
 }
 
-// resultsGitHubCI is resultsGitHubServed over acme/widgets, whose Dispatch CI record the rig it
-// answers writes (testServerOptions.ciRecord) as the CI-lane intake writes it from GitHub's
-// deliveries (deliverCIRuns), and whose GitHub keeps each request the server sends it, so a test
-// holds the results reads to no CI read of GitHub (requireNoCIReadOfGitHub).
 func resultsGitHubCI(t *testing.T) (http.Handler, *store.Store, *ciRecordRig, *githubtest.Counter) {
 	t.Helper()
 	return resultsGitHubCIOf(t, map[string]bool{"acme/widgets": true})
 }
 
-// resultsGitHubCIOf is resultsGitHubCI with the App installed on each repository repos holds, each
-// spelled as GitHub is asked for it.
 func resultsGitHubCIOf(t *testing.T, repos map[string]bool) (http.Handler, *store.Store, *ciRecordRig, *githubtest.Counter) {
 	t.Helper()
 	options, github := resultsGitHubCountedOptions(t, repos, nil, "main",
@@ -3774,8 +3752,6 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 		t.Fatalf("c1 pass_stands = %+v at the moved head, want no", passed)
 	}
 
-	// The record of the new head holds a run of another name alone: a head it holds no row of
-	// reads read_failed, never absent.
 	deliverCIRuns(t, rig, "acme/widgets", newHeadCommit, []map[string]any{completedRun(72, "lint", "success")})
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")

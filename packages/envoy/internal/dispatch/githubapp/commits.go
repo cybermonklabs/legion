@@ -1,15 +1,5 @@
 package githubapp
 
-// commits.go holds this package's reads about one repository's commits: whether the repository
-// holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites,
-// its commit statuses and its GitHub Actions workflow runs).
-// Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
-// rule that says what unreadable means — delivery's own read of the pull requests GitHub names
-// for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
-// it too.
-
 import (
 	"context"
 	"encoding/json"
@@ -28,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// readRepositoryJSON performs one GET of path (an API path under the API origin) with an
-// installation token, through Client.Read, and answers the body of a read of repoFull whose
-// answer is JSON, classified by CheckRepositoryResponse: a status the caller names in handled
-// comes back as its own status for the caller to read, any other failure as the error that rule
-// names.
 func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
@@ -55,7 +40,6 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // about.
 const PollResponseLimit = 16 << 20
 
-// objectsPerPage is GitHub's maximum page size for checks and commit statuses.
 const objectsPerPage = 100
 
 // CheckRepositoryResponse classifies one repository read's answer. A 200, or a status the caller
@@ -70,7 +54,6 @@ func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFu
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }
 
-// checkRepositoryResponseAt is CheckRepositoryResponse with a rate limit's wait read against now.
 func checkRepositoryResponseAt(status int, header http.Header, body []byte, repoFull, target string, now time.Time, handled ...int) error {
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
@@ -140,13 +123,8 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if c == nil {
 		return false, ErrNoAppKey
 	}
-	// The three dots are the comparison's own syntax and travel unescaped; each side is escaped
-	// on its own so a `/` in a branch name travels as %2F.
 	path := RepoPath(owner, repo) +
 		"/compare/" + url.PathEscape(branch) + "..." + url.PathEscape(sha) + "?per_page=1&page=2"
-	// readRepositoryJSON's read, made in place: the body of a failed answer, which that read does not
-	// return, is what tells GitHub's 422 for the pair, and its 422 `not_available`, from its other
-	// 422s.
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
 		return false, err
@@ -177,11 +155,6 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	return holds, nil
 }
 
-// compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's
-// diff: a JSON object whose `errors` hold one with resource `Comparison` and code `not_available`.
-// GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
-// generate." (internal/githubtest/testdata/compare-not-available.json). A body that is not JSON,
-// or whose errors name no such comparison, is not it.
 func compareNotAvailable(body []byte) bool {
 	var answer struct {
 		Errors []struct {
@@ -244,17 +217,10 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 	return true, nil
 }
 
-// noCommitForSHA reports whether a body is the one GitHub sends for a commit a readable
-// repository does not hold: a JSON object whose `message` begins `No commit found for SHA`,
-// which GitHub follows with the SHA that was asked about. A body that is not JSON, and a
-// message that begins with anything else — the validation failure and the spammed endpoint
-// GitHub names for the same status — is no proof of absence.
 func noCommitForSHA(body []byte) bool {
 	return strings.HasPrefix(responseMessage(body), "No commit found for SHA")
 }
 
-// responseMessage is the `message` of body, the JSON object GitHub answers a refused request
-// with, and "" for a body that is not JSON or names none.
 func responseMessage(body []byte) string {
 	var answer struct {
 		Message string `json:"message"`
@@ -310,8 +276,6 @@ func (limit PageLimitError) Error() string {
 	return fmt.Sprintf("the listing did not end within %d pages", int(limit))
 }
 
-// errStatusListCapped ends CommitStatusList's walk at its page cap, which it answers as a list
-// that is not complete rather than as an error.
 var errStatusListCapped = errors.New("githubapp: the status list reached its page cap")
 
 // CommitStatusList reads the commit's status list, GET /repos/{owner}/{repo}/commits/{sha}/statuses,
@@ -349,14 +313,12 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
 	return statuses, end && err == nil, nil
 }
 
-// decodeStatusList decodes one page of a commit's status list, a JSON array of statuses.
 func decodeStatusList(body []byte) ([]github.RepoStatus, error) {
 	var statuses []github.RepoStatus
 	err := json.Unmarshal(body, &statuses)
 	return statuses, err
 }
 
-// missingStatusMember names the first member a status needs that it lacks, "" where it has all.
 func missingStatusMember(status *github.RepoStatus) string {
 	switch {
 	case status.GetID() <= 0:

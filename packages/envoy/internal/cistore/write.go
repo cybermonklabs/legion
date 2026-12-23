@@ -112,8 +112,6 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		})
 		switch {
 		case err == nil:
-			// A record made now takes the commit's pending job attempts once it exists
-			// (updateWith's takePendingJobs), as a note of its own.
 			b.created = rev == 0
 			bounded.warn(s.logger, identity)
 			return bounded.refused

@@ -15,7 +15,6 @@ type StatusListAnswer struct {
 	Statuses []StatusObservation
 }
 
-// statusListBody is a StatusListAnswer as JSON: GitHub's REST status objects whole.
 type statusListBody struct {
 	Statuses []map[string]any `json:"statuses"`
 }
@@ -27,7 +26,6 @@ func StatusListAnswerBody(statuses []map[string]any) json.RawMessage {
 	if statuses == nil {
 		statuses = []map[string]any{}
 	}
-	// A list of JSON objects decoded from GitHub always encodes.
 	body, _ := json.Marshal(statusListBody{Statuses: statuses})
 	return body
 }

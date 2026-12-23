@@ -191,10 +191,6 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 	}
 }
 
-// SummaryPasses counts the passes one summary loop ended: it is that loop's store's
-// SummaryObserver (WithSummaryObserver), so a row that moved the loop's clock waits for the pass
-// the move fired to end (RunSummaryLoopTo). It is exported, as RunSummaryLoopTo is, for the rows of
-// package cistore_test.
 type SummaryPasses struct {
 	mu    sync.Mutex
 	ended int

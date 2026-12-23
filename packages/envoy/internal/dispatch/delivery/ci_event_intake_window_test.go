@@ -21,21 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowLaneRun is a check run as a check_run delivery on the CI lane carries it: its repository
-// (owner/name, GitHub's spelling), head, name, id and App, and its status and conclusion, "" while
-// it has not concluded.
 type windowLaneRun struct {
 	repo, sha, name    string
 	id, app            int64
 	status, conclusion string
 }
 
-// windowLaneRepoIDs is GitHub's id of each repository the lane tests' deliveries name, so two
-// repositories never read as one renamed repository.
 var windowLaneRepoIDs = map[string]int64{"octo-org/octo-repo": 1, "other-org/other-repo": 2, "acme/widgets": 3}
 
-// windowLaneEnvelope is the CI lane's copy of the check_run delivery of run under the delivery id
-// delivery, on its copy subject, as the listener publishes it.
 func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contracts.Envelope {
 	t.Helper()
 	owner, name, _ := strings.Cut(run.repo, "/")
@@ -60,8 +53,6 @@ func windowLaneEnvelope(t *testing.T, run windowLaneRun, delivery string) contra
 	return envelope
 }
 
-// startWindowIntake builds an intake on the rig, as start does, whose window is window, and runs it
-// until the test ends.
 func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
 	r.t.Helper()
 	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
@@ -84,9 +75,6 @@ func startWindowIntake(r *ciRig, window CIWindow) *CIIntake {
 	return intake
 }
 
-// seedWindowLanePull writes repo's pull request number open at head with the window's facts at
-// that head, repo as the window spells it (window, its repositories) and required its required
-// checks, as an earlier read and the pull request's event leave them.
 func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, window []string, repo string, number int, head string, required ...string) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -108,8 +96,6 @@ func seedWindowLanePull(t *testing.T, ctx context.Context, pool *store.Pool, win
 	}
 }
 
-// windowViewRow is the view the checks row of repo's pull request number at sha holds, and whether
-// a row is held.
 func windowViewRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha string) (cievents.WindowChecks, bool) {
 	t.Helper()
 	var raw []byte
@@ -152,8 +138,6 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 		status: "completed", conclusion: "failure"}, "delivery-802"))
 	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: "octo-org/octo-repo", sha: headA, name: "build", id: 803, app: 15368,
 		status: "completed", conclusion: "failure"}, "delivery-803"))
-	// The run's suite completed and its workflow run, so the record of #7's head is whole and build
-	// reads failed, not unread.
 	r.publish(ciEnvelope(contracts.GithubCheckSuite, "delivery-suite-100803", fmt.Sprintf(`{"action":"completed","check_suite":{"id":100803,`+
 		`"head_sha":%q,"head_branch":"feature-7","status":"completed","conclusion":"failure","latest_check_runs_count":1,`+
 		`"created_at":"2026-12-19T05:00:00Z","updated_at":"2026-12-19T05:02:00Z","app":{"id":15368,"slug":"github-actions"},"pull_requests":[{"number":7}]},`+
@@ -162,7 +146,6 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 		`"run_attempt":1,"check_suite_id":100803,"head_sha":%q,"path":".github/workflows/ci.yaml","event":"pull_request",`+
 		`"head_branch":"feature-7","status":"completed","conclusion":"failure","run_started_at":"2026-12-19T05:00:00Z",`+
 		`"updated_at":"2026-12-19T05:02:00Z"},"repository":{"id":1,"full_name":"octo-org/octo-repo","default_branch":"main"}}`, headA)))
-	// The record holds a head whole only on a lane activated before its facts' GitHub times.
 	cieventstest.ActivateLongAgo(t, r.pool)
 	startWindowIntake(r, CIWindow{Repos: window})
 	view := testwait.Until(t, "the window's view of #7 at its head", func() (cievents.WindowChecks, bool) {
@@ -171,7 +154,6 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 	if view.Source != cievents.WindowSourceLane || view.Failed["build"] != "failure" || view.Generation != last {
 		t.Errorf("the view of #7 at its head = %+v; want source %q, build failed, generation %d", view, cievents.WindowSourceLane, last)
 	}
-	// The journal row is written after the view, in the same step of the batch, so wait for it too.
 	journal := testwait.Until(t, "run 803's journal row", func() (int, bool) {
 		var n int
 		if err := r.pool.QueryRow(ctx, `select count(*) from merge_window_events
@@ -192,8 +174,6 @@ func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *t
 	}
 }
 
-// windowAsk is the approval check ask the facts row of octo-org/octo-repo#7 holds: the run id asked
-// for (0 for none) and when it was asked.
 type windowAsk struct {
 	run int64
 	at  *time.Time

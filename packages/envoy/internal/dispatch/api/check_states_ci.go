@@ -17,16 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// checkStatesCIAt reads Dispatch's CI event record after the switch. The
-// results routes and merge bot gate use the same selection (ciSelect).
-
-// checkStateHead is one subject the settler reads CI at: a commit (sha) of one repository (repo,
-// `owner/name`), the checks to read there, each with the results recorded against it (validCICheck
-// reads them), and each pull request of that repository whose head the commit is or was
-// (pullRequests). The settler chooses the checks: a check whose `ci_repo` names another repository
-// is no check of this subject's CI (R3). ciMap is the version of the CI checks map that the head
-// row of repo names (cichecks.ReadHeads), and mapFailed the error of that read, nil where it
-// answered.
 type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
@@ -42,37 +32,11 @@ type checkStatePullRequest struct {
 	rowRepo  string
 }
 
-// checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
-// results route writes one (ciAnswerOfSelection, ciUnconcluded), and result, the result its runs
-// derived, nil unless they passed or failed there. The derived result counts at the subject's
-// commit as the results route's does (deriveCIResults), and its role is ciResultRole, so a pass
-// is a yes of the role `ci`.
 type checkStateCI struct {
 	ci     *model.CheckCI
 	result *displaymodel.CheckResult
 }
 
-// checkStatesCIAt reads the CI of head's checks CI proves from Dispatch's CI record of head, and
-// answers each one's read by block id and the read's error. A check CI proves is one validCICheck
-// takes (it carries `ci_check`, keeps the rules of such a check and holds no recorded result);
-// every other check is an ordinary one, whatever its `ci_check` says, and has no entry. Its name is
-// the one its `ci_check` names, trimmed (docs.CheckAttributesOfBlock).
-//
-// It reads the record of head once (evidence.Read), in head's own repository, and writes nothing.
-// A pull request number two rows hold at the commit, each keyed under its own repository
-// (checkStatePullRequest.rowRepo), is named once. A head with no such check reads nothing. The
-// answers are these:
-//
-//   - A read of the CI checks maps that failed (mapFailed), or a read of the record that failed,
-//     makes each check unread for the case read_failed, and the error is that read's: the settle
-//     tries again.
-//   - Otherwise the selection decides each check (ciSelect) from the record's runs and suites, as
-//     the results routes decide one: a run Dispatch writes itself (dispatch) is no evidence, a name
-//     a gap of the record touches reads unread for read_failed, and a head the record holds no row
-//     of reads unread at every name. A run of ci-ok's that started at or after
-//     contracts.CIOKEvidenceEnd proves nothing; of the runs of ci-ok's that started before it, the
-//     selection decides, and with none the check is absent. A failing conclusion the event's cases
-//     do not list is the case failure.
 func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
 	type provedCheck struct {
 		check displaymodel.CheckBlock
@@ -140,13 +104,6 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cie
 	return answers, nil
 }
 
-// ciSelect decides names at head from recorded, Dispatch's CI record there, as the results routes,
-// the settler and the merge bot gate all do: the selection (cichecks.Select) gets the record's runs
-// but those Dispatch writes itself (dispatch) and its gaps (cievents.SelectionInput), the CI checks
-// map of the head's repository, and current, whether head is an open pull request's current head.
-// A name whose only runs there are Dispatch's own reads absent, and its detail says a run Dispatch
-// writes proves no check (ciDispatchWritesNoProof). byID holds each run of the record, by id, with
-// the parts a derived result is made of (ciAnswerOfSelection).
 func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
 	input, writtenOnly := cievents.SelectionInput(recorded, dispatch)
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
@@ -164,13 +121,8 @@ func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap ci
 	return answers, byID
 }
 
-// ciDispatchWritesNoProof is the words a check's detail adds where its only runs at the head are
-// ones Dispatch writes itself (cievents.DispatchChecks).
 const ciDispatchWritesNoProof = "Its only runs there are ones Dispatch writes itself, and a run Dispatch writes proves no check."
 
-// ciRunOfRecord is run, a run of Dispatch's CI record, with the parts a derived result is made of:
-// its output title and summary, cut together to cievidence.OutputRunes as the record keeps them,
-// its App, and its completion.
 func ciRunOfRecord(run cievidence.CheckRun) *ciRun {
 	return &ciRun{
 		id: run.ID, name: run.Name, status: string(run.Status), conclusion: string(run.Conclusion),
@@ -179,8 +131,6 @@ func ciRunOfRecord(run cievidence.CheckRun) *ciRun {
 	}
 }
 
-// ciRecordUnreadDetail is the detail of a check whose head's CI record Dispatch could not read for
-// err: subject names the repository and the pull requests at sha.
 func ciRecordUnreadDetail(subject, sha string, err error) string {
 	return fmt.Sprintf("Dispatch could not read its CI record of %s at %s: %v.", subject, sha, err)
 }

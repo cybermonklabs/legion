@@ -21,8 +21,6 @@ type pendingMutation struct {
 	done     chan combineOutcome
 }
 
-// givesWay reports whether the mutation is one that gives way at the record's bounds rather than
-// mark the record Overflowed: a commit status's or a note's (write).
 func (p *pendingMutation) givesWay() bool {
 	return p.status != "" || p.note != ""
 }
@@ -37,8 +35,6 @@ func (s *Store) update(ctx context.Context, owner, repo, number, sha, status str
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, done: make(chan combineOutcome, 1)})
 }
 
-// updateHeld is update for a held write (pendingMutation.heldOnly), which writes only a record the
-// bucket holds; status is as update's.
 func (s *Store) updateHeld(ctx context.Context, owner, repo, number, sha, status string, mutate func(*State) bool) (changed bool, err error) {
 	return s.updateWith(ctx, owner, repo, number, sha, &pendingMutation{mutate: mutate, status: status, heldOnly: true, done: make(chan combineOutcome, 1)})
 }
@@ -75,8 +71,6 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
 			return false, err
 		}
 	}
-	// A record this write creates holds every run written to it, so it starts whole (State.RunsWhole).
-	// Once it exists, and the writer's role is handed on, it takes the commit's pending job attempts.
 	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
 	if created {
 		s.takePendingJobs(ctx, owner, repo, number, sha)
@@ -153,8 +147,6 @@ func (s *Store) writeBatch(ctx context.Context, key string, c *keyCombiner, own 
 type batch struct {
 	pending []*pendingMutation
 	changed []bool
-	// created says the write made the record, which then takes the commit's pending job attempts
-	// (takePendingJobs).
 	created bool
 }
 

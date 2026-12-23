@@ -67,8 +67,6 @@ func TestTheSuiteFactsEqualTheListenersRecordForTheSameDeliveries(t *testing.T) 
 		run["pull_requests"] = []any{map[string]any{"number": 42, "head": map[string]any{"sha": sha}}}
 		return mustJSON(t, map[string]any{"action": status, "workflow_run": run, "repository": testRepository("main")})
 	}
-	// Attempt 2 first, then attempt 1's completion with a later start, then its first delivery,
-	// then attempt 2 again with another start.
 	bodies := [][]byte{
 		attempt(2, stamp(200), "requested"),
 		attempt(1, stamp(15), "completed"),

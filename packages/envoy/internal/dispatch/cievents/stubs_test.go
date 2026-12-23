@@ -9,12 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The record's stub rows and workflow jobs, applied by the handlers as the intake applies them
-// (plan W2-E4): a repair answer with no body about an object the record lacks leaves a stub of its
-// read facts, which a delivery or an answer with a body replaces whole.
-
-// failedRead is a repair answer of kind about object id (attempt for a workflow run) at sha,
-// GitHub's status with no body, read at readAt, at seq.
 func failedRead(t *testing.T, kind string, id int64, attempt int, sha string, status int, readAt time.Time, seq uint64) Message {
 	t.Helper()
 	return repairOf(t, contracts.RepairInput{
@@ -23,8 +17,6 @@ func failedRead(t *testing.T, kind string, id int64, attempt int, sha string, st
 	}, seq)
 }
 
-// attemptFacts are what the record holds of run's attempt: whether it holds a row, whether that row
-// is a stub, whether it is gone, and its read status (0 for none).
 type attemptFacts struct {
 	held, stub, gone bool
 	readStatus       int32
@@ -41,7 +33,6 @@ func attemptHeld(t *testing.T, pool *store.Pool, run int64, attempt int) attempt
 	return f
 }
 
-// suiteHeld is attemptFacts for check suite id.
 func suiteHeld(t *testing.T, pool *store.Pool, id int64) attemptFacts {
 	t.Helper()
 	var f attemptFacts
@@ -53,7 +44,6 @@ func suiteHeld(t *testing.T, pool *store.Pool, id int64) attemptFacts {
 	return f
 }
 
-// jobDeliveryOf is GitHub's workflow_job delivery of job id of run's attempt at sha, in status, at seq.
 func jobDeliveryOf(t *testing.T, id, run int64, attempt int, sha, status string, at time.Time, seq uint64) Message {
 	t.Helper()
 	job := map[string]any{"id": id, "run_id": run, "run_attempt": attempt, "head_sha": sha, "status": status,

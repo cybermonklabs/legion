@@ -256,10 +256,6 @@ start_stack() {
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
       fail "the fake GitHub did not take the case's seed"
   fi
-  # The head's listener, before the server, as a deployment starts them: run-github-listener.sh
-  # sweeps every other variable, provisions this NATS with the buckets a listener copies, and runs
-  # it on a loopback port of the kernel's, with GitHub's webhooks and the CI copies on and the
-  # run's webhook secret, which reaches it through its environment alone.
   if [ "$server" = "$head_bin" ]; then
     start_with_settings listener \
       PATH="$PATH" \

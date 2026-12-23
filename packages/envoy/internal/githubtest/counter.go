@@ -36,7 +36,6 @@ const (
 	Other Kind = "other"
 )
 
-// kinds are the Kinds in the order Summary lists them.
 var kinds = []Kind{CheckRuns, CheckSuites, Statuses, Rollups, GraphQLCheckSuites, WorkflowRuns, Other}
 
 // Request is one request a Counter's server took: its method, path and raw query, the Kind it is
@@ -57,8 +56,6 @@ type Counter struct {
 	requests []Request
 }
 
-// callerHeader carries the caller kind from HTTPClient's transport to the Counter's server, which
-// records it and removes it before the test's handler reads the request.
 const callerHeader = "X-Githubtest-Caller"
 
 // NewCounter starts a fake GitHub server of spec (Serve) that records each request before spec's
@@ -91,7 +88,6 @@ func (c *Counter) HTTPClient(callerOf func(context.Context) string) *http.Client
 	return &http.Client{Transport: callerTransport{base: c.server.Client().Transport, callerOf: callerOf}}
 }
 
-// callerTransport sends each request on base with its caller kind in callerHeader.
 type callerTransport struct {
 	base     http.RoundTripper
 	callerOf func(context.Context) string
@@ -174,7 +170,6 @@ func (c *Counter) count(match func(Request) bool) int {
 	return n
 }
 
-// record keeps r with its Kind and caller mark, and removes the mark.
 func (c *Counter) record(t *testing.T, r *http.Request) {
 	caller := r.Header.Get(callerHeader)
 	r.Header.Del(callerHeader)
@@ -195,7 +190,6 @@ func (c *Counter) record(t *testing.T, r *http.Request) {
 	})
 }
 
-// graphQLKind is the Kind of a GraphQL request body by what its query asks for.
 func graphQLKind(body []byte) Kind {
 	var request struct {
 		Query string `json:"query"`
@@ -214,8 +208,6 @@ func graphQLKind(body []byte) Kind {
 	return Other
 }
 
-// restPaths are the REST paths of each counted Kind under /repos/{owner}/{repo}/, "*" matching
-// one path segment.
 var restPaths = []struct {
 	kind  Kind
 	paths []string
@@ -226,7 +218,6 @@ var restPaths = []struct {
 	{WorkflowRuns, []string{"actions/runs", "actions/runs/*", "actions/runs/*/attempts/*", "actions/workflows/*/runs"}},
 }
 
-// restKind is the Kind of a REST request by its escaped path.
 func restKind(path string) Kind {
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(segments) < 4 || segments[0] != "repos" {
@@ -243,7 +234,6 @@ func restKind(path string) Kind {
 	return Other
 }
 
-// matchSegments says whether segments match pattern one for one, "*" matching any one segment.
 func matchSegments(pattern, segments []string) bool {
 	if len(pattern) != len(segments) {
 		return false

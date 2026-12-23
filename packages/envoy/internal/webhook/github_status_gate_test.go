@@ -14,11 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// webhookApp is the id of the App whose webhook a test's handler serves (WithStatusApp).
 const webhookApp = "901"
 
-// postStatus posts the signed `status` delivery body with the hook target headers to handler, and
-// answers the response and the lines the handler logged.
 func postStatus(t *testing.T, handler http.Handler, logged *capturedLog, body []byte, headers map[string]string) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
@@ -46,20 +43,16 @@ func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name    string
-		app     string            // the handler's WithStatusApp
-		headers map[string]string // the delivery's hook target headers
+		app     string
+		headers map[string]string
 		records int
 	}{
-		// A gate that passes nothing records nothing.
 		{"through the App's webhook", webhookApp, appDelivery(webhookApp), 1},
-		// A gate that reads no target type records it.
 		{"through a repository's webhook whose id is the App's", webhookApp, map[string]string{
 			"X-GitHub-Hook-Installation-Target-Type": "repository", "X-GitHub-Hook-Installation-Target-ID": webhookApp,
 		}, 0},
-		// A gate that reads no target id records it.
 		{"through another App's webhook", webhookApp, appDelivery("902"), 0},
 		{"through the App's webhook to a listener that names no App", "", appDelivery(webhookApp), 0},
-		// A gate that takes an App id that names no App records it.
 		{"through an App's webhook that names no id, to a listener that names no App", "", map[string]string{
 			"X-GitHub-Hook-Installation-Target-Type": "integration",
 		}, 0},

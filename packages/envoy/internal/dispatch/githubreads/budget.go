@@ -10,12 +10,10 @@ import (
 // request is not sent.
 var ErrBudgetSpent = errors.New("githubreads: the GitHub request budget of this pass is spent")
 
-// budget is how many more requests the calls under a context may send to GitHub.
 type budget struct {
 	left atomic.Int64
 }
 
-// budgetKey is the context key of the budget.
 type budgetKey struct{}
 
 // WithBudget returns ctx carrying a budget of n requests to GitHub: the GitHub client spends one on

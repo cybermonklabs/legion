@@ -250,7 +250,6 @@ func TestEndToEndACheckRunWithNoPullRequestIsAttributedByItsSuiteHeadBranch(t *t
 		"sender": {"login": "ci", "type": "Bot"},
 		"repository": {"name": "example-repo", "owner": {"login": "example-org"}, "default_branch": "main"}
 	}`, sha), "d1")
-	// GitHub Actions' suite completes after its one run, as GitHub sends it to every App.
 	postEvent("check_suite", fmt.Sprintf(`{
 		"action": "completed",
 		"check_suite": {"id": 900, "head_sha": %q, "head_branch": "refs/pull/42/head", "status": "completed",

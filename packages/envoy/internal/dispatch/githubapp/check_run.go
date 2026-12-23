@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 )
 
-// CheckRun is one check run as GitHub names it: its id, name, commit and creating App's id.
-// GitHub names the check run of a job after the job's name, the check run of each leg of a matrix
-// job after the job's name with the leg's matrix values in parentheses, and the check run of a
-// job of a called (reusable) workflow after the calling job's name, " / " and the name the called
-// job's own check run would have. A name that ends in parentheses can be a job or a leg, and a
-// name that holds " / " a called job, or a job or a leg whose own name or matrix values hold it,
-// so the name alone does not say which job ran, whether it is a leg or whether it was called.
 type CheckRun struct {
 	ID                 int64
 	AppID              int64
@@ -31,11 +24,6 @@ type CheckRun struct {
 	Status, Conclusion string
 }
 
-// CheckRun reads one check run of owner/repo by its id (`GET /repos/{owner}/{repo}/check-runs/{id}`,
-// with an installation token that reads checks). A 403 or 404 is ErrRepositoryUnreadable, as every
-// repository read's is (CheckRepositoryResponse). An answer that is not the run asked for, or that
-// names no name or no whole commit, is an error and never a run, since a caller holds a result to
-// exactly these facts.
 func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int64) (CheckRun, error) {
 	if c == nil {
 		return CheckRun{}, ErrNoAppKey
@@ -67,9 +55,6 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 	return CheckRun{ID: answer.ID, Name: answer.Name, HeadSHA: answer.HeadSHA, AppID: appID}, nil
 }
 
-// CheckRunAnnotationMessages reads every annotation page for a job's check run, following each
-// next page GitHub's Link names, under the caller's installation read token. An empty page ends
-// the listing.
 func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, repo string, id int64) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -105,22 +90,16 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 	return messages, nil
 }
 
-// CheckRunPost is a check run's commit, external identity, output and status. An empty status
-// means completed; in_progress omits the conclusion and completion time.
 type CheckRunPost struct {
 	Name, HeadSHA, Conclusion, Title, Summary, ExternalID string
 	Status                                                string
 }
 
-// checkRunOutput is a check run's output as GitHub takes it.
 type checkRunOutput struct {
 	Title   string `json:"title"`
 	Summary string `json:"summary"`
 }
 
-// CreateCheckRun posts run to owner/repo (`POST /repos/{owner}/{repo}/check-runs`) and answers
-// its id. Empty status preserves the completed-check default. Anything but GitHub's 201 with
-// an id is an error; rate-limit refusals remain *RateLimitError.
 func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, run CheckRunPost) (int64, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
@@ -153,9 +132,6 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	return answer.ID, nil
 }
 
-// UpdateCheckRunOutput replaces the output of check run id of owner/repo with title and summary,
-// and nothing else of it (`PATCH /repos/{owner}/{repo}/check-runs/{id}`). Anything but GitHub's
-// 200 is an error, as CreateCheckRun's are.
 func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo string, id int64, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -165,7 +141,6 @@ func (c *Client) UpdateCheckRunOutput(ctx context.Context, token, owner, repo st
 	return err
 }
 
-// CompleteCheckRun completes a previously posted check run.
 func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string, id int64, conclusion, title, summary string) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -176,8 +151,6 @@ func (c *Client) CompleteCheckRun(ctx context.Context, token, owner, repo string
 	return err
 }
 
-// CheckRunsAt lists check runs with name at the exact commit sha, every page GitHub's Link names,
-// and requires a whole listing: one that ends short of the total GitHub counts is an error.
 func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name string) ([]CheckRun, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -229,12 +202,6 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 	return runs, nil
 }
 
-// The raw CI readers below each read one CI object of owner/repo with an installation token, for
-// Dispatch's CI repair, which publishes GitHub's answer as GitHub gave it. Each answers GitHub's
-// body and status, any status included, and an error only where GitHub gave no answer: a transport
-// failure, a rate limit the client holds, or a body past the reader's limit, which is a
-// *ResponseTooLargeError.
-
 // CheckRunJSON reads one check run (`GET /repos/{owner}/{repo}/check-runs/{id}`).
 func (c *Client) CheckRunJSON(ctx context.Context, token, owner, repo string, id int64) ([]byte, int, error) {
 	return c.rawCIRead(ctx, token, RepoPath(owner, repo)+"/check-runs/"+strconv.FormatInt(id, 10), responseLimit)
@@ -272,8 +239,6 @@ func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo 
 	return c.rawCIRead(ctx, token, path, PollResponseLimit)
 }
 
-// statusContextQuery reads the newest status of one context of one commit: its state, time and
-// texts.
 const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
@@ -289,7 +254,6 @@ func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha,
 	return body, status, nil
 }
 
-// rawCIRead is one GET of path within limit bytes, its body and status as GitHub answered them.
 func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64) ([]byte, int, error) {
 	body, status, _, err := c.ReadWithin(ctx, token, path, limit)
 	if err != nil {

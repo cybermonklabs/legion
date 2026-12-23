@@ -62,69 +62,37 @@ func (c category) name() string {
 	}
 }
 
-// StatusGroup is the per-status view: an explicit count plus the full sorted
-// list of check names in that status (nothing is collapsed).
 type StatusGroup struct {
 	Count  int      `json:"count"`
 	Checks []string `json:"checks"`
 }
 
-// FailingCheck identifies a failed check and its GitHub URL.
 type FailingCheck struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
 }
 
-// Summary is the JSON checks notification body. Every check-run group is always present (count 0,
-// empty checks when none), and `Statuses` alone is left out when the record holds none, so
-// consumers see a stable schema.
 type Summary struct {
-	Kind   string `json:"kind"`
-	Repo   string `json:"repo"`
-	Number string `json:"number"`
-	SHA    string `json:"sha"`
-	// CheckRuns is the settlement's attempt set: the latest check-run id per
-	// check name, sorted by name, each with GitHub's own conclusion of that run
-	// (CheckRunRef.Conclusion). Consumers order settlements of one commit by it
-	// (within one record per-name ids never decrease) and by each status's
-	// created_at (Statuses), then by Generation where neither says which is newer.
-	// Consumers name a check by its conclusion word; which group a check is in
-	// stays the listener's rule (classify), so a word a consumer does not know
-	// still lands in one group.
-	CheckRuns            []CheckRunRef  `json:"check_runs"`
-	CheckRunsByApp       []CheckRunRef  `json:"check_runs_by_app,omitempty"`
-	Generation           uint64         `json:"generation"`
-	Snapshot             string         `json:"snapshot"`
-	SupersededSettlement string         `json:"superseded_settlement,omitempty"`
-	Failed               StatusGroup    `json:"failed"`
-	Running              StatusGroup    `json:"running"`
-	Passed               StatusGroup    `json:"passed"`
-	Queued               StatusGroup    `json:"queued"`
-	Cancelled            StatusGroup    `json:"cancelled"`
-	Skipped              StatusGroup    `json:"skipped"`
-	FailingChecks        []FailingCheck `json:"failing_checks"`
-	// Statuses names each commit status the record holds with its state and GitHub's created_at,
-	// in context order, and is left out when the record holds none, so a head with no status
-	// settles in the same bytes as before the record held statuses. A status is no check run:
-	// check_runs, the groups from failed to skipped and failing_checks name check runs alone, and
-	// a check run and a status of one name are two entries. A status has no id, and a record the
-	// bucket's TTL removed numbers its settlements afresh when it is written again, so the
-	// generation does not order two statuses of one context across such a record: each entry's
-	// created_at does, as it orders them in the record (statusMayReplace).
-	Statuses []StatusRef `json:"statuses,omitempty"`
-	// ConcludedRuns names each check whose own run concluded skipped while its record keeps an
-	// older run of its name that concluded otherwise (Check.Concluded), sorted by name. It is left
-	// out when no check keeps one, so every other head settles in the bytes of the release before
-	// the field. check_runs, the groups and failing_checks name each check's own run as they did
-	// before, so a consumer of the release before, which ignores the field, decides as it did.
-	ConcludedRuns []ConcludedRunRef `json:"concluded_runs,omitempty"`
+	Kind                 string            `json:"kind"`
+	Repo                 string            `json:"repo"`
+	Number               string            `json:"number"`
+	SHA                  string            `json:"sha"`
+	CheckRuns            []CheckRunRef     `json:"check_runs"`
+	CheckRunsByApp       []CheckRunRef     `json:"check_runs_by_app,omitempty"`
+	Generation           uint64            `json:"generation"`
+	Snapshot             string            `json:"snapshot"`
+	SupersededSettlement string            `json:"superseded_settlement,omitempty"`
+	Failed               StatusGroup       `json:"failed"`
+	Running              StatusGroup       `json:"running"`
+	Passed               StatusGroup       `json:"passed"`
+	Queued               StatusGroup       `json:"queued"`
+	Cancelled            StatusGroup       `json:"cancelled"`
+	Skipped              StatusGroup       `json:"skipped"`
+	FailingChecks        []FailingCheck    `json:"failing_checks"`
+	Statuses             []StatusRef       `json:"statuses,omitempty"`
+	ConcludedRuns        []ConcludedRunRef `json:"concluded_runs,omitempty"`
 }
 
-// ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
-// GitHub's conclusion word of that run, and the name of the group the listener's rule (classify)
-// puts that run in, which a consumer decides by as it decides by the groups: passed, failed,
-// cancelled, or skipped for a neutral run, which classify groups skipped and which is no skipped
-// run here (concludes).
 type ConcludedRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
@@ -132,8 +100,6 @@ type ConcludedRunRef struct {
 	Group      string `json:"group"`
 }
 
-// CheckRunRef names one check, its latest GitHub check-run id, GitHub's own conclusion of that
-// run, and the App that posted it.
 type CheckRunRef struct {
 	Name       string `json:"name"`
 	ID         uint64 `json:"id"`
@@ -152,9 +118,6 @@ func checkAppID(check Check) uint64 {
 	return id
 }
 
-// StatusRef names one commit status, its state (success, failure or error) and GitHub's
-// created_at as the record keeps it (Status.CreatedAt), GitHub's RFC 3339 text. The snapshot
-// (State.Hash) takes the context and the state alone, so a new created_at alone settles nothing.
 type StatusRef struct {
 	Context   string `json:"context"`
 	State     string `json:"state"`
@@ -165,11 +128,6 @@ func statusFailed(state string) bool {
 	return state == "failure" || state == "error"
 }
 
-// SummaryOf derives the stable checks payload of a record: the settlement the listener publishes
-// of it once it settles. Names within each group are sorted; publication owns the settlement
-// timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
-// merge window reconcile, reads it in this shape, so the record and the settlement are one kind
-// of observation, ordered and named by one rule.
 func SummaryOf(s State) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
@@ -241,10 +199,6 @@ func group(names []string) StatusGroup {
 	return StatusGroup{Count: len(names), Checks: names}
 }
 
-// FailedChecks names every check the settlement puts in its failed or cancelled group, and every
-// commit status in failure or error, sorted and each once: a check run and a status of one name
-// are one name here. Which group a run is in stays the listener's classification (classify),
-// unknown future conclusions included.
 func (s Summary) FailedChecks() []string {
 	names := slices.Concat(s.Failed.Checks, s.Cancelled.Checks)
 	for _, status := range s.Statuses {

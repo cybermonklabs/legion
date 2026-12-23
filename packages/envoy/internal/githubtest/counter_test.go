@@ -68,7 +68,6 @@ func TestTheCounterCountsEachCIReadByKind(t *testing.T) {
 		{http.MethodGet, "/repos/acme/web/pulls/7", "", Other},
 		{http.MethodPost, "/app/installations/1/access_tokens", "", Other},
 	}
-	// The server's own client, so no other test server's Close reaches its connections.
 	plain := counter.server.Client()
 	for _, row := range rows {
 		var body io.Reader

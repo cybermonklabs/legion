@@ -32,8 +32,6 @@ func TestTheGitHubRouteRecordsAStatusOnlyOfTheMergeWindowAppsWebhook(t *testing.
 		t.Fatalf("open the CI store: %v", err)
 	}
 	t.Cleanup(ciStore.StopWatch)
-	// The package's tests share one NATS server and its CI bucket, so the record is of an owner
-	// and a commit no other test names.
 	const (
 		app   = "901"
 		owner = "status-route-owner"

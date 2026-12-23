@@ -34,8 +34,6 @@ type isolationService struct {
 	inbox string
 }
 
-// isolationStatic is a static user's seed and its allow lists. StaticUser cannot render denies,
-// so a static user holds a grant's allow lists alone.
 type isolationStatic struct {
 	name, seed, inbox string
 	user              testnats.StaticUser
@@ -134,8 +132,6 @@ func (s isolationService) connect(t *testing.T, url string) (*nats.Conn, <-chan 
 	return conn, errs
 }
 
-// serviceOfKind writes one widest valid entry of kind, and fails for a kind no test here lists.
-// This switch supplies entry syntax and inboxes only; the grants themselves come from calloutd.
 func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	t.Helper()
 	machine, inbox := "-", "_INBOX"
@@ -189,11 +185,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, differences)
 
-	// Leave every stream in place and only the durable absent, so the control must reach its
-	// consumer create rather than fail on a stream request or on an unreadable inbox.
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIEventsStream, topology.ClickHouseCIDurable, nats.Context(testwait.Context(t))))
-	// The durable's leader answered the delete once it applied the removal; Apply's read of the
-	// durable is Apply's own, which no member answers until the meta leader has applied it too.
 	h.cluster.AwaitMetaApplied(t)
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -221,7 +213,6 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
 }
 
-// requirePublishRefusal accepts only nats-server's permission error for this exact publish.
 func requirePublishRefusal(t *testing.T, err error, subject string) {
 	t.Helper()
 	require.ErrorIs(t, err, nats.ErrPermissionViolation)

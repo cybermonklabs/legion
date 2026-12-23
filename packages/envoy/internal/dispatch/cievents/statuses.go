@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// statusEffect is the status handler's claim of a message in applied_deliveries.
 const statusEffect = "ci_status"
 
 func init() { Register(StatusHandler()) }
@@ -45,10 +44,8 @@ func StatusHandler() Handler {
 	return Handler{Kind: contracts.GithubStatusKind, Effect: statusEffect, Version: 1, Apply: applyStatus, Lock: lockStatuses}
 }
 
-// statusKey is one context at a commit.
 type statusKey struct{ repo, sha, context string }
 
-// lockStatuses locks, for update, the held row of each context msgs name, in key order (plan D6).
 func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	keys := make([]statusKey, 0, len(msgs))
 	for _, msg := range msgs {
@@ -76,7 +73,6 @@ func lockStatuses(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	return nil
 }
 
-// applyStatus applies msg to the context it names in tx. A message it cannot read is ErrPoison.
 func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, err := incomingStatusOf(msg)
 	if err != nil {
@@ -93,9 +89,6 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 			return unchanged, nil
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
-		// A newer status replacing the stored newest one hides when the head's evidence was made:
-		// where the replaced status was made before the latest activation, the head stays held as a
-		// whole (holdReplacedHead). An older status that decides nothing replaces nothing.
 		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
 			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
 				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
@@ -116,8 +109,6 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	return Applied{}, fmt.Errorf("cievents: status %q of %s@%s was inserted under its apply twice", in.context, in.repo, in.sha)
 }
 
-// statusState is one status of a context: its id (null where the message gave none), its state and
-// created_at (both null on a marker row of a context with no status held), and its texts.
 type statusState struct {
 	StatusID    *int64
 	State       *string
@@ -126,7 +117,6 @@ type statusState struct {
 	Description string
 }
 
-// statusRow is a ci_commit_statuses row.
 type statusRow struct {
 	Repo         string
 	RepositoryID int64
@@ -137,13 +127,10 @@ type statusRow struct {
 	rowFacts
 }
 
-// statusColumns are ci_commit_statuses's columns in statusRow's order (scan, values).
 const statusColumns = `repo, repository_id, head_sha, context, status_id, state, created_at, target_url, description,
 	body_omitted, read_at, read_status, read_phase, first_stored_at, last_delivery_at, last_message_at, stream_seq,
 	stream_epoch, delivery`
 
-// upsertStatus writes a row whole; its last argument says whether the apply read the row for update
-// (upsertRun says why).
 const upsertStatus = `insert into ci_commit_statuses (` + statusColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 	on conflict (lower(repo), head_sha, context) do update set repo = excluded.repo, repository_id = excluded.repository_id,
@@ -167,7 +154,6 @@ func (r *statusRow) values() []any {
 		r.FirstStoredAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
 }
 
-// lockStatus reads the context's row for update, and whether the record holds one.
 func lockStatus(ctx context.Context, tx pgx.Tx, repo, sha, statusContext string) (statusRow, bool, error) {
 	var r statusRow
 	err := tx.QueryRow(ctx, `select `+statusColumns+` from ci_commit_statuses
@@ -181,7 +167,6 @@ func lockStatus(ctx context.Context, tx pgx.Tx, repo, sha, statusContext string)
 	return r, true, nil
 }
 
-// statusServed is what a reader serves of a status row, as a value two rows compare by.
 type statusServed struct {
 	status      cievidence.Status
 	created     int64
@@ -195,13 +180,10 @@ func (r *statusRow) served() statusServed {
 	return statusServed{status: status, created: created, bodyOmitted: r.BodyOmitted}
 }
 
-// statusRowsEqual reports whether two rows hold the same values, times compared as instants.
 func statusRowsEqual(a, b statusRow) bool {
 	return a.served() == b.served() && a.Repo == b.Repo && a.RepositoryID == b.RepositoryID && factsEqual(a.rowFacts, b.rowFacts)
 }
 
-// status is the state as cievidence orders it and the reader serves it; a null id is 0, the creator
-// is empty, and a marker row's missing status is the zero state at the zero time.
 func (s statusState) status(statusContext string) cievidence.Status {
 	status := cievidence.Status{Context: statusContext, TargetURL: s.TargetURL, Description: s.Description}
 	if s.StatusID != nil {
@@ -216,18 +198,16 @@ func (s statusState) status(statusContext string) cievidence.Status {
 	return status
 }
 
-// incomingStatus is one status message as the handler applies it.
 type incomingStatus struct {
-	repo    string // owner/repo, as the message spells it
-	repoID  int64  // 0 where the message names none
+	repo    string
+	repoID  int64
 	sha     string
 	context string
-	marker  bool          // a marker of a delivery whose body the lane left out
-	states  []statusState // the context's statuses the message carries, newest first; none for a marker or a failed read
+	marker  bool
+	states  []statusState
 	laneFacts
 }
 
-// newest is the newest status the message carries, by cievidence.CompareStatus; false for none.
 func (in incomingStatus) newest() (statusState, bool) {
 	if len(in.states) == 0 {
 		return statusState{}, false
@@ -241,8 +221,6 @@ func (in incomingStatus) newest() (statusState, bool) {
 	return newest, true
 }
 
-// incomingStatusOf reads msg: a repair or backfill answer of one context, a marker, or a GitHub
-// delivery.
 func incomingStatusOf(msg Message) (incomingStatus, error) {
 	in := incomingStatus{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
@@ -285,9 +263,6 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 	return in, nil
 }
 
-// ofAnswer reads a repair or backfill answer of one context: the context's statuses its body
-// (contracts.StatusListAnswer) holds; none where the read failed or the list holds no status of the
-// context. Statuses of other contexts in the body are not this context's, and are left out.
 func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error) {
 	if !r.IsRead() {
 		return incomingStatus{}, errors.New("a replay reaches its handler as the delivery it stands for")
@@ -316,8 +291,6 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 	return in, nil
 }
 
-// statusStateOf is observation's status as the record stores it, its id a number; any creator the
-// observation names is not kept.
 func statusStateOf(observation contracts.StatusObservation) (statusState, error) {
 	var s statusState
 	if observation.ID != "" {
@@ -337,8 +310,6 @@ func statusStateOf(observation contracts.StatusObservation) (statusState, error)
 	return s, nil
 }
 
-// onto is the row the message leaves of held (found false: no row); nil where the message has
-// nothing to store on a context the record lacks (an answer with no status of it).
 func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	newest, carries := in.newest()
 	if !found && !carries && !in.marker {
@@ -367,8 +338,6 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 		order := cievidence.CompareStatus(held.status(in.context), newest.status(in.context))
 		if in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
 			newest.CreatedAt.Equal(*held.CreatedAt) && in.readsAfterMarker(held.rowFacts) {
-			// GitHub's GraphQL read gives no status id: at an equal created_at, an answer begun at or
-			// after the held position is the newer read, and the held id stays (plan §5).
 			newest.StatusID, order = held.StatusID, cievidence.Newer
 		}
 		switch order {
@@ -384,8 +353,6 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	return &next
 }
 
-// clearsMarker reports whether a message carrying the context's status clears a marker held at
-// facts's position: a delivery later on the lane, or an answer whose read began at or after it.
 func (in incomingStatus) clearsMarker(facts rowFacts) bool {
 	if in.read != nil {
 		return in.readsAfterMarker(facts)

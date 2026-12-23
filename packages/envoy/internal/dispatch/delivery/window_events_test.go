@@ -45,8 +45,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	natsClient := intakeTestClient(t)
 	listener, records := openJournalCIStore(t, ctx)
-	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
-	// GitHub resolves no other pull request.
 	timelines := map[float64][][2]string{
 		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
 		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
@@ -251,13 +249,10 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	window := CIWindow{Repos: []string{"acme/widgets"}}
 	required := []string{"ci-ok", "lint", "e2e", "merge-bot", "merge-window", "Legion merge order"}
-	// open writes acme/widgets#number open at head, with the window's facts at that head.
 	open := func(t *testing.T, number int, head string) {
 		t.Helper()
 		seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", number, head, required...)
 	}
-	// laneRun is a run of a delivery: its name and id, its conclusion, "" while it runs, and the
-	// completed_at GitHub gives it, "" for none.
 	type laneRun struct {
 		name                    string
 		id                      int64
@@ -303,8 +298,6 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.setup(t)
 			since := journalLastID(t, ctx, pool)
-			// deliver applies tc.runs at tc.head in one batch, each completed at its completedAt, as the
-			// CI intake applies and records a batch (applyWindowLane).
 			deliver := func() {
 				t.Helper()
 				after := windowLanePosition(t, ctx, pool)
@@ -335,8 +328,6 @@ func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
 	}
 }
 
-// windowLaneCompletedAt is message, a delivery of a completed run (windowLaneEnvelope), with the
-// run's completed_at completedAt, or null where completedAt is "".
 func windowLaneCompletedAt(t *testing.T, message contracts.Envelope, completedAt string) contracts.Envelope {
 	t.Helper()
 	var body map[string]any
@@ -368,7 +359,6 @@ func TestTheCIIntakeJournalsTheNewestRunOfEachApp(t *testing.T) {
 	head := sha("e")
 	seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", 24, head, "lint")
 	since := journalLastID(t, ctx, pool)
-	// deliver applies run at head in one batch, completed at completedAt where it has concluded.
 	deliver := func(run windowLaneRun, completedAt string) {
 		t.Helper()
 		after := windowLanePosition(t, ctx, pool)
@@ -505,7 +495,6 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	return listener, records
 }
 
-// journalLastID is the greatest id of merge_window_events, 0 where it holds no row.
 func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64

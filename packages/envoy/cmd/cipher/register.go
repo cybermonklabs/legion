@@ -1,16 +1,3 @@
-// packages/envoy/cmd/cipher/register.go
-//
-// cmdRegister implements "agent-secrets register [--wait SECONDS] [--session-id ID] [--projects
-// KEYS] [--exec -- COMMAND [ARGS...]]": the one command a machine session (not an agent box)
-// runs at launch to become a registered session root with agent-secrets-helper. With --exec the
-// helper pins THIS process by pidfd, and the command execs as the very pid that was registered —
-// shims/omp wraps omp this way, and omp becomes the session root every later `agent-secrets`
-// invocation in its process tree signs through. The command also starts with OMP_SERVICE_REQUESTER
-// naming the root the helper answered, that pid itself unless the register joined a session
-// rooted elsewhere (withServiceRequester), which omp passes to the services its service broker
-// runs for it, so the helper signs those as the session too. Without --exec the command names the
-// session it runs inside, or the launcher above it, and the helper never pins this process, which
-// ends with the command.
 package main
 
 import (
@@ -27,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// helperConnectPatience is how long cmdRegister retries connecting to a still-starting helper
-// before giving up (or, under --exec, warning and launching anyway) — the launch-ordering case
-// tmux-resurrect hits at boot. The one file exec_wait_test.go adds to its build of agent-secrets
-// (backoffHook) replaces it, so a row sees the give-up without waiting the whole patience;
-// nothing else changes it.
 var helperConnectPatience = 10 * time.Second
 
 func cmdRegister(args []string, stdout, stderr io.Writer) int {
@@ -141,11 +123,6 @@ func cmdRegister(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// registerWithPatience retries the connection while the helper is absent (it may be starting
-// with the user manager at boot), for patience at most, and retries a DRAINING answer (a helper
-// install is about to restart) until the larger of patience and the --wait seconds has passed, so
-// the session registers with the restarted helper rather than launching with no broker identity.
-// req is the register request, its op set here.
 func registerWithPatience(sock string, req helper.Request, patience time.Duration) (helper.Response, error) {
 	req.Op = "register"
 	start := time.Now()
@@ -170,10 +147,6 @@ func registerWithPatience(sock string, req helper.Request, patience time.Duratio
 	}
 }
 
-// sessionProjectsFlag is the projects a register or a helper enroll names: --projects when the
-// command line sets it, AGENT_SECRETS_PROJECTS otherwise (cipherclient.TradeProjects), each read
-// by the broker's own rule for a list (cipherclient.ParseProjectsSetting), so a list that is no
-// list is refused, naming the setting and never the value, before the helper is asked.
 func sessionProjectsFlag(raw string, flags *flagSet) ([]string, error) {
 	if !flagGiven(flags, "projects") {
 		return cipherclient.TradeProjects(os.Getenv)

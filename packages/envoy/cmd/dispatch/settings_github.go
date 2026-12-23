@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-// verdictAppID reads DISPATCH_VERDICT_APP_ID as a positive decimal ID, normalized (leading zeros,
-// which the listener refuses, dropped). Blank is no verdict App; any other value refuses startup.
 func verdictAppID(env settingValues) (string, error) {
 	raw := strings.TrimSpace(env.get("DISPATCH_VERDICT_APP_ID"))
 	if raw == "" {

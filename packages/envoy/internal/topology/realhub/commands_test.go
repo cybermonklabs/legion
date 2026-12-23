@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the changes an initial apply must report, in table order.
 var madeLines = []string{
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
@@ -79,20 +78,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
 	})
-	// The apply's three-copy creates come right after member i's route pools register again on
-	// its peers, while each holds i's record with no statistics until i's next STATSZ
-	// (internal/topology's IsMomentary). Each peer holds the larger of the two pool sizes
-	// (effectivePoolSize, server/route.go:2196 of v2.15.4), so 4, against nats-server's default of 3
-	// (DEFAULT_ROUTE_POOL_SIZE). A forcing stops i right then, so i sends no STATSZ and the meta
-	// leader answers "peer offline" for as long as i stays stopped, and continues i hold after
-	// apply's first such answer: apply is taken only by waiting on that answer the whole hold. i's
-	// election timer, 4 to 9 s (minElectionTimeoutDefault and maxElectionTimeoutDefault,
-	// server/raft.go), runs out while it is stopped, so as it continues it can call an election,
-	// which the hub answers as "temporarily unavailable" until a leader is chosen; apply waits on
-	// that answer too. i is never the meta leader, and apply connects through the other two members
-	// alone. A STATSZ of i that reaches the meta leader between the reset and the stop leaves apply
-	// no 10005 answer to meet: that forcing missed and decides nothing, and a later forcing, each on
-	// a fresh hub, decides instead.
 	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
 		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
 		end, bounded := testwait.GiveUpAt(t)
@@ -151,16 +136,6 @@ func stepApplyCheck(t *testing.T, h *hub) {
 	h.topology(t, "apply", service("topology")).want(t, 0)
 }
 
-// stepDeclaredSettings reads every declared stream and durable by its name and requires its
-// settings: the listener, measurement, task, private-projects and CI events streams and
-// ClickHouse's durable as the jsread service, and intake's stream, its body store and its two
-// durables as admin, since intake's settings are inspected without making the serving grants
-// broader. Those settings are literals here, not values read from topology.Declared(), so a
-// declaration that drifts from them fails this step. Only the CI events stream's byte limit is the
-// declared value, since it is sized from the readings in topology/testdata. topology.Declared()
-// must name exactly these streams and durables, so a table that grows or shrinks fails here too,
-// and each stream on the hub must hold exactly the durables the table declares for it, so an apply
-// that makes a consumer too few or too many fails as well.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
@@ -431,7 +406,6 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	payload := "known-direct-event"
 	admin := h.open(t, user("admin"))
 	seq := admin.publishEvent(t, eventSubject("direct"), payload)
-	// A copy subscribes the direct-get subject only once it has applied the update.
 	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
 		data := body(t, map[string]any{"seq": seq})
@@ -460,8 +434,6 @@ func controlAdminDelete(t *testing.T, bin binaries) {
 		names := reader.consumerNames(t, topology.CIEventsStream)
 		return names, len(names) == 0
 	})
-	// The stream keeps its messages by limits, not by a consumer's interest, so the delete
-	// removes none.
 	require.Equal(t, uint64(1), reader.stream(t, topology.CIEventsStream).State.Msgs)
 }
 
@@ -527,7 +499,6 @@ func (p *probe) publishEvent(t *testing.T, subject, payload string) uint64 {
 	return ack.Sequence
 }
 
-// knownEvent publishes one event as the webhook listener, whose grant publishes on the CI lane.
 func (h *hub) knownEvent(t *testing.T) (string, uint64) {
 	t.Helper()
 	payload := "known-event-" + t.Name()
@@ -536,7 +507,6 @@ func (h *hub) knownEvent(t *testing.T) (string, uint64) {
 	return payload, seq
 }
 
-// eventSubject is a subject of the CI lane for word, which the CI events stream stores.
 func eventSubject(word string) string {
 	return strings.TrimSuffix(topology.CIEventsSubjects, ">") + "rig.repo." + word
 }
@@ -552,7 +522,6 @@ func (h *hub) deleteConsumer(t *testing.T) {
 	require.True(t, answer.Success)
 }
 
-// settle waits until each declared stream and each declared durable hold settled copies.
 func (h *hub) settle(t *testing.T) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()

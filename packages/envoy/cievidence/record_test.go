@@ -35,7 +35,6 @@ func everyFieldStatus(context string, id int64, state cievidence.StatusState) ci
 	}
 }
 
-// throughJSON is value read back from its JSON text, the contract's form of it.
 func throughJSON[T any](t *testing.T, value T) T {
 	t.Helper()
 	text, err := json.Marshal(value)

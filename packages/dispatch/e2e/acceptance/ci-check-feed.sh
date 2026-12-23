@@ -1,25 +1,11 @@
 # shellcheck shell=bash disable=SC2016 # the single-quoted jq filters name jq variables
-# The listener of ci-check.sh and its feed of Dispatch's CI record, which that driver sources from
-# beside it after its fake GitHub's functions. Sourced, never run. It starts this checkout's
-# listener on the server's bus (start_listener), makes Dispatch's CI lane active from long before
-# the run's CI (lane_active), posts each head's CI deliveries to the listener, signed, as GitHub
-# delivers them (feed, runs_at, rerun), and waits until Dispatch's CI intake has bound its durable
-# and applied every delivery (intake_bound, applied). Its functions read and set the driver's own
-# variables.
 
-# --- the listener and Dispatch's CI record ------------------------------------------------------
 
-# id_of N: GitHub's id N of a check run, a check suite or a workflow run, as one of the run's own
-# (run_base). id_of 0 is the id of the driven repository.
 id_of() { printf '%s' "$((run_base + $1))"; }
 
-# The webhook secret the run's listener checks each delivery's signature with, made for the run.
-# It reaches the listener and sign through their environment alone, never an argument.
 webhook_secret="$(openssl rand -hex 32)"
 readonly webhook_secret
 
-# sign FILE: the hex HMAC-SHA256 of FILE's bytes under the webhook secret, as GitHub signs a
-# delivery's body in X-Hub-Signature-256.
 sign() {
   CI_CHECK_WEBHOOK_SECRET="$webhook_secret" CI_CHECK_BODY="$1" "$bun_bin" -e '
     const { createHmac } = require("node:crypto");
@@ -28,9 +14,6 @@ sign() {
       .update(readFileSync(process.env.CI_CHECK_BODY)).digest("hex"));'
 }
 
-# post_delivery EVENT FILE ID: posts FILE's exact bytes to the listener's /webhook/github as GitHub
-# delivers EVENT under the delivery id ID, signed (sign); prints the listener's HTTP status, its
-# body in $work/listener-body, or fails the curl.
 post_delivery() {
   local signature
   signature="$(sign "$2")" || return 1
@@ -39,12 +22,6 @@ post_delivery() {
     --data-binary "@$2" "$listener_base/webhook/github" 2>"$work/curl"
 }
 
-# start_listener: builds this checkout's listener and fixturebuckets into the run's directory and
-# starts the listener on the server's bus through e2e/run-github-listener.sh, which provisions the
-# bus with fixturebuckets first and runs the listener with GitHub's webhooks alone, the CI copies on
-# and the run's webhook secret. It sets $listener_base from the address the listener logs once it
-# serves, and returns once its /healthz reports it healthy and its webhook route takes a ping: the
-# route answers 503 until then.
 start_listener() {
   local line port code deadline=$((SECONDS + 120))
   mkdir "$work/bin"
@@ -79,9 +56,6 @@ start_listener() {
   pass setup "the listener of this checkout serves at $listener_base, publishing the CI copies to $nats_urls"
 }
 
-# intake_bound: waits until the server's CI intake has bound its durable dispatch-ci on the bus,
-# which its first watch records as the durable's position (ci_event_positions): a server started
-# without the bus, or on another, never binds it, and would apply none of the run's deliveries.
 intake_bound() {
   local deadline=$((SECONDS + 60))
   while :; do
@@ -96,16 +70,9 @@ SQL
   pass setup "the server's CI intake has bound its durable dispatch-ci"
 }
 
-# When GitHub created each check suite the run feeds: when the suite's workflow run started its
-# first attempt (whole_head), before any run of the suite started. It is the earliest GitHub time
-# the run's deliveries carry.
 readonly suite_created_at="2026-11-12T09:00:00Z"
-# The time of the activation of Dispatch's CI lane lane_active records: long before every GitHub
-# time the run's deliveries carry.
 readonly lane_activated_at="2000-01-01T00:00:00Z"
 
-# Seed an already-serving generation in an empty test database. This fixture is for results
-# reads, not the operator command or the full backfill. Do not change an existing control.
 lane_active() {
   local serving activated after
   sql setup "seed an already-serving CI generation if the test database has no controls" \
@@ -134,14 +101,9 @@ SQL
   pass setup "Dispatch's CI lane is active since $activated, before every GitHub time the run's deliveries carry"
 }
 
-# The deliveries posted since the last applied, by delivery id, and the count of every delivery
-# the run posted, which numbers each one's id.
 posted=()
 delivery_count=0
 
-# deliver SECTION WHAT EVENT BODY: posts BODY, a JSON object, to the listener as GitHub delivers
-# EVENT (post_delivery), under a delivery id of the run's own, which joins $posted. The listener
-# answers 2xx once the stream holds the delivery's copy.
 deliver() {
   local code id
   delivery_count=$((delivery_count + 1))
@@ -154,11 +116,6 @@ deliver() {
   posted+=("$id")
 }
 
-# applied SECTION WHAT: waits until Dispatch's CI intake has applied each delivery of $posted to
-# Dispatch's CI record, and empties $posted: applied_deliveries holds the intake's claim of it (an
-# effect named ci_*), which the intake writes in the transaction that writes the record's rows, and
-# no hold of that claim is pending (ci_event_held). A delivery the intake parked (ci_event_parked)
-# never applies, so it fails the run at once; so does an empty $posted, which would wait for nothing.
 applied() {
   local deadline=$((SECONDS + 60)) applied_count parked
   [[ "${#posted[@]}" -gt 0 ]] || fail "$1" "$2" "the run posted no delivery to wait for"
@@ -182,14 +139,9 @@ SQL
   posted=()
 }
 
-# GitHub Actions' App, whose check suites Dispatch's record holds whole only beside their workflow
-# run, and the workflow each fed suite is a pull_request run of.
 readonly actions_app='{"id": 15368, "slug": "github-actions"}'
 readonly ci_workflow=".github/workflows/ci.yaml"
 
-# check_run ID NAME CONCLUSION [STATUS]: one check run as GitHub's check_run delivery names it, the
-# job id_of ID of the workflow run 40, its output naming its job and its conclusion; feed gives it
-# its head, its suite, its App and its times. A STATUS other than completed leaves it unconcluded.
 check_run() {
   jq -cn --argjson id "$(id_of "$1")" --arg name "$2" --arg conclusion "$3" --arg status "${4:-completed}" \
     --arg repo "$driven_repo" \
@@ -199,14 +151,6 @@ check_run() {
       output: {title: "\($name) \($conclusion)", summary: "The \($name) job concluded \($conclusion)."}}'
 }
 
-# The deliveries of one attempt of a suite's workflow run at a head, one JSON object a line,
-# {event, body}, in the order feed posts them: each run's check_run; for an attempt after the
-# first, each run's workflow_job, which places the run in its attempt; the attempt's workflow_run;
-# and, once every run completed, the suite's completed check_suite, counting the runs. Attempt n
-# starts 2(n-1) hours after 09:00 on 2026-11-12, each of its runs half an hour after that and ends
-# half an hour later, and the suite's completion is updated after the attempt's last run ended.
-# Each check_run and check_suite delivery carries the suite's created_at ($suite_created), the
-# start of the first attempt, as GitHub's do.
 readonly whole_head='
   def at($minutes): "2026-11-12T09:00:00Z" | fromdateiso8601 + ($attempt - 1) * 7200 + $minutes * 60 | todateiso8601;
   ($repo | split("/")) as [$owner, $name]
@@ -244,10 +188,6 @@ readonly whole_head='
         pull_requests: [], updated_at: at(65)},
       repository: $repository, sender: $sender}} else empty end)'
 
-# feed SECTION WHAT SHA SUITE ATTEMPT RUNS: delivers attempt ATTEMPT of the workflow run of check
-# suite SUITE at SHA, whose runs are RUNS, a JSON array of check_run objects, to the listener as
-# GitHub delivers it (whole_head), and returns once Dispatch's CI record holds every delivery
-# (applied). SHA joins the commits the fake holds, as GitHub holds a commit its CI ran at.
 feed() {
   local line
   fake "$1" "$2: the fake holds $3" '.commits |= (. + [$sha] | unique)' --arg sha "$3"
@@ -261,17 +201,12 @@ feed() {
   applied "$1" "$2"
 }
 
-# The suites the run has fed, which numbers the next one's id.
 suites_fed=0
 
-# runs_at SECTION WHAT SHA RUNS: feeds RUNS at SHA as the one attempt of a new workflow run, whose
-# check suite is new to the run (feed), and sets $suite to that suite's id.
 runs_at() {
   suites_fed=$((suites_fed + 1))
   suite="$(id_of $((41000 + suites_fed)))"
   feed "$1" "$2" "$3" "$suite" 1 "$4"
 }
 
-# rerun SECTION WHAT SHA ATTEMPT RUNS: feeds RUNS at SHA as attempt ATTEMPT of the workflow run of
-# the suite runs_at last fed ($suite), a re-run of the attempt before it (feed).
 rerun() { feed "$1" "$2" "$3" "$suite" "$4" "$5"; }

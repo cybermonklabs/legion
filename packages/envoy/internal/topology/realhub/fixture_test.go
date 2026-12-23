@@ -677,16 +677,12 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	}
 }
 
-// webhookCreates reports the grant at test time, including deny entries, rather than assuming
-// that the webhook listener either has or lacks the create of the declared durable, which its
-// start sends while the durable is absent.
 func webhookCreates() bool {
 	grant := natsgrant.WebhookListener(webhookHost)
 	admits := func(pattern string) bool { return bus.SubjectContains(pattern, createSubject) }
 	return slices.ContainsFunc(grant.Publish, admits) && !slices.ContainsFunc(grant.PublishDeny, admits)
 }
 
-// cleanEnvironment prevents an inherited credential or server changing a case.
 func cleanEnvironment() []string {
 	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
 }
@@ -741,14 +737,11 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	}
 }
 
-// topology runs every apply/check through the shipped program, with exactly one credential file.
 func (h *hub) topology(t *testing.T, word string, id identity, extra ...string) result {
 	t.Helper()
 	return h.topologyThrough(t, h.urls, nil, word, id, extra...)
 }
 
-// topologyThrough is topology with --servers naming servers alone, handing each line of the
-// program's stderr to stderrLine, where that is not nil, as the program writes it.
 func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(string), word string, id identity, extra ...string) result {
 	t.Helper()
 	args := []string{"topology", word, "--servers", strings.Join(servers, ",")}

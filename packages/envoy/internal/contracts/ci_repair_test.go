@@ -125,7 +125,6 @@ func TestTheRepairEnvelopeEmbedsGitHubsAnswerAsAJSONObject(t *testing.T) {
 		if want := "repair:workflow_run:octo-org/octo-repo:1000006/2:1797651667500000000"; item.SourceEventID != want || item.DedupeKey != want {
 			t.Fatalf("message id %q (dedupe key %q), want %q", item.SourceEventID, item.DedupeKey, want)
 		}
-		// Another attempt in the same pass shares a run ID and read clock.
 		other := in
 		other.Attempt = 1
 		if got := contracts.RepairMessageID(other); got != "repair:workflow_run:octo-org/octo-repo:1000006/1:1797651667500000000" {

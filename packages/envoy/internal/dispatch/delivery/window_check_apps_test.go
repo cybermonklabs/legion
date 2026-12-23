@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowAppsRecord is Dispatch's CI record of a head of acme/widgets#7: ci-ok's newest run, 200,
-// is App 5341240's and concluded other, and GitHub Actions' run of ci-ok, 100, which concluded
-// actions, is the newest run of ci-ok by App 15368.
 func windowAppsRecord(actions, other cievidence.Conclusion) cievents.Head {
 	return cievents.Head{Known: true, Generation: 2, Runs: []cievidence.CheckRun{
 		{ID: 100, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: actions, StartedAt: windowRunStart},
@@ -25,9 +22,6 @@ func windowAppsRecord(actions, other cievidence.Conclusion) cievents.Head {
 	}}
 }
 
-// recordWindowApps records the window's view of record as the checks of acme/widgets#7 at head, as
-// the CI intake records the view of a head after a batch that changed its record
-// (CIWindow.RecordHead).
 func recordWindowApps(t *testing.T, ctx context.Context, pool *store.Pool, head string, record cievents.Head) {
 	t.Helper()
 	cieventstest.ServeForTest(t, pool)

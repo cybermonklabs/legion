@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// windowTestVerdictApp is the verdict App's id the window tests read verdicts by.
 const windowTestVerdictApp = "777"
 
-// windowRun is a run of the window tests: id, name, App, suite, status and conclusion, started at
-// started.
 func windowRun(id int64, name string, app, suite int64, status cievidence.RunStatus, conclusion cievidence.Conclusion, started time.Time) cievidence.CheckRun {
 	return cievidence.CheckRun{ID: id, Name: name, AppID: app, CheckSuiteID: suite, Status: status, Conclusion: conclusion, StartedAt: started,
 		URL: "https://github.com/acme/widgets/runs/" + name}

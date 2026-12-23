@@ -24,12 +24,9 @@ import (
 
 const receiptNeed = "11"
 
-// Save the receipt without deciding whether the raw copy is gone. The repair
-// pass must prove loss for the receipt's exact stream position.
 func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	var applied Applied
 	r := msg.Receipt
-	// A workflow job ID already names one job within one attempt.
 	attempt := int32(0)
 	switch r.Kind {
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind:
@@ -78,7 +75,6 @@ type receiptDebt struct {
 	delivery   string
 }
 
-// A gap for a receipt without a name cannot say which required check it may change.
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
 	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
 		where repo = lower($1) and head_sha = $2 group by context order by context`,
@@ -96,8 +92,6 @@ func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha s
 	return nil
 }
 
-// Only a usable answer that the CI projection accepted may cover a receipt. An absent status
-// context is a 200, but leaves its gap in place. A normal named-object repair can answer it too.
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {
 	r := msg.Repair
 	if r == nil || !r.IsRead() || r.Status != http.StatusOK || r.Phase == contracts.RepairPhaseToken || r.TooLarge ||
@@ -191,8 +185,6 @@ func unreadReceiptResult(status int, err error) string {
 
 func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
 	o := d.object
-	// Serialize only recovery claims for this canonical object. The short
-	// transaction ends before HTTP; a later claimant observes the durable claim.
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return false, err

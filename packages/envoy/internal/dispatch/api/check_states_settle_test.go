@@ -447,7 +447,6 @@ func TestAPassPublishesTheStateAWithholdingReleaseStoredWhileItHeldTheIssuesLeas
 	}
 }
 
-// countingCIReader is a reader of Dispatch's CI record that counts each read of it.
 type countingCIReader struct {
 	reader cievents.Reader
 	reads  atomic.Int32

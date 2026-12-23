@@ -15,18 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciRepairCensusRepo is the repository of the CI repair row's head, which no other row reads.
 const ciRepairCensusRepo = "acme/repaired"
 
-// ciRepairCensus is the ci_repair row of TestEveryGitHubCallerCountsUnderItsOwnKind: reads holds
-// the reads the census's fake GitHub was sent of the row's repository, by method and path, so the
-// row shows each of the repair's readers sent its request.
 type ciRepairCensus struct {
 	reads sync.Map
 }
 
-// record keeps r's method, path and User-Agent where r reads ciRepairCensusRepo, or is a GraphQL
-// query of the repair's client, whose repository is in its body alone.
 func (c *ciRepairCensus) record(r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") ||
 		r.URL.Path == "/graphql" && r.Header.Get("User-Agent") == ciRepairUserAgent {
@@ -34,8 +28,6 @@ func (c *ciRepairCensus) record(r *http.Request) {
 	}
 }
 
-// Drive the real repair client with already-proved receipt debts. The intake's
-// stock-broker loss proof is exercised in the delivery tests.
 func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter) {
 	sha := strings.Repeat("e", 40)
@@ -56,8 +48,6 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *bus.Client, database *s
 			t.Errorf("the repair's GET %s carried User-Agent %q, want %q", read, agent, ciRepairUserAgent)
 		}
 	}
-	// The status context ci/marked is read by one GraphQL query, which the store names by its
-	// User-Agent alone: the query's commit is in its body.
 	if _, sent := c.reads.Load(http.MethodPost + " /graphql"); !sent {
 		t.Errorf("the repair's pass sent no GraphQL query for its status context, of %s at %s", ciRepairCensusRepo, sha)
 	}

@@ -154,9 +154,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	// A gap row inserted or extended moves the latest gap's end, which every open head's record
-	// reads (a status from before it reads status_before_lane_gap), with no fact of a head: mark
-	// every issue with an open head owed, in this transaction, so the settler reads them again.
 	if len(finding.gaps) > 0 {
 		if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
 			return ciGapFinding{}, nil, err
@@ -203,9 +200,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	return finding, counted, tx.Commit(ctx)
 }
 
-// A mixed stream can retain unrelated traffic on both sides of expired CI
-// copies. The receipt horizon limits what we can rule out, even when FirstSeq
-// does not advance. This alarm neither records a known loss nor queues a repair.
 func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, durable string, stored ciPosition,
 	reading ciStreamReading, finding *ciGapFinding, counted []ciGap) error {
 	if durable != bus.DispatchCIDurable || !stored.stored || stored.epoch == 0 || finding.recreated {
@@ -215,7 +209,6 @@ func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, durable string, store
 	if reading.ruleNow.IsZero() || stored.behindSince.IsZero() || stored.behindSince.After(cutoff) {
 		return nil
 	}
-	// A quiet watch or a newer oldest outstanding message ends this episode.
 	stillUncovered := !finding.position.behindSince.After(cutoff)
 	finding.position.receiptCoverageAlarmed = stored.receiptCoverageAlarmed && stillUncovered
 	if stored.receiptCoverageAlarmed || reading.lastSeq <= stored.lastAppliedSeq {
@@ -232,7 +225,6 @@ func noteCIReceiptCoverage(ctx context.Context, tx pgx.Tx, durable string, store
 		return nil
 	}
 	finding.position.receiptCoverageAlarmed = stillUncovered
-	// The prefix checks and known-gap episodes already report their loss.
 	if reading.firstSeq <= stored.lastAppliedSeq+1 && !openGap && len(counted) == 0 {
 		finding.coverageUnknownSince = stored.behindSince
 	}

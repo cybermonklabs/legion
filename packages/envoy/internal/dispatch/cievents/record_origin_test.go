@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// originOf is the gap of reason (and name, where name is not "") Read answers at sha, failing the
-// test where it answers none.
 func originOf(t *testing.T, pool *store.Pool, sha, reason, name string) Gap {
 	t.Helper()
 	head := laneHead(t, pool, sha)

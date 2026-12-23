@@ -16,14 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// workflowRunEffect is the workflow_run handler's claim of a message in applied_deliveries.
 const workflowRunEffect = "ci_workflow_run"
 
-// maxAttempts is how many attempts of one workflow run the record keeps, the newest (plan D3).
 const maxAttempts = 100
 
-// maxPathBytes is how many bytes of a workflow file's path the record keeps, cut on a UTF-8
-// boundary (plan D4).
 const maxPathBytes = 1000
 
 func init() { Register(WorkflowRunHandler()) }
@@ -50,13 +46,11 @@ func WorkflowRunHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowRun, Effect: workflowRunEffect, Version: 1, Apply: applyWorkflowRun, Lock: lockWorkflowRuns}
 }
 
-// attemptKey is one attempt of a workflow run.
 type attemptKey struct {
 	run     int64
 	attempt int32
 }
 
-// lockWorkflowRuns locks, for update, the held row of each attempt msgs name, in key order (plan D6).
 func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	var runs, attempts []int64
 	keys := make([]attemptKey, 0, len(msgs))
@@ -94,7 +88,6 @@ func sign(n int64) int64 {
 	return 0
 }
 
-// applyWorkflowRun applies msg to the attempt it names in tx. A message it cannot read is ErrPoison.
 func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, err := incomingAttemptOf(msg)
 	if err != nil {
@@ -105,8 +98,6 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		return unchanged, nil
 	}
 	if in.attempt <= 0 {
-		// A bodyless answer of the run's latest attempt names no attempt: its read lands on the
-		// newest the record holds, or on the run's attempt-0 stub where it holds none.
 		if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 0) from ci_workflow_runs where run_id = $1 and not stub`,
 			in.run).Scan(&in.attempt); err != nil {
 			return Applied{}, fmt.Errorf("cievents: read the newest attempt of workflow run %d: %w", in.run, err)
@@ -137,10 +128,6 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		}
 		applied.evidenceChanged = !applied.Changed
 		if !found && !next.Stub {
-			// The stored attempt answers the run's attempt-0 stub, the read of a run whose attempt was
-			// unknown (need 8), so that stub goes. Past maxAttempts stored attempts, every attempt older
-			// than the newest maxAttempts goes too; below that a lower attempt's stub, need 7's read of
-			// a missing attempt, stays.
 			if _, err := tx.Exec(ctx, `delete from ci_workflow_runs where run_id = $1 and (run_attempt = 0 and stub or run_attempt < (
 				select min(run_attempt) from (select run_attempt from ci_workflow_runs where run_id = $1 and not stub
 					order by run_attempt desc limit $2) newest having count(*) >= $2))`, in.run, maxAttempts); err != nil {
@@ -152,8 +139,6 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	return Applied{}, fmt.Errorf("cievents: workflow run %d attempt %d was inserted under its apply twice", in.run, in.attempt)
 }
 
-// attemptKept reports whether a new attempt of run is among the newest maxAttempts once stored:
-// the record holds fewer than maxAttempts attempts of it, or one older than attempt.
 func attemptKept(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (bool, error) {
 	var held int
 	var oldest *int32
@@ -164,8 +149,6 @@ func attemptKept(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (bool
 	return held < maxAttempts || oldest == nil || attempt > *oldest, nil
 }
 
-// attemptState is GitHub's fields of one attempt of a workflow run, every one of which workflow_run
-// owns (plan D4).
 type attemptState struct {
 	CheckSuiteID    int64
 	Path            string
@@ -178,10 +161,6 @@ type attemptState struct {
 	UpdatedAt       time.Time
 }
 
-// attemptRow is a ci_workflow_runs row. A stub (Stub) holds no state of its attempt, only the read
-// facts of a repair answer about an attempt the record lacked (attempt 0 where the read named none):
-// its state's columns are null in the table and empty here. Gone is GitHub's 404 or 410 to the
-// attempt's own read.
 type attemptRow struct {
 	RunID         int64
 	Attempt       int32
@@ -191,20 +170,15 @@ type attemptRow struct {
 	Stub, Gone bool
 }
 
-// attemptColumns are ci_workflow_runs's columns in attemptRow's order (values).
 const attemptColumns = `run_id, run_attempt, repo, head_sha, check_suite_id, path, event, head_branch, on_default_branch,
 	status, conclusion, run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
 	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
 
-// attemptSelect reads attemptColumns into attemptRow's order (scanTargets), a stub's null state as
-// empty.
 const attemptSelect = `run_id, run_attempt, repo, head_sha, coalesce(check_suite_id, 0), coalesce(path, ''),
 	coalesce(event, ''), head_branch, on_default_branch, coalesce(status, ''), conclusion, run_started_at,
 	coalesce(updated_at, 'epoch'), first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
 	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
 
-// upsertAttempt writes a row whole; its last argument says whether the apply read the row for
-// update (upsertRun says why).
 const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
 		$24, $25, $26)
@@ -226,14 +200,12 @@ func (r *attemptRow) scanTargets() []any {
 		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone, &r.OKReadAt}
 }
 
-// values are the row's columns in attemptColumns' order; a stub's state columns are null.
 func (r *attemptRow) values() []any {
 	values := []any{r.RunID, r.Attempt, r.Repo, r.HeadSHA, r.CheckSuiteID, r.Path, r.Event, r.HeadBranch,
 		r.OnDefaultBranch, r.Status, r.Conclusion, r.RunStartedAt, r.UpdatedAt, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq, r.StreamEpoch, r.Delivery,
 		r.Stub, r.Gone, r.OKReadAt}
 	if r.Stub {
-		// check_suite_id, path, event, status and updated_at.
 		for _, i := range []int{4, 5, 6, 9, 12} {
 			values[i] = nil
 		}
@@ -241,7 +213,6 @@ func (r *attemptRow) values() []any {
 	return values
 }
 
-// lockAttempt reads the attempt's row for update, and whether the record holds one.
 func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (attemptRow, bool, error) {
 	var r attemptRow
 	err := tx.QueryRow(ctx, `select `+attemptSelect+` from ci_workflow_runs where run_id = $1 and run_attempt = $2 for update`,
@@ -255,7 +226,6 @@ func lockAttempt(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (atte
 	return r, true, nil
 }
 
-// attemptServed is what a reader serves of an attempt row, as a value two rows compare by.
 type attemptServed struct {
 	suite                               int64
 	path, event, branch, status, result string
@@ -268,25 +238,22 @@ func (r *attemptRow) served() attemptServed {
 		result: r.Conclusion, onDefault: r.OnDefaultBranch, gone: r.Gone, started: instant(r.RunStartedAt), updated: r.UpdatedAt.UnixMicro()}
 }
 
-// attemptRowsEqual reports whether two rows hold the same values, times compared as instants.
 func attemptRowsEqual(a, b attemptRow) bool {
 	return a.served() == b.served() && a.Repo == b.Repo && a.HeadSHA == b.HeadSHA && factsEqual(a.rowFacts, b.rowFacts) &&
 		a.Stub == b.Stub && a.Gone == b.Gone
 }
 
-// incomingAttempt is one workflow_run message as the handler applies it.
 type incomingAttempt struct {
 	run     int64
-	attempt int32 // 0 for a bodyless answer of the run's latest attempt
+	attempt int32
 	repo    string
 	sha     string
 	marker  bool
-	fields  object  // the run's members, nil where the message carries no state of it
-	branch  *string // the repository's default branch, nil where the message names none
+	fields  object
+	branch  *string
 	laneFacts
 }
 
-// incomingAttemptOf reads msg: a repair answer of one attempt, a marker, or a GitHub delivery.
 func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 	in := incomingAttempt{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
@@ -330,9 +297,6 @@ func incomingAttemptOf(msg Message) (incomingAttempt, error) {
 	return in.withRun(run, repository, 0)
 }
 
-// withRun takes the attempt's key and head from run, a workflow run object as GitHub's delivery and
-// REST answer carry it, the repository's name and default branch from repository, and keeps run's
-// members as the message's state. A repair answer's object must be of the run it names (want).
 func (in incomingAttempt) withRun(run, repository object, want int64) (incomingAttempt, error) {
 	if err := run.number("id", &in.run); err != nil {
 		return incomingAttempt{}, err
@@ -370,9 +334,6 @@ func (in incomingAttempt) withRun(run, repository object, want int64) (incomingA
 	return in, nil
 }
 
-// onto is the row the message leaves of held (found false: no row). A read answer with no body about
-// an attempt the record lacks leaves a stub of its read facts; a delivery or an answer with a body
-// replaces a stub whole.
 func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 	next := held
 	if !found {
@@ -414,11 +375,6 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 	return &next
 }
 
-// merge is held with the members the message's run carries (plan D4): a member's value replaces it,
-// an explicit null clears it, and a member it does not carry leaves it; run_started_at only fills a
-// start held as none, and on_default_branch moves where the message carries the run's head branch:
-// cleared by a null one, and set from a branch where the message also names the repository's
-// default branch.
 func (in incomingAttempt) merge(held attemptState) attemptState {
 	s := held
 	run := in.fields

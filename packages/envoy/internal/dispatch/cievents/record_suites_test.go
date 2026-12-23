@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// wholeSuite stores suite id at sha whole: attempt 1 of run, one completed run named name, and the
-// suite completed with a count of 1 after them.
 func wholeSuite(t *testing.T, pool *store.Pool, seq *sequence, id, run int64, sha, name string) {
 	t.Helper()
 	applyEach(t, pool, newTestAttempt(run, 1, id, sha, stamp(10)).delivery(t, seq.take()),
@@ -141,8 +139,6 @@ func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *tes
 	if gaps := gapsOf(head, GapSuiteRunning); len(gaps) != 1 || gaps[0].SuiteID != 8090 {
 		t.Fatalf("attempt 2 running = gaps %s; want suite 8090 running", gapText(head))
 	}
-	// The running delivery was updated at stamp(110) (a minute after its start); a completion must be
-	// later, or the record keeps the running state.
 	two.status, two.conclusion, two.updated = "completed", "success", stamp(200)
 	applyEach(t, pool, two.delivery(t, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
@@ -189,7 +185,6 @@ func TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched(t *testing.T) {
 	partial := loadSuiteFixture(t, "suite-partial-rerun-136193127280.json")
 	cancelled := loadSuiteFixture(t, "suite-cancelled-skipped-136221886086.json")
 	matrix := loadSuiteFixture(t, "suite-matrix-fixed-name-jj-135917780615.json")
-	// reusedName is a run of full's newest attempt whose name an earlier attempt also used.
 	reusedName := func(t *testing.T) int64 {
 		latest := full.latestIDs(t)
 		for _, run := range full.all {
@@ -205,9 +200,6 @@ func TestASuiteShortOfItsLatestRunsCountLeavesItsNamesTouched(t *testing.T) {
 		t.Fatal("no run of the newest attempt shares a name with an earlier one")
 		return 0
 	}
-	// ranAgain is the run of partial's newest attempt that ran again: test-arm64 (3), the one job
-	// the re-run of failed jobs ran; GitHub
-	// copied attempt 1's other 19 into attempt 2 under new ids.
 	ranAgain := func(t *testing.T) int64 {
 		for _, run := range partial.latest {
 			if run["name"] == "test-arm64 (3)" {
@@ -322,8 +314,6 @@ func TestARerunSuiteCountsOnlyTheRunsPlacedInItsNewestAttempt(t *testing.T) {
 	}
 }
 
-// placedRuns stores n completed runs of suite at sha, ids from first, each placed in attempt of
-// run by a job row, started at started and completed at completed.
 func placedRuns(t *testing.T, pool *store.Pool, seq *sequence, suite, run, first int64, n, attempt int, sha string, started, completed time.Time) {
 	t.Helper()
 	for i := range n {
@@ -415,8 +405,6 @@ func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 		t.Fatalf("attempt 2's completion with 45 of 46 = current %t, short %t; want current and short", suite.Current, suite.Short)
 	}
 	placedRuns(t, pool, &seq, 8060, 9060, 806045, 1, 2, sha, stamp(160), stamp(170))
-	// The null run starts are made before the activation by the lane's rule, which holds them by
-	// design (TestAJobIsDatedByItsOwnAttemptsStart); this test reads the suite rules' gaps.
 	if head := ownRecord(readHead(t, pool, testRepo, sha)); !head.Whole() {
 		t.Errorf("46 of 46: %s, want whole", gapText(head))
 	}

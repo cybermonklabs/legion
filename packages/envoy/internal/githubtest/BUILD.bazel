@@ -51,6 +51,8 @@ go_library(
 
 go_test(
     name = "githubtest_test",
+    size = "small",
+    timeout = "short",
     srcs = ["counter_test.go"],
     data = glob(["testdata/**"]),
     embed = [":githubtest"],

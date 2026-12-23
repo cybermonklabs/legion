@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowBuildView is the window's view of a record at generation whose one run, of build, the one
-// required check, concluded conclusion.
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
 	return cievents.WindowView(windowRecord(generation, windowRecordRun{"build", int64(generation), conclusion}), "")
 }
 
-// windowChecksRowOfSeven is the failed checks of the checks row of acme/widgets#7 at h1, and the
-// source and generation of the view it holds.
 func windowChecksRowOfSeven(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	var failed []string
@@ -37,12 +33,9 @@ func windowChecksRowOfSeven(t *testing.T, ctx context.Context, pool *store.Pool)
 	return fmt.Sprintf("failed=%v source=%s generation=%d", failed, source, generation)
 }
 
-// windowOlderBuildsView is a checks row's view as a build before the record wrote it: the
-// listener's settlement of h1 (cistore.Summary), with build failed, at generation 50.
 const windowOlderBuildsView = `{"kind":"checks","sha":"h1","check_runs":[{"name":"build","id":9,"conclusion":"failure"}],"generation":50,
 	"snapshot":"older","failed":{"count":1,"checks":["build"]},"cancelled":{"count":0,"checks":[]}}`
 
-// seedOlderBuildsView writes windowOlderBuildsView as the checks of acme/widgets#7 at h1, read.
 func seedOlderBuildsView(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
@@ -201,7 +194,6 @@ func TestEventWindowRefusesSuccessAfterSourceNewerAnswer(t *testing.T) {
 	w.project(stale)
 	w.requireDecision("initial projection", true, false)
 
-	// The backfill started at 90; the delivery at 100 was late, not newer at GitHub.
 	w.answer(90, 101, "failure", w.at)
 	if h := w.head(); len(h.Statuses) != 1 || h.Statuses[0].State != "failure" || h.Generation != 90 {
 		t.Fatalf("canonical evidence should be the failure at read boundary 90: %+v", h)
@@ -230,7 +222,6 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w.project(stale)
 	w.requireDecision("before the purge records a gap", true, false)
 
-	// Record the gap the purge command commits before removing pending copies.
 	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
 		values ($1, 101, 101, $2, $3, $3)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
 	if _, gap := w.head().Touched(windowStatusName); !gap {

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// heldStatus is the commit status a `status` delivery of the listener's App carries onto the
-// records of its commit (contracts.GithubStatusEventObservation): it names no pull request.
 func heldStatus(owner, repo, sha, state, createdAt string) contracts.StatusObservation {
 	return contracts.StatusObservation{
 		Owner: owner, Repo: repo, SHA: sha, ID: "4021", Context: "ci/preview", State: state, CreatedAt: createdAt,

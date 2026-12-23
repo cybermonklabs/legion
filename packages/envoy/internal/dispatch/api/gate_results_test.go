@@ -48,8 +48,6 @@ type gateRig struct {
 	repo, base string
 }
 
-// gitHubRequests is each request the rig's GitHub took, as "<method> <path>", in the order it took
-// them.
 func (r gateRig) gitHubRequests() []string {
 	var all []string
 	for _, request := range r.github.counter.Requests() {
@@ -216,7 +214,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.deliver(t, "acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
-		// Both rows read absent. Only a ci-ok run that proves nothing qualifies for the waiver.
 		{name: "a check whose ci_check names ci-ok, whose ci-ok run at the head proves no check", verification: gateCIJobCheck, head: headCommit,
 			want: ready, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
@@ -413,7 +410,6 @@ func testGateServingSwitch(t *testing.T) {
 	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
 	require("after the switch, a stored pass without a snapshot pass", true)
 
-	// Start a new activation after run 81, which has not been backfilled for this activation.
 	if _, err := pool.Exec(ctx, `insert into ci_lane_controls
 		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
 		values (2, 'suspend', 'gate-suspend', 'gate-suspend', $1, 0, 1, 'gate-suspend', '{}'),
@@ -441,7 +437,7 @@ func TestTheLegacyGateDoesNotPassACheckFromCIOK(t *testing.T) {
 	recordGateDaemonRun(t, r, 70, 2, workflowstore.RoleAcceptance, workflowstore.ResultPassed, headCommit, at(15))
 
 	deps := r.served.deps
-	deps.StagedCI = true // The fresh database has not switched away from legacy serving.
+	deps.StagedCI = true
 	gate := NewGateReader(deps, nil)
 	var results mergebot.IssueResults
 	view := mergebot.View{Bot: &mergebot.Bot{
@@ -553,9 +549,6 @@ func newPartCIGateRig(t *testing.T) gateRig {
 	return newPartCIGateRigOf(t, false)
 }
 
-// newPartCIGateRigOf is newPartCIGateRig, whose record of #70's head holds its go-checks run without
-// the facts of the run's suite where gap says so (deliverCIRunsAlone), a gap of the record that
-// touches the run's name.
 func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
@@ -649,7 +642,6 @@ func TestTheGateAsksGitHubNothingToPlaceItsChecks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read at head: %v", err)
 	}
-	// The derived result and the standing pass must identify the asked head's run, not a sibling's.
 	index := slices.IndexFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == "c1" })
 	if index < 0 {
 		t.Fatalf("read at #70's head returned no c1: %+v", body.Checks)

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// sender is a status delivery's sender, or a listed status's creator: login and id, or none (nil).
-// The record keeps neither; a test gives one to show it is not kept.
 type sender struct {
 	login string
 	id    int64
@@ -25,7 +23,6 @@ var (
 	ghost    = &sender{"ghost", 10137}
 )
 
-// testStatus is one commit status of a test.
 type testStatus struct {
 	sha, context, state string
 	id                  int64
@@ -33,7 +30,6 @@ type testStatus struct {
 	by                  *sender
 }
 
-// rest is the status as GitHub's REST status list gives it.
 func (s testStatus) rest() map[string]any {
 	status := map[string]any{"id": s.id, "state": s.state, "context": s.context, "created_at": githubTime(s.created),
 		"target_url": "https://example.invalid/" + s.context, "description": s.state + " " + s.context, "creator": nil}
@@ -43,7 +39,6 @@ func (s testStatus) rest() map[string]any {
 	return status
 }
 
-// delivery is the status's `status` delivery at seq, its repository the test's.
 func (s testStatus) delivery(t *testing.T, seq uint64) Message {
 	t.Helper()
 	body := map[string]any{"id": s.id, "sha": s.sha, "name": testRepo, "context": s.context, "state": s.state,
@@ -55,14 +50,11 @@ func (s testStatus) delivery(t *testing.T, seq uint64) Message {
 	return deliveryOf(t, contracts.GithubStatusKind, mustJSON(t, body), seq)
 }
 
-// served is the status as the reader serves it: no creator, whoever sent or created it.
 func (s testStatus) served() cievidence.Status {
 	return cievidence.Status{ID: s.id, Context: s.context, State: cievidence.StatusState(s.state), CreatedAt: s.created.UTC(),
 		TargetURL: "https://example.invalid/" + s.context, Description: s.state + " " + s.context}
 }
 
-// statusAnswer is a repair or backfill answer of context at sha holding statuses, read at readAt
-// with the boundary boundary of testEpoch, at seq.
 func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boundary uint64, readAt time.Time, seq uint64) Message {
 	t.Helper()
 	listed := make([]map[string]any, len(statuses))
@@ -76,8 +68,6 @@ func statusAnswer(t *testing.T, sha, context string, statuses []testStatus, boun
 	}, seq)
 }
 
-// statusMarker is the marker the listener copies for a status delivery of context at sha whose body
-// the lane left out (the GitHub-lane plan's P3 marker, which names the context), at seq.
 func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
 	t.Helper()
 	owner, repo, _ := strings.Cut(testRepo, "/")
@@ -89,7 +79,6 @@ func statusMarker(t *testing.T, sha, context string, seq uint64) Message {
 		ID: fmt.Sprintf("delivery-%d", seq), Envelope: contracts.Envelope{Topic: subject, Payload: string(payload)}}
 }
 
-// statusesOf is head's served statuses of context.
 func statusesOf(head Head, context string) []cievidence.Status {
 	var statuses []cievidence.Status
 	for _, status := range head.Statuses {
@@ -155,8 +144,6 @@ func TestTheNewestStatusOfEachContextIsKeptPendingIncludedWithNoCreator(t *testi
 	}
 }
 
-// insertPullRequest writes a pull_request_heads row: pull request number of the test's repository at
-// head sha in state.
 func insertPullRequest(t *testing.T, pool *store.Pool, number int, sha, state string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into pull_request_heads (repo, number, head_sha, state) values ($1, $2, $3, $4)`,
@@ -165,7 +152,6 @@ func insertPullRequest(t *testing.T, pool *store.Pool, number int, sha, state st
 	}
 }
 
-// insertLaneGap writes a closed ci_event_gaps row whose gap_to is gapTo.
 func insertLaneGap(t *testing.T, pool *store.Pool, gapTo time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
@@ -174,7 +160,6 @@ func insertLaneGap(t *testing.T, pool *store.Pool, gapTo time.Time) {
 	}
 }
 
-// mergeGroupRun stores a merge_group workflow run of suite at sha, stored at storedAt.
 func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string, storedAt time.Time, seq uint64) {
 	t.Helper()
 	attempt := newTestAttempt(run, 1, suite, sha, stamp(5))
@@ -201,7 +186,7 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 		"merged": strings.Repeat("4", 40), "old merge group": strings.Repeat("5", 40),
 	}
 	insertPullRequest(t, pool, 1, heads["open current"], "open")
-	insertPullRequest(t, pool, 2, strings.Repeat("6", 40), "open") // the former head's pull request moved on
+	insertPullRequest(t, pool, 2, strings.Repeat("6", 40), "open")
 	insertPullRequest(t, pool, 3, heads["merged"], "merged")
 	now := time.Now().UTC()
 	mergeGroupRun(t, pool, 9101, 8101, heads["merge group"], now.Add(-48*time.Hour), seq.take())
@@ -210,11 +195,8 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 		applyEach(t, pool, testStatus{sha, "ci/x", "success", int64(seq.next) + 100, stamp(10), botA}.delivery(t, seq.take()),
 			testStatus{sha, "ci/z", "success", int64(seq.next) + 100, stamp(10), botA}.delivery(t, seq.take()))
 	}
-	// Two gap rows: the greater gap_to is on the row written first.
 	insertLaneGap(t, pool, at(200))
 	insertLaneGap(t, pool, at(150))
-	// A newer status of ci/z at the open head, stored between the two gap_to times, is still before
-	// the greatest.
 	seq.next = 170
 	applyEach(t, pool, testStatus{heads["open current"], "ci/z", "success", 400, stamp(15), botA}.delivery(t, seq.take()))
 	touched := map[string]bool{"open current": true, "merge group": true, "former": false, "merged": false, "old merge group": false}
@@ -267,9 +249,6 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	if len(statusesOf(head, "ci/legacy")) != 0 {
 		t.Errorf("a marker with no status held serves %+v, want no status", statusesOf(head, "ci/legacy"))
 	}
-	// The marker holds no creation time, so the lane's rule holds the head as a whole by design
-	// (TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation); this test reads the
-	// marker's own gap.
 	if gap, ok := ownRecord(head).Touched("ci/other"); ok {
 		t.Errorf("another context is touched by %+v", gap)
 	}

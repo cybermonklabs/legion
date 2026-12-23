@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-// The captured cases: LINUX-3358's pull request acme/infra#11535 at ambiguousLinuxHead, whose
-// `unit-tests-2 / test` ran in a suite of each of two workflow files; BET-2252's head of acme/bench,
-// whose `test-tasks-root-and-lint` passed in one suite and was skipped, with a higher id, in a
-// dispatched one; and INFRA-6274's head of cybermonklabs/legion, whose
-// `dispatch-ui / dispatch-ui-share` passed in a dispatched suite and was skipped, with a higher id,
-// in the pull request's.
 const (
 	ambiguousInfra            = "acme/infra"
 	ambiguousBench            = "acme/bench"
@@ -36,16 +30,12 @@ const (
 	ambiguousOtherYAML        = ".github/workflows/other.yaml"
 )
 
-// ambiguousRows is each check the test reads, with the state the check states settler is to store
-// for it at its head: the state of its last read's pass_stands subject there.
 type ambiguousRows struct {
 	server *rulesServer
 	keys   []string
 	wants  map[string]rulesStateWant
 }
 
-// read is check of issue as dispatch results reads it, at head of repo, and the stored state the
-// settler is to reach for it (rulesReadWant).
 func (r *ambiguousRows) read(t *testing.T, issue, repo, head, check string) rulesCheck {
 	t.Helper()
 	read := r.server.results(t, issue, check, "")
@@ -57,14 +47,11 @@ func (r *ambiguousRows) read(t *testing.T, issue, repo, head, check string) rule
 	return read
 }
 
-// requireStored fails the test unless the settler stores for check of issue the state its last
-// read gave (rulesServer.requireStoredStates).
 func (r *ambiguousRows) requireStored(t *testing.T, issue, check string) {
 	t.Helper()
 	r.server.requireStoredStates(t, r.wants[issue+"/"+check])
 }
 
-// all is each row's want, in the order the test first read them.
 func (r *ambiguousRows) all() []rulesStateWant {
 	wants := make([]rulesStateWant, len(r.keys))
 	for index, key := range r.keys {
@@ -73,11 +60,6 @@ func (r *ambiguousRows) all() []rulesStateWant {
 	return wants
 }
 
-// ambiguousScene is the head of one synthetic row: the head of pull request number of repo, of
-// the row's own issue, which holds one check, c-ci. Row k's workflow runs, check suites, check
-// runs and times are its own, so no row's record of a suite reaches another row's head. placed is
-// the attempt the row made each of its check runs in, by run id, which GitHub's workflow_job
-// delivery gives the record (ambiguousPostHead).
 type ambiguousScene struct {
 	rows       *ambiguousRows
 	repo, head string
@@ -86,21 +68,16 @@ type ambiguousScene struct {
 	placed     map[string]int
 }
 
-// ambiguousSceneOf is row k's head in repo.
 func ambiguousSceneOf(rows *ambiguousRows, repo string, k int) *ambiguousScene {
 	return &ambiguousScene{rows: rows, repo: repo, head: fmt.Sprintf("7388a%035d", k), number: 7300 + k, k: k, placed: map[string]int{}}
 }
 
-// at is minute and second past the hour of row k, in RFC 3339.
 func (s *ambiguousScene) at(minute, second int) string {
 	return time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC).
 		Add(time.Duration(s.k)*time.Hour + time.Duration(minute)*time.Minute + time.Duration(second)*time.Second).
 		Format(time.RFC3339)
 }
 
-// attempt is attempt number of the row's workflow run n, of the workflow file path for event,
-// started at start and concluded conclusion ("" while it runs). Every attempt of run n keeps the
-// row's check suite n, as a re-run on GitHub keeps its run's suite.
 func (s *ambiguousScene) attempt(n int, path, event string, number int, start, conclusion string) rulesWorkflowRun {
 	return rulesWorkflowRun{
 		ID: 48700000000 + int64(s.k*100+n), CheckSuiteID: 131700000000 + int64(s.k*100+n),
@@ -108,11 +85,6 @@ func (s *ambiguousScene) attempt(n int, path, event string, number int, start, c
 	}
 }
 
-// run is the row's check run n of name in attempt's suite, as GitHub's check_run delivery carries
-// it at the head: started at start ("" for a run GitHub gives no start), concluded conclusion a
-// minute later ("" while it runs), with the URL of its job in attempt's workflow run. The row
-// records the run as a job of attempt (placed). Two runs of one suite with one start and one
-// conclusion are a run and its copy.
 func (s *ambiguousScene) run(n int, attempt rulesWorkflowRun, name, conclusion, start string) map[string]any {
 	id := 149700000000 + int64(s.k*100+n)
 	run := rulesSuiteRun(id, name, conclusion, attempt.CheckSuiteID, start)
@@ -124,36 +96,26 @@ func (s *ambiguousScene) run(n int, attempt rulesWorkflowRun, name, conclusion, 
 	return run
 }
 
-// open makes the row's issue in project, titled title and holding check c-ci, whose ci_check is
-// name, and opens its pull request at the row's head.
 func (s *ambiguousScene) open(t *testing.T, project, title, name string) {
 	t.Helper()
 	s.issue = ambiguousOpen(t, s.rows.server, project, title, s.repo, s.number, s.head, ambiguousCheck("c-ci", name))
 }
 
-// post feeds Dispatch's record of the row's head the whole of runs and attempts, each run a job of
-// the attempt the row made it in (ambiguousPostHead).
 func (s *ambiguousScene) post(t *testing.T, runs []map[string]any, attempts ...rulesWorkflowRun) {
 	t.Helper()
 	ambiguousPostHead(t, s.rows.server, s.repo, s.head, s.number, runs, s.placed, attempts...)
 }
 
-// checks posts each of runs to the listener as its check_run delivery for the row's pull request,
-// and no suite's completion (rulesListener.postCheckRuns).
 func (s *ambiguousScene) checks(t *testing.T, runs ...map[string]any) {
 	t.Helper()
 	s.rows.server.listener.postCheckRuns(t, s.repo, s.head, s.number, runs...)
 }
 
-// deliver posts each of attempts to the listener as GitHub's workflow_run delivery at the row's
-// head, for its pull request (rulesListener.postWorkflowRuns).
 func (s *ambiguousScene) deliver(t *testing.T, attempts ...rulesWorkflowRun) {
 	t.Helper()
 	s.rows.server.listener.postWorkflowRuns(t, s.repo, s.head, s.number, attempts...)
 }
 
-// complete posts the completed check_suite delivery of attempt's suite, a suite of GitHub Actions
-// whose newest attempt holds count runs, for the row's pull request (rulesListener.postCheckSuite).
 func (s *ambiguousScene) complete(t *testing.T, attempt rulesWorkflowRun, count int) {
 	t.Helper()
 	s.rows.server.listener.postCheckSuite(t, s.repo, s.head, s.number, rulesCheckSuite{
@@ -161,19 +123,15 @@ func (s *ambiguousScene) complete(t *testing.T, attempt rulesWorkflowRun, count 
 	})
 }
 
-// read is check c-ci of the row's issue as dispatch results reads it (ambiguousRows.read).
 func (s *ambiguousScene) read(t *testing.T) rulesCheck {
 	t.Helper()
 	return s.rows.read(t, s.issue, s.repo, s.head, "c-ci")
 }
 
-// ambiguousCheck is check block id, whose ci_check is name.
 func ambiguousCheck(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("ci_check=%q ", name), "The job "+name+" passes at the head.")
 }
 
-// ambiguousOpen makes an issue of project titled title, of repo, whose Verification document is
-// checks, opens its pull request number at head, and answers the issue.
 func ambiguousOpen(t *testing.T, server *rulesServer, project, title, repo string, number int, head, checks string) string {
 	t.Helper()
 	issue := server.issue(t, project, title, repo, checks)
@@ -240,8 +198,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 	rerun := rulesFixture[rulesWorkflowRun](t, "workflow-run-attempts-rerun.jsonl")
 	linux := ambiguousOpen(t, server, "RAI", "LINUX-3358's two runs of unit-tests-2 / test", ambiguousInfra, ambiguousLinuxNumber, ambiguousLinuxHead,
 		ambiguousCheck("c-unit", ambiguousUnitTests)+ambiguousCheck("c-select", "select"))
-	// The captured listing gives a run's newest attempt alone; the deliveries give each attempt of
-	// the re-run.
 	linuxAttempts := append(slices.DeleteFunc(slices.Clone(linuxListing), func(run rulesWorkflowRun) bool {
 		return slices.ContainsFunc(rerun, func(attempt rulesWorkflowRun) bool { return attempt.ID == run.ID })
 	}), rerun...)
@@ -293,9 +249,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		requireCI(t, scene.read(t), "pass", "success", scene.head, ambiguousResultOf(only))
 	})
 
-	// Mutant: Dispatch's CI record read by the pull requests its deliveries named rather than by
-	// the head (cievents.Read's headRows) reads this check unread; a GitHub listing in the results
-	// read sends a CI read.
 	t.Run("dispatch results reads LINUX-3358's check a pass from check run 149586833002 at a second pull request of its head, whose deliveries named only the first, and asks GitHub nothing for CI", func(t *testing.T) {
 		withheld := ambiguousOpen(t, server, "RAI", "LINUX-3358's head at a second pull request", ambiguousInfra, ambiguousLinuxNumber+1, ambiguousLinuxHead,
 			ambiguousCheck("c-unit", ambiguousUnitTests))
@@ -335,7 +288,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireNone(t, check)
 	})
 
-	// Mutant: as for LINUX-3358's second pull request above.
 	t.Run("dispatch results gives INFRA-6274's check no result at a second pull request of its head, whose deliveries named only the first, and asks GitHub nothing for CI", func(t *testing.T) {
 		withheld := ambiguousOpen(t, server, "RAW", "INFRA-6274's head at a second pull request", ambiguousLegion, ambiguousUINumber+1, ambiguousUIHead, ambiguousCheck("c-ui", dispatchUI))
 		check := rows.read(t, withheld, ambiguousLegion, ambiguousUIHead, "c-ui")
@@ -344,8 +296,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		server.github.requireAskedNothingForCI(t)
 	})
 
-	// Mutant: cievents.SelectionInput without its branch for a head the record holds no row of
-	// reads the check absent.
 	t.Run("dispatch results reads unread, with no result, a check at a head no delivery reached, saying that Dispatch's CI record holds no row of it", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 41)
 		scene.open(t, "RAW", "A head no delivery reached", "bare / test")
@@ -417,9 +367,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		requireCI(t, scene.read(t), "pass", "success", scene.head, ambiguousResultOf(later))
 	})
 
-	// Mutant, for each row whose suite's attempts the record holds with a hole: attemptsGap
-	// (cievents/record.go) answering no gap reads this row and the [2] and [1,3] rows below
-	// ambiguous, and the two rows of runs that agree a pass.
 	t.Run("dispatch results reads unread, with no result, a fail and a later pass of one name in a suite whose first attempt the record lacks", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 10)
 		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
@@ -443,9 +390,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireGap(t, scene.read(t), scene.head, second.CheckSuiteID, ambiguousAttemptHole)
 	})
 
-	// Mutant: Read (cievents/record.go) without the gap of a run's suite the record does not hold
-	// reads the first read unread for the selection's own want of that suite's facts, whose detail
-	// does not say the suite has not completed.
 	t.Run("dispatch results reads unread a running run's suite beside a pass, not_completed, naming the run, once the suite's completion reaches the record ahead of the run's, then the pass once it completes skipped", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 12)
 		done := scene.attempt(1, ambiguousAYAML, "pull_request", 1, scene.at(0, 0), "success")
@@ -498,8 +442,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireNone(t, check)
 	})
 
-	// Mutant: the selection (cichecks.choose) reading the record's gaps only for the runs the
-	// map's workflow rule keeps reads the first read a pass.
 	t.Run("dispatch results reads unread the named workflow's pass beside a running suite of a workflow the map excludes, then the pass once that suite's completion reaches the record ahead of its run's", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 14)
 		kept := scene.attempt(1, ambiguousNamedYAML, "pull_request", 1, scene.at(0, 0), "success")
@@ -825,8 +767,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireGap(t, scene.read(t), scene.head, second.CheckSuiteID, ambiguousAttemptHole)
 	})
 
-	// Mutant: attemptOf (cichecks/select.go) placing a run with no start in the first attempt
-	// reads the re-run's pass.
 	t.Run("dispatch results reads ambiguous a run with no start beside a re-run's pass of the name, saying that earlier attempts are not recorded", func(t *testing.T) {
 		scene := ambiguousSceneOf(rows, rulesRepo, 33)
 		first := scene.attempt(1, ambiguousCIYAML, "pull_request", 1, scene.at(0, 0), "failure")
@@ -865,9 +805,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		ambiguousRequireGap(t, scene.read(t), scene.head, third.CheckSuiteID, ambiguousAttemptHole)
 	})
 
-	// The rows whose record holds a gap until the late deliveries below. Mutant for the two short
-	// heads: Head.readSuites (cievents/record.go) without its `case s.Short`, so that a suite short
-	// of its runs adds no suite_short gap, reads each a pass before its late run.
 	shortHead := ambiguousSceneOf(rows, rulesRepo, 35)
 	shortSuite := shortHead.attempt(1, ambiguousCIYAML, "pull_request", 1, shortHead.at(0, 0), "success")
 	shortPassed := shortHead.run(1, shortSuite, "short / test", "success", shortHead.at(0, 10))
@@ -933,9 +870,6 @@ func TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous(t *testing.T) {
 		server.requireStoredStates(t, rows.all()...)
 	})
 
-	// Mutant: the CI intake not marking the check states owed at a head whose record a late
-	// delivery completed (cievents.MarkOwed) leaves those rows stored unread, which the last
-	// stored-state subtest catches.
 	t.Run("the late deliveries reach Dispatch's CI record: the run each short suite counts, and the half-recorded head's workflow run of its named suite", func(t *testing.T) {
 		shortHead.checks(t, shortLate)
 		shortMapped.checks(t, mappedLate)

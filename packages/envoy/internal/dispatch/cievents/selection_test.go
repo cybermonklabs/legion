@@ -120,13 +120,6 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 		t.Errorf("a Legion verification success of App %d reads %+v; want absent, since Dispatch writes that run", legionApp, got)
 	}
 
-	// A head that holds Dispatch's runs beside CI's own: a passing unit-tests of App 15368, a
-	// failing merge-window run, a Legion merge order run, a legion-verdict run of the verdict App, a
-	// Legion verification run of the approval App and one of another App. SelectionInput keeps
-	// unit-tests and the other App's Legion verification alone, so unit-tests passes and
-	// merge-window, whose only run is the window's own failing one, reads absent, not failed.
-	// Mutants: the list not applied (merge-window reads its failure); Legion verification matched by
-	// name alone (the other App's run is left out).
 	failing := successRun(12, "merge-window", windowApp)
 	failing.Conclusion = cievidence.ConclusionFailure
 	mixed := Head{Known: true, Runs: []cievidence.CheckRun{
@@ -217,8 +210,6 @@ func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	if reason, touched := none.Unread("lint", actions); !touched || !strings.Contains(reason, "7009") {
 		t.Errorf("lint reads touched %t for %q beside a gap of the unknown suite 7009; want it unread", touched, reason)
 	}
-	// A suite the record holds no row of still has the App of the runs that name it: a delivery of a
-	// run alone leaves such a suite, and its gap hides only names of that App.
 	named := Head{Known: true,
 		Runs: []cievidence.CheckRun{
 			{ID: 41, AppID: actions, Name: "lint", Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, CheckSuiteID: 7005},
@@ -303,7 +294,6 @@ func TestTheSelectionReadsTheRecordWithoutWhatACommitStatusAloneHolds(t *testing
 	}
 }
 
-// successRun is run id, named name, of App app, a success in a suite of its own.
 func successRun(id int64, name string, app int64) cievidence.CheckRun {
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,

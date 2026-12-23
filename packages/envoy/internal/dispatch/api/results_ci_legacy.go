@@ -51,8 +51,6 @@ type legacyCIRun struct {
 	startedAt time.Time
 }
 
-// readLegacyCIHeads keeps the previous release's GitHub result read and the merge gate's
-// snapshot-only result read. A missing snapshot never triggers a GitHub listing.
 func (s *server) readLegacyCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}, gate *ciGate) []legacyCIHead {
 	reads := make([]legacyCIHead, len(heads))
 	if gate != nil {

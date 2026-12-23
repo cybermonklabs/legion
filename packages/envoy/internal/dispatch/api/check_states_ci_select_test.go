@@ -16,14 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// ciAttemptStartedAt is when the attempt of the suites of these tests started, and ciRunStartedAt
-// when their runs started: after their attempt and before they completed (ciRunCompletedAt).
 const (
 	ciAttemptStartedAt = "2026-11-12T09:50:00Z"
 	ciRunStartedAt     = "2026-11-12T09:51:00Z"
 )
 
-// settlerCIOf is the settler's read of k3 at sha, the current head of #number: its `ci` member.
 func settlerCIOf(t *testing.T, rig *checkStatesRig, number int, sha string) *model.CheckCI {
 	t.Helper()
 	answers, err := checkStatesCIAt(t.Context(), cievents.StoreReader{Queryer: rig.database.Pool}, cievents.DispatchChecks{},
@@ -35,11 +32,6 @@ func settlerCIOf(t *testing.T, rig *checkStatesRig, number int, sha string) *mod
 	return answers["k3"].ci
 }
 
-// shortSuite writes k3's job's run, a success of GitHub Actions in suite id of the rig's repository
-// at sha, and that suite completed whole but for its count: its one attempt, a pull_request run of
-// ciWorkflowPath, and a completion that counts two runs while the record holds one, as GitHub's
-// completion reads where a delivery of the suite's other run has not landed (cievents.Suite.Short,
-// which the store function ci_suite_short computes).
 func shortSuite(t *testing.T, rig *checkStatesRig, sha string, id int64) {
 	t.Helper()
 	rig.ci.actionsRun(ciJobRepository, sha, checkStatesJob, id, id, "completed", "success", ciRunStartedAt, ciRunCompletedAt)

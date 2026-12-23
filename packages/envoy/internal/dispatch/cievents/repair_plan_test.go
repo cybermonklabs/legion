@@ -52,8 +52,6 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	seed(b, 4, 10, 20_000, "pull_request")
 	seed(c, 4, 1, 30_000, "merge_group")
 	w.exec(`analyze ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, pull_request_heads, pull_request_former_heads`)
-	// Sequential and bitmap scans off: the plan is the one the statement's own predicates admit,
-	// not one that tables of a few rows make cheaper.
 	tx, err := w.pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -72,8 +70,6 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
 		t.Fatalf("decode the plan: %v", err)
 	}
-	// firstKey is the first key of each index of the watched tables, as an index condition writes
-	// it: a column name, or an expression such as lower(repo).
 	firstKey := map[string]string{}
 	watched := make([]string, 0, len(held[a]))
 	for relation := range held[a] {
@@ -106,8 +102,6 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 					t.Errorf("a %s of %s reads %.0f rows a loop (%v loops), more than head A's %d:\n%s",
 						node["Node Type"], relation, read, node["Actual Loops"], most, nodeText(node))
 				}
-				// Postgres writes each term of an index condition as "(key op value)", the index's
-				// key on the left.
 				if condition, ok := node["Index Cond"].(string); ok {
 					conditions++
 					index, _ := node["Index Name"].(string)
@@ -129,13 +123,11 @@ func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {
 	}
 }
 
-// planCount is a plan member read as a float, 0 where it is absent.
 func planCount(v any) float64 {
 	f, _ := v.(float64)
 	return f
 }
 
-// nodeText is a plan node's own members, without its children, for a failure message.
 func nodeText(node map[string]any) string {
 	own := map[string]any{}
 	for k, v := range node {

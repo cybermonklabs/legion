@@ -2,37 +2,6 @@
 
 package main
 
-// The live proof of INFRA-7388's checks c-pass-control-surface, c-ci-app-surface,
-// c-name-map-surface and c-owner-repo-surface, and the harness of its other result-rule tests
-// (results_rules_*_e2e_test.go): each test starts this checkout's envoy-dispatch on a Postgres
-// database of its own and this checkout's listener beside it, both on a NATS server of their own
-// that holds the stream ENVOY_NOTIFICATIONS, with a GitHub App whose every call goes to a loopback
-// GitHub that answers only the requests the test plans for, and drives the server with this
-// checkout's dispatch command, which bun runs as an agent session on the shared agent token. The
-// harness posts each check_run, check_suite, workflow_run and workflow_job webhook, signed, to the
-// listener as GitHub posts it (postCheckRun, postCheckSuite, postWorkflowRun, postWorkflowJob). The
-// listener publishes each delivery's copy on GitHub's lane, and the server's CI intake applies the
-// copy to Dispatch's CI record in Postgres, the one source dispatch results, the check states
-// settler and the merge bot's gate read a head's CI from. They ask GitHub nothing for CI
-// (requireAskedNothingForCI), and neither the listener's own record nor the CI reconcile feeds
-// their answers. A pull request head reaches the server as the Envoy listener hands it a webhook's
-// event, on NATS, and the server's delivery intake writes the head row. Each step is one subtest,
-// named after what it checks, so a result names the subtest it ran, and none is skipped: a missing
-// Postgres or bun fails the test by name.
-//
-// This file holds the four tests and the server each test starts (startRulesServer);
-// results_rules_github_e2e_test.go holds the loopback GitHub, results_rules_record_e2e_test.go the
-// listener and the webhooks that feed Dispatch's CI record, and results_rules_dispatch_e2e_test.go
-// what a test does at Dispatch and reads there.
-//
-// From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and this
-// checkout's packages/envoy-client holding its Bun dependencies (`bun install --frozen-lockfile
-// --ignore-scripts --filter @legion/envoy-client` from the repository root), or
-// SERVED_ADDRESSES_E2E_DISPATCH_CLI naming the dispatch.ts of a copy that holds them
-// (e2eDispatchCLI):
-//
-//	go test -tags e2e -count=1 -run '^TestResultsRules' ./cmd/dispatch/
-
 import (
 	"context"
 	"encoding/json"
@@ -57,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// rulesOwner and rulesName make rulesRepo, the repository whose branch main the architecture
-// sources of these tests import and whose CI checks map they read: the projects of the CI tests
-// name it as their default repository, so their issues resolve to it and its pull requests are
-// attributed to them. rulesOwnRepo is the repository an issue of the repository test names as its
-// own, on which the App is not installed.
 const (
 	rulesOwner   = "acme"
 	rulesName    = "widgets"
@@ -69,13 +33,8 @@ const (
 	rulesOwnRepo = "acme/gadgets"
 )
 
-// rulesSession is the agent session the dispatch command runs as (DISPATCH_SESSION_ID), on the
-// shared agent token every test process takes (dispatchTestAgentToken).
 const rulesSession = "0195d1a0-7388-7000-8000-0000000073e2"
 
-// The Apps whose check runs the loopback GitHub lists: GitHub Actions, the CI App of a repository
-// whose CI checks map names no other; CodeQL's App, which an installation with checks:write lets
-// write a run of any name; and another CI App a map can name in app_id.
 const (
 	rulesActionsApp     = 15368
 	rulesActionsAppSlug = "github-actions"
@@ -85,27 +44,14 @@ const (
 	rulesOwnCIAppSlug   = "acme-ci"
 )
 
-// rulesNegativeControl is the negative control of every check these tests write, and of each pass
-// they record.
 const rulesNegativeControl = "Broke the check's command and watched its run fail."
 
-// rulesEmptyTree is the id git gives a tree with no entries: the .dispatch/architecture of every
-// commit the loopback GitHub serves, which holds no note, so an import reads no note's blob.
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-// rulesBackgroundLeases are the leases of the background loops that call GitHub (the architecture
-// import, the delivery and merge window reconciles and the webhook redelivery sweep). Each test
-// holds them from before its first process starts, so the loopback GitHub serves no request a test
-// did not make, and an import runs only where a test runs `dispatch architecture-sync`.
 var rulesBackgroundLeases = []string{
 	"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
-// rulesServer is the envoy-dispatch process of a test, its database, which holds Dispatch's CI
-// record, the loopback GitHub its App calls, the listener beside it, whose CI copies the process's
-// CI intake applies to that record, and what the test drives it with: a NATS client that publishes
-// as the Envoy listener does, this checkout's dispatch command, and the connection that holds the
-// leases of the background loops that call GitHub (holdBackgroundLeases).
 type rulesServer struct {
 	process   *dispatchProcess
 	database  *store.Store
@@ -114,28 +60,20 @@ type rulesServer struct {
 	natsURL   string
 	publisher *bus.Client
 	leases    *pgx.Conn
-	// env is the process's GitHub App, which another process of the same database takes too
-	// (startAnother).
-	env      map[string]string
-	bun, cli string
+	env       map[string]string
+	bun, cli  string
 }
 
-// startRulesServer is startRulesServerOn this checkout's envoy-dispatch and listener.
 func startRulesServer(t *testing.T) *rulesServer {
 	t.Helper()
 	return startRulesServerOn(t, "", "")
 }
 
-// The variables that name the builds of the pull request's base commit, which a test that compares
-// the head with the base runs (rulesBaseBinaries).
 const (
 	rulesBaseDispatchBinEnv = "RESULTS_RULES_BASE_DISPATCH_BIN"
 	rulesBaseListenerBinEnv = "RESULTS_RULES_BASE_LISTENER_BIN"
 )
 
-// rulesBaseBinaries are the base commit's envoy-dispatch and envoy-listener, which
-// RESULTS_RULES_BASE_DISPATCH_BIN and RESULTS_RULES_BASE_LISTENER_BIN name. It fails the test,
-// naming each variable that is unset.
 func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 	t.Helper()
 	dispatch, listener = os.Getenv(rulesBaseDispatchBinEnv), os.Getenv(rulesBaseListenerBinEnv)
@@ -152,23 +90,6 @@ func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 	return dispatch, listener
 }
 
-// startRulesServerOn starts dispatchBinary, an envoy-dispatch ("" builds this checkout's), on a
-// Postgres database of its own and listenerBinary, an envoy-listener ("" builds this checkout's),
-// beside it (startRulesListenerFrom), both on a NATS server of their own whose buckets a listener
-// copies are provisioned (bustest.ProvisionURL, as the operator does before a listener starts),
-// with a GitHub App whose calls go to a loopback GitHub (rulesGitHub), once both are healthy, with
-// the leases of the background loops that call GitHub held (holdBackgroundLeases). The process's
-// CI intake, which needs NATS and no GitHub App, applies each CI copy the listener publishes to
-// Dispatch's CI record in the database, and marks owed the check states of each head a copy
-// changed: the record is all a results read, the check states settler and the merge bot's gate
-// read of a head's CI, and the listener's own record does not write it. The database records the
-// CI lane active since long before any time a test delivers (cieventstest.ActivateLongAgo), so the
-// record reads a head whole from the deliveries alone.
-//
-// This checkout's build runs on a clone of its own migrated template (storetest.Open). Another
-// build runs on an empty database that it migrates at its boot (storetest.Empty): the template
-// records this checkout's migrations with their checksums, and a build that knows other checksums
-// refuses that database.
 func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *rulesServer {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
@@ -219,8 +140,6 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	}
 }
 
-// startAnother starts a second envoy-dispatch on the server's database, with the same GitHub App
-// and signing key and no NATS, once it is healthy.
 func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess {
 	t.Helper()
 	process := startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{Env: s.env, SigningKey: rulesSigningKey})
@@ -229,11 +148,8 @@ func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess 
 	return process
 }
 
-// rulesSigningKey is the DISPATCH_SIGNING_KEY of every process of a test: processes that serve one
-// database refuse to start beside one that signs with another key.
 const rulesSigningKey = "results-rules-signing-key"
 
-// logOutputOnFailure logs the output of process, called label, when the test fails.
 func logOutputOnFailure(t *testing.T, label string, process *dispatchProcess) {
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -242,10 +158,6 @@ func logOutputOnFailure(t *testing.T, label string, process *dispatchProcess) {
 	})
 }
 
-// holdBackgroundLeases takes each of rulesBackgroundLeases on a connection of its own to the
-// database databaseURL names, until the test ends, and answers that connection. duty.Exclusive
-// skips a pass whose lease another session holds, and a session-level advisory lock is given back
-// when its session closes.
 func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), databaseURL)
@@ -262,15 +174,11 @@ func holdBackgroundLeases(t *testing.T, databaseURL string) *pgx.Conn {
 	return conn
 }
 
-// rulesResultRoute is one writer of a role's result: its path for an issue, and the status it
-// answers a result it takes.
 type rulesResultRoute struct {
 	name, path string
 	took       int
 }
 
-// rulesResultRoutes are the four writers of a role's result: the record and its dry run, in each
-// version of the API.
 var rulesResultRoutes = []rulesResultRoute{
 	{"v1 POST results", "/api/v1/issues/%s/results", http.StatusCreated},
 	{"v2 POST results", "/api/v2/issues/%s/results", http.StatusCreated},
@@ -278,8 +186,6 @@ var rulesResultRoutes = []rulesResultRoute{
 	{"v2 POST results dry-run", "/api/v2/issues/%s/results/dry-run", http.StatusOK},
 }
 
-// postResult sends the test's person's result of check, verdict at commit, to route for issue,
-// with negative_control where control is not nil, and answers what the server answered.
 func (s *rulesServer) postResult(t *testing.T, route rulesResultRoute, issue, check, verdict, commit string, control *string) httpAnswer {
 	t.Helper()
 	body := map[string]any{"check": check, "verdict": verdict, "commit": commit}
@@ -289,7 +195,6 @@ func (s *rulesServer) postResult(t *testing.T, route rulesResultRoute, issue, ch
 	return s.process.send(t, http.MethodPost, fmt.Sprintf(route.path, issue), encodedBody(t, body), asUser(dispatchTestLogin))
 }
 
-// requireRefusal fails the test unless answer is status with code.
 func requireRefusal(t *testing.T, answer httpAnswer, status int, code string) {
 	t.Helper()
 	if answer.status != status || answer.code() != code {
@@ -325,8 +230,6 @@ func TestResultsRulesRefuseAPassWithNoNegativeControl(t *testing.T) {
 		name    string
 		control *string
 	}{{"absent", nil}, {"empty", &empty}, {"spaces alone", &spaces}}
-	// A dry run stores nothing whatever it answers, so only a refusal by a route or a command that
-	// stores can show that the refused pass left no result.
 	requireNoResults := func(t *testing.T, issue, id string) {
 		t.Helper()
 		if check := server.storedResults(t, issue, id); len(check.Results) != 0 {
@@ -486,19 +389,12 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 	codeQLRun := rulesCheckRun(2103, codeQL, "success", rulesOtherApp, rulesOtherAppSlug)
 	actionsCodeQL := rulesCheckRun(2104, codeQL, "failure", rulesActionsApp, rulesActionsAppSlug)
 	ownCIBuild := rulesCheckRun(2105, job, "failure", rulesOwnCIApp, rulesOwnCIAppSlug)
-	// at is run as a run of the head of pull request number: GitHub gives each run of each head an id
-	// of its own, and Dispatch's record keeps a run at the head and the suite its first delivery
-	// names, taking a delivery of the same id at another head for the same observation of it
-	// (cievidence.CompareRun), so the run a later head holds is a new run, whose id is number * 100
-	// plus the last two digits of run's.
 	at := func(number int, run map[string]any) map[string]any {
 		id := int64(number)*100 + run["id"].(int64)%100
 		moved := maps.Clone(run)
 		moved["id"], moved["html_url"] = id, fmt.Sprintf("https://github.com/%s/runs/%d", rulesRepo, id)
 		return moved
 	}
-	// open makes an issue titled title holding both checks, opens its pull request number at a head
-	// of its own, and feeds that head runs (serveHead); it answers the issue and the head.
 	open := func(t *testing.T, number int, title string, runs ...map[string]any) (string, string) {
 		t.Helper()
 		head := fmt.Sprintf("7388%036d", number)
@@ -507,8 +403,6 @@ func TestResultsRulesCountOnlyTheCIAppsRun(t *testing.T) {
 		server.serveHead(t, rulesRepo, head, number, runs...)
 		return issue, head
 	}
-	// read is check of issue at head as dispatch results reads it, once the check states settler
-	// stores the same state there (rulesReadWant).
 	read := func(t *testing.T, issue, head, check string) rulesCheck {
 		t.Helper()
 		read := server.results(t, issue, check, "")
@@ -653,9 +547,6 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 			Want: rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}})
 	})
 
-	// The listener's settlement of each head's check runs, and each settle a CI delivery asked for,
-	// must land before the import: a settle asked for after it would move the stored state with no
-	// mark from the map's change.
 	for number, head := range map[int]string{31: oldHead, 32: newHead, 33: bare, 34: unitHead, 35: failHead} {
 		server.ciSettled(t, key, number, head)
 	}
@@ -698,8 +589,6 @@ func TestResultsRulesResolveARenamedJobThroughTheMap(t *testing.T) {
 		failed := rulesCheckRun(3203, raceJob, "failure", rulesActionsApp, rulesActionsAppSlug)
 		failed["check_suite"] = map[string]any{"id": rerun.CheckSuiteID}
 		failed["started_at"], failed["completed_at"] = "2026-12-03T10:31:00Z", "2026-12-03T10:40:00Z"
-		// GitHub's latest_check_runs_count counts the check runs of a suite's newest attempt alone,
-		// and Dispatch's record counts those its workflow_job deliveries place in that attempt.
 		server.listener.postWorkflowRuns(t, rulesRepo, newHead, 32, rerun)
 		server.listener.postCheckRuns(t, rulesRepo, newHead, 32, failed)
 		server.listener.postWorkflowJobs(t, rulesRepo, newHead, rerun, failed)

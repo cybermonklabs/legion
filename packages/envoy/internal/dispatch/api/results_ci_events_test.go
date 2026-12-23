@@ -40,16 +40,12 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// The test's open pull request #7 of acme/widgets and its head H.
 const (
 	ciLaneFedRepo   = "acme/widgets"
 	ciLaneFedNumber = 7
 	ciLaneFedHead   = "c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7c1e7"
 )
 
-// The failed check run the lane delivers at the head: its name, which is c1's ci_check; its id; its
-// GitHub Actions suite and that suite's workflow run; its output's title; when it completed; and its
-// URL.
 const (
 	ciLaneFedCheck         = "unit-tests"
 	ciLaneFedRunID         = int64(900101)
@@ -60,32 +56,17 @@ const (
 	ciLaneFedRunURL        = "https://github.com/acme/widgets/runs/900101"
 )
 
-// GitHub Actions' App: its id and its slug, the actor a result derived from its run names.
 const (
 	ciLaneFedActionsApp     = int64(15368)
 	ciLaneFedActionsAppSlug = "github-actions"
 )
 
-// ciLaneFedContext is the status context the lane delivers three statuses of at the head.
 const ciLaneFedContext = "preview/deploy"
 
-// ciLaneFedSecret is the webhook secret the listener's GitHub route checks each delivery's signature
-// with.
 const ciLaneFedSecret = "ci-lane-fed-webhook-secret"
 
-// ciLaneFedListenerApp is the id of the listener's own App, the one App whose webhook may deliver a
-// status the route copies onto the lane (webhook.WithStatusApp). Every delivery here comes through
-// that App's webhook.
 const ciLaneFedListenerApp = "901"
 
-// ciLaneFedRig is the CI lane of one test: a NATS server of its own, whose notification stream the
-// listener's publisher owns, as a shared listener's does; the listener's GitHub route with the copies
-// of CI deliveries on (webhook.WithCICopies), publishing through that publisher; and Dispatch's CI
-// intake, which delivers from its durable dispatch-ci into the CI record in the test server's
-// database. A delivery the rig sends reaches the record only as production's does: signed, through
-// the route, the stream and the intake. The route has no CI-lane stream of its own
-// (webhook.WithCILane): Dispatch's intake reads the copies on the notification stream, not that
-// stream.
 type ciLaneFedRig struct {
 	t         *testing.T
 	pool      *store.Pool
@@ -93,10 +74,6 @@ type ciLaneFedRig struct {
 	route     http.Handler
 }
 
-// newCILaneFedRig starts the lane of the server whose database pool is pool, recorded active since
-// long before any delivery (cieventstest.ActivateLongAgo): the NATS server and the listener's
-// publisher, then the CI intake on a reservation of pool's lease pool, which it waits for until the
-// intake has made its durable, so the stream keeps every copy published after for it.
 func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	t.Helper()
 	cieventstest.ActivateLongAgo(t, pool)
@@ -127,9 +104,6 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	return &ciLaneFedRig{t: t, pool: pool, publisher: publisher, route: route}
 }
 
-// deliver sends body to the listener's route as GitHub sends a delivery of event through the
-// listener App's webhook: under a delivery GUID of its own, signed with the route's secret, with
-// hook target headers that name that App. A delivery the route does not answer 200 fails the test.
 func (r *ciLaneFedRig) deliver(event string, body map[string]any) {
 	r.t.Helper()
 	raw, err := json.Marshal(body)
@@ -142,9 +116,6 @@ func (r *ciLaneFedRig) deliver(event string, body map[string]any) {
 	})
 }
 
-// postSignedDelivery posts body to route, the listener's GitHub route, as GitHub posts a delivery
-// of event under the delivery GUID id, signed with secret (X-Hub-Signature-256), with each of
-// headers set too. A delivery the route does not answer 200 fails t.
 func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id string, body []byte, headers map[string]string) {
 	t.Helper()
 	mac := hmac.New(sha256.New, []byte(secret))
@@ -163,10 +134,6 @@ func postSignedDelivery(t *testing.T, route http.Handler, secret, event, id stri
 	}
 }
 
-// settle waits until the intake has applied and acknowledged every copy the route published: its
-// durable holds no copy it has not delivered and none it has not acknowledged, and the intake
-// acknowledges a copy only once the batch that applied it has committed. A copy the intake parked
-// instead of applying fails the test, with its kind and its reason.
 func (r *ciLaneFedRig) settle(what string) {
 	r.t.Helper()
 	testwait.Until(r.t, "the CI intake to apply "+what, func() (string, bool) {
@@ -188,7 +155,6 @@ func (r *ciLaneFedRig) settle(what string) {
 	}
 }
 
-// read is Dispatch's CI record of the head as its readers read it (cievents.StoreReader).
 func (r *ciLaneFedRig) read() cievents.Head {
 	r.t.Helper()
 	head, err := cievents.StoreReader{Queryer: r.pool}.Read(r.t.Context(), ciLaneFedRepo, ciLaneFedHead)
@@ -198,9 +164,6 @@ func (r *ciLaneFedRig) read() cievents.Head {
 	return head
 }
 
-// ciLaneFedNoListenerRecord is the listener's own CI record (webhook.CIRecorder; in a deployment the
-// listener's cistore), which records nothing here. The results routes read Dispatch's record alone,
-// and a listener record that stays empty cannot be where one of their answers came from.
 type ciLaneFedNoListenerRecord struct{}
 
 func (ciLaneFedNoListenerRecord) Record(context.Context, contracts.CIObservation) error { return nil }
@@ -225,26 +188,18 @@ func (ciLaneFedNoListenerRecord) RecordStatusHeld(context.Context, contracts.Sta
 	return 0, nil
 }
 
-// ciLaneFedRepository is the repository member of each delivery: acme/widgets as GitHub names it.
 func ciLaneFedRepository() map[string]any {
 	return map[string]any{"id": 4207, "name": "widgets", "full_name": ciLaneFedRepo, "owner": map[string]any{"login": "acme"}, "default_branch": "main"}
 }
 
-// ciLaneFedPullRequest is the pull request member a CI delivery of the head lists: #7, whose head is
-// the head.
 func ciLaneFedPullRequest() map[string]any {
 	return map[string]any{"number": ciLaneFedNumber, "head": map[string]any{"sha": ciLaneFedHead, "ref": "feature"}, "base": map[string]any{"ref": "main"}}
 }
 
-// ciLaneFedActionsAppObject is the app member of a run or a suite of GitHub Actions.
 func ciLaneFedActionsAppObject() map[string]any {
 	return map[string]any{"id": ciLaneFedActionsApp, "slug": ciLaneFedActionsAppSlug}
 }
 
-// ciLaneFedFailedRun is the check_run delivery of the failed run: completed with the conclusion
-// failure, named ciLaneFedCheck, of GitHub Actions, in suite ciLaneFedSuiteID at the head, created
-// when its workflow run started (ciLaneFedSuiteCreatedAt), its output titled ciLaneFedTitle with no
-// summary, completed at ciLaneFedCompletedAt.
 func ciLaneFedFailedRun() map[string]any {
 	return map[string]any{
 		"action": "completed", "repository": ciLaneFedRepository(),
@@ -257,12 +212,8 @@ func ciLaneFedFailedRun() map[string]any {
 	}
 }
 
-// ciLaneFedSuiteCreatedAt is when GitHub created the failed run's suite: when its workflow run
-// started (ciLaneFedWorkflowRun).
 const ciLaneFedSuiteCreatedAt = "2026-12-18T09:55:00Z"
 
-// ciLaneFedSuite is the check_suite delivery of the failed run's suite: completed, of GitHub Actions,
-// at the head, created at ciLaneFedSuiteCreatedAt, counting one run in its newest attempt.
 func ciLaneFedSuite() map[string]any {
 	return map[string]any{
 		"action": "completed", "repository": ciLaneFedRepository(),
@@ -274,8 +225,6 @@ func ciLaneFedSuite() map[string]any {
 	}
 }
 
-// ciLaneFedWorkflowRun is the workflow_run delivery of the suite's workflow run: attempt 1 of a
-// pull_request run of .github/workflows/ci.yaml whose check suite is ciLaneFedSuiteID, completed.
 func ciLaneFedWorkflowRun() map[string]any {
 	return map[string]any{
 		"action": "completed", "repository": ciLaneFedRepository(),
@@ -288,8 +237,6 @@ func ciLaneFedWorkflowRun() map[string]any {
 	}
 }
 
-// ciLaneFedStatusStep is one status of ciLaneFedContext the lane delivers at the head: name says
-// which of the three it is, then its GitHub id, its state and its created_at.
 type ciLaneFedStatusStep struct {
 	name      string
 	id        int64
@@ -297,8 +244,6 @@ type ciLaneFedStatusStep struct {
 	createdAt time.Time
 }
 
-// ciLaneFedStatusSteps are the three statuses, each newer than the one before by created_at and by
-// GitHub's id, so each replaces the one before in the context's row.
 func ciLaneFedStatusSteps() []ciLaneFedStatusStep {
 	at := func(minute int) time.Time { return time.Date(2026, time.December, 18, 10, minute, 0, 0, time.UTC) }
 	return []ciLaneFedStatusStep{
@@ -308,8 +253,6 @@ func ciLaneFedStatusSteps() []ciLaneFedStatusStep {
 	}
 }
 
-// ciLaneFedStatus is the status delivery of step: its id, state and created_at, of ciLaneFedContext
-// at the head.
 func ciLaneFedStatus(step ciLaneFedStatusStep) map[string]any {
 	at := step.createdAt.Format(time.RFC3339)
 	return map[string]any{
@@ -319,17 +262,10 @@ func ciLaneFedStatus(step ciLaneFedStatusStep) map[string]any {
 	}
 }
 
-// ciLaneFedNamed reports whether one of problems is named name: each problem begins with its name and
-// a colon.
 func ciLaneFedNamed(problems []string, name string) bool {
 	return slices.ContainsFunc(problems, func(problem string) bool { return strings.HasPrefix(problem, name+":") })
 }
 
-// ciLaneFedFailureProblems is every way check, c1 as route answers it, differs from c1 failed from
-// the failed run, each named by what differs: its ci member (ci state, ci case, ci run, ci result,
-// ci commit, ci repo, ci line, ci detail), its one derived result (derived result) and that result's
-// fields (result id, result verdict, result role, result run, result commit, observed, actor,
-// created_at, commit stands), and its pass that stands (pass stands). None means c1 read failed.
 func ciLaneFedFailureProblems(route string, check displaymodel.CheckBlock) []string {
 	var problems []string
 	add := func(name, format string, args ...any) {
@@ -390,11 +326,6 @@ func ciLaneFedFailureProblems(route string, check displaymodel.CheckBlock) []str
 	return problems
 }
 
-// ciLaneFedStatusProblems is every way head, Dispatch's CI record of the head, differs from what it
-// must hold of ciLaneFedContext once step has landed, each named by what differs, judged by the
-// context's row (Head.Statuses) alone: no status (the record holds no status of the context) and
-// not in its place (the row holds another status than step's, by GitHub id, state or created_at).
-// None means the record holds step's status alone.
 func ciLaneFedStatusProblems(head cievents.Head, step ciLaneFedStatusStep) []string {
 	var held []cievidence.Status
 	for _, status := range head.Statuses {
@@ -418,10 +349,6 @@ func ciLaneFedStatusProblems(head cievents.Head, step ciLaneFedStatusStep) []str
 	return nil
 }
 
-// ciReadProblems is every CI read counter, the GitHub a results server reads, took, each named by
-// its kind (ciReadKinds); or, for a counter that took no request at all, the one problem UNKNOWN,
-// since a count of zero would then claim what the counter never saw. None means the counter saw the
-// server's requests and none of them read CI.
 func ciReadProblems(counter *githubtest.Counter) []string {
 	summary := counter.Summary()
 	if summary == "UNKNOWN" {
@@ -474,8 +401,6 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciLaneFedCheck+`"`))
 	writeHead(t, database, ciLaneFedRepo, ciLaneFedNumber, ciLaneFedHead, "open", issue.Key)
 
-	// Negative control, an empty record: before the lane delivers anything, the record holds no row of
-	// H, and the check of c1's answer names its state and its missing result in both routes.
 	if empty := lane.read(); empty.Known {
 		t.Fatalf("Dispatch's CI record holds a row of %s (%+v) before the lane delivered anything, so the control reads no empty record", ciLaneFedHead, empty)
 	}
@@ -534,9 +459,6 @@ func TestAFailedCheckRunFromTheCILaneReadsFailedInBothResultsRoutesWithNoCIRead(
 		t.Errorf("the results reads and the lane: %s", problem)
 	}
 
-	// Negative controls of the count: a GitHub that took no request answers UNKNOWN, and a
-	// check_runs, a check_suites and a statuses read, sent to the server's own GitHub after the reads
-	// above, are each named.
 	if problems := ciReadProblems(githubtest.NewCounter(t, githubtest.Spec{Handle: http.NotFound})); !ciLaneFedNamed(problems, "UNKNOWN") {
 		t.Errorf("negative control, a GitHub that took no request: the count names no UNKNOWN problem (%q), so an empty count would read as no CI read", problems)
 	}

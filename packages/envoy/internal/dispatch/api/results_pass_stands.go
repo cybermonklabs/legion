@@ -97,7 +97,6 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			// A failed read takes precedence over an undecided snapshot or record.
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}

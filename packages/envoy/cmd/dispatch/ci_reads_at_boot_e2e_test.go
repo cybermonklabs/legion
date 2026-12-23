@@ -2,31 +2,6 @@
 
 package main
 
-// The production and approval-check cases boot Dispatch against a real database and broker.
-// The intake's first bind must skip R0, which was published before the consumer existed. The
-// lane is activated before the CI facts used in the cases.
-//
-// R2's conflicting completions remain unresolved, without a GitHub read, while the stream
-// retains them. With Dispatch stopped, ci-purge removes a later copy of R2's completed delivery
-// but leaves the listener's receipt. The next boot sees the same stream epoch and a first retained
-// sequence beyond the checkpoint's next sequence. It reads R2 once and stores the answer. Two
-// lost status copies with no receipts still leave their contexts unread, at H1 and a merge group.
-// The purge's gap row must still be logged and counted.
-//
-// After the restart, check run R1 still has no completion; suite S lacks a run of its latest
-// attempt; suite N lacks the placements for its latest attempt; and a marker hides an older
-// status. Those retained rows trigger no CI reads. Signed webhooks then complete R1, supply S's
-// missing run and N's placements, and resolve the status. The test reads the results routes and
-// waits for the merge window, which can only read its own named checks, not repair this evidence.
-//
-// The backfill case uses its own database and broker. It runs the paced operator command in
-// statuses-only and full modes across gaps and activation changes. It checks which heads and
-// pages were read and that changed rows come from the command's typed lane answers.
-//
-// From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server:
-//
-//	go test -tags e2e -count=1 -run '^TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached$' ./cmd/dispatch/
-
 import (
 	"context"
 	"encoding/json"
@@ -62,43 +37,26 @@ import (
 	hubtopology "github.com/sjawhar/envoy/topology"
 )
 
-// bootReadsWait bounds each wait of the run for a line of the server or a fact of its record: each
-// comes within seconds of its cause on a loaded machine, so one that has not come is a failure.
 const bootReadsWait = 90 * time.Second
 
-// bootReadsBaseAhead is how far after the run's start its GitHub times begin: past the lane's
-// activation, which the step records once the first boot binds, by more than the activation rule's
-// 5 minutes (cievents.GapBeforeActivation), so the rule marks no fact of the run.
 const bootReadsBaseAhead = 20 * time.Minute
 
-// bootReadsActivationReasons are the gap reasons the activation rule gives; the main step's record
-// holds none of them.
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
-// The lines the CI intake and the window write, and the counter of gaps.
 const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
 const bootReadsWindowPassLine = `msg="dispatch: merge window reconcile pass"`
 const bootReadsDeliveryPassLine = `msg="dispatch delivery: delivery is not configured`
 
-// bootReadsVerification is H1's issue's Verification document: one check CI proves by R2's name, so
-// the results routes read H1's record.
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
 	"The unit tests pass at the head.\n:::\n"
 
-// bootReadsLoop is one GitHub loop of the server and the line it writes once it ran a pass.
 type bootReadsLoop struct {
-	// name is the loop's.
-	name string
-	// line is what the server writes once the loop ran a pass.
-	line string
-	// firstBootOnly says only the first boot of a database writes it: one process serves each
-	// period of the merge window's complete pass, and the second boot starts inside the first's.
+	name          string
+	line          string
 	firstBootOnly bool
 }
 
-// bootReadsLoops are the loops whose first pass each boot waits for. The architecture import writes
-// no line of a pass, and the merge bot, off for both repositories, runs no loop.
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
 	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
@@ -109,7 +67,6 @@ var bootReadsLoops = []bootReadsLoop{
 	{"the merge window evaluator", `msg="dispatch: merge window pass"`, true},
 }
 
-// bootReadsTestSettings are the hooks and the five settings that shorten or start a loop.
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
 	settings["DISPATCH_TEST_HOOKS"] = "1"
@@ -144,11 +101,6 @@ func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 	})
 }
 
-// bootReadsMainStep runs the main step with the settings files files; approvalCheck says they set
-// the merge window's approval check. Once the first boot's intake holds a stored position, the
-// step records the lane's activation, as the cutover does, and requires every GitHub time of the
-// run, counted from base, to fall more than 5 minutes after the activation's stored time, so the
-// activation rule marks nothing and each incomplete read is its context's own gap.
 func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s := newBootReadsServer(t, files)
 	first := s.start("the first boot")
@@ -170,52 +122,29 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.assert(approvalCheck)
 }
 
-// bootReadsServer is one run of the main step.
 type bootReadsServer struct {
-	// t is the run's test.
-	t *testing.T
-	// database is the run's database.
-	database *store.Store
-	// databaseURL is how each process and command of the run reaches it.
-	databaseURL string
-	// natsURL is the hub member each process and command of the run connects to.
-	natsURL string
-	// lane publishes GitHub's deliveries on the lane and reads the lane back.
-	lane *bootReadsLane
-	listener *rulesListener
-	// lostRun is the listener's receipt for R2; its raw copy is removed by the purge.
-	lostRun      contracts.GitHubCIReceipt
-	lostRunEpoch int64
-	// github is the run's GitHub.
-	github *bootReadsGitHub
-	// binary is the server build, dispatchd-test.
-	binary string
-	// env is the server's settings beside the ones the harness gives every process.
-	env map[string]string
-	// process is the server that serves now.
-	process *dispatchProcess
-	// base is the GitHub time the run's objects count from: bootReadsBaseAhead after the run began,
-	// so after the activation the step records once the first boot binds.
-	base time.Time
-	// activatedAt is the stored time of the lane's activation the step records.
-	activatedAt time.Time
-	// short, partial and unplaced are S, P and N.
-	short, partial, unplaced bootReadsRerun
-	// restartSeq is the last sequence the purge removed.
-	restartSeq uint64
-	// firstMetrics is what the first boot's /metrics served before it stopped.
-	firstMetrics string
-	// readsBeforeResults and readsAfterWindow are the repair's reads before the results reads and
-	// after the window's pass.
+	t                                    *testing.T
+	database                             *store.Store
+	databaseURL                          string
+	natsURL                              string
+	lane                                 *bootReadsLane
+	listener                             *rulesListener
+	lostRun                              contracts.GitHubCIReceipt
+	lostRunEpoch                         int64
+	github                               *bootReadsGitHub
+	binary                               string
+	env                                  map[string]string
+	process                              *dispatchProcess
+	base                                 time.Time
+	activatedAt                          time.Time
+	short, partial, unplaced             bootReadsRerun
+	restartSeq                           uint64
+	firstMetrics                         string
 	readsBeforeResults, readsAfterWindow []string
-	// preBindSeq is the stream sequence of R0's delivery, published before the server first bound.
-	preBindSeq uint64
-	// bound is dispatch-ci as the hub answered it once the first boot's intake had bound.
-	bound *nats.ConsumerInfo
+	preBindSeq                           uint64
+	bound                                *nats.ConsumerInfo
 }
 
-// newBootReadsServer makes the main step's database, hub, GitHub and settings, with settings files
-// files.
 func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	t.Helper()
 	database := storetest.Open(t)
@@ -256,9 +185,6 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	return s
 }
 
-// bootReadsSettings is the server's settings: files' values, a later file's over an earlier one's,
-// the settings a test supplies (suppliedValues) with the API base apiBase and the conflict worker
-// workerURL, and the run's test settings.
 func bootReadsSettings(t *testing.T, apiBase, workerURL string, files []string) map[string]string {
 	t.Helper()
 	read := make([]settingsFile, 0, len(files))
@@ -273,7 +199,6 @@ func bootReadsSettings(t *testing.T, apiBase, workerURL string, files []string) 
 	return env
 }
 
-// seed stores the project, both issues and both pull requests' rows before the server starts.
 func (s *bootReadsServer) seed() {
 	s.t.Helper()
 	ctx := testwait.Context(s.t)
@@ -299,7 +224,6 @@ func (s *bootReadsServer) seed() {
 	}
 }
 
-// start starts the server, label naming the boot in a failure, and waits until it serves.
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
@@ -313,8 +237,6 @@ func (s *bootReadsServer) start(label string) *dispatchProcess {
 	return process
 }
 
-// awaitLoops waits for the line of each loop's first pass in process, the merge window's only in
-// the first boot.
 func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 	s.t.Helper()
 	for _, loop := range bootReadsLoops {
@@ -329,8 +251,6 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 	}
 }
 
-// gap purges two pending status copies and R2's pending check run copy, but keeps R2's receipt.
-// It exercises the operator command and the restart's loss detection, alert, and exact read.
 func (s *bootReadsServer) gap(first *dispatchProcess) {
 	t := s.t
 	t.Helper()
@@ -394,16 +314,12 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	second := s.start("the boot after the purge")
-	// The alert policy dispatch-ci-intake-gap opens on a container log line its filter matches:
-	// textPayload=~"level=ERROR msg=\"<bootReadsGapLine>\"". The post quotes the filter, the captured
-	// line and the command the policy names, envoy-dispatch ci-backfill --statuses-only.
 	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
 	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
 		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
 		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
 	})
 	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
-	// The counter counts one for each gap row, whoever wrote it, not one for each message it holds.
 	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
@@ -416,7 +332,6 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	})
 }
 
-// purge runs `envoy-dispatch ci-purge --seq seq` as an operator runs it and answers its output.
 func (s *bootReadsServer) purge(seq uint64) string {
 	s.t.Helper()
 	home := s.t.TempDir()
@@ -431,15 +346,11 @@ func (s *bootReadsServer) purge(seq uint64) string {
 	return string(out)
 }
 
-// bootReadsGapRow is one row of ci_event_gaps.
 type bootReadsGapRow struct {
-	// first and last are its sequences.
-	first, last uint64
-	// closed and counted say whether its closed_at and counted_at are set.
+	first, last     uint64
 	closed, counted bool
 }
 
-// gapRows reads ci_event_gaps in the order its rows were written.
 func (s *bootReadsServer) gapRows() []bootReadsGapRow {
 	s.t.Helper()
 	rows, err := s.database.Pool.Query(context.Background(), `select first_seq, last_seq, closed_at is not null, counted_at is not null
@@ -464,8 +375,6 @@ func (s *bootReadsServer) gapRows() []bootReadsGapRow {
 	return gaps
 }
 
-// deliverConflictingR2 applies two differing completions under a retained checkpoint. It proves
-// that the run stays unresolved through a reconcile pass before R2 is exposed to a real loss.
 func (s *bootReadsServer) deliverConflictingR2() {
 	s.t.Helper()
 	l, base, h := s.lane, s.base, bootReadsH1
@@ -483,7 +392,6 @@ func (s *bootReadsServer) deliverConflictingR2() {
 	}
 }
 
-// deliverH1 publishes the retained copies about H1 and waits until the intake has applied them.
 func (s *bootReadsServer) deliverH1() {
 	s.t.Helper()
 	l, base, h := s.lane, s.base, bootReadsH1
@@ -500,8 +408,6 @@ func (s *bootReadsServer) deliverH1() {
 	l.awaitApplied(l.last)
 }
 
-// completeRetainedRuns checks both sides of the missing evidence: no automatic read while only
-// the retained copies are available, then complete stored rows after signed GitHub webhooks.
 func (s *bootReadsServer) completeRetainedRuns() {
 	t := s.t
 	t.Helper()
@@ -564,13 +470,10 @@ func (s *bootReadsServer) awaitDeliveryPass() {
 	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
 	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
 		now := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
-		// The first pass to finish may have started before intake applied the fixture.
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
 }
 
-// markedFlow keeps each older status hidden through reconcile passes. Only a whole signed
-// delivery of the context supplies a value; a retained marker does not authorize a read.
 func (s *bootReadsServer) markedFlow() {
 	t := s.t
 	t.Helper()
@@ -596,8 +499,6 @@ func (s *bootReadsServer) markedFlow() {
 	}
 }
 
-// marked is what the record holds of ci/marked: its served status, whether it serves one, and
-// whether a gap names the context, which makes it an incomplete read.
 func (s *bootReadsServer) marked() (status cievidence.Status, held, incomplete bool) {
 	head := s.head(bootReadsH1)
 	for _, served := range head.Statuses {
@@ -609,10 +510,6 @@ func (s *bootReadsServer) marked() (status cievidence.Status, held, incomplete b
 	return status, held, incomplete
 }
 
-// requireIncomplete fails the run unless the record holds ci/marked as an incomplete read now, with
-// no decided status in its place: an older one kept or restored would be read once the gap went.
-// Each gap that touches ci/marked must be its marker's (cievents.GapBodyOmitted), never the
-// activation rule's.
 func (s *bootReadsServer) requireIncomplete(when string) {
 	s.t.Helper()
 	if status, held, incomplete := s.marked(); !incomplete || held && status.State != "" {
@@ -631,7 +528,6 @@ func (s *bootReadsServer) requireIncomplete(when string) {
 	s.t.Logf("%s the record holds ci/marked as an incomplete read, by the reasons %v", when, reasons)
 }
 
-// awaitMarked waits for the record to serve the signed status with its ID and creation time.
 func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Helper()
 	bootReadsAwait(s.t, what, func() (string, bool) {
@@ -642,9 +538,6 @@ func (s *bootReadsServer) awaitMarked(what string, want cievidence.Status) {
 	s.t.Logf("%s: the record holds ci/marked as %+v", what, want)
 }
 
-// readResultsAndWindow writes H1's issue's Verification document, reads both results routes of the
-// issue and waits for one more merge window reconcile pass, keeping the repair's reads before the
-// reads and after the pass.
 func (s *bootReadsServer) readResultsAndWindow() {
 	t := s.t
 	t.Helper()
@@ -663,8 +556,6 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	s.readsAfterWindow = s.repairReads()
 }
 
-// assert runs the main step's assertions, each a subtest named after it; approvalCheck says the
-// settings set the merge window's approval check.
 func (s *bootReadsServer) assert(approvalCheck bool) {
 	t := s.t
 	requests := s.github.counter.Requests()
@@ -797,7 +688,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		for key, suffix := range map[string]string{
 			fmt.Sprintf("check_run %d", bootReadsRunR1):   "ci.check_run.completed",
 			fmt.Sprintf("check_run %d", s.short.withheld): "ci.check_run.completed",
-			"status " + bootReadsMarked:                  "ci.status.success",
+			"status " + bootReadsMarked:                   "ci.status.success",
 		} {
 			row := rows[key]
 			if row.seq <= int64(s.restartSeq) || row.epoch != s.lostRunEpoch {
@@ -924,8 +815,6 @@ func (s *bootReadsServer) requireOnlyLostRunRead(t *testing.T) {
 	}
 }
 
-// repairReads are the CI reads of the repair's client the fake took, in order: every request with
-// its User-Agent but its credential reads.
 func (s *bootReadsServer) repairReads() []string {
 	var reads []string
 	for _, r := range s.github.counter.Requests() {
@@ -936,7 +825,6 @@ func (s *bootReadsServer) repairReads() []string {
 	return reads
 }
 
-// forbiddenNames are the CI objects that cannot authorize automatic reads.
 func (s *bootReadsServer) forbiddenNames() map[string]string {
 	names := map[string]string{bootReadsH2: "H2"}
 	names[strconv.FormatInt(bootReadsRunR1, 10)] = "retained R1"
@@ -962,7 +850,6 @@ func (s *bootReadsServer) forbiddenNames() map[string]string {
 	return names
 }
 
-// head is the record of sha.
 func (s *bootReadsServer) head(sha string) cievents.Head {
 	s.t.Helper()
 	head, err := cievents.Read(context.Background(), s.database.Pool, bootReadsRepo, sha)
@@ -972,7 +859,6 @@ func (s *bootReadsServer) head(sha string) cievents.Head {
 	return head
 }
 
-// awaitHead waits until read holds of H1's record.
 func (s *bootReadsServer) awaitHead(what string, read func(cievents.Head) (string, bool)) {
 	s.t.Helper()
 	bootReadsAwait(s.t, what, func() (string, bool) { return read(s.head(bootReadsH1)) })

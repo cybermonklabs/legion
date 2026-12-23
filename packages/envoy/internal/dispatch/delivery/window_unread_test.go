@@ -126,8 +126,6 @@ func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head
 	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowGreenRecord))
 }
 
-// Simulate an observation writer that does not name the version or unread-causes columns.
-// The database supplies the version and clears the event read's cause at commit.
 func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int, head string, in cievents.WindowChecks) error {
 	if in.Evidence == nil {
 		var err error
@@ -183,14 +181,10 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	return nil
 }
 
-// windowViewOf projects a fixture without a verdict App.
 func windowViewOf(record cievents.Head) cievents.WindowChecks {
 	return windowView(record, "")
 }
 
-// windowChangedRecord is windowGreenRecord a state later, with one more check, lint, passed in a
-// suite of its own: a write that answers a read checks row with another view writes the view of a
-// record like this one, whose higher generation replaces the held view.
 func windowChangedRecord() cievents.Head {
 	changed := windowGreenRecord
 	changed.Generation++

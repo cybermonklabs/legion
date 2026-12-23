@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// insertRun stores run as a completed run first delivered at(seq), straight into the table, so a
-// test of what reads or marks a row needs no handler.
 func insertRun(t *testing.T, pool *store.Pool, run testRun, seq uint64) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name,
@@ -22,8 +20,6 @@ func insertRun(t *testing.T, pool *store.Pool, run testRun, seq uint64) {
 	}
 }
 
-// recordParked runs RecordParkedRead for answer, parked from the message at (testEpoch, 99)
-// published at publishedAt, in a transaction of its own.
 func recordParked(t *testing.T, pool *store.Pool, answer contracts.CIRepair, publishedAt time.Time) {
 	t.Helper()
 	ctx := t.Context()

@@ -300,7 +300,6 @@ func checkRunBody(id int64, conclusion string) string {
 	return checkRunBodyAt(id, "abc123", conclusion)
 }
 
-// checkRunBodyAt is checkRunBody at head.
 func checkRunBodyAt(id int64, head, conclusion string) string {
 	return fmt.Sprintf(`{"action":"completed","check_run":{"id":%d,"head_sha":%q,"name":"build","status":"completed",`+
 		`"conclusion":%q,"started_at":"2026-12-19T05:00:00Z","completed_at":"2026-12-19T05:01:00Z",`+
@@ -417,8 +416,6 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	}
 	r.start()
 	r.awaitBound()
-	// marks clears the marks, publishes a check_run delivery under delivery whose body is body, waits
-	// for the intake to acknowledge it, and counts the issue's marks.
 	marks := func(delivery, body string) int {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {

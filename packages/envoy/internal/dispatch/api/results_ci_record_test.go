@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// workflowRunsFixture is the workflow runs of testdata/name, one JSON object a line, each as
-// GitHub's listing of a head's workflow runs or its read of one attempt gave it, which must hold
-// count of them.
 func workflowRunsFixture(t *testing.T, name string, count int) []ciWorkflowRun {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -53,8 +50,6 @@ func workflowRunsFixture(t *testing.T, name string, count int) []ciWorkflowRun {
 	return runs
 }
 
-// ciNumberOf is value, a number a check run map holds, as an int64: encoding/json decodes one into
-// float64, which holds GitHub's ids exactly, and completedRun writes Go's own integers.
 func ciNumberOf(value any) int64 {
 	switch number := value.(type) {
 	case float64:
@@ -67,36 +62,25 @@ func ciNumberOf(value any) int64 {
 	return 0
 }
 
-// ciRunAppOf is the id of the App that created run, 0 where it names none.
 func ciRunAppOf(run map[string]any) int64 {
 	app, _ := run["app"].(map[string]any)
 	return ciNumberOf(app["id"])
 }
 
-// ciRunSuiteOf is the id of run's check suite, 0 where it names none.
 func ciRunSuiteOf(run map[string]any) int64 {
 	suite, _ := run["check_suite"].(map[string]any)
 	return ciNumberOf(suite["id"])
 }
 
-// deliverCIRunsAlone writes runs, check runs as GitHub's REST answer gives them, into Dispatch's
-// CI record of repo at sha as their check_run deliveries alone, and nothing of their suites: the
-// record holds a gap of each suite they name (cievents.GapSuiteRunning), which touches the names
-// of that suite and every name the record does not hold at the head.
 func deliverCIRunsAlone(t *testing.T, rig *ciRecordRig, repo, sha string, runs []map[string]any) {
 	t.Helper()
 	rig.w().RunObjects(repo, sha, runs...)
 }
 
-// ciRecordLacks is how the detail of name begins at head, the head of repo#number, where a gap of
-// Dispatch's CI record there touches name: the record of the head does not hold every fact of the
-// runs of that name, followed by the gap.
 func ciRecordLacks(head, repo string, number int, name string) string {
 	return fmt.Sprintf("Dispatch's CI record of %s, the head of %s#%d does not hold every fact of the runs named %s: ", head, repo, number, name)
 }
 
-// assertReadFailed asserts that check, whose ci_check is run, reads unread for read_failed with
-// each of words in its detail, and holds no result and no pass that stands.
 func assertReadFailed(t *testing.T, check displaymodel.CheckBlock, run string, words ...string) {
 	t.Helper()
 	assertCI(t, check, run, model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf(check.BlockID, run, ciCaseReadFailed))
@@ -186,13 +170,11 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 		workflowRunsFixture(t, "workflow-run-attempts-rerun.jsonl", 2)...)
 	partial := checkRunsFixture(t, "check-runs-partial-rerun.jsonl", 314)
 	for index, row := range []struct {
-		name      string
-		repo      string
-		job       string
-		runs      []map[string]any
-		workflows []ciWorkflowRun
-		// alone writes the runs' check_run deliveries alone and nothing of their suites
-		// (deliverCIRunsAlone).
+		name          string
+		repo          string
+		job           string
+		runs          []map[string]any
+		workflows     []ciWorkflowRun
 		alone         bool
 		state, ciCase string
 		result        string

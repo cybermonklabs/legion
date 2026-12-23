@@ -122,9 +122,6 @@ const RefusedRoute = "refused"
 // Package api mounts the socket under it.
 const LiveSocketRoute = "/ws/live"
 
-// fieldBytes bounds the caller-written text the line keeps (the request path and a named
-// session's id), as the previous-token log bounds the caller fields it writes
-// (auth.PreviousTokenCallerBytes).
 const fieldBytes = 256
 
 // StatusClientClosed is the status the line gives a request whose client closed it before its
@@ -133,95 +130,55 @@ const fieldBytes = 256
 // still reads.
 const StatusClientClosed = 499
 
-// callerKey carries the request's recorder, which the authentication layer names the caller on.
-// A nil *recorder under it masks the request's recorder (Detached).
 type callerKey struct{}
 
-// recorder is one request's response writer and its line's facts. It wraps the server's writer
-// rather than replacing it, and carries through the three interfaces Dispatch's handlers take it
-// for: Flusher for the body drain's flush of an answer (api.drainingWriter), Hijacker for the
-// websocket upgrade, and ReaderFrom so an artifact download still streams through the server's own
-// copy.
 type recorder struct {
 	http.ResponseWriter
-	// route is the registered pattern, shared by access and handler-error lines.
-	route string
-	// mu guards optional request facts and the caller, which other goroutines can note or read.
-	mu   sync.Mutex
-	kind string
-	id   string
-	// credential is the owner or subject a bearer's credential proved, kept when the bearer then
-	// names a session (which is text the caller wrote), so the line still says whose credential
-	// acted. Empty when the caller is that credential itself, a person, or the shared token.
+	route                 string
+	mu                    sync.Mutex
+	kind                  string
+	id                    string
 	credential            string
 	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
 	pluginReceiptAcceptMS float64
-	// Search fields record the request hash, the primary statement and any fallback.
-	searchKey      string
-	searchShape    string
-	searchFallback string
+	searchKey             string
+	searchShape           string
+	searchFallback        string
 
-	// These identify successful conversation writes, never request body fields.
 	uploadArtifactID      string
 	uploadArtifactVersion int
 	directMessageID       string
 	liveViewMessage       bool
 
-	status  int
-	written int64
-	// Browser timing is opt-in. Only the final writer assigns the ID, outside the keyed answer
-	// whose headers a replay keeps.
-	browserTiming   bool
-	browserTimingID string
-	// request is the request's own context as net/http gave it, which net/http cancels when the
-	// connection stops reading or writing (MarkClosedByClient), and which no layer of Dispatch
-	// cancels.
-	request context.Context
-	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
-	closedByClient bool
-	// cut is where the request's cut came from (NoteCut).
-	cut CutSource
-	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
-	timing Timing
-	// readShape is the form a route that reads in more than one form read the request in
-	// (NoteReadShape).
-	readShape string
-	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
-	// and clock, start and method are what it reads beside route, set only beside it. streaming
-	// says whether the response streams (streams), set with status once its status and headers are
-	// fixed (startResponse). lastWrite is when the reply's last write ended, and observed that the
-	// request has been observed, at a streaming response's first byte. source is what ReadFrom
-	// hands the server's copy of a streaming response, so it observes at its source's first byte
-	// (sourceRead). All of them are the handler's goroutine's, as status is, and none is touched
-	// while observer is nil.
-	observer  *Observer
-	clock     clock.Clock
-	start     time.Time
-	method    string
-	streaming bool
-	lastWrite time.Time
-	observed  bool
-	source    sourceRead
-	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
-	// log: nil is the default logger as it is when the line is written.
-	logger *slog.Logger
-	// The Inbox fields (NoteInboxDismissed and the setters beside it). Each count has a set flag
-	// beside it, so a count noted as 0 is written as 0 and one never noted is not written.
+	status                                           int
+	written                                          int64
+	browserTiming                                    bool
+	browserTimingID                                  string
+	request                                          context.Context
+	closedByClient                                   bool
+	cut                                              CutSource
+	timing                                           Timing
+	readShape                                        string
+	observer                                         *Observer
+	clock                                            clock.Clock
+	start                                            time.Time
+	method                                           string
+	streaming                                        bool
+	lastWrite                                        time.Time
+	observed                                         bool
+	source                                           sourceRead
+	logger                                           *slog.Logger
 	inboxDismissed, inboxGated, inboxQuoted          int
 	inboxDismissedSet, inboxGatedSet, inboxQuotedSet bool
 	inboxState                                       InboxState
 	inboxPage                                        InboxPage
-	// ciHeads is the count NoteCIHeads recorded, written where ciHeadsSet says it was noted.
-	ciHeads    CIHeads
-	ciHeadsSet bool
+	ciHeads                                          CIHeads
+	ciHeadsSet                                       bool
 }
 
-// log is the logger the request's lines are written to: its logger, and slog.Default() while that
-// is nil. Each line calls it and nothing keeps its answer, so a nil logger writes where the default
-// points at that line.
 func (rec *recorder) log() *slog.Logger {
 	if rec.logger == nil {
 		return slog.Default()
@@ -331,15 +288,12 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	// An informational status other than 101 fixes nothing: the final one follows it.
 	first := rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols)
 	if first {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
 	if first && rec.observer != nil {
-		// A 101 is the upgrade's whole answer, so it is the response's first byte; the header of
-		// any other stream is not, its first Write, ReadFrom or Flush is.
 		if status == http.StatusSwitchingProtocols {
 			rec.observeNow()
 		}
@@ -347,8 +301,6 @@ func (rec *recorder) WriteHeader(status int) {
 	}
 }
 
-// startResponse records the first final status just before the response headers go out, and
-// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
 	if rec.observer != nil {
@@ -357,7 +309,6 @@ func (rec *recorder) startResponse(status int) {
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
 	}
-	// A browser revalidating a cached response must replace its old timing ID.
 	if status != http.StatusNotModified && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
 		return
 	}
@@ -396,8 +347,6 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 	var written int64
 	var err error
 	if !ok || (rec.browserTiming && rec.status == 0) {
-		// An implicit timed response starts at the first Write, not on an empty or failed
-		// read. Other responses can still use the server's own copy.
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
 		if rec.status == 0 {
@@ -405,10 +354,6 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		}
 		source := body
 		if rec.observer != nil && rec.streaming && !rec.observed {
-			// A stream is observed at the first byte its source yields, before the copy sends it,
-			// not on entering the copy: a store's first answer is part of the stream's time, and a
-			// source that fails before it yields one leaves the request unobserved, to the line's
-			// own status.
 			rec.source = sourceRead{rec: rec, body: body}
 			source = &rec.source
 		}
@@ -422,7 +367,6 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 	return written, err
 }
 
-// writerOnly hides every method of its writer but Write.
 type writerOnly struct{ io.Writer }
 
 func (rec *recorder) Flush() {
@@ -455,22 +399,18 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, buffered, err
 }
 
-// sending is the start of a write of the response's bytes: a response that streams is observed at
-// its first.
 func (rec *recorder) sending() {
 	if rec.observer != nil && rec.streaming {
 		rec.observeNow()
 	}
 }
 
-// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
 func (rec *recorder) sent() {
 	if rec.observer != nil && !rec.observed {
 		rec.lastWrite = rec.clock.Now()
 	}
 }
 
-// observeNow observes a response that streams, at its first byte, once.
 func (rec *recorder) observeNow() {
 	if rec.observed {
 		return
@@ -479,9 +419,6 @@ func (rec *recorder) observeNow() {
 	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
 }
 
-// sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
-// response at the first byte the body yields. It is a field of the recorder, so handing it to the
-// copy allocates nothing.
 type sourceRead struct {
 	rec  *recorder
 	body io.Reader
@@ -554,9 +491,6 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real(), nil)
 }
 
-// serveLogged serves r with next through a recorder the authentication layer names the caller on
-// (Note), and writes the request's line under route to logger once next returns or panics, with
-// the address address reads from r and the time next took on clk.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger) {
 	start := clk.Now()
 	rec := &recorder{
@@ -577,7 +511,6 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
-		// net/http will write an implicit 200 for a handler that returned without an answer.
 		rec.startResponse(http.StatusOK)
 	}
 	completed = true
@@ -975,11 +908,6 @@ type Part interface {
 	PartOf() http.ResponseWriter
 }
 
-// closedRecorder is the recorder of the request w answers where that request's client closed it,
-// as MarkClosedByClient reads it, and nil where it did not. It marks nothing, so it may be called
-// on any goroutine: it follows each layer's Unwrap to the request's recorder and reads the
-// request's own context. A writer this package did not wrap, or one that hides what it wraps,
-// answers nil.
 func closedRecorder(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
@@ -1017,10 +945,6 @@ func MarkClosedByClient(w http.ResponseWriter) bool {
 	return markClosedByClient(w) != nil
 }
 
-// markClosedByClient is MarkClosedByClient answering the recorder of the request whose client
-// closed it, nil where it did not: the recorder it marked, or for a Part, its request's recorder
-// unmarked (closedRecorder), whose logger alone a caller reads, since that request's handler marks
-// it.
 func markClosedByClient(w http.ResponseWriter) *recorder {
 	for {
 		switch layer := w.(type) {
@@ -1040,8 +964,6 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 	}
 }
 
-// closedByClientMessage is the one debug line ClosedByClient writes for a request its client
-// closed.
 const closedByClientMessage = "dispatch: request closed by its client"
 
 // ClosedByClient reports whether err failed the request w answers because the request's own
@@ -1120,230 +1042,97 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	logger.Info(Message, attrs...)
 }
 
-// Field names in the order write emits them.
 const (
-	// fieldMethod is the request's HTTP method.
 	fieldMethod = "method"
 
-	// fieldRoute is the route pattern (for example, /api/v1/issues/{key}), grouping requests
-	// regardless of the IDs in their paths. "unmatched" covers paths the router reserves for
-	// the server that no route serves. /auth/start and /auth/callback keep their patterns when
-	// they answer a former host with a 404. [RefusedRoute] covers FORWARDED_FOR_INVALID:
-	// the line has the usual fields, with an anonymous caller and the peer's address.
 	fieldRoute = "route"
 
-	// fieldPath is the request's escaped path (a%2Fb stays a%2Fb), without the query string.
 	fieldPath = "path"
 
-	// fieldCallerKind is how authentication resolved the caller. The Kind constants distinguish
-	// a signed-in user, a session a bearer named in its actor or a broker token proved, a
-	// personal agent token, a service-account token, a broker token, the shared agent token,
-	// and an anonymous request (public, unauthenticated, refused or unmatched).
 	fieldCallerKind = "caller_kind"
 
-	// fieldCaller is the caller's identity: a person's lowercase email, the session ID, the
-	// personal token's owner, the service account's subject (`<issuer name>/<subject>` where the
-	// issuers are named, KindService) or the identity the broker token names (KindBrokerToken).
-	// Shared-token and anonymous callers name nobody.
 	fieldCaller = "caller"
 
-	// fieldHost is the Host the client wrote, with its case and port, not a forwarded header.
-	// It shows which canonical, served or former address a caller still uses, including the
-	// address a Google sign-in callback came back to beside the person it signed in. Move an
-	// address to DISPATCH_FORMER_ORIGINS, then remove it, only once its callers no longer need it.
 	fieldHost = "host"
 
-	// fieldAddress is the caller's address as auth.ForwardedAddress reads it. The router
-	// resolves it once under DISPATCH_TRUSTED_PROXY_RANGES. From a trusted proxy it is the
-	// second-to-last entry in the one X-Forwarded-For line (before the forwarding rule's
-	// address), grouped by /64 for IPv6; entries to its left are not used. A refused header
-	// leaves the peer's address. From any other peer it is the rightmost entry, or the peer's
-	// address if there is none.
 	fieldAddress = "address"
 
-	// fieldPeer is the connection's own address without its port: unlike a forwarded address
-	// on a direct connection, it cannot be set by an HTTP header.
 	fieldPeer = "peer"
 
-	// fieldUserAgent is User-Agent. With the caller's address it distinguishes callers that
-	// share a credential.
 	fieldUserAgent = "user_agent"
 
-	// fieldStatus is the response status. A panic before a status was written logs 500 even
-	// though net/http closes the connection or resets the stream without sending a status.
-	// A failure caused by the client closing the request logs [StatusClientClosed] instead
-	// and is not logged as a server fault; a half-closed client can still read the error.
-	// This can be a page navigating away, a page or proxy timing out, or a client leaving during
-	// a commit whose outcome is unknown. Compare fieldElapsedMS with the dashboard's
-	// REQUEST_DEADLINE_MS to tell a slow request from a caller that moved on. A cancellation by
-	// Dispatch is not a client close: api's writeHandlerError (handler_errors.go) decides its
-	// status and log line. A keyed write runs independently of the client and keeps the status it
-	// answered.
 	fieldStatus = "status"
 
-	// fieldElapsedMS is the request's duration in milliseconds, up to the connection ending
-	// for a websocket.
 	fieldElapsedMS = "elapsed_ms"
 
-	// fieldBytesWritten is the number of response body bytes written. A websocket upgrade
-	// logs switching protocols and no bytes; the socket writes its frames after hijacking.
 	fieldBytesWritten = "bytes"
 
-	// fieldDatabaseMS is the sum in milliseconds of statements sent on the request's context
-	// (store.requestTimer). A query includes reading and scanning until its rows close and a
-	// batch runs through closing its results. Concurrent statements can add up to more than
-	// the request's duration. The roster's listener fetch and store write, background work
-	// such as broadcast delivery, answer runs and display-tree storage (api.detachedFrom),
-	// and websocket heartbeat checks use other contexts and add nothing.
 	fieldDatabaseMS = "db_ms"
 
-	// fieldDatabaseCalls counts the statements timed for db_ms: each single statement
-	// including begin and commit, each query in a batch and each copy. A pgx prepare done
-	// for a statement is part of that statement's time, not another call.
 	fieldDatabaseCalls = "db_calls"
 
-	// fieldDatabaseWaitMS sums the milliseconds each pool acquire took, including opening
-	// a connection and time spent on failed acquires. It is not included in db_ms.
 	fieldDatabaseWaitMS = "db_wait_ms"
 
-	// fieldRosterWaitMS is the time in milliseconds spent reading the listener's session
-	// list (api.readRouteRoster) for route status and agents lists: the time to read the
-	// shared copy and any wait for a refresh when it is missing or expired (api.routeRosterTTL).
-	// The statement reading the shared copy also counts in db_ms and db_calls. A request
-	// that does not read a roster, such as an issue list that needs no route or claim state,
-	// records zero.
 	fieldRosterWaitMS = "roster_wait_ms"
 
-	// fieldGitHubCalls counts the requests the request sent to GitHub on its own context, through
-	// GitHubTransport, which says what counts as one: the App's REST and GraphQL calls, its
-	// installation lookups and token mints, the web app's GitHub reads (/api/github/rest/), and the
-	// account link's code exchange, refresh, /user read and revocation (githubapp's buildREST and
-	// githuboauth.New wrap it). A redirect the client follows is two requests. A request that sent
-	// none records zero.
 	fieldGitHubCalls = "github_calls"
 
-	// fieldReadShape is the form NoteReadShape recorded for a route that reads in more than one
-	// form, so the line tells the forms of one path apart without its query. api.readShape in
-	// internal/dispatch/api/read_shape.go owns its members and their spelling, built from the
-	// parsed query and never from its text. A request with no shape noted omits it.
 	fieldReadShape = "read_shape"
 
-	// fieldCredential appears only when a session was noted with a credential, in the forms
-	// documented by Note. The broker token proves its session; other session IDs are caller-written.
 	fieldCredential = "credential"
 
-	// fieldMessageID is the server-assigned message ID noted by NoteDirectSend or NoteDeliveryAccept.
 	fieldMessageID = "message_id"
 
-	// fieldEnvoyEnvelopeID is the settled attempt's server-assigned envelope ID, when NoteDirectSend has one.
 	fieldEnvoyEnvelopeID = "envoy_envelope_id"
 
-	// fieldEnvoyStoredAt is the parsed store time noted by NoteDeliveryAccept, omitted when zero.
 	fieldEnvoyStoredAt = "envoy_stored_at"
 
-	// fieldPluginReceiptToAcceptMS is NoteDeliveryAccept's validated elapsed duration in milliseconds,
-	// emitted only with fieldEnvoyStoredAt.
 	fieldPluginReceiptToAcceptMS = "plugin_receipt_to_accept_ms"
 
-	// fieldSearchKey counts repeated route searches without query text.
-	// api.searchRequestKey in internal/dispatch/api/search.go owns its hash inputs and encoding.
 	fieldSearchKey = "search_key"
 
-	// fieldSearchShape names the result statement chosen; api.searchShape* in
-	// internal/dispatch/api/search.go owns the values. "meaning-every" searches all projects,
-	// "meaning-scoped" searches selected projects after the project fill, and "meaning-joined"
-	// uses joins for filters or before the fill.
-	// "keyword" also covers a present-time search restricted to comments or documents on an
-	// embedder-enabled server while every meaning slot is held; with a slot free, such a search
-	// runs the meaning statement and names one of the "meaning-*" shapes.
 	fieldSearchShape = "search_shape"
 
-	// fieldSearchFallback names a keyword read beside or after the meaning statement without
-	// replacing its shape. api.searchFallback* in internal/dispatch/api/search.go owns its values.
 	fieldSearchFallback = "search_fallback"
 
-	// fieldCut records only the source of a past-time read, never its timestamp. A read-only
-	// token's cut ("token") wins over a query cut ("as_of"). Present-time reads (including
-	// GET /api/v1/whoami and GET /api/v2/me with a cut token) and requests refused before
-	// serving a cut omit the field.
 	fieldCut = "cut"
 
-	// fieldWebBuild is a dashboard page's entry chunk (contracts.DashboardEntryChunkPattern)
-	// or its Vite build ID. Dashboard reads, writes, uploads and build checks send it in
-	// contracts.DispatchWebBuildHeader. The live socket can send contracts.LiveSocketWebBuildParam
-	// instead because browsers cannot set the header on a websocket; the header wins and no
-	// other route reads that query parameter. This field grants no authority. Without a build
-	// name, as with agents, the CLI or older dashboard pages, it is omitted.
 	fieldWebBuild = "web_build"
 
-	// fieldRequestID is the timing ID sent in contracts.DispatchTimingIDHeader for an eligible
-	// person's response (startResponse). Aborted, closed or cancelled requests omit it.
 	fieldRequestID = "request_id"
 
-	// fieldUploadSource marks the file-picker upload NoteFilePickerUpload recorded, only on a
-	// signed-in person's 201. NoteFilePickerUpload also defines when a keyed replay notes it.
 	fieldUploadSource = "upload_source"
 
-	// fieldArtifactID is the committed upload's artifact ID recorded by NoteFilePickerUpload.
 	fieldArtifactID = "artifact_id"
 
-	// fieldArtifactVersion is the committed upload's original version recorded by NoteFilePickerUpload,
-	// even when a newer version exists.
 	fieldArtifactVersion = "artifact_version"
 
-	// fieldDispatchMessageID is the stored message ID NoteDirectMessage recorded for a direct Send
-	// on v1 or v2, including a keyed replay, only on a signed-in person's 201.
 	fieldDispatchMessageID = "dispatch_message_id"
 
-	// fieldMessageSource is the live-view marker NoteDirectMessage recorded, never raw header text.
-	// A replay notes it only when both the original and retry carried that marker.
 	fieldMessageSource = "message_source"
 
-	// fieldInboxDismissed is the number of threads NoteInboxDismissed recorded as dismissed,
-	// including zero, only on a signed-in person's successful request.
 	fieldInboxDismissed = "inbox_dismissed"
 
-	// fieldInboxState is the replies read's state recorded by NoteInboxState, only on a
-	// signed-in person's successful request.
 	fieldInboxState = "inbox_state"
 
-	// fieldInboxPage is the replies read's page recorded by NoteInboxPage, without a cursor or
-	// offset, only on a signed-in person's successful request.
 	fieldInboxPage = "inbox_page"
 
-	// fieldInboxGated is the number of rows NoteInboxGated recorded with an approval gate,
-	// including zero, only on a signed-in person's successful request.
 	fieldInboxGated = "inbox_gated"
 
-	// fieldInboxQuoted is the number of rows NoteInboxQuoted recorded as comments anchored to
-	// document text, including zero, only on a signed-in person's successful request.
 	fieldInboxQuoted = "inbox_quoted"
 
-	// fieldCIHeadsWhole, fieldCIHeadsNotWhole, fieldCIHeadsUnknown and fieldCIHeadsFailed are the
-	// heads a read of Dispatch's CI record read (NoteCIHeads): whole, holding a gap, holding no row,
-	// and whose read failed, each written, including zero, on every line of a request that noted them.
 	fieldCIHeadsWhole    = "ci_heads_whole"
 	fieldCIHeadsNotWhole = "ci_heads_not_whole"
 	fieldCIHeadsUnknown  = "ci_heads_unknown"
 	fieldCIHeadsFailed   = "ci_heads_failed"
 
-	// fieldAborted is true only when the handler panics, as an artifact download does if
-	// streaming from its store fails after it starts the response. The line is still written
-	// and the panic still reaches net/http.
 	fieldAborted = "aborted"
 
-	// fieldRequestStartedAt is the real wall-clock start, only on requests stamped at the root.
 	fieldRequestStartedAt = "request_started_at"
 
-	// fieldMemberOf is on a member's line alone (Member): the route of the read of several whose
-	// member answered a server fault, which write never emits.
 	fieldMemberOf = "member_of"
 )
 
-// write logs the request's line, the handler having returned at returned, elapsed after it took
-// the request, and observes a reply not observed at its first byte (Observer): at the end of its
-// last write, or at returned for a handler that wrote nothing. A handler that panicked is
-// observed as a 5xx whatever status it wrote, since its client is left a cut connection.
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -1365,9 +1154,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	case rec.closedByClient:
 		status = StatusClientClosed
 	case status == 0:
-		// A handler that wrote nothing answered 200 with an empty body. One that panicked is
-		// logged as 500, though net/http writes no status: it closes the connection (HTTP/1)
-		// or resets the stream (HTTP/2).
 		status = http.StatusOK
 		if aborted {
 			status = http.StatusInternalServerError
@@ -1380,8 +1166,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
 	}
-	// Keep the fixed fields in the declaration order above, before every optional field;
-	// read_shape is the first optional field.
 	attrs := []any{
 		fieldMethod, Clip(r.Method),
 		fieldRoute, rec.route,
@@ -1452,8 +1236,6 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			}
 		}
 	}
-	// The Inbox fields appear only on a signed-in person's successful request. A refused,
-	// failed, aborted or closed request (499) names none of what its handler noted.
 	if kind == KindUser && status >= http.StatusOK && status < http.StatusMultipleChoices && !aborted {
 		if inboxDismissedSet {
 			attrs = append(attrs, fieldInboxDismissed, inboxDismissed)
@@ -1475,14 +1257,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		attrs = append(attrs, fieldAborted, true)
 	}
 	if wallStart, ok := r.Context().Value(requestStartKey{}).(time.Time); ok {
-		// Format explicitly: slog's text handler truncates time-valued attributes to milliseconds.
 		attrs = append(attrs, fieldRequestStartedAt, wallStart.UTC().Format(time.RFC3339Nano))
 	}
 	rec.log().Info(Message, attrs...)
 }
 
-// wantsBrowserTiming accepts only the fixed opt-in on the routes the dashboard can time.
-// No caller-supplied value becomes part of the ID.
 func wantsBrowserTiming(r *http.Request, route string) bool {
 	values := r.Header.Values(contracts.DispatchTimingHeader)
 	if len(values) != 1 || values[0] != "1" {
@@ -1491,8 +1270,6 @@ func wantsBrowserTiming(r *http.Request, route string) bool {
 	return contracts.AllowsDispatchTiming(r.Method, route)
 }
 
-// peerAddress is the connection's own address without its port: the hop that reached Dispatch,
-// which a caller cannot forge as it can an X-Forwarded-For header on a direct path.
 func peerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
@@ -1500,10 +1277,6 @@ func peerAddress(r *http.Request) string {
 	return Clip(r.RemoteAddr)
 }
 
-// pageBuild is the build a dashboard page names on r, served under route: its request header, else,
-// on the live socket's route alone (LiveSocketRoute), the query parameter its upgrade names it in.
-// A request that names neither, an agent's or a CLI's among them, names none, and no other route's
-// query is parsed for it.
 func pageBuild(route string, r *http.Request) string {
 	if build := r.Header.Get(contracts.DispatchWebBuildHeader); build != "" || route != LiveSocketRoute {
 		return build

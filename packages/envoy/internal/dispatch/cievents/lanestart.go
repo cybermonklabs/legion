@@ -14,35 +14,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The lane's activations (INFRA-7179 spec v26). An activation is the instant from which every
-// serving listener replica copies each CI delivery and the intake holds a stored position; an
-// operator records it, and a suspension before copies go off, with a lane control message
-// (contracts.CILaneControl), which this package alone applies (LaneControlHandler). Its time is the
-// database's clock when the intake writes its row. Until the first activation, and while the latest
-// control is a suspension, the record reads no head whole (GapLaneNotActive, GapLaneSuspended).
-// While active, a stored fact whose GitHub source time is not more than activationMargin after the
-// latest activation's time is no proof that it is the newest of its name or context
-// (GapBeforeActivation, factMadeAfter): it reads incomplete until a fact of that name or context
-// made after supersedes it, or a complete backfill read made after that activation covers the head
-// (LaneStartCoverHandler, ci_lane_covers).
-
 func init() {
 	Register(LaneControlHandler())
 	Register(LaneStartCoverHandler())
 }
 
-// The handlers' claims of a message in applied_deliveries.
 const (
 	laneControlEffect    = "ci_lane_control"
 	laneStartCoverEffect = "ci_lane_start_cover"
 )
 
-// laneControlLock is the transaction-scoped advisory lock every control's apply takes, so two
-// controls never apply at once: each reads the latest row and writes the next behind it.
 const laneControlLock = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 
-// latestControl reads the lane's latest control row: its generation, op and digest, and false
-// where no control was ever applied.
 const latestControl = `select generation, op, digest from ci_lane_controls order by generation desc limit 1`
 
 // LaneControlHandler is the handler of the operator's lane control messages
@@ -63,7 +46,6 @@ func LaneControlHandler() Handler {
 	return Handler{Kind: contracts.GithubLaneControlKind, Effect: laneControlEffect, Version: 1, Apply: applyLaneControl}
 }
 
-// errLaneControlOrder is the poison of a control the lane's state does not take next.
 var errLaneControlOrder = errors.New("cievents: the lane does not take this control next")
 
 func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
@@ -122,16 +104,8 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	return Applied{Changed: true, Lane: true}, nil
 }
 
-// activationMargin is how far after an activation's time GitHub's source time for a fact must be,
-// strictly, for the fact to prove it was made after the activation: the activation's time is the
-// database's clock, a fact's GitHub's (INFRA-7179 spec v26).
 const activationMargin = 5 * time.Minute
 
-// laneState is the lane as a read of one head needs it: the latest control's op ("" before any),
-// the latest activation's generation and time (0 and nil before one), whether a complete backfill
-// read made after that activation covered the head, whether the intake wrote a hold of the head for
-// that activation (ci_lane_head_holds), and whether that hold's cause is of a kind other than a
-// commit status, which the check selection reads (Gap.FromStatus).
 type laneState struct {
 	op          string
 	activation  int64
@@ -141,7 +115,6 @@ type laneState struct {
 	heldByCheck bool
 }
 
-// readLaneState reads the lane's state for head $2 of repository $1; $3 is a commit status's kind.
 const readLaneState = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
@@ -157,9 +130,6 @@ func laneOf(ctx context.Context, q store.Queryer, repo, sha string) (laneState, 
 	return l, err
 }
 
-// holdOnReplace writes the hold of head $2 of repository $1 for the latest activation where the
-// lane is active, the head is not covered for it, and the stored newest fact the apply replaces
-// has GitHub source time $3 not more than activationMargin after the activation's time, or none.
 const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sha, held_at, cause_kind, cause_delivery)
 	select l.generation, lower($1), $2, clock_timestamp(), $4, $5 from (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1) l
@@ -168,7 +138,6 @@ const holdOnReplace = `insert into ci_lane_head_holds (generation, repo, head_sh
 		and not exists (select 1 from ci_lane_covers c where c.generation = l.generation and c.repo = lower($1) and c.head_sha = $2)
 	on conflict do nothing`
 
-// sameInstant reports whether a and b are both unknown or the same instant.
 func sameInstant(a, b *time.Time) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -176,17 +145,11 @@ func sameInstant(a, b *time.Time) bool {
 	return a.Equal(*b)
 }
 
-// holdReplacedHead writes, in the apply's transaction, the hold of the head whose stored newest
-// fact, made at replaced (nil: unknown), the apply of msg replaces (holdOnReplace): the head then
-// reads held as a whole until a cover of the activation, though the newer fact clears its name.
 func holdReplacedHead(ctx context.Context, tx pgx.Tx, repo, sha string, replaced *time.Time, msg Message) error {
 	_, err := tx.Exec(ctx, holdOnReplace, repo, sha, replaced, msg.Kind, msg.ID)
 	return err
 }
 
-// cutoff is the time a fact's GitHub source time must be after to prove it was made after the
-// latest activation, and false where no fact rule applies: before any activation and while
-// suspended (the lane's own gap touches every name), and at a head a backfill read covered.
 func (l laneState) cutoff() (time.Time, bool) {
 	if l.activatedAt == nil || l.op == contracts.LaneSuspend || l.covered {
 		return time.Time{}, false
@@ -194,8 +157,6 @@ func (l laneState) cutoff() (time.Time, bool) {
 	return l.activatedAt.Add(activationMargin), true
 }
 
-// gap is the lane's own gap of every name: GapLaneNotActive before the first activation,
-// GapLaneSuspended while the latest control is a suspension, and none while active.
 func (l laneState) gap() (Gap, bool) {
 	switch {
 	case l.activatedAt == nil:
@@ -206,8 +167,6 @@ func (l laneState) gap() (Gap, bool) {
 	return Gap{}, false
 }
 
-// madeAfter reports whether a fact's GitHub source time proves it was made after the activation:
-// strictly after cutoff. A fact with no source time was not.
 func madeAfter(source *time.Time, cutoff time.Time) bool {
 	return source != nil && source.After(cutoff)
 }
@@ -231,8 +190,6 @@ func LaneStartCoverHandler() Handler {
 	return Handler{Kind: contracts.GithubLaneStartCoverKind, Effect: laneStartCoverEffect, Version: 1, Apply: applyLaneStartCover}
 }
 
-// errNotLaneStartCover is the poison of a lane_start_cover message that is no cold-start read with
-// a body.
 var errNotLaneStartCover = errors.New("cievents: a lane_start_cover message is no cold-start read with a body")
 
 func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
@@ -276,7 +233,6 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 	return applied, nil
 }
 
-// uniqueStrings is ids without repeats.
 func uniqueStrings(ids []string) map[string]bool {
 	set := make(map[string]bool, len(ids))
 	for _, id := range ids {

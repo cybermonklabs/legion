@@ -27,7 +27,6 @@ require_env DISPATCH_URL PROJECT FAKE_GITHUB_PORT DATABASE_URL DEV_SIGNIN_LOGIN 
   usage
   exit 2
 }
-# natsd claims a loopback address of its own on Linux, the form e2e/run-github-listener.sh takes.
 [[ "$DISPATCH_E2E_NATS_URLS" =~ ^nats://127(\.[0-9]+){3}:[0-9]+$ ]] || {
   printf 'DISPATCH_E2E_NATS_URLS is %s, not a loopback bus nats://127.<n>.<n>.<n>:<port>\n' \
     "$DISPATCH_E2E_NATS_URLS" >&2
@@ -62,9 +61,6 @@ readonly saved_tmpdir="${TMPDIR:-}"
 run_tag="$(date +%s)-$$"
 readonly run_tag
 readonly session="ci-check-$run_tag"
-# The base of every GitHub id the run's deliveries carry (id_of): check runs, check suites and
-# workflow runs are keyed by their ids in Dispatch's CI record, so each run's own ids keep one run's
-# rows from another's. It is below 2^53, so jq carries each id exactly.
 run_base=$((($(date +%s) % 10000000 * 1000 + $$ % 1000) * 100000))
 readonly run_base
 
@@ -78,7 +74,6 @@ written=()
 closed=()
 seeded_github=0
 driven_repo=""
-# The run's Envoy listener, by its process id, once it runs.
 listener_pid=""
 
 close_written() {
@@ -590,10 +585,6 @@ expect k2 "the reading holds the run's summary cut to 2,000 runes, between its c
 ci_issue k3 "a check CI proves, through every outcome of its run"
 readonly k3="$key"
 
-# k3_head LABEL: moves pull request 301 of k3's issue to a head of its own for LABEL (stage_head),
-# and sets $k3_sha to it and $k3_at to the words a `ci` detail names it in. Dispatch's CI record
-# keeps every run a head was given, so each outcome below is given a head of its own, as a push
-# gives a pull request one.
 k3_head() {
   k3_sha="$(sha_of "k3-$1")"
   k3_at="$k3_sha, the head of $driven_repo#301"
@@ -616,8 +607,6 @@ for conclusion in neutral skipped cancelled; do
     "CI run contracts concluded $conclusion at $k3_at, which proves nothing." "$ci_words"
 done
 
-# A run in progress: its workflow run's attempt is in progress, so GitHub has sent no completion of
-# its check suite, and the record cannot hold every run of the suite yet.
 k3_head in-progress
 runs_at k3 "a run still in progress" "$k3_sha" "[$(check_run 9105 contracts "" in_progress)]"
 results k3 "$k3"
@@ -647,8 +636,6 @@ results k3 "$k3"
 unread k3 "a head the record holds no row of prints no result, saying the record holds none" \
   "$k3_at" "$no_row"
 
-# Two runs of contracts in one suite: the second is GitHub's re-run of the job, in the next attempt
-# of the workflow run, and the newer attempt decides, in both orders of the two conclusions.
 k3_head rerun-passes
 runs_at k3 "a run of contracts that failed" "$k3_sha" "[$(check_run 9120 contracts failure)]"
 rerun k3 "its re-run, which passed in the second attempt" "$k3_sha" 2 \

@@ -1391,7 +1391,6 @@ func TestWorkflowFoldFailureControlsBothCIPublishPaths(t *testing.T) {
 	}
 }
 
-// recordingLane is a CI lane that stores each envelope it is given.
 type recordingLane struct{ published []contracts.Envelope }
 
 func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {

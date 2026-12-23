@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The ids of the one whole head the CI lane feeds: a GitHub Actions check suite, its one check
-// run, its workflow run and the repository's.
 const (
 	laneSuite       = 7001
 	laneRun         = 7101
@@ -48,10 +45,6 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 	t.Parallel()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
-	// The record holds a head whole only on a lane activated before its facts' GitHub times
-	// (cievents.GapLaneNotActive, GapBeforeActivation); the feed's times all come after
-	// cieventstest.LaneActivatedAt.
-	cieventstest.ActivateLongAgo(t, database.Pool)
 	record := cievents.StoreReader{Queryer: database.Pool}
 	h := mergewindowtest.NewHarness(t, database, mergewindowtest.WithApprovalCheck(legionVerification), mergewindowtest.CountGitHub(),
 		mergewindowtest.WithCIReader(record))
@@ -80,8 +73,6 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 		laneEnvelope(t, contracts.GithubStatusKind, "success", "lane-status-success", legacyStatus(head, repository, 8001, "success", "2026-12-19T05:00:00Z")),
 		laneEnvelope(t, contracts.GithubStatusKind, "pending", "lane-status-pending", legacyStatus(head, repository, 8002, "pending", "2026-12-19T05:03:00Z")),
 	)
-	// The feed's record, read straight from the database: the window's reader (record) is what a
-	// control empties, and the feed itself must still be whole for the control to say anything.
 	fed, err := cievents.Read(t.Context(), database.Pool, mergewindowtest.Repo, head)
 	if err != nil || !fed.Known || !fed.Whole() {
 		t.Fatalf("the record of %s holds no whole head after the feed (known %t, gaps %+v): %v", short, fed.Known, fed.Missing, err)
@@ -136,9 +127,6 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 	}
 }
 
-// laneEnvelope is the GitHub lane's copy of the delivery delivery of event, whose body is body, on
-// its copy subject of mergewindowtest.Repo with the last token token (the action, or a status's
-// state), as the listener publishes it.
 func laneEnvelope(t *testing.T, event, token, delivery string, body map[string]any) contracts.Envelope {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -151,8 +139,6 @@ func laneEnvelope(t *testing.T, event, token, delivery string, body map[string]a
 	return envelope
 }
 
-// legacyStatus is the body of a status delivery of the context ci/legacy at head, of GitHub's id
-// id, in state, created at createdAt.
 func legacyStatus(head string, repository map[string]any, id int, state, createdAt string) map[string]any {
 	return map[string]any{"id": id, "sha": head, "name": mergewindowtest.Repo, "context": "ci/legacy", "state": state,
 		"target_url": fmt.Sprintf("https://ci.example.com/%s/%d", mergewindowtest.Repo, id), "description": "the legacy build is " + state,
@@ -160,10 +146,6 @@ func legacyStatus(head string, repository map[string]any, id int, state, created
 		"sender": map[string]any{"login": "legacy-ci[bot]", "id": 41, "type": "Bot"}, "repository": repository}
 }
 
-// feedWindowLane applies messages, CI copies of the GitHub lane, to Dispatch's CI record in
-// database in one transaction, at stream positions 1 on, as the CI intake applies a batch
-// (cievents.ApplyBatch with the intake's handlers), and fails the test where the record did not
-// apply one.
 func feedWindowLane(t *testing.T, database *store.Store, messages ...contracts.Envelope) {
 	t.Helper()
 	raws := make([]cievents.Raw, 0, len(messages))

@@ -29,19 +29,11 @@ func (startup *startupState) buildAppContext() bool {
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
-	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. A test process can end its passes at its own give-up instead
-	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE).
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
-	// Without NATS, the API cannot read CI verification stamps or determine the state of
-	// checks that use CI jobs as evidence.
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
 		built.CIRecords = settlerRecords
 		built.CIStamps = ciRecordStamps{records: windowRecords}
-		// When no polling pass can refresh an expired legacy record, the settler must wake
-		// at that expiry rather than leave the current head's last state in place.
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
@@ -50,13 +42,6 @@ func (startup *startupState) buildAppContext() bool {
 	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
 	}
-	// This process's one shared LISTEN connection (configureWakes registers the loops' wakes and
-	// startStoreLoops the document rooms' room sync on it). It is built here, before the app
-	// context, because the server hears the relay's settle notices on it (api.Deps.Notices,
-	// through appContextOptions): a message create's and a Retry's wait for the relay's outcome
-	// answers within the second spec R5 asks (dispatch://INFRA-7343). The API registers its
-	// handler as routes.New builds the server, so prepareServer runs the hub after that line - a
-	// hub takes no registration once it runs.
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
@@ -72,14 +57,8 @@ func (startup *startupState) buildAppContext() bool {
 	}
 	if !boot.MigrateStep {
 		releaseEnv := startup.releaseEnv
-		// The passes write through this context's store, which a caller that builds the context
-		// without openDatabase, as a test does, gives only here.
 		releaseEnv.Database = database
-		// The repair restores asks as a person's reopen does, so it runs on the API's own
-		// dependencies (appCtx.APIDeps), which the routes run on. It can restore asks and take the
-		// copy lock, so it runs before the owner grants append events.
 		releaseEnv.ParentStatusDeps = appCtx.APIDeps()
-		// Boot pass.
 		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
 		if ctx.Err() != nil {
 			slog.Info("dispatch: stopped during the parent status repair")
@@ -90,7 +69,6 @@ func (startup *startupState) buildAppContext() bool {
 			os.Exit(1)
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		// Boot pass.
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)
@@ -101,7 +79,6 @@ func (startup *startupState) buildAppContext() bool {
 	startup.ciInstance = &registeredInstance{}
 	startup.ciPollingAvailable = ciPollingAvailable
 	startup.windowRecords = windowRecords
-	// Reconciliation can retry a timed-out read; intake instead needs the envelope's deadline.
 	startup.windowReconcileRecords = windowRecords.BoundedHeadReads()
 	return true
 }

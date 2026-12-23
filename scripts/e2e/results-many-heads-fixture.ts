@@ -423,11 +423,6 @@ export interface CIRun {
   readonly completed_at: string;
 }
 
-/** Each CI run of the case, one at each open head of the main issue: run 7000, suite 9000 and
- *  workflow run 8000 plus the pull request's number, which differs across the three repositories,
- *  so each id is GitHub's one id for its object, as Dispatch's CI record keys it. The base build
- *  lists them at the fake GitHub (githubSeedOf); the head build reads them from Dispatch's CI
- *  record, which the driver fills with each one's deliveries (ciDeliveriesOf). */
 export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
   return repos.flatMap((repo) =>
     pulls
@@ -444,15 +439,6 @@ export function ciRunsOf(pulls: readonly Pull[]): CIRun[] {
   );
 }
 
-/** The deliveries GitHub sends of `run`, a whole head of Dispatch's CI record, in the order the
- *  driver posts them: the run's completed check_run, as the base build's listing answers it (the
- *  fake's `html_url` and empty output), with a start a minute before its end; its suite's
- *  workflow_run, attempt 1 of the pull_request run of `.github/workflows/ci.yaml`, completed; and
- *  the suite's completed check_suite, which counts the one run. Without the workflow_run or the
- *  check_suite the record holds a gap at the head, and the check reads unread for read_failed. The
- *  check_run and the check_suite carry the suite's `created_at`, as GitHub's do: the start of the
- *  workflow run, before the run started, which is the GitHub time Dispatch's CI record holds the run
- *  and the suite made at, long after the lane's activation (feedCIRecord). */
 export function ciDeliveriesOf(
   run: CIRun
 ): readonly { readonly event: string; readonly body: Record<string, unknown> }[] {

@@ -59,8 +59,6 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) er
 		if err := s.notePending(ctx, job); err != nil {
 			return err
 		}
-		// A record another write made while the copy had not seen it yet, or after that write
-		// read the pending entry, is on the leader by now: it takes the note from here.
 		listed, err := s.recordsOnLeader(ctx, job.Owner, job.Repo, job.SHA)
 		if err != nil {
 			return err
@@ -104,10 +102,6 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	return s.noteHeld(ctx, observation.Owner, observation.Repo, observation.SHA, note, mutate)
 }
 
-// noteHeld writes the note mutate, named note, onto every record the store holds of owner/repo's
-// commit sha, as recordHeld writes a held write: it waits within RecordWait for the copy's first
-// read, refuses with kvwatch.ErrRefilling while the copy cannot be served, writes no record the
-// bucket does not hold, and keeps each record's webhook mark (byHeld).
 func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mutate func(*State) bool) error {
 	wait, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	_ = s.watcher.WaitReady(wait)
@@ -118,9 +112,6 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, mut
 	return s.noteOnto(ctx, s.heldHeads(owner, repo, sha), note, mutate)
 }
 
-// noteOnto writes the note mutate, named note, onto the record of each of heads, a held write that
-// makes no record. A note gives way at a record's bounds (pendingMutation.note), so no write answers
-// bus.ErrTooLarge, and any other failed write is answered at once.
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, mutate func(*State) bool) error {
 	for _, head := range heads {
 		if _, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA,

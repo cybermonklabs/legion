@@ -2,24 +2,6 @@
 
 package main
 
-// The dispatch command's read of CI: this checkout's dispatch command
-// (packages/envoy-client/bin/dispatch.ts, which bun runs as an agent session) reads a check CI
-// proves from Dispatch's CI record, which this checkout's envoy-dispatch writes only from the CI
-// lane, and never from GitHub. It runs on the harness of the result-rule tests
-// (results_rules_e2e_test.go, startRulesServer): envoy-dispatch on a Postgres database of its own
-// and this checkout's listener beside it, on a NATS server of their own, with a GitHub App whose
-// every call goes to a loopback GitHub that counts each CI read by kind. Every CI delivery is
-// posted, signed, to the listener's /webhook/github, as GitHub posts it; the listener publishes its
-// copy on GitHub's lane, and the server's CI intake applies the copy to the record. The loops that
-// read GitHub in the background are held off (holdBackgroundLeases), so a CI read the loopback
-// GitHub counts can come only from a results read or a settle.
-//
-// From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and this checkout's
-// packages/envoy-client holding its Bun dependencies (or SERVED_ADDRESSES_E2E_DISPATCH_CLI naming
-// the dispatch.ts of a copy that holds them):
-//
-//	go test -tags e2e -count=1 -run '^TestTheResultsCommandReadsCIFromTheEventFedRecord$' ./cmd/dispatch/
-
 import (
 	"encoding/json"
 	"fmt"
@@ -31,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The job and the head of the failed run: pull request #7 of acme/widgets at its head, whose check
-// c1 names unit-tests, and GitHub Actions' failed run of unit-tests there, check run
-// eventFedFailedRunID in check suite eventFedSuiteID, whose workflow run is eventFedWorkflowRunID.
-// The output's title and the completion are the run's own.
 const (
 	eventFedJob           = "unit-tests"
 	eventFedFailedRunID   = 7001
@@ -43,16 +21,11 @@ const (
 	eventFedFailedTitle   = "2 tests failed"
 	eventFedCompletedAt   = "2026-12-18T10:00:00Z"
 	eventFedStartedAt     = "2026-12-18T09:55:00Z"
-	// eventFedPassRunID is GitHub Actions' passing run of unit-tests at the head of pull request
-	// #8, which GitHub holds from the start and which reaches the record only in the last step.
-	eventFedPassRunID = 7002
+	eventFedPassRunID     = 7002
 )
 
-// eventFedFailedURL is the job page of the failed run, under its workflow run, as GitHub Actions
-// gives a run's html_url.
 var eventFedFailedURL = fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", rulesRepo, eventFedWorkflowRunID, eventFedFailedRunID)
 
-// eventFedFailedRun is the failed run as GitHub's check_run delivery carries it.
 func eventFedFailedRun() map[string]any {
 	return map[string]any{
 		"id": int64(eventFedFailedRunID), "name": eventFedJob, "status": "completed", "conclusion": "failure",
@@ -64,15 +37,11 @@ func eventFedFailedRun() map[string]any {
 	}
 }
 
-// eventFedAttempt is the one attempt of the failed run's workflow run: a pull_request run of
-// ci.yaml whose check suite is eventFedSuiteID, which GitHub counts for the pull request.
 var eventFedAttempt = rulesWorkflowRun{
 	ID: eventFedWorkflowRunID, CheckSuiteID: eventFedSuiteID, Path: ".github/workflows/ci.yaml", Event: "pull_request",
 	RunAttempt: 1, RunStartedAt: "2026-12-18T09:54:00Z", Conclusion: "failure",
 }
 
-// eventFedResult is one result of a check as these reads decode it, with the parts of a derived
-// result that rulesResult leaves out: its role, what it observed, its commit and when it was made.
 type eventFedResult struct {
 	ID        string      `json:"id"`
 	Verdict   string      `json:"verdict"`
@@ -83,8 +52,6 @@ type eventFedResult struct {
 	Actor     model.Actor `json:"actor"`
 }
 
-// eventFedCheck is one check of a results answer as these reads decode it: its block id, its ci
-// member, its results and the subjects of its pass_stands.
 type eventFedCheck struct {
 	BlockID    string           `json:"block_id"`
 	CI         *model.CheckCI   `json:"ci"`
@@ -94,7 +61,6 @@ type eventFedCheck struct {
 	} `json:"pass_stands"`
 }
 
-// subject is c's pass_stands subject whose basis names head, and false where none does.
 func (c eventFedCheck) subject(head string) (model.PassStandsSubject, bool) {
 	for _, subject := range c.PassStands.Subjects {
 		if subject.Basis.Commit == head {
@@ -104,24 +70,16 @@ func (c eventFedCheck) subject(head string) (model.PassStandsSubject, bool) {
 	return model.PassStandsSubject{}, false
 }
 
-// eventFedSurface is one reader's answer of a check: what reader names it, and the check.
 type eventFedSurface struct {
 	reader string
 	check  eventFedCheck
 }
 
-// eventFedReads is check id of issue as each surface of Dispatch's results answer gives it: `dispatch
-// results --issue <issue> --json`, GET /api/v1/issues/{key}/results and GET
-// /api/v2/issues/{key}/checks with the shared agent token, and `dispatch results --issue <issue>`'s
-// text (text).
 type eventFedReads struct {
 	surfaces []eventFedSurface
 	text     string
 }
 
-// readEventFed reads check id of issue on every surface (eventFedReads), each as an agent on the
-// shared agent token. A command that does not exit 0 or a route that does not answer 200 fails the
-// test.
 func (s *rulesServer) readEventFed(t *testing.T, issue, id string) eventFedReads {
 	t.Helper()
 	asJSON := s.dispatch(t, "results", "--issue", issue, "--json")
@@ -142,8 +100,6 @@ func (s *rulesServer) readEventFed(t *testing.T, issue, id string) eventFedReads
 	}
 }
 
-// agentRead is the body of GET path as the server answers a caller presenting the shared agent
-// token, the bearer every agent session sends; an answer other than 200 fails the test.
 func (s *rulesServer) agentRead(t *testing.T, path string) string {
 	t.Helper()
 	answer := s.process.send(t, http.MethodGet, path, "", http.Header{"Authorization": {"Bearer " + dispatchTestAgentToken}})
@@ -153,8 +109,6 @@ func (s *rulesServer) agentRead(t *testing.T, path string) string {
 	return string(answer.body)
 }
 
-// eventFedCheckIn decodes the checks of a results answer, body, which holds them under list, and
-// answers the one whose block id is id, failing the test where it holds none.
 func eventFedCheckIn(t *testing.T, body, list, id string) eventFedCheck {
 	t.Helper()
 	var answer map[string]json.RawMessage
@@ -174,19 +128,12 @@ func eventFedCheckIn(t *testing.T, body, list, id string) eventFedCheck {
 	return eventFedCheck{}
 }
 
-// eventFedWant is a check's read at one head that every surface must give: its ci member's state,
-// case and derived result ("" for none), words its detail must hold, and the answer and reason of
-// its pass_stands subject there, with that subject's ci case.
 type eventFedWant struct {
 	state, ciCase, result string
 	detail                []string
 	answer, reason        string
 }
 
-// requireEventFed fails the test unless every surface of reads gives the check at head want's ci
-// member, one and the same member on each, and a pass_stands subject at head with want's answer,
-// reason and ci case; and the text names the member's line. It answers the subject the first
-// surface gives, which the stored state is compared with.
 func requireEventFed(t *testing.T, reads eventFedReads, head string, want eventFedWant) model.PassStandsSubject {
 	t.Helper()
 	var first model.PassStandsSubject
@@ -227,9 +174,6 @@ func requireEventFed(t *testing.T, reads eventFedReads, head string, want eventF
 	return first
 }
 
-// requireStoredEventFed fails the test unless the check states settler stores check c1 of issue at
-// head as subject, a pass_stands subject every surface gave there (requireEventFed): its answer,
-// its reason, its roles and its ci case.
 func (s *rulesServer) requireStoredEventFed(t *testing.T, issue, head string, subject model.PassStandsSubject) {
 	t.Helper()
 	want := rulesCheckState{Answer: subject.Answer, Reason: subject.Reason, Roles: subject.Roles}

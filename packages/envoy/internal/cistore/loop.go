@@ -22,52 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// Publisher publishes a rendered summary envelope. *bus.Client satisfies this.
 type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
-// SummaryObserver receives scheduling decisions and completion on the summary-loop goroutine.
-// SummaryScheduled names the record each decision was made on by its revision, the record the
-// store's copy held a row of (cachedRecord), and precedes any resulting publication; only
-// SummaryPassEnded witnesses that the whole pass, including verification and publication,
-// finished, and with it the loop's work after the pass: the held gauge is set and the loop's
-// timer armed for its next pass, if it has one. So a test that moves the loop's clock once
-// SummaryPassEnded has come moves it past a timer already armed, never beside a loop still
-// arming it. Callbacks must not block. WithSummaryObserver opts a store in.
 type SummaryObserver interface {
 	SummaryScheduled(key string, revision uint64, reason string)
 	SummaryPassEnded()
 }
 
-// StartSummaryLoop runs the summary loop in a background goroutine until ctx is
-// cancelled. Each pass emits one `pr.<n>.checks` envelope, carrying its SHA, for
-// each commit of a pull request that has been quiet, none of whose recorded
-// suites holds it (SettlementReady) and all of whose check runs are terminal - the pull
-// request's current head or not: a head whose push carried GitHub's skip-checks
-// trailer runs no CI, so the settlement that stands for it is the earlier
-// head's, which can settle after the new head arrives. Consumers decide which
-// SHA a settlement stands for. A record a head-gated listener left terminal and
-// unsettled settles only within the handover grace (due, legacyBacklog). held is
-// set at each pass to how many such records the pass held back (backlogHeld).
-// A record the loop does not settle - one not ready, or a head-gated
-// listener's leftover it holds back - is named in one log line once it has had
-// no event for heldAfter, and again only when its snapshot or its hold changes
-// (oweHeldLocked, logOwed); each settlement published is logged too (settle).
-// The store's CAS makes the loop idempotent across replicas.
-//
-// Passes run only at the instants start + k*tick, where start is when the loop
-// started. The first runs at k = 1 and looks at every cached record; each later
-// one runs only at an instant by which a cached record changed (the store's
-// change feed) or a record the loop waits on fell due (its debounce ran out, its
-// claim went stale, its handover grace ended, or it was held for heldAfter).
-// With nothing changed and nothing due the loop arms no timer. A record is
-// attempted at the first instant at or after it falls due, and looked at again
-// at the next instant after each attempt, so an attempt that did not settle it
-// is retried there. A store feeds one loop at a time (attachSummary): the loop
-// detaches from it once its context ends and its pass in flight returns, and
-// then closes the channel StartSummaryLoop returns; a loop started on the store
-// after that starts afresh.
 func StartSummaryLoop(ctx context.Context, store *Store, pub Publisher, debounce, tick time.Duration, held *metrics.Gauge, logger *logging.Logger) <-chan struct{} {
 	if tick <= 0 {
 		panic("cistore: non-positive tick for StartSummaryLoop")

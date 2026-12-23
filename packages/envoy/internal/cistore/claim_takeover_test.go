@@ -373,8 +373,6 @@ func TestARecreatedRecordMustNotReuseAnEarlierIncarnationsVerifyRequest(t *testi
 		t.Errorf("the recreated record reused the earlier incarnation's verify request %d (got requested=%d); want a request past %d", oldReq, wait.requested, oldReq)
 	}
 
-	// Dispatch answers the earlier incarnation's request, whose GitHub read began before the
-	// recreated record existed: it must authorize nothing.
 	answer(t, h.writer, oldReq, restarted)
 	z.pass(t.Context(), pub, logging.New("restarted"), now)
 	if pub.count() != 0 {

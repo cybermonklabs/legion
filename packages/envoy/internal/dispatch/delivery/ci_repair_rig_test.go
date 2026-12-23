@@ -23,13 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// The CI repair's rig: the CI intake's rig (newCIRig) with the repair step over it, as production
-// builds them (cmd/dispatch's ciRepairStep): a GitHub stand-in that counts each request by kind,
-// caller and User-Agent (githubtest.Counter) and answers what the test sets, the step's own GitHub
-// client marked envoy-dispatch-ci-repair and counting on a counter of its own, a publisher on a
-// NATS client of its own, and a clock the test moves. Rows reach the record only through the lane:
-// the test publishes GitHub's deliveries and the intake applies them and the step's answers.
-
 const (
 	repairRepo       = "octo-org/octo-repo"
 	repairRepoID     = 1
@@ -38,16 +31,13 @@ const (
 	otherRepairAppID = 9999
 )
 
-// repairSHA is a head commit of the test's own.
 func repairSHA(n int) string { return fmt.Sprintf("%040x", 0xc0000000+n) }
 
-// gitHubAnswer is the stand-in's answer to one request: a status and a body.
 type gitHubAnswer struct {
 	status int
 	body   string
 }
 
-// repairClock is the step's and the publisher's clock, which the test moves.
 type repairClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -140,8 +130,6 @@ func (rig *repairRig) newStep() *cievents.RepairStep {
 	return cievents.NewRepairStep(rig.pool, rig.publisher, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)))
 }
 
-// answer serves the answer the test set for the request: by "<METHOD> <path>", a listing page by
-// "<path>?page=<n>", and a GraphQL status read by "graphql <context>"; 404 for any other.
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 	if page := r.URL.Query().Get("page"); page != "" {
@@ -178,22 +166,18 @@ func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(a.body))
 }
 
-// set answers key with status and body.
 func (rig *repairRig) set(key string, status int, body string) {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	rig.answers[key] = gitHubAnswer{status: status, body: body}
 }
 
-// refuseInstallation makes the stand-in answer 404 to the installation lookup, as GitHub does for a
-// repository the App is not installed on: the token mint fails.
 func (rig *repairRig) refuseInstallation() {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
 	rig.noInstall = true
 }
 
-// callers are the caller kinds the step's client counted its calls under, in order.
 func (rig *repairRig) callers() []string {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
@@ -204,8 +188,6 @@ func (rig *repairRig) callers() []string {
 	return callers
 }
 
-// ciReads are the requests of the stand-in that read a CI object: every request but the
-// installation lookup and the token mint.
 func (rig *repairRig) ciReads() []githubtest.Request {
 	var reads []githubtest.Request
 	for _, r := range rig.gh.Requests() {
@@ -216,7 +198,6 @@ func (rig *repairRig) ciReads() []githubtest.Request {
 	return reads
 }
 
-// paths are the paths of the CI reads, in order, each with its page where it has one.
 func (rig *repairRig) paths() []string {
 	var paths []string
 	for _, r := range rig.ciReads() {
@@ -229,8 +210,6 @@ func (rig *repairRig) paths() []string {
 	return paths
 }
 
-// pass runs one pass of the step at the moment at, and waits until the intake has applied every
-// message on the stream.
 func (rig *repairRig) pass(at time.Time) {
 	rig.t.Helper()
 	rig.clock.set(at)
@@ -238,7 +217,6 @@ func (rig *repairRig) pass(at time.Time) {
 	rig.settle()
 }
 
-// settle waits until the intake has applied every message the stream holds.
 func (rig *repairRig) settle() {
 	rig.t.Helper()
 	info, err := rig.js.StreamInfo(bus.Stream)
@@ -250,8 +228,6 @@ func (rig *repairRig) settle() {
 	}
 }
 
-// deliver publishes GitHub's delivery of kind with body and waits until the intake applied it;
-// it answers the delivery's publish time.
 func (rig *repairRig) deliver(kind, id, body string) time.Time {
 	rig.t.Helper()
 	seq := rig.publishDelivery(kind, id, body)
@@ -263,7 +239,6 @@ func (rig *repairRig) deliver(kind, id, body string) time.Time {
 	return msg.Time.UTC()
 }
 
-// openHead makes sha the current head of open pull request number.
 func (rig *repairRig) openHead(number int, sha string) {
 	rig.t.Helper()
 	if _, err := rig.pool.Exec(context.Background(), `insert into pull_request_heads (repo, number, head_sha, state, event_at)
@@ -272,10 +247,8 @@ func (rig *repairRig) openHead(number int, sha string) {
 	}
 }
 
-// githubTime is t as GitHub spells a time.
 func githubTime(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
-// nullable is s as a JSON string, null where it is empty.
 func nullable(s string) string {
 	if s == "" {
 		return "null"
@@ -283,7 +256,6 @@ func nullable(s string) string {
 	return fmt.Sprintf("%q", s)
 }
 
-// runSeed is a check run as GitHub's REST answer and delivery carry it.
 type runSeed struct {
 	id, suite, app     int64
 	sha                string
@@ -291,8 +263,6 @@ type runSeed struct {
 	at                 time.Time
 }
 
-// json is the run's object: name job-<id>, of the workflow run suite+1000 at GitHub Actions' URL,
-// of App app (otherRepairAppID for 0, so a test meets GitHub Actions' needs only where it names it).
 func (s runSeed) json() string {
 	app := s.app
 	if app == 0 {
@@ -309,12 +279,10 @@ func (s runSeed) json() string {
 		app, app, s.suite)
 }
 
-// delivery is GitHub's check_run delivery of the run.
 func (s runSeed) delivery(action string) string {
 	return fmt.Sprintf(`{"action":%q,"check_run":%s,"repository":{"id":%d,"full_name":%q}}`, action, s.json(), repairRepoID, repairRepo)
 }
 
-// suiteSeed is a check suite as GitHub's REST answer and delivery carry it.
 type suiteSeed struct {
 	id, app            int64
 	sha                string
@@ -337,7 +305,6 @@ func (s suiteSeed) delivery(action string) string {
 	return fmt.Sprintf(`{"action":%q,"check_suite":%s,"repository":{"id":%d,"full_name":%q}}`, action, s.json(), repairRepoID, repairRepo)
 }
 
-// attemptSeed is a workflow run's attempt as GitHub's REST answer and delivery carry it.
 type attemptSeed struct {
 	run, suite         int64
 	attempt            int
@@ -357,7 +324,6 @@ func (s attemptSeed) delivery(action string) string {
 		action, s.json(), repairRepoID, repairRepo)
 }
 
-// jobDelivery is GitHub's workflow_job delivery of job id (its check run's id) of run's attempt.
 func jobDelivery(id, run int64, attempt int, sha, status string, at time.Time) string {
 	conclusion, completed := "null", "null"
 	if status == "completed" {
@@ -368,19 +334,14 @@ func jobDelivery(id, run int64, attempt int, sha, status string, at time.Time) s
 		status, id, run, attempt, sha, status, conclusion, githubTime(at), completed, repairRepoID, repairRepo)
 }
 
-// runRead is the path of the read of check run id.
 func runRead(id int64) string { return fmt.Sprintf("GET /repos/%s/check-runs/%d", repairRepo, id) }
 
-// suiteRead is the path of the read of check suite id.
 func suiteRead(id int64) string { return fmt.Sprintf("GET /repos/%s/check-suites/%d", repairRepo, id) }
 
-// listingPage is the path of page n of suite id's runs listing.
 func listingPage(id int64, n int) string {
 	return fmt.Sprintf("GET /repos/%s/check-suites/%d/check-runs?page=%d", repairRepo, id, n)
 }
 
-// storedRunFacts is what the record holds of check run id: whether it holds a row, whether that row
-// is a stub, its status, its read status, and whether it is gone.
 type storedRunFacts struct {
 	held, stub, gone bool
 	status           string
@@ -399,7 +360,6 @@ func (rig *repairRig) storedRun(id int64) storedRunFacts {
 	return f
 }
 
-// storedSuite is storedRunFacts for check suite id.
 func (rig *repairRig) storedSuite(id int64) storedRunFacts {
 	rig.t.Helper()
 	var f storedRunFacts
@@ -411,7 +371,6 @@ func (rig *repairRig) storedSuite(id int64) storedRunFacts {
 	return f
 }
 
-// head is the record of the head sha.
 func (rig *repairRig) head(sha string) cievents.Head {
 	rig.t.Helper()
 	head, err := cievents.Read(context.Background(), rig.pool, repairRepo, sha)
@@ -421,7 +380,6 @@ func (rig *repairRig) head(sha string) cievents.Head {
 	return head
 }
 
-// gapReasons are the reasons of the head's gaps of suite id (every gap for 0).
 func gapReasons(head cievents.Head, suite int64) []string {
 	var reasons []string
 	for _, gap := range head.Missing {
@@ -432,13 +390,10 @@ func gapReasons(head cievents.Head, suite int64) []string {
 	return reasons
 }
 
-// answerCount is the value of envoy_dispatch_ci_repair_answers_total for need and result, "" where the
-// registry holds no such sample.
 func (rig *repairRig) answerCount(need, result string) string {
 	return rig.metricValue("envoy_dispatch_ci_repair_answers_total", fmt.Sprintf(`need="%s"`, need), fmt.Sprintf(`result="%s"`, result))
 }
 
-// repairMessages are the payloads of the stream's messages on the repair subject, oldest first.
 func (rig *repairRig) repairMessages() []map[string]json.RawMessage {
 	rig.t.Helper()
 	info, err := rig.js.StreamInfo(bus.Stream)
@@ -464,7 +419,6 @@ func (rig *repairRig) repairMessages() []map[string]json.RawMessage {
 	return payloads
 }
 
-// gaveUpLogs are the step's give-up log lines, each as "<kind> <object_id>".
 func (rig *repairRig) gaveUpLogs() []string {
 	var lines []string
 	for _, record := range loggedRecords(rig.stepLogs) {

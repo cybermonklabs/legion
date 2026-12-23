@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// listenerRecord is a head's record as the listener keeps it, copied from a test of
-// internal/cistore/render_test.go, whose records are that package's own: its checks by key and
-// its commit statuses by context. test names the render_test.go test.
 type listenerRecord struct {
 	test     string
 	checks   map[string]cistore.Check
 	statuses map[string]cistore.Status
 }
 
-// listenerChecks is render_test.go's mkChecks: a check of each name of spec, of run 1, in the
-// status and conclusion spec gives it.
 func listenerChecks(spec map[string][2]string) map[string]cistore.Check {
 	checks := make(map[string]cistore.Check, len(spec))
 	for name, sc := range spec {
@@ -33,18 +28,12 @@ func listenerChecks(spec map[string][2]string) map[string]cistore.Check {
 	return checks
 }
 
-// state is r as the listener's record holds it: its checks, and its statuses in a terminal state,
-// the only ones the listener keeps.
 func (r listenerRecord) state() cistore.State {
 	statuses := maps.Clone(r.statuses)
 	maps.DeleteFunc(statuses, func(_ string, status cistore.Status) bool { return status.State == string(cievidence.StatePending) })
 	return cistore.State{Owner: "example-org", Repo: "example-repo", Number: "42", SHA: "abcdef", Checks: r.checks, Statuses: statuses}
 }
 
-// head is r's runs and statuses as Dispatch's record holds them: one run of each check, all of one
-// suite, in the check's status and conclusion, and each status in its state, pending included, with
-// no gap. A tester or architect run is the verdict App's, since the listener records such a run
-// from that App alone; every other run is GitHub Actions'.
 func (r listenerRecord) head(verdictApp int64) Head {
 	head := Head{Known: true}
 	for i, key := range slices.Sorted(maps.Keys(r.checks)) {
@@ -65,10 +54,6 @@ func (r listenerRecord) head(verdictApp int64) Head {
 	return head
 }
 
-// listenerSets is the names sum, the listener's settlement, passes, fails and runs, each sorted:
-// passed, its passed and skipped groups (a pass or no result) and each success status; failed, each
-// failed or cancelled check and each failed status (Summary.FailedChecks); and running, its running
-// and queued groups.
 func listenerSets(sum cistore.Summary) (passed, failed, running []string) {
 	passed = slices.Concat(sum.Passed.Checks, sum.Skipped.Checks)
 	for _, status := range sum.Statuses {

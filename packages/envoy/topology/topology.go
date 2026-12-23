@@ -41,11 +41,8 @@ const (
 	ClickHouseCIDurable = "clickhouse-ci"
 )
 
-// measureSubjects is the one subject of MeasureStream.
 const measureSubjects = "envoy-measure.>"
 
-// measureMaxBytes is MeasureStream's byte limit: the stream stores nothing, and an account may
-// require a limit.
 const measureMaxBytes = 1 << 20
 
 const ciEventsMaxBytes = 128_590 << 20
@@ -63,11 +60,8 @@ type Store struct {
 
 // Consumer is one declared consumer of a store, with its owner and the source of its settings.
 type Consumer struct {
-	// Config is the consumer's declared configuration. Its Durable names it.
 	Config nats.ConsumerConfig
-	// Owner identifies the rule or component that owns the consumer's values.
-	Owner string
-	// Source is where the consumer's settings come from.
+	Owner  string
 	Source string
 }
 
@@ -116,18 +110,6 @@ type Reading struct {
 	EvaluatedAt time.Time
 }
 
-// ciEventsLimit is how CIEventsStream's byte limit, ciEventsMaxBytes, is sized: 72 hours of
-// workflow_job and workflow_run deliveries, of every action, each kind at its busiest hour's rate
-// and its size, fill 70% of the limit, so at those rates and sizes each message ages out (the
-// stream's 72-hour age) before the limit drops it; larger messages or a higher rate make the limit
-// drop the oldest sooner. Each load's size and rate are the readings of
-// topology/testdata/ci-events-readings.json named <kind>.size and <kind>.rate. GitHub's App is not
-// subscribed to workflow_job, so its rate is modelled from GitHub's job records, three deliveries
-// for each job that ran and two for each skipped one, and its size is GitHub's documented
-// completed example, the largest of the four actions, as the webhook route stores it. The App is
-// subscribed to workflow_run, so its rate is the busiest hour's attempts in GitHub's job records
-// times the deliveries per attempt the listener logged, and its size a completed pull request run
-// of the deployment, with its commit message, as the webhook route stores it.
 func ciEventsLimit() *ByteLimit {
 	return &ByteLimit{
 		Loads: []Load{

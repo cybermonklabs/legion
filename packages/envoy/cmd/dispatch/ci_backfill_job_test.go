@@ -13,19 +13,14 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //go:embed ci-backfill-job.jq
 var ciBackfillJobFilter []byte
 
-// backfillDeployment is a Dispatch app's Deployment as `kubectl get deployment -o json` prints it,
-// shaped as packages/envoy/infra/gcp/dispatch_kube.go renders it in the token mode with the App
-// (testdata/dispatch-pod-with-service-identity.golden and dispatch-pod-with-broker-and-app.golden
-// there): the NATS credential a projected ServiceAccount token, which NATS_SERVICE_TOKEN_FILE names;
-// DATABASE_URL, the App key and two other settings from Secrets; the Cloud SQL Auth Proxy sidecar;
-// and settings, mounts and volumes the backfill reads none of. It also holds seed-stat, which only
-// the seeded mode runs, there on the seed's volume and here on the credential's, so one fixture
-// holds both init containers.
 const backfillDeployment = `{
   "apiVersion": "apps/v1",
   "kind": "Deployment",
@@ -114,19 +109,11 @@ const backfillDeployment = `{
   }
 }`
 
-// backfillJobSettings are the entries of backfillDeployment's app container that the backfill
-// reads (ci_backfill.go: HOME through os.UserHomeDir, DATABASE_URL, the App, envoy.json's
-// DISPATCH_SERVER_URL and NATS_URLS, and bus.Connect's remote server, credential and proxy), in
-// the app's order.
 var backfillJobSettings = []string{
 	"HOME", "DATABASE_URL", "DISPATCH_SERVER_URL", "NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "NATS_SERVICE_TOKEN_FILE",
 	"ENVOY_NATS_SOCKS5_PROXY", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_ID", "DISPATCH_APP_PEM_B64",
 }
 
-// renderBackfillJob runs ci-backfill-job.jq over deployment with args as the run's arguments, as
-// the operator does (docs/site/src/content/docs/dispatch/server/ci-backfill.md):
-// `jq -f ci-backfill-job.jq --args -- <args>`, with the Deployment on its standard input. It
-// answers the one Job jq wrote, decoded.
 func renderBackfillJob(t *testing.T, deployment string, args ...string) map[string]any {
 	t.Helper()
 	filter := filepath.Join(t.TempDir(), "ci-backfill-job.jq")
@@ -148,8 +135,6 @@ func renderBackfillJob(t *testing.T, deployment string, args ...string) map[stri
 	return job
 }
 
-// jsonAt is the value at path in v, decoded JSON: a string steps into an object, an int into an
-// array; nil where the path leads nowhere.
 func jsonAt(v any, path ...any) any {
 	for _, step := range path {
 		switch step := step.(type) {
@@ -167,7 +152,6 @@ func jsonAt(v any, path ...any) any {
 	return v
 }
 
-// jsonNamed is the element of list, decoded JSON, whose name is name; nil where there is none.
 func jsonNamed(list any, name string) any {
 	array, _ := list.([]any)
 	for _, element := range array {
@@ -178,7 +162,6 @@ func jsonNamed(list any, name string) any {
 	return nil
 }
 
-// jsonText is v as compact JSON, for a failure's message.
 func jsonText(v any) string {
 	text, err := json.Marshal(v)
 	if err != nil {
@@ -187,7 +170,6 @@ func jsonText(v any) string {
 	return string(text)
 }
 
-// sameJSON fails the test where got, decoded JSON, is not want.
 func sameJSON(t *testing.T, what string, got, want any) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
@@ -195,8 +177,6 @@ func sameJSON(t *testing.T, what string, got, want any) {
 	}
 }
 
-// onlyKeys fails the test where object, a decoded JSON object, holds a key other than keys or
-// lacks one of them.
 func onlyKeys(t *testing.T, what string, object any, keys ...string) {
 	t.Helper()
 	fields, _ := object.(map[string]any)
@@ -306,6 +286,16 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 	job := renderBackfillJob(t, string(deployment))
 
 	rig := newBackfillRig(t, backfillStart)
+	rig.startIntake()
+	testwait.Until(t, "the activated stream's CI intake checkpoint", func() (string, bool) {
+		var matches bool
+		err := rig.db.Pool.QueryRow(t.Context(), `
+			select exists (select from ci_event_positions p
+				join ci_lane_controls c on c.stream_epoch = p.stream_epoch
+				where p.durable = $1 and p.worker = 0 and c.generation = 1)`,
+			bus.DispatchCIDurable).Scan(&matches)
+		return fmt.Sprintf("matches=%t, err=%v", matches, err), err == nil && matches
+	})
 	rig.github.installation("acme", 7, 15000)
 	rig.openPR(1, backfillSHA(1))
 	carried := settingValues{}
@@ -324,8 +314,6 @@ func TestTheBackfillJobCarriesEverySettingTheCommandReads(t *testing.T) {
 	}
 }
 
-// runBackfillWithSettings runs `envoy-dispatch ci-backfill args` on the rig with values as its
-// settings, and answers its exit code, its output, and what it panicked with, nil where it did not.
 func runBackfillWithSettings(t *testing.T, rig *backfillRig, values settingValues, args []string) (code int, out string, panicked any) {
 	t.Helper()
 	var buffer bytes.Buffer

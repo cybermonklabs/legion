@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowKeyedCI is a fake of Dispatch's CI record that holds each head as the record does
-// (cievents.Read): under the repository's name without case and the commit (windowCIKey), so a
-// read under any spelling of the repository finds the head, and a read of a head it holds no row
-// of answers one not Known.
 type windowKeyedCI map[string]cievents.Head
 
-// windowCIKey is the key of repo's head sha in a windowKeyedCI.
 func windowCIKey(repo, sha string) string { return strings.ToLower(repo) + "@" + sha }
 
 func (c windowKeyedCI) Read(_ context.Context, repo, sha string) (cievents.Head, error) {

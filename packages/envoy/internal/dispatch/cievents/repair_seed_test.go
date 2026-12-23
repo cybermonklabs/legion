@@ -10,17 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The repair's tests seed the record straight into its tables (a test seeds them on purpose; the
-// intake's handlers are tested on their own), at times relative to t0, so the view's 30-day windows,
-// which read the database's clock, hold them.
-
-// t0 is the start of every repair test's timeline: three days before the test runs, whole seconds.
 var t0 = time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
 
-// mins is t0 plus n minutes.
 func mins(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
-// world seeds one test's record and heads.
 type world struct {
 	t    *testing.T
 	pool *store.Pool
@@ -42,27 +35,22 @@ func (w *world) exec(sql string, args ...any) {
 
 func (w *world) nextSeq() int64 { w.seq++; return w.seq }
 
-// openHead makes sha the current head of open pull request number of repo.
 func (w *world) openHead(repo string, number int, sha string) {
 	w.t.Helper()
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state) values ($1, $2, $3, 'open')`, repo, number, sha)
 }
 
-// mergedHead makes sha the final head of pull request number of repo, merged at mergedAt.
 func (w *world) mergedHead(repo string, number int, sha string, mergedAt time.Time) {
 	w.t.Helper()
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, state, merged_at) values ($1, $2, $3, 'merged', $4)`,
 		repo, number, sha, mergedAt)
 }
 
-// formerHead makes sha a former head of open pull request number of repo.
 func (w *world) formerHead(repo string, number int, sha string) {
 	w.t.Helper()
 	w.exec(`insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`, repo, number, sha)
 }
 
-// run seeds a check run row (a stub where r.Stub), its facts as r gives them; FirstStoredAt and
-// LastMessageAt default to the first delivery.
 func (w *world) run(r runRow) {
 	w.t.Helper()
 	if r.Repo == "" {
@@ -94,7 +82,6 @@ func (w *world) run(r runRow) {
 	}
 }
 
-// deref0 is *t, the zero time for nil.
 func deref0(t *time.Time) time.Time {
 	if t == nil {
 		return time.Time{}
@@ -102,7 +89,6 @@ func deref0(t *time.Time) time.Time {
 	return *t
 }
 
-// suiteSeed is a ci_check_suites row's facts.
 type suiteSeed struct {
 	id                       int64
 	sha, status, conclusion  string
@@ -145,7 +131,6 @@ func (w *world) suite(s suiteSeed) {
 		w.nextSeq(), testEpoch)
 }
 
-// attemptSeed is a ci_workflow_runs row's facts.
 type attemptSeed struct {
 	run                      int64
 	attempt                  int
@@ -183,7 +168,6 @@ func (w *world) attempt(a attemptSeed) {
 		a.firstDelivery, a.lastDeliv, last, a.readAt, a.readStatus, w.nextSeq(), testEpoch, a.gone)
 }
 
-// job seeds a ci_workflow_jobs row of job id (its check run's id), delivered at at.
 func (w *world) job(id, run int64, attempt int, sha, status string, at time.Time) {
 	w.t.Helper()
 	w.exec(`insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status, conclusion, first_stored_at,
@@ -194,8 +178,6 @@ func (w *world) job(id, run int64, attempt int, sha, status string, at time.Time
 
 func (w *world) step() repairViewOracle { return repairViewOracle{pool: w.pool} }
 
-// due are the reads one pass would make with the cutoff and the clock at cutoff, each as
-// "<kind> <id>[/<attempt>][ <name>] need <n>", in the pass's order.
 func (w *world) due(cutoff time.Time) []string {
 	w.t.Helper()
 	needs, err := w.step().dueNeeds(w.t.Context(), cutoff, cutoff)
@@ -221,7 +203,6 @@ func (n owed) String() string {
 	return fmt.Sprintf("%s need %d", name, n.need)
 }
 
-// wantDue fails the test where the reads at cutoff are not want, in any order.
 func (w *world) wantDue(at time.Time, want ...string) {
 	w.t.Helper()
 	got := w.due(at)
@@ -232,7 +213,6 @@ func (w *world) wantDue(at time.Time, want ...string) {
 	}
 }
 
-// read records a repair answer of status about check run id at readAt, as the intake records one.
 func (w *world) readRun(id int64, readAt time.Time, status int32) {
 	w.t.Helper()
 	w.exec(`update ci_check_runs set read_at = $2, read_status = $3, read_phase = 'object',

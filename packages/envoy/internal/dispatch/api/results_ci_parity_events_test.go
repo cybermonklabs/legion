@@ -35,70 +35,42 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// ciParityBase is the commit whose server answered the golden (ciParityGoldenPath): a commit at
-// which both results routes read the check runs of each head from GitHub's listing and the facts of
-// each GitHub Actions suite from the listener's CI record.
 const ciParityBase = "0cb51caa9c835e36e984a9a15346735c097a3951"
 
-// ciParityGoldenPath is the golden of the base's answers: for each case of ciParityCases, the JSON
-// of check c1 as each results route answered it at ciParityBase (ciParityCheckOf).
 const ciParityGoldenPath = "testdata/results_ci_parity.json"
 
-// ciParityRecorder is the test that records the golden. It runs in a checkout of ciParityBase with
-// its file added, and is not committed: run at a later head, it would record that head's own
-// answers under a base that did not answer them. It prints the golden between a line
-// BEGIN-RESULTS-CI-PARITY and a line END-RESULTS-CI-PARITY.
 const ciParityRecorder = "TestRecordTheResultsCIParityGolden"
 
-// ciParityRecordCommand is the command, run from the repository's root in that checkout, that
-// prints the golden recorded at base.
 func ciParityRecordCommand(base string) string {
 	return "cd packages/envoy && DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=" + base +
 		" go test -count=1 -v -run '^" + ciParityRecorder + "$' ./internal/dispatch/api/"
 }
 
-// The two results routes, as the golden names the body of each.
 const ciParityV1Route = "GET /api/v1/issues/{key}/results"
 
 const ciParityV2Route = "GET /api/v2/issues/{key}/checks"
 
-// ciParityProject is the project of every issue of the cases.
 const ciParityProject = "RESPA"
 
-// ciParityMapCommit is the commit of the CI checks map of acme/widgets the cases read.
 const ciParityMapCommit = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 
-// ciParityApps is the map's apps: codeql is proved by a run of App 57789 (CodeQL's,
-// github-advanced-security), so another App's run decides a check and names its actor.
 var ciParityApps = map[string]int64{"codeql": 57789}
 
-// ciParityChecks is the map's checks: test / test is proved by the runs go / unit and go / race,
-// so a result is made of two mapped runs.
 var ciParityChecks = map[string][]string{"test / test": {"go / unit", "go / race"}}
 
-// ciParityStartedAt is when each run of the cases started.
 const ciParityStartedAt = "2026-12-18T09:55:00Z"
 
-// ciParityCompletedAt is when each run of the cases that concluded concluded.
 const ciParityCompletedAt = "2026-12-18T10:00:00Z"
 
-// ciParityCase is one case of the golden: the pull request of acme/widgets its issue's head is the
-// head of (at ciRecordSHA of it), the ci_check of its check c1, and the check runs GitHub lists at
-// that head, as its listing and its check_run deliveries carry them.
 type ciParityCase struct {
 	name    string
 	number  int
 	ciCheck string
 	runs    []map[string]any
 
-	// state, ciCase, result and actor are what the answer means, written by hand: the `ci`
-	// member's state and case, the id of the one result derived there ("" for none), and the id
-	// of that result's actor, the slug of the App that made the run.
 	state, ciCase, result, actor string
 }
 
-// ciParityCases are the cases of the golden, in the order both the recorder and the comparison
-// create their issues, so each issue takes the same key in both.
 func ciParityCases() []ciParityCase {
 	const actions, actionsSlug = int64(15368), "github-actions"
 	pass, fail, none := model.CIStatePass, model.CIStateFail, model.CIStateNoResult
@@ -129,10 +101,6 @@ func ciParityCases() []ciParityCase {
 	}
 }
 
-// ciParityRun is a check run as GitHub's listing and its check_run delivery both carry it, in a
-// check suite of its own whose id is its own: completed with conclusion, or of a status that has
-// not concluded, with no conclusion and no completion; made by App app, whose slug is slug; with
-// its output's title and summary, each null where it is "".
 func ciParityRun(id int64, name, status, conclusion string, app int64, slug, title, summary string) map[string]any {
 	run := map[string]any{
 		"id": id, "name": name, "status": status, "conclusion": nil, "started_at": ciParityStartedAt,
@@ -146,7 +114,6 @@ func ciParityRun(id int64, name, status, conclusion string, app int64, slug, tit
 	return run
 }
 
-// ciParityText is text as GitHub sends a run's output member: null where it is "".
 func ciParityText(text string) any {
 	if text == "" {
 		return nil
@@ -154,14 +121,11 @@ func ciParityText(text string) any {
 	return text
 }
 
-// ciParityVerification is the Verification document of a case: check c1, proved by the CI run
-// named ciCheck.
 func ciParityVerification(ciCheck string) string {
 	return ":::check{#c1 negative_control=\"Break the build and watch the run fail.\" ci_check=\"" + ciCheck + "\"}\n" +
 		"The server builds at the head.\n:::\n"
 }
 
-// ciParityMapText is the CI checks map the cases read, as JSON, as the golden names it.
 func ciParityMapText(t *testing.T) string {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{"apps": ciParityApps, "checks": ciParityChecks})
@@ -171,7 +135,6 @@ func ciParityMapText(t *testing.T) string {
 	return string(encoded)
 }
 
-// ciParityRunsText is runs as JSON, as the golden names a case's runs.
 func ciParityRunsText(t *testing.T, runs []map[string]any) string {
 	t.Helper()
 	encoded, err := json.Marshal(runs)
@@ -181,8 +144,6 @@ func ciParityRunsText(t *testing.T, runs []map[string]any) string {
 	return string(encoded)
 }
 
-// ciParityGolden is ciParityGoldenPath: the base commit whose server answered it, the command that
-// printed it, the CI checks map it was recorded with, and each case by name.
 type ciParityGolden struct {
 	BaseCommit string                       `json:"base_commit"`
 	RecordedBy string                       `json:"recorded_by"`
@@ -190,8 +151,6 @@ type ciParityGolden struct {
 	Cases      map[string]ciParityRecording `json:"cases"`
 }
 
-// ciParityRecording is one case of the golden: its pull request, its ci_check and its runs, as
-// the recorder's table wrote them, and the JSON of c1 that each route answered, by route.
 type ciParityRecording struct {
 	Number  int               `json:"number"`
 	CICheck string            `json:"ci_check"`
@@ -199,8 +158,6 @@ type ciParityRecording struct {
 	Bodies  map[string]string `json:"bodies"`
 }
 
-// ciParityBodies reads key's checks through both results routes as alice, failing t unless each
-// answers 200, and answers the JSON of c1 in each body (ciParityCheckOf), by route.
 func ciParityBodies(t *testing.T, handler http.Handler, key string) map[string]string {
 	t.Helper()
 	bodies := map[string]string{}
@@ -217,11 +174,6 @@ func ciParityBodies(t *testing.T, handler http.Handler, key string) map[string]s
 	return bodies
 }
 
-// ciParityCheckOf is check c1 of body, route's answer, as JSON with its members sorted and its
-// numbers as written, with the two values no CI fact makes written as placeholders: the Verification
-// document's id, a uuid each server mints, as {artifact}, and each basis's learned_at.at, the time
-// Dispatch last learned a pull request's head, which the test's own write of the head stamps, as
-// {learned_at} (ciParityMasked). Nothing else is masked: actor.id is compared as answered.
 func ciParityCheckOf(t *testing.T, route string, body []byte) string {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(body))
@@ -253,8 +205,6 @@ func ciParityCheckOf(t *testing.T, route string, body []byte) string {
 	return ""
 }
 
-// ciParityMasked is value, decoded JSON, with the at member of each learned_at object written as
-// {learned_at}.
 func ciParityMasked(value any) any {
 	switch typed := value.(type) {
 	case map[string]any:
@@ -275,10 +225,6 @@ func ciParityMasked(value any) any {
 	return value
 }
 
-// requireMeaning fails t unless check, c1 as ciParityCheckOf writes it, means what c says by hand:
-// the `ci` member's state and case, the one result derived there or none, and that result's actor,
-// a GitHub App named by its slug. It decodes those members alone, since the masked text holds
-// {learned_at} where a time was.
 func (c ciParityCase) requireMeaning(t *testing.T, what, check string) {
 	t.Helper()
 	var block struct {
@@ -312,8 +258,6 @@ func (c ciParityCase) requireMeaning(t *testing.T, what, check string) {
 	}
 }
 
-// ciParityReadGolden decodes ciParityGoldenPath into golden, failing t when there is none: the
-// comparison has nothing to compare without it.
 func ciParityReadGolden(t *testing.T, golden *ciParityGolden) {
 	t.Helper()
 	raw, err := os.ReadFile(ciParityGoldenPath)
@@ -368,9 +312,6 @@ func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	handler, database, rig, github := resultsGitHubCI(t)
 	issueInRepository(t, handler, ciParityProject, "acme/widgets", "Today's CI answers")
 	storeCIChecksMap(t, database, "acme/widgets", ciParityMapCommit, nil, ciParityApps, ciParityChecks)
-	// The cases run one after another, as the recorder ran them, so each issue takes the key its
-	// case's issue took at the base, and each case's issue is created whether the golden holds the
-	// case or not.
 	for _, c := range cases {
 		key := issueOfProject(t, handler, ciParityProject, c.name, ciParityVerification(c.ciCheck))
 		sha := ciRecordSHA(c.number)
@@ -403,22 +344,12 @@ func TestAResultDerivedFromTheRecordEqualsTodaysAnswer(t *testing.T) {
 	requireNoCIReadOfGitHub(t, github, "the reads of the parity cases")
 }
 
-// ciParitySecret is the secret the listener of these tests checks each delivery's signature with.
 const ciParitySecret = "ci-parity-secret"
 
-// ciParityEpoch is the stream epoch each copy applied to Dispatch's record names, in microseconds as
-// the intake reads it.
 const ciParityEpoch = int64(1766100000000000)
 
-// ciParitySeq numbers the deliveries and the copies of the tests of this file: each delivery's
-// GitHub id, and each copy's stream sequence.
 var ciParitySeq atomic.Uint64
 
-// ciParityListener is the listener's GitHub webhook route (webhook.GitHubHandler) with its CI copies
-// on (webhook.WithCICopies), over the listener's own CI store (cistore.Store) on a NATS server of
-// its own, as the listener runs it: each signed delivery is folded into the listener's CI record of
-// the pull request it names, and its copy, which GitHub's lane carries to Dispatch's CI-lane intake,
-// is kept here in place of the hub. reader reads the listener's record of one head.
 type ciParityListener struct {
 	handler http.HandlerFunc
 	reader  *cistore.Reader
@@ -468,15 +399,11 @@ func (l *ciParityListener) PublishEachWithin(_ context.Context, item contracts.E
 	return nil
 }
 
-// ciParityDelivery is one GitHub delivery: its event and its body.
 type ciParityDelivery struct {
 	event string
 	body  map[string]any
 }
 
-// deliver sends each of deliveries to the listener's route signed, each under a GitHub id of its
-// own, failing t unless the route answers 200, and answers the copy the route published of each,
-// in the order of deliveries.
 func (l *ciParityListener) deliver(t *testing.T, deliveries []ciParityDelivery) []contracts.Envelope {
 	t.Helper()
 	l.mu.Lock()
@@ -509,20 +436,12 @@ func (l *ciParityListener) deliver(t *testing.T, deliveries []ciParityDelivery) 
 	return copies
 }
 
-// ciParitySuite is one GitHub Actions check suite of a head: its id, its workflow run's id, the id
-// of its one check run named test, its workflow file, the conclusion of the run, the suite and the
-// workflow run, and when the workflow run started.
 type ciParitySuite struct {
 	suite, workflowRun, checkRun int64
 	path, conclusion             string
 	startedAt                    time.Time
 }
 
-// ciTwoWorkflowDeliveries are the deliveries GitHub sends for suites at sha, the head of pull
-// request number of acme/widgets, each suite's in turn: its check run's completed check_run, its
-// workflow run's completed workflow_run (attempt 1, event pull_request) and its completed
-// check_suite counting the one run, each listing the pull request. The check_run and check_suite
-// deliveries carry the suite's created_at, its workflow run's start, as GitHub's do.
 func ciTwoWorkflowDeliveries(number int, sha string, suites ...ciParitySuite) []ciParityDelivery {
 	repository := map[string]any{"id": 1296269, "name": "widgets", "full_name": "acme/widgets",
 		"owner": map[string]any{"login": "acme"}, "default_branch": "main"}

@@ -56,18 +56,15 @@ func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, 
 
 // CIIntake is one process's CI-lane intake.
 type CIIntake struct {
-	tuning   *ciIntakeTuning
-	nats     *bus.Client
-	pool     *store.Pool
-	leases   DurableLeases
-	registry *cievents.Registry
-	replayer *cievents.Replayer
-	metrics  *ciIntakeMetrics
-	holder   uuid.UUID
-	durable  string
-	// window is the merge window's settings the intake records the window's view of a head by
-	// after each committed batch (recordWindow), none until StartCIIntake sets them; windowFailures
-	// counts the heads it could not record.
+	tuning         *ciIntakeTuning
+	nats           *bus.Client
+	pool           *store.Pool
+	leases         DurableLeases
+	registry       *cievents.Registry
+	replayer       *cievents.Replayer
+	metrics        *ciIntakeMetrics
+	holder         uuid.UUID
+	durable        string
 	window         CIWindow
 	windowFailures *metrics.Counter
 
@@ -176,10 +173,6 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
-	// The holder before has stopped applying, and a build before this one writes the record with no
-	// mark of its own: once the durable is bound, and before this process applies a message, mark
-	// every issue with an open head, so the settler reads those heads again. A bind that fails
-	// before here marks nothing, so a retry every bindEvery through a NATS outage writes no mark.
 	marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
 	err = cievents.MarkOpenHeadsOwed(marking, c.pool)
 	cancelMark()
@@ -262,7 +255,6 @@ func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumer
 		if !slices.Equal(old, filters) {
 			return fmt.Errorf("the CI durable has unexpected filters and cannot safely add the receipt filter")
 		}
-		// Only extend the filters. Recreating the durable could leave a delivered raw copy behind.
 		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
 		info, err := c.nats.UpdateCIDurable(ctx, got)
 		if err != nil {
@@ -320,8 +312,6 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		for _, msg := range messages {
 			stale = stale || msg.ConsumerSeq <= lastConsumerSeq
 		}
-		// The existing watch must observe the locked checkpoint before this
-		// fetch can commit past the broker's first retained sequence.
 		checked := stale || len(messages) > 0
 		if checked {
 			epoch := c.epoch.Load()

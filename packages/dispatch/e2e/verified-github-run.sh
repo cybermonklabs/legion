@@ -78,8 +78,6 @@ for i in "${!pids[@]}"; do
   fi
 done
 
-# The test-log collector expects the complete report at the root of the undeclared outputs.
-# Keep each shard's JSON and trace too, even if a shard failed before writing its blob.
 if [[ -n ${TEST_UNDECLARED_OUTPUTS_DIR:-} ]]; then
   missing=0
   for name in "${names[@]}"; do

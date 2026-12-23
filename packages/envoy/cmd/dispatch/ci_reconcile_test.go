@@ -23,31 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// What the reconcile stand-in below serves: the repository under the name and id GitHub itself
-// answers with, which pull_request_heads stores and every record is keyed by, and the one open
-// pull request's head the pass reads the checks of.
 const (
 	ciReconcileOwner      = "Acme"
 	ciReconcileName       = "Widgets"
 	ciReconcileRepository = ciReconcileOwner + "/" + ciReconcileName
 	ciReconcileHeadSHA    = "abcdef1234567890abcdef1234567890abcdef12"
-	// ciReconcileVerdictApp is DISPATCH_VERDICT_APP_ID for the process, the App that created
-	// the `tester` check run below; a pass that never read the setting would drop that run.
 	ciReconcileVerdictApp = "5341243"
 )
 
-// The CI reconcile pass is a loop of the real envoy-dispatch binary, so this proves it there:
-// the actual process, against a real NATS whose envoy_ci_state bucket the test made as the
-// listener makes it (the pass creates no bucket), a loopback GitHub serving the installation
-// lookup, the token mint and the two reads one head's read makes, and one open pull request's head
-// row, as a `pull_request` event writes it, whose head no pass has taken up and no webhook
-// recorded. The evidence is the process's own log and the bucket: the duty loop's leased pass
-// under the ci-reconcile lease, a pass line that took the one unread head up and read it whole,
-// and the one head's record, which an ordinary completed check run, the review App's `tester`
-// verdict and the head's check suite all write. The stand-in serves no listing of open pull
-// requests: a pass that asked for one would read GitHub's 404. The bucket holds no record of the
-// head before the process starts, so the record read is a write of this process.
-// When the harness gives no deadline, the pass has no deadline of its own.
 func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -66,10 +49,10 @@ func TestTheCIReconcilePassRunsInTheDispatchProcess(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL,
 		Env: map[string]string{
-			"DISPATCH_APP_CLIENT_ID":                 "Iv1.cireconcile",
-			"DISPATCH_APP_PEM_B64":                   pemText,
-			"DISPATCH_GITHUB_API_BASE":               github.URL,
-			"DISPATCH_VERDICT_APP_ID":                ciReconcileVerdictApp,
+			"DISPATCH_APP_CLIENT_ID":                   "Iv1.cireconcile",
+			"DISPATCH_APP_PEM_B64":                     pemText,
+			"DISPATCH_GITHUB_API_BASE":                 github.URL,
+			"DISPATCH_VERDICT_APP_ID":                  ciReconcileVerdictApp,
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":      "1s",
 			"DISPATCH_TEST_CI_RECONCILE_AT_START":      "1",
 			"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
@@ -124,8 +107,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 			t.Fatalf("%s: CI verification = %s, want only the exact stored decimal strings", version, body)
 		}
 	}
-	// The process's own reader (ciRecordStamps) keeps a read that failed apart from an absent
-	// record: a record that does not decode answers 500, and a head with no record 404.
 	broken := strings.Repeat("b", 40)
 	if _, err := bucket.Put(cistore.Key(head.Owner, head.Repo, head.Number, broken), []byte("{")); err != nil {
 		t.Fatalf("seed a CI head record that does not decode: %v", err)
@@ -149,9 +130,6 @@ func TestCIVerificationReadsWithoutGitHubLoops(t *testing.T) {
 	}
 }
 
-// ciReconcilePasses is every "ci reconcile pass" line the process has logged, oldest first, each
-// as the fields of that line. The process logs in logfmt, and no value of this line holds a
-// space, so a field is what is left and right of the first `=` of each word.
 func ciReconcilePasses(output string) []map[string]string {
 	var passes []map[string]string
 	for line := range strings.Lines(output) {
@@ -171,8 +149,6 @@ func ciReconcilePasses(output string) []map[string]string {
 	return passes
 }
 
-// waitForCIReconcilePasses waits for the pass lines the process has logged to satisfy enough,
-// and answers them. The passes run a second apart.
 func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what string, enough func([]map[string]string) bool) []map[string]string {
 	t.Helper()
 	var passes []map[string]string
@@ -183,10 +159,6 @@ func waitForCIReconcilePasses(t *testing.T, process *dispatchProcess, what strin
 	return passes
 }
 
-// awaitCIReconcileHeadRecord waits until bucket's record of the stand-in's one head, key, holds
-// all it serves: the completed run 11 of build, the review App's completed `tester` run 12, and
-// the completed check suite 21, each a success. A pass whose bound cut off its write of the runs
-// writes no suite, so the suite can land a pass later than the runs.
 func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string) {
 	t.Helper()
 	testwait.Until(t, "the CI bucket's record of the one head holding build's run, the tester verdict and the check suite", func() (string, bool) {
@@ -209,9 +181,6 @@ func awaitCIReconcileHeadRecord(t *testing.T, bucket natsgo.KeyValue, key string
 	})
 }
 
-// seedCIReconcileHead stores the stand-in's one open pull request's head row as the intake stores
-// it from a `pull_request` event (delivery.UpsertPullRequestHead), its event long past the grace a
-// pass leaves a head's webhooks, so the first pass takes it up.
 func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	t.Helper()
 	eventAt := time.Now().Add(-time.Hour)
@@ -225,11 +194,6 @@ func seedCIReconcileHead(t *testing.T, database *store.Store) {
 	}
 }
 
-// startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves
-// this machine: the installation lookup and the token mint every installation token needs, and
-// the two reads of one head. The webhook redelivery sweep's own listing answers empty, and every
-// other path -- a repository's open pull requests among them -- answers GitHub's 404, as GitHub
-// answers a path the App cannot see.
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	installation := map[string]any{

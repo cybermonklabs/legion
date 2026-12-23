@@ -9,8 +9,8 @@ import (
 type legacySnapshotChecksKey struct{}
 
 type SnapshotChecks struct {
-	Repo, Head string
-	Event bool
+	Repo, Head                            string
+	Event                                 bool
 	Failed, Running, Successful, Statuses []string
 }
 

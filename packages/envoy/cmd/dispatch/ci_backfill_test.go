@@ -19,15 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
-// backfillStart is the fake clock's start in the backfill's tests that need no other.
 var backfillStart = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 
-// storeStatus stores the status of context name at sha in the record, observed at stream sequence 1
-// two hours before now. Its created_at is a day
-// before every status the fake GitHub lists (fakeStatus), as a held status is never newer than the
-// list GitHub answers later. Its times are the wall clock's, as the lane's publish times are, which
-// the record's status gap compares with a lane gap's (cievents.GapStatusBeforeLaneGap): the rig's
-// clock is the backfill's own.
 func (r *backfillRig) storeStatus(sha, name, state string) {
 	r.t.Helper()
 	at := time.Now().UTC().Add(-2 * time.Hour)
@@ -37,8 +30,6 @@ func (r *backfillRig) storeStatus(sha, name, state string) {
 		values ($1, 1, $2, $3, $4, $6, $5, $5, $5, 1, 1, 'seeded-' || $3)`, backfillRepo, sha, name, state, at, created)
 }
 
-// recordGap records a lane gap after every status storeStatus stores: stream sequences 2 to 9 of
-// epoch 1, an hour wide, ending 30 minutes before now on the wall clock, as the lane's times are.
 func (r *backfillRig) recordGap() {
 	r.t.Helper()
 	now := time.Now().UTC()
@@ -46,7 +37,6 @@ func (r *backfillRig) recordGap() {
 		now.Add(-90*time.Minute), now.Add(-30*time.Minute))
 }
 
-// heldStatus is a status context the record holds, its state, or held false where it holds none.
 type heldStatus struct {
 	state string
 	held  bool
@@ -70,7 +60,6 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-// whole reports whether the record holds sha whole.
 func (r *backfillRig) whole(sha string) bool {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
@@ -80,7 +69,6 @@ func (r *backfillRig) whole(sha string) bool {
 	return head.Known && head.Whole()
 }
 
-// known reports whether the record holds any row of sha.
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
@@ -90,8 +78,6 @@ func (r *backfillRig) known(sha string) bool {
 	return head.Known
 }
 
-// recordSnapshot is every check run and status the record holds, with its state, its stored
-// position and its claim, and none of its read facts, which a read answer moves.
 func (r *backfillRig) recordSnapshot() string {
 	r.t.Helper()
 	var snapshot strings.Builder
@@ -153,7 +139,6 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	})
 	rig.storeRun(b4, 401, 41, "build", false)
 	rig.github.head(b5, &fakeHead{runs: []map[string]any{fakeCheckRun(501, 51, b5, "build", "completed", "success")}})
-	// The second guard: B1's suites answer, acme's third, says 60 % of the limit remains.
 	acme.low[3] = 20 * time.Minute
 
 	code, out := rig.run("--steady-hour", "acme=5400")
@@ -206,14 +191,12 @@ func TestTheBackfillReadsOnlyHeadsWithNoRowOrNotWhole(t *testing.T) {
 	if len(rows) != 2 || !strings.HasPrefix(rows[0], "backfill:check_run:") || !strings.HasPrefix(rows[1], "backfill:check_run:") {
 		t.Errorf("B1's runs are held under %v, want two, each under one of the backfill's own messages", rows)
 	}
-	// Each context's newest status is stored.
 	if got := rig.heldStatus(b1, "ci/a"); got != (heldStatus{state: "success", held: true}) {
 		t.Errorf("B1's ci/a is held as %+v, want success", got)
 	}
 	if got := rig.heldStatus(b1, "ci/b"); got != (heldStatus{state: "failure", held: true}) {
 		t.Errorf("B1's ci/b is held as %+v, want failure", got)
 	}
-	// B3's context reads as the status the record held, not incomplete.
 	if !rig.whole(b3) {
 		t.Errorf("B3 still reads not whole after the backfill read its status list")
 	}
@@ -255,8 +238,6 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	for i, sha := range []string{s1, s2, s3, former, group} {
 		rig.storeRun(sha, int64(100+i), int64(10+i), "build", false)
 	}
-	// group is a merge-group head, no pull request's: a merge_group workflow run of its suite is
-	// stored, so a lane gap makes its status context incomplete.
 	rig.exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, conclusion,
 			run_started_at, updated_at, first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
 		values (600, 1, 14, $1, $2, '.github/workflows/ci.yaml', 'merge_group', 'completed', 'success', now() - interval '2 hours',
@@ -278,8 +259,6 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	rig.github.head(s3, &fakeHead{statuses: []map[string]any{fakeStatus(32, "ci/z", "success", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(former, &fakeHead{statuses: []map[string]any{fakeStatus(42, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
 	rig.github.head(group, &fakeHead{statuses: []map[string]any{fakeStatus(62, "ci/x", "failure", 60, "legion-bot[bot]", 77)}})
-	// The head with no row is, on GitHub, one completed GitHub Actions suite of one run, so the full
-	// run's reads make it whole.
 	rig.github.head(unheld, &fakeHead{
 		runs:         []map[string]any{fakeCheckRun(501, 51, unheld, "build", "completed", "success")},
 		suites:       []map[string]any{fakeCheckSuite(51, unheld, 1)},
@@ -330,8 +309,6 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
-	// A third gap after the statuses-only runs makes s1 and s2 incomplete again: the full run reads
-	// them, with the head that has no row, and never the merge-group head.
 	now := time.Now().UTC()
 	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
@@ -388,8 +365,6 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 		rig.openPR(31+i, sha)
 		rig.storeStatus(sha, "ci/a", "failure")
 	}
-	// The other head holds no context, so its list is read to its end; an unresolved run makes it
-	// not whole.
 	rig.exec(`delete from ci_commit_statuses where head_sha = $1`, whole)
 	rig.storeRun(whole, 320, 32, "build", true)
 	rig.github.head(stopped, &fakeHead{statuses: list()})
@@ -415,7 +390,6 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	}
 }
 
-// statusPagesRead counts the requests for sha's status list.
 func statusPagesRead(requests []backfillRequest, sha string) int {
 	pages := 0
 	for _, request := range headRequests(requests, sha) {
@@ -426,7 +400,6 @@ func statusPagesRead(requests []backfillRequest, sha string) int {
 	return pages
 }
 
-// statusContexts names status n of a 250-status list ci/c<n>, but for status 240, ci/deep.
 func statusContexts(total int, name func(n int) string) []map[string]any {
 	statuses := make([]map[string]any, total)
 	for n := 1; n <= total; n++ {
@@ -435,7 +408,6 @@ func statusContexts(total int, name func(n int) string) []map[string]any {
 	return statuses
 }
 
-// statusPages are the pages of sha's status list the requests asked for, in order.
 func statusPages(requests []backfillRequest, sha string) []string {
 	var pages []string
 	for _, request := range headRequests(requests, sha) {
@@ -771,7 +743,6 @@ func TestTheBackfillMarksEveryRequestWithItsUserAgent(t *testing.T) {
 	}
 }
 
-// callerTransport records the caller kind (githubrate.CallerOf) of each request it sends.
 type callerTransport struct {
 	base http.RoundTripper
 

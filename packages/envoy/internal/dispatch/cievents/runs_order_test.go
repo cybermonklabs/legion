@@ -9,13 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// completedOf is a completed delivery body of run with conclusion.
 func completedOf(t *testing.T, run testRun, conclusion string) []byte {
 	t.Helper()
 	return recorded(t, "completed", run, withStatus("completed", conclusion, completedAt))
 }
 
-// wantRun fails the test unless run id holds conclusion and the unresolved mark.
 func wantRun(t *testing.T, pool *store.Pool, what string, id int64, conclusion string, unresolved bool) storedRun {
 	t.Helper()
 	got := mustStored(t, pool, id)

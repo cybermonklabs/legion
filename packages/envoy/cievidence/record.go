@@ -184,9 +184,8 @@ type Status struct {
 	CreatedAt    time.Time   `json:"created_at"`
 	TargetURL    string      `json:"target_url"`
 	Description  string      `json:"description"`
-	// Released revisions require a creator. Event-fed statuses do not carry one.
-	CreatorLogin string `json:"creator_login,omitempty"`
-	CreatorID    int64  `json:"creator_id,omitempty"`
+	CreatorLogin string      `json:"creator_login,omitempty"`
+	CreatorID    int64       `json:"creator_id,omitempty"`
 }
 
 func (status Status) problem() string {

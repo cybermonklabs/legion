@@ -22,16 +22,12 @@ const (
 	statusApp = "901"
 )
 
-// statusRig is a listener's GitHub route wired to its CI store, on a NATS server of the test's own.
 type statusRig struct {
 	client *bus.Client
 	store  *cistore.Store
 	post   func(t *testing.T, event, delivery, app, body string)
 }
 
-// newStatusRig opens a listener's CI store and the GitHub route that serves the webhook of
-// statusApp. Its post signs body and delivers it as the webhook of the App app delivers, and fails
-// the test unless the route answers 200.
 func newStatusRig(t *testing.T) *statusRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -71,11 +67,8 @@ func statusDelivery(id int, state, at, branches string) string {
 	}`, id, statusSHA, id, state, state, statusSHA, branches, at, at)
 }
 
-// atTheHead is a branches list in which the branch feature is at statusSHA.
 const atTheHead = `[{"name": "feature", "commit": {"sha": "` + statusSHA + `"}}]`
 
-// checkRunOfSeven is a check_run delivery of statusSHA that names pull request 7, which makes that
-// pull request's record.
 const checkRunOfSeven = `{
 	"action": "completed",
 	"check_run": {
@@ -88,15 +81,12 @@ const checkRunOfSeven = `{
 	"repository": {"name": "widgets", "owner": {"login": "acme"}, "full_name": "acme/widgets"}
 }`
 
-// openSeven posts checkRunOfSeven, and waits until the store's copy holds the record it made as
-// the bucket holds it: a status goes only onto a record the copy holds (Store.RecordStatusHeld).
 func (r *statusRig) openSeven(t *testing.T) {
 	t.Helper()
 	r.post(t, "check_run", "d-run", statusApp, checkRunOfSeven)
 	awaitCachedAsStored(t, r.store, r.client.Conn, cistore.Key("acme", "widgets", "7", statusSHA))
 }
 
-// recordOfSeven is pull request 7's record at statusSHA as the CI bucket holds it.
 func (r *statusRig) recordOfSeven(t *testing.T) cistore.State {
 	t.Helper()
 	entry, err := ciBucket(t, r.client.Conn).Get(testnats.Context(t), cistore.Key("acme", "widgets", "7", statusSHA))
@@ -110,7 +100,6 @@ func (r *statusRig) recordOfSeven(t *testing.T) cistore.State {
 	return record
 }
 
-// requireStatus fails the test unless record holds want alone, its time of taking aside.
 func requireStatus(t *testing.T, what string, record cistore.State, want cistore.Status) {
 	t.Helper()
 	got := record.Statuses["ci/preview"]

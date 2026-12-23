@@ -23,14 +23,11 @@ import (
 
 const readerSHA = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 
-// readerRequest is one request a repair reader sent to the GitHub stand-in.
 type readerRequest struct {
 	method, path, query string
 	body                []byte
 }
 
-// readerRig is an App client over a GitHub stand-in that answers each request with answer and
-// keeps every request it took.
 type readerRig struct {
 	client *githubapp.Client
 	mu     sync.Mutex
@@ -67,7 +64,6 @@ func (rig *readerRig) requests() []readerRequest {
 	return slices.Clone(rig.sent)
 }
 
-// read reads o with the reader Readers holds for its kind.
 func (rig *readerRig) read(t *testing.T, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	t.Helper()
 	reader, ok := Readers()[o.Kind]
@@ -127,8 +123,6 @@ func TestEachRepairReaderReadsItsOneObject(t *testing.T) {
 	}
 }
 
-// statusContextAnswer is GitHub's GraphQL answer naming context's newest status at the head, or
-// naming none where context is "".
 func statusContextAnswer(context string) string {
 	if context == "" {
 		return `{"data":{"repository":{"object":{"status":{"context":null}}}}}`
@@ -213,7 +207,7 @@ func TestARepairReadOfAnotherStatusOrTooLargeIsAnAnswerWithNoBody(t *testing.T) 
 			})
 		}
 		if kind == contracts.GithubStatusKind {
-			continue // TestTheStatusReadAsksForOneContextInOneGraphQLQuery holds the status read's answers
+			continue
 		}
 		t.Run(kind+"/too large", func(t *testing.T) {
 			rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -230,14 +224,10 @@ func TestARepairReadOfAnotherStatusOrTooLargeIsAnAnswerWithNoBody(t *testing.T) 
 	}
 }
 
-// listedSuiteRun is check run id as one page of a suite's runs lists it, with blanks GitHub's
-// encoder never writes, so a body re-encoded from it differs from the bytes GitHub sent.
 func listedSuiteRun(id int) string {
 	return fmt.Sprintf(`{"id":%d,  "name" : "job-%d", "status":"completed"}`, id, id)
 }
 
-// suiteRunsPages answers a suite's runs listing page by page: page n lists count(n) runs, each
-// page's total_count is total, and pageStatus(n) is the page's status (200 where it is 0).
 func suiteRunsPages(t *testing.T, total int, count, pageStatus func(page int) int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, err := strconv.Atoi(r.URL.Query().Get("page"))
@@ -257,7 +247,6 @@ func suiteRunsPages(t *testing.T, total int, count, pageStatus func(page int) in
 	}
 }
 
-// listSuiteRuns reads suite 9001's runs (lanerepair.SuiteRuns, counted at attempt 2).
 func listSuiteRuns(t *testing.T, rig *readerRig) []lanerepair.Answer {
 	t.Helper()
 	answers, err := rig.read(t, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: testRepo, HeadSHA: readerSHA, ID: 9001, Attempt: 2})
@@ -267,9 +256,6 @@ func listSuiteRuns(t *testing.T, rig *readerRig) []lanerepair.Answer {
 	return answers
 }
 
-// checkSuiteRunsListing holds answers to runs 1 to runs, each one Answer of kind check_run under
-// the run's id with status 200 and the run's own JSON byte for byte, and the requests to pages 1 to
-// pages of suite 9001's runs, each with filter=latest and 100 to a page.
 func checkSuiteRunsListing(t *testing.T, rig *readerRig, answers []lanerepair.Answer, runs, pages int) {
 	t.Helper()
 	if len(answers) < runs {
@@ -293,7 +279,6 @@ func checkSuiteRunsListing(t *testing.T, rig *readerRig, answers []lanerepair.An
 	}
 }
 
-// fullSuiteRunsPages lists 100 runs on every page, and noSuiteRunsPageFails answers every page 200.
 func fullSuiteRunsPages(int) int   { return 100 }
 func noSuiteRunsPageFails(int) int { return 0 }
 

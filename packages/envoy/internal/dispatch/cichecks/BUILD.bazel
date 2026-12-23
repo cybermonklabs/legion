@@ -19,9 +19,10 @@ go_library(
 
 go_test(
     name = "cichecks_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "cichecks_test.go",
-        "parallel_rule_test.go",
         "read_heads_test.go",
         "select_test.go",
     ],
@@ -29,7 +30,6 @@ go_test(
         "//:.dispatch/ci-checks.yaml",  # keep
     ],
     embed = [":cichecks"],
-    # Its ReadHeads tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -37,6 +37,5 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_sjawhar_envoy//testparallel",
     ],
 )

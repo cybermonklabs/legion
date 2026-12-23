@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// requireCIRecordGaps fails t unless Dispatch's CI record of repo at sha in database holds a row of
-// the head and exactly the gaps want, in their order (cievents.Head.Missing): the fixture a test
-// reads is the one it means.
 func requireCIRecordGaps(t *testing.T, database *store.Store, repo, sha string, want ...cievents.Gap) {
 	t.Helper()
 	head, err := cievents.Read(t.Context(), database.Pool, repo, sha)
@@ -149,23 +146,15 @@ func TestAHeadWithNoEvidenceReadsUnreadInBothCallers(t *testing.T) {
 	}
 }
 
-// ciLateEpoch is the stream epoch of the CI-lane messages this file applies itself
-// (applyCIEnvelopes), after cieventstest's, so a row one of them writes is newer than the rows of
-// the record rig.
 const ciLateEpoch = int64(1766300000000000)
 
-// ciLateSeq numbers the CI-lane messages this file applies: each one's stream sequence, and each
-// delivery's GitHub id.
 var ciLateSeq atomic.Uint64
 
-// ciLateRepository is the repository member of a CI-lane message this file builds for repo.
 func ciLateRepository(repo string) map[string]any {
 	_, name, _ := strings.Cut(repo, "/")
 	return map[string]any{"id": 7003, "full_name": repo, "name": name, "default_branch": "main"}
 }
 
-// ciLateDelivery is the listener's copy of GitHub's delivery of event, its action action, for repo
-// with the body body, on its CI copy subject, as the CI lane carries it.
 func ciLateDelivery(t *testing.T, repo, event, action string, body map[string]any) contracts.Envelope {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -180,8 +169,6 @@ func ciLateDelivery(t *testing.T, repo, event, action string, body map[string]an
 	return item
 }
 
-// ciLateWorkflowRun is GitHub's completed workflow_run delivery of attempt 1 of workflow run runID,
-// a pull_request run of ciWorkflowPath at sha of repo, whose check suite is suite.
 func ciLateWorkflowRun(t *testing.T, repo, sha string, suite, runID int64) contracts.Envelope {
 	t.Helper()
 	started := ciTime(t, ciAttemptStartedAt)
@@ -195,8 +182,6 @@ func ciLateWorkflowRun(t *testing.T, repo, sha string, suite, runID int64) contr
 	})
 }
 
-// ciLateSuite is GitHub Actions check suite id at sha, created when its attempt started and
-// completed with one run, as GitHub's check_suite delivery and its REST answer carry it.
 func ciLateSuite(t *testing.T, sha string, id int64) map[string]any {
 	t.Helper()
 	return map[string]any{
@@ -208,7 +193,6 @@ func ciLateSuite(t *testing.T, sha string, id int64) map[string]any {
 	}
 }
 
-// ciLateSuiteDelivery is GitHub's completed check_suite delivery of suite id at sha of repo.
 func ciLateSuiteDelivery(t *testing.T, repo, sha string, id int64) contracts.Envelope {
 	t.Helper()
 	return ciLateDelivery(t, repo, contracts.GithubCheckSuite, "completed", map[string]any{
@@ -216,9 +200,6 @@ func ciLateSuiteDelivery(t *testing.T, repo, sha string, id int64) contracts.Env
 	})
 }
 
-// ciLateSuiteRepair is the repair's answer of its read of suite id at sha of repo (an overdue read
-// GitHub answered 200 with the completed suite), on the repository's repair subject, as the repair
-// publishes it (contracts.GithubCIRepairEnvelope), begun at the stream's last sequence.
 func ciLateSuiteRepair(t *testing.T, repo, sha string, id int64) contracts.Envelope {
 	t.Helper()
 	body := ciLateSuite(t, sha, id)
@@ -249,9 +230,8 @@ func ciLateSuiteRepair(t *testing.T, repo, sha string, id int64) contracts.Envel
 func TestALateSuiteFactMarksTheStatesOwed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		fact func(t *testing.T, repo, sha string, id int64) contracts.Envelope
-		// delivered says the fact stores a delivery's row; else a read answer's.
+		name      string
+		fact      func(t *testing.T, repo, sha string, id int64) contracts.Envelope
 		delivered bool
 	}{
 		{"a delivery row", ciLateSuiteDelivery, true},

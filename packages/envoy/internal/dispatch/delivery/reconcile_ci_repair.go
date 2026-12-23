@@ -15,9 +15,6 @@ func (r *Reconcile) WithCIRepair(step *cievents.RepairStep) *Reconcile {
 	return r
 }
 
-// runCIRepair runs the CI repair step, bounded by the pass's interval, on ctx: the pass's context
-// before its GitHub-read attempt begins, so a repair read GitHub refuses is the repair's own,
-// counted under its own caller kind, and never a failed read of the delivery reconcile.
 func (r *Reconcile) runCIRepair(ctx context.Context) {
 	if r.ciRepair == nil {
 		return

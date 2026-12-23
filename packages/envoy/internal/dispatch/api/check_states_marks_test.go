@@ -240,7 +240,6 @@ type markRow struct {
 	marked, unmarked []string
 }
 
-// ciOnlyColumns lists updates that do not independently mark an issue owed.
 var ciOnlyColumns = []struct{ column, value string }{
 	{"ci_read_sha", `'` + headCommit + `'`},
 	{"ci_record_expires_at", `now() + interval '1 hour'`},
@@ -250,10 +249,6 @@ var ciOnlyColumns = []struct{ column, value string }{
 	{"head_before_sha", `'` + newHeadCommit + `'`},
 }
 
-// markRows is the inventory of the writes the store's triggers and functions mark, one row per
-// member. The member the settler's CI marks in Go (a batch of the CI lane that changes Dispatch's CI
-// record of a head, cievents.MarkOwed) needs a rig of its own, which its rows build as subtests of
-// TestEveryWriteAStateIsComputedFromMarksTheIssue beside these.
 func markRows() []markRow {
 	rows := []markRow{
 		{
@@ -808,11 +803,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		requireMarks(t, marksAfter(t, database, 0), []string{"ACME-1", "ACME-2"}, []string{"ACME-3", "ACME-4"})
 	})
 
-	// The writes of Dispatch's CI record: a batch of the CI lane marks, in its own transaction, the
-	// issues of each open pull request at a head it changed (cievents.MarkOwed,
-	// check_states_owe_commit). Each row runs in a check states rig (newCheckStatesRig), with #70
-	// attributed to ACME-1 and linked by a second issue that resolves to another repository, #99
-	// held by no issue and #71 closed, and the marks of those writes settled.
 	ciRecordWrites := func(t *testing.T) (rig *checkStatesRig, linked string) {
 		t.Helper()
 		rig = newCheckStatesRig(t, checkStatesWithCI)
@@ -829,8 +819,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		}
 		return rig, linked
 	}
-	// wantEachMarkedOnce fails the row unless the issue attributed #70 and the issue linking it
-	// hold one due mark each.
 	wantEachMarkedOnce := func(t *testing.T, rig *checkStatesRig, linked, what string) {
 		t.Helper()
 		if attributed, links := dueMarksHeld(t, rig.database, rig.issue), dueMarksHeld(t, rig.database, linked); attributed != 1 || links != 1 {
@@ -855,7 +843,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t)
 		rig.ci.webhook(ciJobRepository, eachHeadH1, checkStatesJob, 701, "in_progress", "", "")
-		// The row's event an hour old, so the push, stamped now, is the later event and moves #70.
 		rig.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, ciJobRepository)
 		pushHead(t, rig.database, ciJobRepository, 70, eachHeadH1, eachHeadH4, rig.issue, time.Now())
 		var formers int
@@ -873,8 +860,6 @@ func TestEveryWriteAStateIsComputedFromMarksTheIssue(t *testing.T) {
 	t.Run("a batch of the CI lane that writes one job's first run while another job runs", func(t *testing.T) {
 		t.Parallel()
 		rig, linked := ciRecordWrites(t)
-		// Job B's run starts first, and its own batches mark: they are settled before job A's end,
-		// so the marks below are the ones A's end made.
 		rig.ci.webhook(ciJobRepository, eachHeadH1, "acme-integration", 702, "in_progress", "", "")
 		settleOwed(t, rig)
 		if left := dueMarks(t, rig.database); left != 0 {

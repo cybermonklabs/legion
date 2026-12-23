@@ -350,7 +350,6 @@ with_tools_test(
         "//bazel/go:test2json",
     ],
     env = {
-        # The purge test opens the standard template but needs neither filled Dispatch template.
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "GO_TEST_TIMEOUT": "10m",
     },
@@ -625,7 +624,6 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
-# Test file selection and transaction mode against fixture repositories and a stand-in Squawk.
 harness_test(
     name = "squawk_migrations_test",
     size = "small",

@@ -471,11 +471,6 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 		r.requireSubjects(t, "the close of #94", "ACME-1", repo, map[string][]int{formerA: {95}})
 	})
 
-	// Dispatch's CI record keys a head by its commit alone, so the run at H1 is evidence for every
-	// pull request at H1: once one of two pull requests leaves H1, the one left keeps k3's state,
-	// and the write that ended the other's place there marks the issue by itself and drops that
-	// pull request from H1's subject. Mutants: the reopen or the close leaves the pull request at H1
-	// (H1 names both), and the record read by pull request (k3 at H1 no longer yes).
 	t.Run("a reopen that ends a shared former head leaves the head's state to the pull request still at it", func(t *testing.T) {
 		t.Parallel()
 		rig := newCheckStatesRig(t, checkStatesWithCI)
@@ -524,8 +519,6 @@ func TestAPullRequestsFormerHeadsEndWithItsOpenLifetime(t *testing.T) {
 	})
 }
 
-// computedPullRequests is the pull requests a fresh compute of the rig's settler names at head of
-// repo on the rig's issue, nil where it holds no subject there.
 func computedPullRequests(t *testing.T, rig *checkStatesRig, repo, head string) []int {
 	t.Helper()
 	computed, err := rig.settler.compute(poolguard.WithTransactionTracking(t.Context()), rig.issue)
@@ -540,8 +533,6 @@ func computedPullRequests(t *testing.T, rig *checkStatesRig, repo, head string) 
 	return nil
 }
 
-// wantNoStateAt fails the test where the settler still holds a published set of checks, or a
-// state of any of checks, at head of repo on issue.
 func wantNoStateAt(t *testing.T, what string, database *store.Store, issue, repo, head string, checks ...string) {
 	t.Helper()
 	if holdsPublishedSet(t, database, issue, repo, head) {

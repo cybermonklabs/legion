@@ -2,20 +2,6 @@
 
 package main
 
-// The live proof of INFRA-7179's check c-results-ci-missing: the results routes read a check CI
-// proves from Dispatch's CI record alone, so a check whose evidence the record does not hold reads
-// not known, saying the event evidence is missing, while GitHub holds passing CI at the same head and
-// no process asks GitHub for it; once the evidence arrives through the CI intake, a check run
-// decides its check, and a commit status decides none. It runs on the harness of the result-rule
-// tests (results_rules_e2e_test.go, startRulesServer): envoy-dispatch and this checkout's listener
-// on a NATS server and a Postgres database of their own, the background loops that read GitHub held
-// off, and a loopback GitHub that counts each CI read by kind.
-//
-// From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and this checkout's
-// packages/envoy-client holding its Bun dependencies:
-//
-//	go test -tags e2e -count=1 -run '^TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive$' ./cmd/dispatch/
-
 import (
 	"fmt"
 	"slices"
@@ -26,16 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// missingCheck is one check of the test's issue: its block id, and the name its ci_check gives,
-// the name of a check run, of a commit status's context, or of both at the head.
 type missingCheck struct{ id, name string }
 
-// The three checks of the test's issue, each named for the evidence GitHub holds of its ci_check at
-// the head:
-//   - missingRunCheck: unit-tests, a passing check run of GitHub Actions alone.
-//   - missingStatusCheck: ci/lint, a passing commit status alone.
-//   - missingSharedCheck: build, a passing check run of GitHub Actions, and a failed commit status
-//     of the same context created after the run completed.
 var (
 	missingRunCheck    = missingCheck{id: "c-check-run", name: "unit-tests"}
 	missingStatusCheck = missingCheck{id: "c-status-only", name: "ci/lint"}
@@ -43,8 +21,6 @@ var (
 	missingChecks      = []missingCheck{missingRunCheck, missingStatusCheck, missingSharedCheck}
 )
 
-// The ids of GitHub Actions' passing runs of unit-tests and of build at the head, and of the
-// commit statuses of ci/lint and of build there.
 const (
 	missingRunID          = 71790001
 	missingSharedRunID    = 71790002
@@ -52,20 +28,13 @@ const (
 	missingSharedStatusID = 71791002
 )
 
-// When GitHub created the commit statuses of the head: ci/lint's after the check runs completed
-// (rulesCheckRun), and build's after that, so build's failure is the newest fact of its name; both
-// long after the CI lane's activation (startRulesServerOn).
 const (
 	missingStatusAt        = "2026-12-03T10:05:00Z"
 	missingSharedFailureAt = "2026-12-03T10:10:00Z"
 )
 
-// missingChecksMap is the .dispatch/ci-checks.yaml of the repository's main: GitHub Actions is its
-// CI App.
 var missingChecksMap = fmt.Sprintf("app_id: %d\n", rulesActionsApp)
 
-// missingStatus is a commit status as GitHub lists it at a head: its id, and its state in context,
-// created at createdAt.
 func missingStatus(id int64, context, state, createdAt string) map[string]any {
 	return map[string]any{
 		"id": id, "state": state, "context": context, "description": context + " " + state,
@@ -74,9 +43,6 @@ func missingStatus(id int64, context, state, createdAt string) map[string]any {
 	}
 }
 
-// missingStatusWebhook is the payload of GitHub's status delivery of status, a commit status at
-// head of repo, the head of the branch of pull request number: the status's own fields at the top,
-// the commit, and the branch whose head it is, with the sender the harness's other deliveries name.
 func missingStatusWebhook(repo, head string, number int, status map[string]any) map[string]any {
 	branch, _ := rulesPullRequests(repo, head, number)
 	commitURL := fmt.Sprintf("https://api.github.com/repos/%s/commits/%s", repo, head)
@@ -92,11 +58,6 @@ func missingStatusWebhook(repo, head string, number int, status map[string]any) 
 	}
 }
 
-// readMissing reads each check of ids from one read of each surface of issue's results answer
-// (eventFedReads): `dispatch results --issue <issue> --json`, GET /api/v1/issues/{key}/results and
-// GET /api/v2/issues/{key}/checks with the shared agent token, and `dispatch results --issue
-// <issue>`'s text. A command that does not exit 0 or a route that does not answer 200 fails the
-// test.
 func (s *rulesServer) readMissing(t *testing.T, issue string, ids ...string) map[string]eventFedReads {
 	t.Helper()
 	asJSON := s.dispatch(t, "results", "--issue", issue, "--json")
@@ -123,11 +84,6 @@ func (s *rulesServer) readMissing(t *testing.T, issue string, ids ...string) map
 	return reads
 }
 
-// requireMissing fails the test unless every surface of reads gives check at head the ci member
-// want names: the run check's ci_check names, want's state, case and derived result, a detail that
-// holds each of want's words, and one and the same member on each surface; a pass_stands subject at
-// head with want's answer, reason and ci case; and a text that holds the member's line. It logs what
-// each surface read.
 func requireMissing(t *testing.T, check missingCheck, reads eventFedReads, head string, want eventFedWant) {
 	t.Helper()
 	var firstCI *model.CheckCI
@@ -168,8 +124,6 @@ func requireMissing(t *testing.T, check missingCheck, reads eventFedReads, head 
 	}
 }
 
-// requireNoPass fails the test where a surface of reads gives check a pass at head, in its ci
-// member or in its pass_stands subject there: a commit status proves no check.
 func requireNoPass(t *testing.T, check missingCheck, reads eventFedReads, head string) {
 	t.Helper()
 	for _, surface := range reads.surfaces {
@@ -182,9 +136,6 @@ func requireNoPass(t *testing.T, check missingCheck, reads eventFedReads, head s
 	}
 }
 
-// requireNoCIReadSince fails the test naming each CI read (rulesCIReads) among the requests the
-// loopback GitHub took after its first from, and logs how many it took after them, CI reads and
-// all, for step.
 func requireNoCIReadSince(t *testing.T, github *rulesGitHub, from int, step string) {
 	t.Helper()
 	after := github.counter.Requests()[from:]
@@ -200,8 +151,6 @@ func requireNoCIReadSince(t *testing.T, github *rulesGitHub, from int, step stri
 	}
 }
 
-// requireStatusesRecorded fails the test unless Dispatch's CI record holds, of head, exactly the
-// status of each of statuses' contexts, with its state and its created_at; it logs each row.
 func (s *rulesServer) requireStatusesRecorded(t *testing.T, head string, statuses ...map[string]any) {
 	t.Helper()
 	var want []string

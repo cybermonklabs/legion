@@ -150,8 +150,6 @@ func journalLegacyWindowChecks(ctx context.Context, pool *store.Pool, e windowEn
 	return readErr
 }
 
-// windowRepoOf is repo as repos names it, compared without case as GitHub compares names, and
-// whether repos names it.
 func windowRepoOf(repos []string, repo string) (string, bool) {
 	i := slices.IndexFunc(repos, func(r string) bool { return strings.EqualFold(r, repo) })
 	if i < 0 {
@@ -297,13 +295,6 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-// journalWindowCheckRuns journals the check runs of record, Dispatch's CI record of repo's pull
-// request number at head, as the CI intake records the window's view of that head: the newest run
-// of each name by each App (the highest id of each name and App) that has concluded, of a check the
-// repository requires (merge_window_repositories.required_checks) that is no merge output
-// (mergewindow.IsMergeOutputCheck), where head is the head the pull request's facts hold and its
-// head row is open. Each row takes GitHub's completed_at as the record holds it, and the time it is
-// written where the record holds none.
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
 	err := pool.QueryRow(ctx, `

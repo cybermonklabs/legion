@@ -426,8 +426,6 @@ type StatusObservation struct {
 	CreatorLogin string
 	CreatorID    string
 	Webhook      bool
-	// NoBranchHead is evidence from a nonempty, untruncated webhook branch list that
-	// none of the repository's branches still points to the commit.
 	NoBranchHead bool
 }
 
@@ -460,8 +458,6 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	return obs, true
 }
 
-// normalizeStatus is NormalizeStatusObservation in every state: ok is false only for a status
-// with no context or no head.
 func normalizeStatus(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -480,18 +476,12 @@ func normalizeStatus(obs StatusObservation) (StatusObservation, bool) {
 // workflow file, the run's id, and the attempt with its start.
 type SuiteEventObservation struct {
 	Owner, Repo, Number, SHA string
-	// SuiteID is the decimal check suite id (workflow_run.check_suite_id).
-	SuiteID string
-	// Event is workflow_run.event, lower case as GitHub spells it.
-	Event string
-	// Path is workflow_run.path, the workflow file.
-	Path string
-	// RunID is the decimal workflow run id (workflow_run.id), which a re-run keeps.
-	RunID string
-	// Attempt is workflow_run.run_attempt, which a re-run raises, and 0 where the delivery names none.
-	Attempt int
-	// RunStartedAt is workflow_run.run_started_at, the start of that attempt, "" where none.
-	RunStartedAt string
+	SuiteID                  string
+	Event                    string
+	Path                     string
+	RunID                    string
+	Attempt                  int
+	RunStartedAt             string
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
@@ -546,9 +536,6 @@ func CountedWorkflowEvent(event string) bool {
 	return false
 }
 
-// githubGhostLogin is the login of the placeholder account GitHub names as a delivery's sender
-// when it can resolve no user that triggered the event ("The sender property",
-// docs.github.com/en/webhooks/webhook-events-and-payloads).
 const githubGhostLogin = "ghost"
 
 // GithubStatusEventObservation maps the commit status a `status` webhook delivery carries, which
@@ -585,12 +572,8 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 	return observation, true
 }
 
-// githubStatusBranchesMax is the most branches a `status` delivery lists (the status event's
-// `branches`, octokit/webhooks payload-schemas/api.github.com/status/event.schema.json).
 const githubStatusBranchesMax = 10
 
-// atNoBranchHead reports whether a `status` delivery's body lists one to githubStatusBranchesMax-1
-// branches, none of whose heads is sha (StatusObservation.NoBranchHead).
 func atNoBranchHead(body map[string]any, sha string) bool {
 	branches, _ := body["branches"].([]any)
 	if len(branches) == 0 || len(branches) >= githubStatusBranchesMax {

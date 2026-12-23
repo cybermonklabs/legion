@@ -1,10 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,6 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -20,15 +25,6 @@ import (
 
 const exitCloseWarning = "dispatch: NATS close timed out at exit"
 
-// connectDispatchPublisher is the Dispatch server's publisher, made as main makes it (bus.Connect
-// over serverClient, with the server's environment and name), with extra after main's options: a
-// test passes one to keep a periodic write out of its window, which main never sets. It dials via,
-// the NATS server at server or a relay to it, and writes its lines to a buffer of its own
-// (bus.WithLogger), so they stay off the default logger these tests swap. The stream is provisioned
-// on server first, as a deployment's bus holds it before Dispatch starts. The client connects in
-// the background, as main's does, so this waits until it has connected and its reconnect hooks have
-// read the deployed subjects, then reads the stream as main's start check does
-// (checkStreamAtStart): the test's own traffic follows the publisher's setup.
 func connectDispatchPublisher(t *testing.T, server, via string, extra ...bus.ConnectOption) *bus.Client {
 	t.Helper()
 	bustest.ProvisionStream(t, []string{server}, testnatsstream.Settings{})
@@ -75,30 +71,30 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 				t.Cleanup(closeClient)
 				testwait.Eventually(t, "Dispatch's agent-stream connection to connect", conn.IsConnected)
 			}
-			// The fixture thaws in cleanup, after the close and the check that the lock is still held.
 			hold.HoldStalledWrite(t, conn)
 			if t.Failed() {
 				return
 			}
 
-			var logged logtest.Buffer
-			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-			var continued time.Time
-			started := time.Now()
-			testnats.AnswersWithin(t, 10*time.Second, name+" exit close and the defer after it", func() error {
-				defer func() { continued = time.Now() }()
-				defer closeNATSOnExit(name, closeClient)
-				return nil
-			})
+			var logged logtest.Recorder
+			logtest.SetDefault(t, &logged)
+			fake := clocktest.New(time.Time{})
+			entered, resumed := make(chan struct{}), make(chan struct{})
+			due := fake.Now().Add(natsExitCloseBound)
+			go func() {
+				defer close(resumed)
+				defer closeNATSOnExit(fake, name, func() {
+					close(entered)
+					closeClient()
+				})
+			}()
+			testwait.Receive(t, name+" close call to start", entered)
+			reachExitBound(t, fake, due, resumed)
 			testnats.RequireLockHeld(t, conn)
-			if elapsed := continued.Sub(started); continued.IsZero() || elapsed > natsExitCloseBound+time.Second {
-				t.Fatalf("the defer after the %s close ran after %s, want within %s", name, elapsed, natsExitCloseBound+time.Second)
+			warning := oneShutdownWarning(t, &logged)
+			if warning["client"].String() != name || warning["bound"].Duration() != natsExitCloseBound {
+				t.Errorf("close warning attributes = %v, want client=%q and bound=%s", warning, name, natsExitCloseBound)
 			}
-			if warning := logged.Lines(exitCloseWarning); strings.Count(warning, exitCloseWarning) != 1 ||
-				!strings.Contains(warning, "level=WARN") || !strings.Contains(warning, "client="+name+" bound=2s") {
-				t.Fatalf("exit close logged %q, want one warning naming client=%s and bound=2s", logged.String(), name)
-			}
-			t.Logf("the defer after the %s close ran in %s with the socket write still held", name, continued.Sub(started).Round(time.Millisecond))
 		})
 	}
 }
@@ -118,7 +114,6 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 		t.Fatalf("register the subscription with NATS: %v", err)
 	}
 
-	// Keep periodic writes out of the test. A client PING, unlike Publish, flushes in place.
 	publisher := connectDispatchPublisher(t, url, url,
 		bus.WithSilentCutPingInterval(stagedPastTheRun),
 		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
@@ -136,7 +131,7 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	closeNATSOnExit("publisher", publisher.Close)
+	closeNATSOnExit(clock.Real(), "publisher", publisher.Close)
 	msg, err := sub.NextMsg(5 * time.Second)
 	if err != nil {
 		t.Fatalf("receive the publisher's buffered message after exit close: %v", err)
@@ -152,9 +147,6 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	}
 }
 
-// nats.go v1.55.0's flusher snapshots Conn.bw, but Publish and Close read it under Conn.mu.
-// The publisher already received its JetStream replies through that flusher. Give Publish and
-// Close a fresh buffer on the same socket so a flusher wake cannot send the test message first.
 func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	state := reflect.ValueOf(conn).Elem()
@@ -179,4 +171,114 @@ func isolatePublisherCloseBuffer(t *testing.T, conn *natsgo.Conn) {
 	}
 	reflect.NewAt(buf.Type(), buf.Addr().UnsafePointer()).Elem().SetBytes(nil)
 	bw.Set(writer)
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
+	testnats.RequireSocketQueues(t)
+	_, url := testnats.Start(t)
+	makeCIStateBucket(t, url)
+	hold := testnats.StartHandshakeHold(t, url)
+	publisher := connectDispatchPublisher(t, url, hold.URL())
+	conn := publisher.Connection()
+
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+	logger := logging.NewWithWriter("dispatch", &logged)
+	requests := cistore.NewVerifyWatch(logger)
+	writer, err := cistore.OpenWriter(conn, publisher.JS(), logger, requests, cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the CI writer on Dispatch's publisher: %v", err)
+	}
+	if _, err := writer.VerifyRequests(t.Context()); err != nil {
+		t.Fatalf("start and follow the real CI verify requests watch: %v", err)
+	}
+	hold.HoldStalledWrite(t, conn)
+	if t.Failed() {
+		return
+	}
+
+	fake := clocktest.New(time.Time{})
+	reserveAt := fake.Now().Add(time.Second)
+	entered, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		endCIVerifyWatch(fake, func(ctx context.Context) {
+			close(entered)
+			requests.End(ctx)
+		}, reserveAt)
+	}()
+	testwait.Receive(t, "CI verify watch to start ending", entered)
+	reachExitBound(t, fake, reserveAt, ended)
+	testnats.RequireLockHeld(t, conn)
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchBoundsTheWholeEnd(t *testing.T) {
+	release, entered := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	var logged logtest.Recorder
+	logtest.SetDefault(t, &logged)
+	fake := clocktest.New(time.Time{})
+	due := fake.Now().Add(time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		endCIVerifyWatch(fake, func(context.Context) {
+			close(entered)
+			<-release
+		}, due)
+	}()
+	testwait.Receive(t, "the watch's still-blocked End call to begin", entered)
+	reachExitBound(t, fake, due, done)
+	cause, _ := oneShutdownWarning(t, &logged)["error"].Any().(error)
+	if !errors.Is(cause, context.DeadlineExceeded) {
+		t.Errorf("watch timeout cause = %v, want context deadline exceeded", cause)
+	}
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestDispatchCIVerifyWatchSkipsEndAfterExitDeadline(t *testing.T) {
+	var logged logtest.Recorder
+	logtest.SetDefault(t, &logged)
+	fake := clocktest.New(time.Time{})
+	deadline := fake.Now().Add(-time.Second)
+	entered := make(chan struct{})
+	endCIVerifyWatch(fake, func(context.Context) { close(entered) }, deadline)
+	select {
+	case <-entered:
+		t.Fatal("Dispatch tried to end the watch after the exit deadline")
+	default:
+	}
+	warning := oneShutdownWarning(t, &logged)
+	if value := warning["deadline"]; value.Kind() != slog.KindTime || !value.Time().Equal(deadline) {
+		t.Fatalf("watch skip deadline = %v, want %v", value, deadline)
+	}
+}
+
+func reachExitBound(t *testing.T, fake *clocktest.Fake, due time.Time, done <-chan struct{}) {
+	t.Helper()
+	fake.AwaitArmedAt(t, "the shutdown wait's timer", due)
+	fake.Set(due.Add(-time.Nanosecond))
+	select {
+	case <-done:
+		t.Fatal("shutdown wait returned before the deadline with its operation still blocked")
+	default:
+	}
+	fake.Set(due)
+	testwait.Receive(t, "shutdown to continue once its deadline arrives", done)
+}
+
+func oneShutdownWarning(t *testing.T, logged *logtest.Recorder) map[string]slog.Value {
+	t.Helper()
+	records := logged.Records()
+	if len(records) != 1 || records[0].Level != slog.LevelWarn {
+		t.Fatalf("shutdown diagnostics = %v, want one warning", records)
+	}
+	fields := map[string]slog.Value{}
+	records[0].Attrs(func(a slog.Attr) bool {
+		fields[a.Key] = a.Value
+		return true
+	})
+	return fields
 }

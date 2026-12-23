@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// apply applies msg with the check_run handler in a transaction of its own, and commits it.
 func apply(t *testing.T, pool *store.Pool, msg Message) Applied {
 	t.Helper()
 	applied, err := applyErr(t.Context(), pool, msg)
@@ -37,7 +36,6 @@ func applyErr(ctx context.Context, pool *store.Pool, msg Message) (Applied, erro
 	return applied, tx.Commit(ctx)
 }
 
-// readHead is Read of repo at sha on pool.
 func readHead(t *testing.T, pool *store.Pool, repo, sha string) Head {
 	t.Helper()
 	head, err := Read(t.Context(), pool, repo, sha)
@@ -47,8 +45,6 @@ func readHead(t *testing.T, pool *store.Pool, repo, sha string) Head {
 	return head
 }
 
-// withStatus sets the delivery's run to status and conclusion (nil for GitHub's null), and its
-// completion to completedAt (nil for null).
 func withStatus(status string, conclusion any, completedAt any) func(body, checkRun map[string]any) {
 	return func(_, checkRun map[string]any) {
 		checkRun["status"], checkRun["conclusion"], checkRun["completed_at"] = status, conclusion, completedAt
@@ -146,7 +142,6 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 	}
 }
 
-// permutations is every order of n items, as index lists.
 func permutations(n int) [][]int {
 	if n == 1 {
 		return [][]int{{0}}
@@ -305,9 +300,6 @@ func TestARepairAnswerAndADeliveryOfOneRunEndAsTheSourcesOrderSaysInEitherOrder(
 		if got.state() != before {
 			t.Errorf("row e (answer first %t): the second message changed the run from %s to %s", answerFirst, before, got.state())
 		}
-		// An equal delivery after the answer takes its position and claim, not its state (a later
-		// read settles the run only past it); an equal answer after the delivery records its read and
-		// its read point, and leaves the position and claim the delivery's.
 		wantSeq, wantClaim := held.StreamSeq, held.Delivery
 		if answerFirst {
 			wantSeq, wantClaim = 14, "delivery-14"

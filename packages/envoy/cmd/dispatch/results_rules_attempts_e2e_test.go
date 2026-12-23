@@ -2,20 +2,6 @@
 
 package main
 
-// The live proof of INFRA-7388's check c-attempts-surface on Dispatch's own CI record, on the
-// harness of results_rules_e2e_test.go: each workflow_run delivery the listener takes reaches
-// Dispatch's record of its attempts (ci_workflow_runs) through the listener's copy on GitHub's
-// lane and Dispatch's CI-lane intake, each attempt with the first start a delivery gave it; and
-// the check states settler and `dispatch results` read a check unread, naming the suite, while a
-// gap of the record touches the check's name -- a GitHub Actions suite whose workflow run the
-// record lacks, or a suite whose completion counts a run the record does not hold -- and decide
-// it alike once the deliveries that close the gap land, asking GitHub nothing for CI.
-//
-// From packages/envoy, with DISPATCH_TEST_DATABASE_URL naming a Postgres server and bun as
-// results_rules_e2e_test.go says:
-//
-//	go test -tags e2e -count=1 -run '^TestResultsRulesRecordEachWorkflowRunAttempt$' ./cmd/dispatch/
-
 import (
 	"context"
 	"encoding/json"
@@ -32,8 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The project of the test's issues, which names no default repository: each issue names rulesRepo
-// as its own repository. The names of the check runs and the workflow files of the test's heads.
 const (
 	attemptsProject  = "RRW"
 	attemptsBuild    = "build / test"
@@ -43,30 +27,20 @@ const (
 	attemptsLintFlow = ".github/workflows/lint.yaml"
 )
 
-// The states a check of the test reads at a head, as the settler stores them and the subject of a
-// results answer gives them: unread for read_failed, a pass of the run that CI derives, and no
-// result for the case absent or ambiguous.
 var (
 	attemptsUnread = rulesCheckState{Answer: "unknown", Reason: "read_failed", CICase: "read_failed"}
 	attemptsPass   = rulesCheckState{Answer: "yes", CICase: "success", Roles: []string{"ci"}}
 	attemptsAbsent = rulesCheckState{Answer: "no", Reason: "no_result", CICase: "absent"}
 )
 
-// attemptsHead is the head commit of pull request number of the test.
 func attemptsHead(number int) string { return fmt.Sprintf("7388e2e%033d", number) }
 
-// attemptsSuite, attemptsRunID and attemptsCheckRunID number the k-th check suite, the k-th workflow
-// run and the k-th check run of pull request number's head.
 func attemptsSuite(number, k int) int64      { return int64(number*10000 + k) }
 func attemptsRunID(number, k int) int64      { return int64(number*100 + k) }
 func attemptsCheckRunID(number, k int) int64 { return int64(number*1000 + k) }
 
-// attemptsAt is clock (hh:mm:ss) on 2026-12-03, as GitHub writes a time.
 func attemptsAt(clock string) string { return "2026-12-03T" + clock + "Z" }
 
-// attemptsWorkflowRun is attempt attempt of the k-th workflow run of pull request number's head,
-// of workflow file path, which event started, in the k-th check suite, started at started (RFC
-// 3339, or "" for none), which concludes success.
 func attemptsWorkflowRun(number, k int, path, event string, attempt int, started string) rulesWorkflowRun {
 	return rulesWorkflowRun{
 		ID: attemptsRunID(number, k), CheckSuiteID: attemptsSuite(number, k), Path: path, Event: event,
@@ -74,9 +48,6 @@ func attemptsWorkflowRun(number, k int, path, event string, attempt int, started
 	}
 }
 
-// attemptsCheckRun is the j-th check run of pull request number's head, named name, of GitHub
-// Actions in the k-th suite of that head, started at started, and concluded conclusion at
-// completed, or in progress where conclusion is "".
 func attemptsCheckRun(number, j int, name, conclusion string, k int, started, completed string) map[string]any {
 	run := rulesSuiteRun(attemptsCheckRunID(number, j), name, conclusion, attemptsSuite(number, k), started)
 	if conclusion != "" {
@@ -85,31 +56,20 @@ func attemptsCheckRun(number, j int, name, conclusion string, k int, started, co
 	return run
 }
 
-// attemptsCICheck is check block id, a before_merge check that CI proves through the check run
-// name.
 func attemptsCICheck(id, name string) string {
 	return rulesCheckBlock(id, fmt.Sprintf("when=%q ci_check=%q ", "before_merge", name), "The job "+name+" passes at the head.")
 }
 
-// attemptsIssue creates an issue of attemptsProject titled title, whose own repository is
-// rulesRepo, with verification as its Verification document, and answers its key.
 func (s *rulesServer) attemptsIssue(t *testing.T, title, verification string) string {
 	t.Helper()
 	return s.issue(t, attemptsProject, title, rulesRepo, verification)
 }
 
-// attemptsAttempt is one attempt of a workflow run: its number (run_attempt) and its first start
-// (RFC 3339, "" for none).
 type attemptsAttempt struct {
 	Number    int
 	StartedAt string
 }
 
-// attemptsRow is one row of ci_workflow_runs, Dispatch's CI record of one attempt of a workflow
-// run, in the columns the test reads: the run's id, the attempt, the repository (lower-cased, as
-// every reader compares it) and head commit, the attempt's own check suite, workflow file and
-// event, and whether the row is a stub, the trace of a repair read that holds no state of the
-// attempt.
 type attemptsRow struct {
 	RunID       int64
 	Attempt     attemptsAttempt
@@ -119,9 +79,6 @@ type attemptsRow struct {
 	Stub        bool
 }
 
-// recordedAttempts is each row of ci_workflow_runs of workflow run run.ID or of its check suite
-// run.CheckSuiteID, by attempt and then run id: the record's attempts of the run, a stub of it
-// among them, and any attempt of another run that names the suite.
 func (s *rulesServer) recordedAttempts(t *testing.T, run rulesWorkflowRun) []attemptsRow {
 	t.Helper()
 	rows, err := s.database.Pool.Query(t.Context(), `select run_id, run_attempt, lower(repo), head_sha, coalesce(check_suite_id, 0),
@@ -149,9 +106,6 @@ func (s *rulesServer) recordedAttempts(t *testing.T, run rulesWorkflowRun) []att
 	return held
 }
 
-// requireAttempts fails the test unless Dispatch's CI record holds of workflow run run exactly
-// attempts, in order: each a row of rulesRepo at head, of run's id, check suite, workflow file and
-// event, with the attempt's start, and none a stub.
 func (s *rulesServer) requireAttempts(t *testing.T, head string, run rulesWorkflowRun, attempts ...attemptsAttempt) {
 	t.Helper()
 	held := s.recordedAttempts(t, run)
@@ -165,17 +119,12 @@ func (s *rulesServer) requireAttempts(t *testing.T, head string, run rulesWorkfl
 	}
 }
 
-// attemptsRun is a check run as Dispatch's CI record holds it (ci_check_runs), in the columns the
-// test reads: its name, its repository (lower-cased) and head commit, its check suite and its start
-// (RFC 3339, "" for none).
 type attemptsRun struct {
 	Name, Repo, Head string
 	Suite            int64
 	StartedAt        string
 }
 
-// recordedRun is check run id as Dispatch's CI record holds it, and false where it holds no row of
-// it.
 func (s *rulesServer) recordedRun(t *testing.T, id int64) (attemptsRun, bool) {
 	t.Helper()
 	var run attemptsRun
@@ -194,8 +143,6 @@ func (s *rulesServer) recordedRun(t *testing.T, id int64) (attemptsRun, bool) {
 	return run, true
 }
 
-// recordRowsOf is how many rows Dispatch's CI record holds at head, in any repository: its check
-// runs, check suites, workflow-run attempts and workflow jobs.
 func (s *rulesServer) recordRowsOf(t *testing.T, head string) int {
 	t.Helper()
 	var rows int
@@ -208,10 +155,6 @@ func (s *rulesServer) recordRowsOf(t *testing.T, head string) int {
 	return rows
 }
 
-// postRunsAndSuites posts runs, check runs at head of rulesRepo for pull request number, to the
-// listener as their check_run deliveries (postCheckRuns), and then each check suite they name
-// completed (rulesSuitesOf, postCheckSuite), and no workflow_run delivery: the test posts each
-// suite's workflow run itself, or withholds it.
 func (s *rulesServer) postRunsAndSuites(t *testing.T, head string, number int, runs []map[string]any) {
 	t.Helper()
 	s.listener.postCheckRuns(t, rulesRepo, head, number, runs...)
@@ -220,9 +163,6 @@ func (s *rulesServer) postRunsAndSuites(t *testing.T, head string, number int, r
 	}
 }
 
-// attemptsWorkflowJobWebhook is the payload of GitHub's completed workflow_job delivery for the job
-// whose check run is checkRun, a check run of GitHub Actions at head of rulesRepo, in attempt
-// run.RunAttempt of workflow run run.ID: a job's id is its check run's.
 func attemptsWorkflowJobWebhook(head string, run rulesWorkflowRun, checkRun map[string]any) map[string]any {
 	return map[string]any{
 		"action": "completed",
@@ -239,19 +179,12 @@ func attemptsWorkflowJobWebhook(head string, run rulesWorkflowRun, checkRun map[
 	}
 }
 
-// postWorkflowJob posts checkRun's job, of attempt run.RunAttempt of workflow run run.ID, to the
-// listener as GitHub's completed workflow_job delivery at head (attemptsWorkflowJobWebhook), and
-// returns once Dispatch's CI intake has applied it (awaitCIApplied). The job places its check run
-// in its attempt, which Dispatch's record counts a later attempt's runs by.
 func (s *rulesServer) postWorkflowJob(t *testing.T, head string, run rulesWorkflowRun, checkRun map[string]any) {
 	t.Helper()
 	s.listener.postGitHubWebhook(t, "workflow_job", attemptsWorkflowJobWebhook(head, run, checkRun))
 	s.listener.awaitCIApplied(t)
 }
 
-// attemptsCIReads is each of requests that reads CI from GitHub: a listing or a read of check
-// runs, check suites, commit statuses, workflow runs or workflow jobs, under any repository, or a
-// GraphQL query, which is how GitHub answers a commit's CI rollup.
 func attemptsCIReads(requests []string) []string {
 	var reads []string
 	for _, request := range requests {
@@ -268,8 +201,6 @@ func attemptsCIReads(requests []string) []string {
 	return reads
 }
 
-// attemptsBeyondToken is each of requests other than the App's installation lookup and token mint
-// for rulesRepo, which a call through the App may take first and which reads nothing of CI.
 func attemptsBeyondToken(requests []string) []string {
 	var beyond []string
 	for _, request := range requests {
@@ -283,9 +214,6 @@ func attemptsBeyondToken(requests []string) []string {
 	return beyond
 }
 
-// requireStoredAsResults reads check id of issue through `dispatch results`, fails the test unless
-// its ci member reads state for ciCase at head with the derived result result, and waits for the
-// settler to store at head the state that the answer's subject there names.
 func (s *rulesServer) requireStoredAsResults(t *testing.T, issue, id, head, state, ciCase, result string) {
 	t.Helper()
 	check := s.results(t, issue, id, "")
@@ -297,8 +225,6 @@ func (s *rulesServer) requireStoredAsResults(t *testing.T, issue, id, head, stat
 	s.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: head, Check: id, Want: subject})
 }
 
-// attemptsReadOnlyToken mints a read-only personal token of the test's person (POST
-// /api/v1/me/agent-tokens naming the scope read alone), and answers it.
 func (s *rulesServer) attemptsReadOnlyToken(t *testing.T) string {
 	t.Helper()
 	answer := s.process.call(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"results rules read-only","scopes":["read"]}`, http.StatusCreated)
@@ -311,8 +237,6 @@ func (s *rulesServer) attemptsReadOnlyToken(t *testing.T) string {
 	return minted.Token
 }
 
-// attemptsReadOnlyResults is check id of issue as GET /api/v1/issues/{issue}/results answers a
-// caller that presents token.
 func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id string) rulesCheck {
 	t.Helper()
 	answer := s.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.Header{"Authorization": {"Bearer " + token}})
@@ -322,9 +246,6 @@ func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id str
 	return rulesChecks(t, string(answer.body), "checks", id)
 }
 
-// attemptsWatchStored samples the stored state of check of issue at head of rulesRepo every 100 ms
-// until the stop it answers is called, or t ends, and stop answers each distinct state it saw, in
-// the order it first saw them.
 func (s *rulesServer) attemptsWatchStored(t *testing.T, issue, head, check string) (stop func() []rulesCheckState) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var mu sync.Mutex
@@ -382,7 +303,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	server := startRulesServer(t)
 	server.project(t, attemptsProject, "")
 
-	// Pull request 91's head holds the attempts the record is read for, and no issue holds it.
 	const folding = 91
 	foldHead := attemptsHead(folding)
 	postRun := func(t *testing.T, action string, run rulesWorkflowRun) {
@@ -452,9 +372,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 	})
 
-	// Three heads whose deliveries make their records whole: #92, which holds a run of another App
-	// beside its GitHub Actions run; #95, whose record holds one suite; and #99, whose record holds
-	// its lint suite and none of the push suite GitHub holds a run of its check in.
 	const scanned, delivered, unheld = 92, 95, 99
 	scannedHead, deliveredHead, unheldHead := attemptsHead(scanned), attemptsHead(delivered), attemptsHead(unheld)
 	scannedSuite := attemptsWorkflowRun(scanned, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
@@ -498,8 +415,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireStoredAsResults(t, scannedIssue, "c-scan", scannedHead, "no_result", "absent", "")
 	})
 
-	// #94: a head whose workflow_run delivery for its push suite lands after its check runs and
-	// both suites' completions.
 	const late = 94
 	lateHead := attemptsHead(late)
 	lateSuites := []rulesWorkflowRun{
@@ -527,7 +442,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireStoredAsResults(t, lateIssue, "c-build", lateHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(late, 2), 10))
 	})
 
-	// #93: a head whose workflow_run delivery for its push suite the harness withholds.
 	const withheld = 93
 	withheldHead := attemptsHead(withheld)
 	withheldSuites := []rulesWorkflowRun{
@@ -552,11 +466,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		requireDetail(t, check, fmt.Sprintf("check suite %d", attemptsSuite(withheld, 2)))
 	})
 
-	// #96: one pull request two issues hold. The issue the head row is attributed to checks the
-	// build job, whose runs stand in the recorded suite and in the withheld one; the issue whose
-	// external link names the pull request checks the lint job, of the recorded suite alone. That
-	// issue's own repository is rulesOwnRepo, since an issue holds a pull request by a link only in
-	// a repository it does not resolve to (delivery.HeadsAttributedTo).
 	const shared = 96
 	sharedHead := attemptsHead(shared)
 	sharedSuites := []rulesWorkflowRun{
@@ -613,12 +522,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.requireStoredAsResults(t, unheldIssue, "c-build", unheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(unheld, 2), 10))
 	})
 
-	// #97: a re-run whose attempt 2's workflow_run delivery lands after attempt 2's run completed.
-	// Each run's workflow_job places it in its attempt, as GitHub delivers a job of each attempt:
-	// Dispatch's record counts a later attempt's runs by the attempt their jobs name. A job's source
-	// time is its own attempt's run_started_at, which only that attempt's workflow_run carries, so
-	// until it lands the record cannot tell that the job was made after the CI lane's activation, and
-	// c-build reads unread for that gap (before_activation).
 	const rerunLate = 97
 	rerunHead := attemptsHead(rerunLate)
 	rerunFirst := attemptsWorkflowRun(rerunLate, 1, attemptsCI, "pull_request", 1, attemptsAt("09:00:00"))
@@ -640,7 +543,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			server.listener.postCheckRun(t, rulesRepo, rerunHead, rerunLate, "completed", run)
 			server.postWorkflowJob(t, rerunHead, []rulesWorkflowRun{rerunFirst, rerunSecond}[index], run)
 		}
-		// GitHub counts the runs of a suite's newest attempt: one.
 		server.listener.postCheckSuite(t, rulesRepo, rerunHead, rerunLate, rulesCheckSuite{ID: attemptsSuite(rerunLate, 1), App: rerunRuns[1]["app"], Count: 1})
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: rerunHead, Check: "c-build", Want: attemptsUnread})
 		requireDetail(t, server.results(t, issue, "c-build", ""), "made before the CI lane's latest activation")
@@ -681,7 +583,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.github.setWorkflowRuns(rulesRepo, unrecordedHead, unrecordedSuite)
 		issue := server.attemptsIssue(t, "A head Dispatch's record holds nothing of yet", attemptsCICheck("c-build", attemptsBuild))
 		server.openPullRequest(t, issue, rulesRepo, unrecorded, unrecordedHead)
-		// The control: the count finds the rows of a head whose deliveries the record holds.
 		if rows := server.recordRowsOf(t, lateHead); rows == 0 {
 			t.Fatalf("Dispatch's record holds no row at %s, whose deliveries it applied: the count cannot tell a head with no row", lateHead)
 		}
@@ -696,9 +597,6 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	})
 
 	t.Run("GitHub was asked for no check run, check suite, commit status, workflow run, workflow job or CI rollup in the whole test, and the head whose deliveries made its record stays settled from it", func(t *testing.T) {
-		// The controls: the classifier flags each kind of CI read and leaves out the App's
-		// installation lookup, and the loopback GitHub records a call this server's App makes, so
-		// a log that holds no CI read is no blind one.
 		for _, read := range []string{
 			"GET /repos/" + rulesRepo + "/commits/" + deliveredHead + "/check-runs?per_page=100",
 			"GET /repos/" + rulesRepo + "/commits/" + deliveredHead + "/check-suites",

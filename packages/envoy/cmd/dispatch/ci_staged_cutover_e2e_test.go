@@ -47,8 +47,6 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	legacyAnswer := map[string]any{"total_count": 1, "check_runs": []any{legacyRun}}
 	s.github.set(path+"?filter=all&per_page=100", legacyAnswer)
 	s.github.set(path+"?filter=all&page=1&per_page=100", legacyAnswer)
-	// A canonical head row alone does not tell the window that a pull request is open.
-	// Feed the same facts a pull-request delivery gives it before starting the leased passes.
 	pull := bootReadsPulls[0]
 	payload := encodedBody(t, map[string]string{
 		"kind": "pr", "action": "opened", "repo": bootReadsRepo, "number": strconv.Itoa(pull.number),
@@ -57,8 +55,6 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 	if wrote, err := delivery.RecordWindowEnvelope(t.Context(), s.database.Pool, []string{bootReadsRepo}, string(payload)); err != nil || !wrote {
 		t.Fatalf("record the window's open pull request: wrote=%t, err=%v", wrote, err)
 	}
-	// Exercise the legacy settlement writer explicitly: the fixture's fake GitHub window
-	// pass does not schedule a check read for this pull request.
 	settlement := encodedBody(t, map[string]any{
 		"kind": "checks", "repo": bootReadsRepo, "number": strconv.Itoa(pull.number), "sha": pull.head,
 		"check_runs": []map[string]any{{"name": bootReadsNameR2, "id": bootReadsRunR2, "conclusion": "success"}},
@@ -169,8 +165,6 @@ func TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback(t *testing.T)
 		t.Errorf("ci-lane serve before full backfill: %v, %s; want refusal naming the full backfill", err, out)
 	}
 
-	// The separate backfill test exercises the producer. Seed its completion here to isolate
-	// selection and rollback from the paced run's ten-minute wait.
 	if _, err := s.database.Pool.Exec(t.Context(), `update ci_lane_controls set backfill_completed_at = clock_timestamp() where generation = 1`); err != nil {
 		t.Fatalf("record the completed full backfill fixture: %v", err)
 	}
@@ -206,7 +200,6 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
 	const ttl = 8 * time.Second
-	// The boot fixture provisions the bucket before the listener opens it.
 	info, err := s.lane.js.StreamInfo("KV_" + bus.CIStateBucket)
 	if err != nil {
 		t.Fatalf("read the legacy CI bucket's stream: %v", err)

@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// gateHeadOf is the head of pull request number of acme/widgets in the twelve-head rig: #70's is
-// headCommit, the head newGateRig stores, and each other's a commit of its own.
 func gateHeadOf(number int) string {
 	if number == 70 {
 		return headCommit
@@ -34,12 +32,8 @@ func gateHeadOf(number int) string {
 	return fmt.Sprintf("7%039d", number)
 }
 
-// gateTwelveHeads are the open pull requests of the twelve-head rig, #70 to #81.
 var gateTwelveHeads = []int{70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81}
 
-// newTwelveHeadGateRig is newGateRig with c1, a check CI proves (ciEachHeadVerification), on an
-// issue whose twelve pull requests are open, each at a head of its own. Dispatch's CI record holds
-// nothing of any of them until the test delivers it.
 func newTwelveHeadGateRig(t *testing.T) gateRig {
 	t.Helper()
 	r := newGateRig(t, ciEachHeadVerification)
@@ -51,8 +45,6 @@ func newTwelveHeadGateRig(t *testing.T) gateRig {
 	return r
 }
 
-// countedEvidence is a reader of Dispatch's CI record (cievents.Reader) that counts each read of a
-// head, by repo@sha, and answers err in place of each read where err is set.
 type countedEvidence struct {
 	inner cievents.Reader
 	err   error
@@ -70,9 +62,6 @@ func (c *countedEvidence) Read(ctx context.Context, repo, sha string) (cievents.
 	return c.inner.Read(ctx, repo, sha)
 }
 
-// counted is the rig with a gate whose server reads Dispatch's CI record through a countedEvidence
-// over the record in the rig's database, answering err where err is set, and writes its log lines,
-// as JSON, into the buffer it answers beside that reader.
 func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer) {
 	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: r.served.deps.Store.Pool}, err: err, reads: map[string]int{}}
 	logs := &logtest.Buffer{}
@@ -82,8 +71,6 @@ func (r gateRig) counted(err error) (gateRig, *countedEvidence, *logtest.Buffer)
 	return r, evidence, logs
 }
 
-// gateCheckAt is the check block of the rig's issue as the gate's read at head answers it, its ci
-// and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
 	body, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{}, nil, nil)

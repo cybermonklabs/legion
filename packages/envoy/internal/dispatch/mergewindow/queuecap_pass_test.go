@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// newCapHarness is the harness with pull requests #1 (ACME-1 at board rank 0035), #2 (ACME-2 at
-// 0025, the highest) and #3 (ACME-3 at 0045), each on main with a change of its own, approved and
-// settled, and setting, which gives the evaluator the queue caps DISPATCH_MERGE_WINDOW_QUEUE_CAPS's
-// value names. The recorded base-branch required checks include the exact name merge-window, so
-// a configured cap applies.
 func newCapHarness(t *testing.T) (*mergewindowtest.Harness, *writes, map[int]string, func(string)) {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -191,10 +186,6 @@ func TestTheEvaluatorPostsTheStayPatchOfAWaitsRunOnTheWholeBound(t *testing.T) {
 	}
 }
 
-// backlog fills the installation's attempts of the last hour so that, after creates more attempts
-// of the pass to come, the share of a wait's patches leaves exactly one. It was posted a minute
-// short of an hour ago, so it leaves the hour a minute from now, well within the bound on GitHub's
-// facts, which the next pass still needs read.
 func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 	t.Helper()
 	now := h.Clock.Now()
@@ -210,10 +201,6 @@ func backlog(t *testing.T, h *mergewindowtest.Harness, creates int) {
 	}
 }
 
-// twoRepositories is the harness judging two repositories, o/r with #1 and #2 and o/s with #3, #4
-// and #5 once opened. Their rules require merge-window, and each has a cap of 1 over a queue of
-// one entry, read, so every pull request waits. Each window is o/r's facts with its own pull
-// requests and its own queue; loading, where set, runs as a repository's window is loaded.
 type twoRepositories struct {
 	h       *mergewindowtest.Harness
 	w       *writes
@@ -256,8 +243,6 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 	return x
 }
 
-// open opens pull request #n on main with a change of its own, its issue ACME-n at board rank
-// M<n>, below each issue opened before it, approved and settled.
 func (x *twoRepositories) open(n int) {
 	key := fmt.Sprintf("ACME-%d", n)
 	base := x.h.Origin.SHA("main")
@@ -268,7 +253,6 @@ func (x *twoRepositories) open(n int) {
 	x.h.Settle(n, x.heads[n])
 }
 
-// grow adds an entry to each repository's queue.
 func (x *twoRepositories) grow(repos ...string) {
 	for _, repo := range repos {
 		x.queues[repo] = append(x.queues[repo], mergewindow.QueueEntry{Number: 92, Head: headOf(92), Position: len(x.queues[repo]) + 1})
@@ -403,8 +387,6 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	created := w.require(t, "every pull request waiting", create(heads[1], "failure", capTitle(1, 1)), create(heads[2], "failure", capTitle(2, 1)),
 		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
 	first := created[slices.IndexFunc(created, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == heads[1] })].Token
-	// readNow stores a complete read of the window at the clock's time, so that no pass here is at
-	// the give-way bound, whose one mint is the start of a pass's alone.
 	readNow := func() {
 		t.Helper()
 		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
@@ -519,9 +501,6 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	w.require(t, "#3 in the queue", create(heads[3], "success", queuedTitle(3)), create(group, "success", mergeGroupTitle),
 		create(heads[2], "failure", capTitle(2, 1)), create(heads[1], "failure", capTitle(1, 1)))
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
-	// The approval's refresh reads the queue, so it comes before the push, whose move then waits.
-	// The CI intake records the view of a head an open pull request holds, so the new head settles
-	// once the push has moved #3 there.
 	h.Approve(3, pushed)
 	h.PushUnread(3, pushed)
 	h.Settle(3, pushed)

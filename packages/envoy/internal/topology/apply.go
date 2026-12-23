@@ -117,8 +117,6 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store) ([]Chan
 	return changes, errors.Join(refusals...)
 }
 
-// applyStore is Apply's work on one store: the changes it made, the differences it refused, and
-// the error that ended it.
 func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Change, []error, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
@@ -167,8 +165,6 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	return changes, refusals, nil
 }
 
-// applyConsumer is Apply's work on one declared consumer of the stream named stream, which holds
-// streamReplicas copies.
 func applyConsumer(ctx context.Context, conn Requester, stream string, streamReplicas int, consumer topology.Consumer) ([]Change, []error, error) {
 	durable := consumer.Config.Durable
 	held, found, err := readConfig(ctx, conn, consumerInfoSubject(stream, durable), errCodeConsumerNotFound)

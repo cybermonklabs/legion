@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// holdSuite stores run's suite whole, straight into its tables: attempt 1 of a workflow run
-// completed and the suite completed with a count of 1, so a test of a run's own gaps reads no gap
-// of its suite (plan D5). Both rows sit at stream sequence 1.
 func holdSuite(t *testing.T, pool *store.Pool, run testRun) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path,
@@ -35,7 +32,6 @@ func holdSuite(t *testing.T, pool *store.Pool, run testRun) {
 	}
 }
 
-// The handlers a test applies its messages with, by kind.
 var testHandlers = map[string]Handler{
 	contracts.GithubCheckRun:    CheckRunHandler(),
 	contracts.GithubCheckSuite:  CheckSuiteHandler(),
@@ -44,8 +40,6 @@ var testHandlers = map[string]Handler{
 	contracts.GithubStatusKind:  StatusHandler(),
 }
 
-// applyEach applies each of msgs with its kind's handler, each in a transaction of its own, and
-// answers what the last one changed.
 func applyEach(t *testing.T, pool *store.Pool, msgs ...Message) Applied {
 	t.Helper()
 	var applied Applied
@@ -71,7 +65,6 @@ func applyEach(t *testing.T, pool *store.Pool, msgs ...Message) Applied {
 	return applied
 }
 
-// sequence numbers a test's messages, from first on.
 type sequence struct{ next uint64 }
 
 func (s *sequence) take() uint64 {
@@ -79,10 +72,8 @@ func (s *sequence) take() uint64 {
 	return s.next
 }
 
-// stamp is a GitHub time, whole seconds after testStart.
 func stamp(seconds int) time.Time { return testStart.Add(time.Duration(seconds) * time.Second) }
 
-// githubTime is t as GitHub writes it, or nil (JSON null) for the zero time.
 func githubTime(t time.Time) any {
 	if t.IsZero() {
 		return nil
@@ -90,12 +81,10 @@ func githubTime(t time.Time) any {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// testRepository is the repository member every test delivery carries.
 func testRepository(defaultBranch string) map[string]any {
 	return map[string]any{"id": testRepoID, "full_name": testRepo, "name": "octo-repo", "default_branch": defaultBranch}
 }
 
-// testSuite names the check suite of a test, completed with count runs at updated.
 type testSuite struct {
 	id         int64
 	sha        string
@@ -110,7 +99,6 @@ func newTestSuite(id int64, sha string, count int, updated time.Time) testSuite 
 	return testSuite{id: id, sha: sha, app: testApp, status: "completed", conclusion: "success", count: count, updated: updated}
 }
 
-// object is the suite as GitHub's delivery and REST answer carry it, from the recorded example.
 func (s testSuite) object(t *testing.T) map[string]any {
 	t.Helper()
 	suite := readRecorded(t, "check_suite-completed.json")["check_suite"].(map[string]any)
@@ -120,7 +108,6 @@ func (s testSuite) object(t *testing.T) map[string]any {
 	return suite
 }
 
-// delivery is the suite's check_suite delivery at seq.
 func (s testSuite) delivery(t *testing.T, seq uint64) Message {
 	t.Helper()
 	return deliveryOf(t, contracts.GithubCheckSuite, mustJSON(t, map[string]any{
@@ -128,7 +115,6 @@ func (s testSuite) delivery(t *testing.T, seq uint64) Message {
 	}), seq)
 }
 
-// answer is a repair answer of the suite read at readAt, with the boundary 0 of testEpoch, at seq.
 func (s testSuite) answer(t *testing.T, need string, readAt time.Time, seq uint64) Message {
 	t.Helper()
 	body := s.object(t)
@@ -140,13 +126,12 @@ func (s testSuite) answer(t *testing.T, need string, readAt time.Time, seq uint6
 	}, seq)
 }
 
-// testAttempt names one attempt of a workflow run of a test.
 type testAttempt struct {
 	run        int64
 	attempt    int
 	suite      int64
 	sha        string
-	started    time.Time // zero: null
+	started    time.Time
 	updated    time.Time
 	status     string
 	conclusion any
@@ -160,7 +145,6 @@ func newTestAttempt(run int64, attempt int, suite int64, sha string, started tim
 		status: "completed", conclusion: "success", event: "pull_request", branch: "feature", path: ".github/workflows/ci.yaml"}
 }
 
-// object is the workflow run as GitHub's delivery carries it, from the recorded example.
 func (a testAttempt) object(t *testing.T) map[string]any {
 	t.Helper()
 	run := readRecorded(t, "workflow_run-completed.json")["workflow_run"].(map[string]any)
@@ -170,7 +154,6 @@ func (a testAttempt) object(t *testing.T) map[string]any {
 	return run
 }
 
-// delivery is the attempt's workflow_run delivery at seq, its repository's default branch main.
 func (a testAttempt) delivery(t *testing.T, seq uint64) Message {
 	t.Helper()
 	action := "completed"
@@ -182,7 +165,6 @@ func (a testAttempt) delivery(t *testing.T, seq uint64) Message {
 	}), seq)
 }
 
-// runDelivery is a check_run delivery of run id in suite at the head sha, named name, at seq.
 func runDelivery(t *testing.T, id, suite int64, sha, name string, started, completed time.Time, seq uint64) Message {
 	t.Helper()
 	run := testRun{id: id, suite: suite, sha: sha, repo: testRepo}
@@ -201,8 +183,6 @@ func runDelivery(t *testing.T, id, suite int64, sha, name string, started, compl
 	}), seq)
 }
 
-// insertJob writes a ci_workflow_jobs row placing job id (its check run's id) in attempt of run, as
-// W2-E4's workflow_job handler writes it.
 func insertJob(t *testing.T, pool *store.Pool, id, run int64, attempt int, sha string) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status,
@@ -213,7 +193,6 @@ func insertJob(t *testing.T, pool *store.Pool, id, run int64, attempt int, sha s
 	}
 }
 
-// listRun writes listed_attempt on run id, as a filter=latest listing answer for attempt places it.
 func listRun(t *testing.T, pool *store.Pool, id int64, attempt int) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `update ci_check_runs set listed_attempt = $2 where check_run_id = $1`, id, attempt); err != nil {
@@ -221,7 +200,6 @@ func listRun(t *testing.T, pool *store.Pool, id int64, attempt int) {
 	}
 }
 
-// suiteOf is the suite id of head, and whether the head holds it.
 func suiteOf(head Head, id int64) (Suite, bool) {
 	i := slices.IndexFunc(head.Suites, func(s Suite) bool { return s.ID == id })
 	if i < 0 {
@@ -230,7 +208,6 @@ func suiteOf(head Head, id int64) (Suite, bool) {
 	return head.Suites[i], true
 }
 
-// mustSuite is the suite id of head; the test fails where the head holds none.
 func mustSuite(t *testing.T, head Head, id int64) Suite {
 	t.Helper()
 	s, ok := suiteOf(head, id)
@@ -240,7 +217,6 @@ func mustSuite(t *testing.T, head Head, id int64) Suite {
 	return s
 }
 
-// gapsOf are head's gaps of reason.
 func gapsOf(head Head, reason string) []Gap {
 	var gaps []Gap
 	for _, gap := range head.Missing {
@@ -251,8 +227,6 @@ func gapsOf(head Head, reason string) []Gap {
 	return gaps
 }
 
-// readRecorded is the recorded GitHub example name (scripts/fixtures/github/recorded), decoded
-// with its numbers kept.
 func readRecorded(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "scripts", "fixtures", "github", "recorded", name))
@@ -277,8 +251,6 @@ func mustJSON(t *testing.T, value any) []byte {
 	return out
 }
 
-// suiteFixture is one recorded suite of GitHub's REST answers (scripts/fixtures/github/recorded/
-// suite-*.json): the suite, and its filter=latest and filter=all runs listings.
 type suiteFixture struct {
 	suite       map[string]any
 	latest, all []map[string]any
@@ -298,10 +270,8 @@ func loadSuiteFixture(t *testing.T, name string) suiteFixture {
 	return suiteFixture{suite: body["suite"].(map[string]any), latest: runs("latest"), all: runs("all")}
 }
 
-// id is the fixture's suite id.
 func (f suiteFixture) id(t *testing.T) int64 { return number(t, f.suite["id"]) }
 
-// latestIDs are the ids of the newest attempt's runs, the filter=latest listing's.
 func (f suiteFixture) latestIDs(t *testing.T) []int64 {
 	ids := make([]int64, len(f.latest))
 	for i, run := range f.latest {
@@ -310,7 +280,6 @@ func (f suiteFixture) latestIDs(t *testing.T) []int64 {
 	return ids
 }
 
-// updated is the suite's updated_at.
 func (f suiteFixture) updated(t *testing.T) time.Time {
 	t.Helper()
 	updated, err := time.Parse(time.RFC3339, f.suite["updated_at"].(string))
@@ -320,7 +289,6 @@ func (f suiteFixture) updated(t *testing.T) time.Time {
 	return updated
 }
 
-// earliestLatestStart is the earliest started_at of the newest attempt's runs.
 func (f suiteFixture) earliestLatestStart(t *testing.T) time.Time {
 	t.Helper()
 	var earliest time.Time
@@ -345,19 +313,12 @@ func number(t *testing.T, value any) int64 {
 	return n
 }
 
-// fed is how feedFixture stores a fixture.
 type fed struct {
-	attempts int                        // the newest attempt n; workflow-run attempts 1 to n are stored
-	runs     func(id int64) bool        // which of the all listing's runs are stored; nil for every one
-	place    func(id int64) (int, bool) // the attempt a job row places run id in; nil for none
+	attempts int
+	runs     func(id int64) bool
+	place    func(id int64) (int, bool)
 }
 
-// feedFixture stores f at the head sha through the handlers, rewritten to the test's App and
-// repository: the workflow-run attempts 1 to n of run 9000, n started at the newest attempt's
-// earliest run start and the earlier ones an hour apart before it; each run of the all listing that
-// how.runs keeps, as its completed check_run delivery with its own id, name, status, conclusion and
-// times; the suite's own answer as its completed check_suite delivery; and, after them, a
-// ci_workflow_jobs row for each run how.place places.
 func feedFixture(t *testing.T, pool *store.Pool, f suiteFixture, sha string, how fed, seq *sequence) {
 	t.Helper()
 	suiteID := f.id(t)
@@ -395,7 +356,6 @@ func feedFixture(t *testing.T, pool *store.Pool, f suiteFixture, sha string, how
 	}
 }
 
-// inLatest places each of the newest attempt n's runs in n, and every other in attempt 1.
 func inLatest(f suiteFixture, t *testing.T, n int) func(int64) (int, bool) {
 	latest := f.latestIDs(t)
 	return func(id int64) (int, bool) {
@@ -406,7 +366,6 @@ func inLatest(f suiteFixture, t *testing.T, n int) func(int64) (int, bool) {
 	}
 }
 
-// runName is the name of run id in f's all listing.
 func (f suiteFixture) runName(t *testing.T, id int64) string {
 	t.Helper()
 	for _, run := range f.all {
@@ -418,5 +377,4 @@ func (f suiteFixture) runName(t *testing.T, id int64) string {
 	return ""
 }
 
-// stringer formats a head's gaps for a failure message.
 func gapText(head Head) string { return fmt.Sprintf("%+v", head.Missing) }

@@ -983,8 +983,6 @@ func (s parityScript) limitsCommitsOf(number int) {
 	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
 }
 
-// deliversRuns makes GitHub deliver runs of parityRepo's commit sha to Dispatch's CI record of every
-// stack (parityStack.deliversRuns).
 func (s parityScript) deliversRuns(sha string, runs ...map[string]any) {
 	s.pair.each(func(stack *parityStack) { stack.deliversRuns(sha, runs...) })
 }
@@ -1246,17 +1244,15 @@ func parityParentPull(number int, head, issueKey string) string {
 }
 
 type parityStack struct {
-	t       *testing.T
-	who     string
-	rig     *brokerTokenRig
-	github  *parityGitHub
-	calls   *parityCalls
-	counter *githubtest.Counter
-	record  *ciRecordRig
-	token   string
-	ids     []string
-	// documentClock is the fake clock rig's document service runs on, which settleAndQuiesce
-	// moves to each settlement it armed.
+	t             *testing.T
+	who           string
+	rig           *brokerTokenRig
+	github        *parityGitHub
+	calls         *parityCalls
+	counter       *githubtest.Counter
+	record        *ciRecordRig
+	token         string
+	ids           []string
 	documentClock *clocktest.Fake
 }
 

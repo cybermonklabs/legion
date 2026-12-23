@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// eventsRow is the table's row of ENVOY_CI_EVENTS, with ClickHouse's durable.
 func eventsRow(t *testing.T) topology.Store {
 	t.Helper()
 	return rowNamed(t, topology.CIEventsStream)
@@ -70,7 +69,6 @@ func jetStreamOn(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// apply applies stores to the hub.
 func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, error) {
 	t.Helper()
 	return reconcile.Apply(testwait.Context(t), h.api, stores)
@@ -86,7 +84,6 @@ func (h *hub) applied(t *testing.T, stores []topology.Store) []reconcile.Change 
 	return changes
 }
 
-// check checks the hub against stores, and fails t on an error.
 func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Difference {
 	t.Helper()
 	differences, err := reconcile.Check(testwait.Context(t), h.api, stores)
@@ -96,9 +93,6 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 	return differences
 }
 
-// settle waits until every member answers for each of stores' streams and routes a publish to it
-// (testnats.Cluster.AwaitStream), and each declared consumer holds its settled copies: a create's
-// answer proves neither, and a read the topology or the test sends next relies on both.
 func (h *hub) settle(t *testing.T, stores []topology.Store) {
 	t.Helper()
 	for _, store := range stores {
@@ -490,15 +484,12 @@ func remade(stream string, change func(*nats.StreamConfig)) func(*testing.T, *hu
 	return func(t *testing.T, h *hub) { h.remakeStream(t, stream, change) }
 }
 
-// durableUpdated is a checkRow change that updates ClickHouse's durable in place.
 func durableUpdated(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
 		h.updateConsumer(t, topology.CIEventsStream, topology.ClickHouseCIDurable, change)
 	}
 }
 
-// durableRemade is a checkRow change that deletes ClickHouse's durable and makes it again with
-// change.
 func durableRemade(change func(*nats.ConsumerConfig)) func(*testing.T, *hub) {
 	return func(t *testing.T, h *hub) {
 		h.remakeConsumer(t, topology.CIEventsStream, topology.ClickHouseCIDurable, change)
@@ -581,7 +572,6 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	})
 	for _, row := range []struct {
 		checkRow
-		// declare is the copy of the CI events row that declares the row's metadata key.
 		declare func(topology.Store) topology.Store
 	}{
 		{checkRow{"a declared stream metadata key at another value", updated(events, func(c *nats.StreamConfig) { c.Metadata[streamMetadataKey] = "other" }), events, "", "metadata." + streamMetadataKey, true}, withStreamMetadata},
@@ -763,7 +753,6 @@ func withBucket(row topology.Store, change func(*nats.KeyValueConfig)) topology.
 	return row
 }
 
-// declaredWith is the table with the row of the stream name replaced by declare's copy of it.
 func declaredWith(t *testing.T, name string, declare func(topology.Store) topology.Store) []topology.Store {
 	t.Helper()
 	stores := topology.Declared()
@@ -777,22 +766,14 @@ func declaredWith(t *testing.T, name string, declare func(topology.Store) topolo
 	return nil
 }
 
-// streamMetadataKey is the metadata key withStreamMetadata declares on the CI events stream, at
-// "declared".
 const streamMetadataKey = "envoy.test.stream"
 
-// withStreamMetadata is a copy of row, the CI events row, whose stream declares the metadata key
-// streamMetadataKey, which no row of the table does.
 func withStreamMetadata(row topology.Store) topology.Store {
 	return withStream(row, func(c *nats.StreamConfig) { c.Metadata = map[string]string{streamMetadataKey: "declared"} })
 }
 
-// durableMetadataKey is the metadata key withDurableMetadata declares on ClickHouse's durable, at
-// "declared".
 const durableMetadataKey = "envoy.test.declared"
 
-// withDurableMetadata is a copy of row, the CI events row, whose durable, ClickHouse's, declares
-// the metadata key durableMetadataKey, which no row of the table does.
 func withDurableMetadata(row topology.Store) topology.Store {
 	row.Consumers = slices.Clone(row.Consumers)
 	row.Consumers[0].Config.Metadata = map[string]string{durableMetadataKey: "declared"}
@@ -935,13 +916,9 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		store func(t *testing.T) topology.Store
-		// kept is whether the apply must update the store's durable in place, keeping its
-		// creation time.
-		kept bool
-		// make makes the state the apply starts from; it returns how many messages the stream
-		// holds, which the apply must keep.
-		make func(t *testing.T, h *hub) uint64
-		want []changeKey
+		kept  bool
+		make  func(t *testing.T, h *hub) uint64
+		want  []changeKey
 	}{
 		{"a stream whose durable is missing", eventsRow, false, func(t *testing.T, h *hub) uint64 {
 			h.cluster.CreateStream(t, eventsRow(t).Config())
@@ -1197,9 +1174,6 @@ func TestApplyRefusesThePushDurablesDeliverSubject(t *testing.T) {
 	}
 }
 
-// consumersOn is the admin's list of the consumers on stream. It waits for the stream info's count
-// to agree: a clustered delete can answer before the stream leader removes its consumer, and a
-// list the server never answered must not read as an empty one while the stream still holds one.
 func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	t.Helper()
 	var names []string
@@ -1216,9 +1190,6 @@ func (h *hub) consumersOn(t *testing.T, stream string) []string {
 	return names
 }
 
-// durableMade has the admin make the CI events stream as its row declares it and ClickHouse's
-// durable with the row's settings as change leaves them, and waits until every member answers for
-// both.
 func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	row := eventsRow(t)
@@ -1367,9 +1338,6 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	if len(changes) > 0 {
 		t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
 	}
-	// The meta leader answered Apply's update from the removal it holds in flight
-	// (jsClusteredConsumerRequest), and may not have applied it yet: the consumer list below is its
-	// applied assignments, and Check's read of the durable is Check's own.
 	h.cluster.AwaitMetaApplied(t)
 	if consumers := h.consumersOn(t, events); len(consumers) > 0 {
 		t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
@@ -1412,8 +1380,6 @@ func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	h := startHub(t)
 	h.cluster.CreateStream(t, retired)
 	h.cluster.AwaitStream(t, retired.Name, prefix+"settled")
-	// The durable comes before the messages: an interest stream stores no message no consumer
-	// wants.
 	if _, err := h.admin.AddConsumer(retired.Name, &reader); err != nil {
 		t.Fatalf("make consumer %s on %s: %v", reader.Durable, retired.Name, err)
 	}

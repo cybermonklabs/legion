@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// legionVerification is the deployment's approval check: the Legion verification run of App
-// 5341240, a run Dispatch writes, which the results routes' selection leaves out of CI's evidence.
 var legionVerification = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
 
-// harnessWindowApp is the App of the harness's GitHub client, whose runs of the window's own check
-// the evaluator posts.
 const harnessWindowApp = 1
 
 // The window judges a head's checks from Dispatch's CI record by GitHub's rule alone
@@ -43,11 +39,8 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		// test is the conclusion of the head's run of test.
-		test cievidence.Conclusion
-		// passed and failed are the names the recorded view of the head passes and fails, and
-		// readiness what the window posts of #1 there, the head's short SHA in place of %s.
+		name           string
+		test           cievidence.Conclusion
 		passed, failed []string
 		readiness      string
 	}{
@@ -67,8 +60,6 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 			h.CI.Add(head,
 				cievidence.CheckRun{ID: 101, Name: "test", AppID: 15368, AppSlug: "github-actions", CheckSuiteID: 1,
 					Status: cievidence.RunCompleted, Conclusion: row.test},
-				// The run the fake GitHub's read of #1 answers (GitHub.node), so the record and the read
-				// hold one run of the approval check.
 				cievidence.CheckRun{ID: 9001, Name: legionVerification.Name, AppID: legionVerification.AppID, CheckSuiteID: 2,
 					Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess},
 				cievidence.CheckRun{ID: 102, Name: checknames.MergeWindowCheck, AppID: harnessWindowApp, CheckSuiteID: 3,
@@ -107,8 +98,6 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 	}
 }
 
-// recordedWindowView is the view of the checks of pull request number at head that the window
-// keeps in its event projection, and its failed_checks column.
 func recordedWindowView(t *testing.T, h *mergewindowtest.Harness, number int, head string) (cievents.WindowChecks, []string) {
 	t.Helper()
 	var raw []byte

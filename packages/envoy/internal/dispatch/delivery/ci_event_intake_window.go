@@ -24,13 +24,8 @@ type CIWindow struct {
 	VerdictAppID  string
 }
 
-// ciWindowFailed is the ERROR line of a head whose window view the CI intake could not record. The
-// batch stands: the window's reconcile reads the head again (WindowReconcile.readChecks).
 const ciWindowFailed = "dispatch ci intake: the merge window's view of a head was not recorded; the window's reconcile reads it again"
 
-// recordWindow records the window's view of each head of a window repository whose record results,
-// a committed batch's, changed (RecordHead), reading the committed record. A head it could not
-// record is logged at ERROR and counted, and the batch stands.
 func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) {
 	if len(c.window.Repos) == 0 {
 		return
@@ -88,8 +83,6 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	return errors.Join(errs...)
 }
 
-// recordPull writes view, the view of pull request number's head sha, with the approval check's ask
-// where RecordHead says.
 func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string, number int, sha string, view cievents.WindowChecks) error {
 	var ask func(pgx.Tx) error
 	if w.ApprovalCheck.Name != "" {
@@ -114,8 +107,6 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 	return err
 }
 
-// heldWindowRun is the run named name that the held view of pull request number of repo at sha
-// keeps, and whether it keeps one.
 func heldWindowRun(ctx context.Context, q store.Queryer, repo string, number int, sha, name string) (cievents.RunRef, bool, error) {
 	var raw []byte
 	err := q.QueryRow(ctx, `

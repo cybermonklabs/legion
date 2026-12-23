@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// pollRequest is one request the conditional reads sent, as the stand-in GitHub saw it: sent
-// says whether an If-None-Match header was there at all, which is not the same as an empty one.
 type pollRequest struct {
 	method      string
 	path        string
@@ -25,8 +23,6 @@ type pollRequest struct {
 	sent        bool
 }
 
-// pollGitHub is a GitHub API stand-in that records every request the conditional reads send and
-// answers each from the handler the test gave it.
 type pollGitHub struct {
 	mu       sync.Mutex
 	requests []pollRequest
@@ -52,7 +48,6 @@ func startPollGitHub(t *testing.T, answer http.HandlerFunc) (*Client, *pollGitHu
 	return client, fake
 }
 
-// last is the request GitHub was sent most recently.
 func (f *pollGitHub) last(t *testing.T) pollRequest {
 	t.Helper()
 	f.mu.Lock()
@@ -63,8 +58,6 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-// commitStatusPage is one page of a commit's status list as GitHub answers it: n statuses, each
-// with an id, a context and a state, and a description of describe's bytes.
 func commitStatusPage(n, describe int) string {
 	statuses := make([]map[string]any, n)
 	for i := range statuses {
@@ -78,9 +71,6 @@ func commitStatusPage(n, describe int) string {
 	return string(body)
 }
 
-// A conditional read sends the caller's ETag as If-None-Match and hands GitHub's 304 back as
-// that status, with no body and no error; the same read with no ETag sends no such header, so
-// GitHub answers the whole thing.
 func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"v1"`)
@@ -115,8 +105,6 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
-// The polled reads are bounded by PollResponseLimit, not by responseLimit: an answer past it is
-// the typed error, never a partial page.
 func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, strings.Repeat("x", PollResponseLimit+1))
@@ -129,8 +117,6 @@ func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 	}
 }
 
-// An answer of a megabyte, which responseLimit would refuse, is read whole: a commit with many
-// long statuses is what this bound exists for.
 func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, commitStatusPage(10, 1<<17))
@@ -145,9 +131,6 @@ func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
 	}
 }
 
-// A rate limit GitHub answers one of these reads with is the typed *RateLimitError, and is
-// recorded under the token's installation in the limits every process shares, so no process asks
-// GitHub again inside it.
 func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	fake := startLimitGitHub(t)
 	database := storetest.Open(t)
@@ -177,8 +160,6 @@ func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	}
 }
 
-// A call's shared rate-limit scope is its installation's when this client minted the token, and
-// none when it did not: nothing then says whose budget the call spends.
 func TestInstallationScopeNamesTheInstallationATokenWasMintedFor(t *testing.T) {
 	if got := InstallationScope(7); got != "installation:7" {
 		t.Fatalf("InstallationScope(7) = %q, want %q", got, "installation:7")

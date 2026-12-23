@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The commits of TestARepairAnswerFoldsOnlyOntoHeldRecords: heldCommit is the head of pull request 7,
-// whose record the store holds, and unheldCommit a commit it holds no record of.
 const (
 	repairHeldCommit   = "c1a5e000000000000000000000000000000000c1"
 	repairUnheldCommit = "c1a5e000000000000000000000000000000000c2"
@@ -89,9 +87,6 @@ func TestARepairAnswerFoldsOnlyOntoHeldRecords(t *testing.T) {
 		return json.RawMessage(fmt.Sprintf(`{"id":%d,"head_sha":%q,"status":"completed","conclusion":"success",`+
 			`"updated_at":"2026-12-20T01:06:00Z","latest_check_runs_count":2,"app":{"id":15368}}`, id, sha))
 	}
-	// The store's copy takes the held record a moment after its write, and an answer folded before
-	// then finds no record of its commit: the listing's answer, which writes the same run each time,
-	// is published until its fold names the held record.
 	listing := contracts.RepairInput{Kind: contracts.GithubCheckRun, ObjectID: 11, Attempt: 1, HeadSHA: repairHeldCommit, Reason: contracts.RepairSuiteShort,
 		Status: 200, Phase: contracts.RepairPhaseObject, ListingLast: true, ListingResult: contracts.ListingChanged, Body: run(11, "build", repairHeldCommit)}
 	heldRecord := `"records":1`

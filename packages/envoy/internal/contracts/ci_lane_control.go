@@ -11,12 +11,6 @@ import (
 	"time"
 )
 
-// The lane's activations and suspensions (INFRA-7179 spec v25): an activation is the instant from
-// which every serving listener replica copies each CI delivery onto the lane and the CI intake holds
-// a stored position; a suspension is the operator's record, before copies go off, that from then the
-// lane may miss deliveries. An operator records each with `envoy-dispatch ci-lane`, which publishes a
-// CILaneControl on CILaneControlSubject; the CI intake alone applies it, in order of its generation.
-
 // GithubLaneControlKind is the payload kind of a lane control message (CILaneControl).
 const GithubLaneControlKind = "lane_control"
 

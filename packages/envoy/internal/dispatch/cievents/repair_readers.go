@@ -12,12 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
-// suiteRunsPageSize is the runs GitHub lists to a full page of a suite's runs listing
-// (githubapp.Client.SuiteCheckRunsPageJSON asks for 100).
 const suiteRunsPageSize = 100
 
-// suiteRunsMaxPages bounds one listing of a suite's runs: 3,000 runs, far over the runs any one
-// workflow attempt makes, so a total_count GitHub got wrong costs a bounded read.
 const suiteRunsMaxPages = 30
 
 // Readers are the repair's readers of each object kind it reads (lanerepair.Publisher.Readers):
@@ -35,15 +31,12 @@ func Readers() map[string]lanerepair.Reader {
 	}
 }
 
-// readCheckSuite reads one check suite by its id.
 func readCheckSuite(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	return readOne(o, contracts.GithubCheckSuite, func(owner, repo string) ([]byte, int, error) {
 		return client.CheckSuiteJSON(ctx, token, owner, repo, o.ID)
 	})
 }
 
-// readWorkflowRun reads workflow run o.ID: at its newest attempt where o.Attempt is 0, else at
-// attempt o.Attempt, which the workflow_run handler applies to that attempt's row.
 func readWorkflowRun(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	return readOne(o, contracts.GithubWorkflowRun, func(owner, repo string) ([]byte, int, error) {
 		if o.Attempt == 0 {
@@ -59,11 +52,6 @@ func readWorkflowJob(ctx context.Context, client *githubapp.Client, token string
 	})
 }
 
-// readStatusContext reads the newest status of context o.Name at commit o.HeadSHA in one GraphQL
-// request (Commit.status.context(name:)), and answers it as one status answer
-// (contracts.StatusListAnswerBody): the status as the commit's status list would list it, its state,
-// createdAt and texts and no creator; none where the commit holds no status of the context. A read
-// GitHub answers with another status than 200 is the read's failed Answer.
 func readStatusContext(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	answers, err := readOne(o, contracts.GithubStatusKind, func(owner, repo string) ([]byte, int, error) {
 		return client.StatusContextJSON(ctx, token, owner, repo, o.HeadSHA, o.Name)
@@ -79,8 +67,6 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	return answers, nil
 }
 
-// statusContextAsList is GitHub's GraphQL answer of one status context as the statuses a status
-// answer holds: the one status in the REST list's names, or none where the answer names no context.
 func statusContextAsList(body []byte) ([]map[string]any, error) {
 	var answer struct {
 		Data *struct {
@@ -112,8 +98,6 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 	return []map[string]any{status}, nil
 }
 
-// readOne is the read of o that GitHub answers in one request, read, as one Answer of kind under
-// o's id (lanerepair.AnswerOf).
 func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]byte, int, error)) ([]lanerepair.Answer, error) {
 	owner, repo, err := o.OwnerRepo()
 	if err != nil {
@@ -127,14 +111,6 @@ func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]
 	return []lanerepair.Answer{answer}, nil
 }
 
-// readSuiteRuns lists suite o.ID's runs of its newest attempt with filter=latest, one Answer of
-// kind check_run for each run, its body the run's JSON as GitHub listed it. It reads page 1, then
-// the pages page 1's total_count needs (GitHub's count of the suite's newest-attempt runs, its
-// latest_check_runs_count), stopping after a page shorter than 100 and at suiteRunsMaxPages. A
-// page GitHub answers with another status than 200, or past the client's limit, ends the listing:
-// the runs listed before it, then that page's Answer under the suite (lanerepair.AnswerOf), so the
-// read is recorded as the suite's failed read. A listing that lists no run answers the suite's read,
-// 200 with no body, so the read is recorded and the need waits.
 func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
 	owner, repo, err := o.OwnerRepo()
 	if err != nil {

@@ -42,9 +42,6 @@ func (h Head) Checks() Head {
 	return view
 }
 
-// statusContexts is each context the record holds a commit status delivery of at h: each context
-// of a stored status, and each context a status's own gap names (a marker, whose status the record
-// does not serve, among them).
 func (h Head) statusContexts() map[string]bool {
 	contexts := make(map[string]bool, len(h.Statuses))
 	for _, status := range h.Statuses {
@@ -132,9 +129,6 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		}
 		return input, writtenOnly
 	}
-	// The App of each suite the record can name: its row's, and, for a suite the record holds no row
-	// of, the App of the runs that name it, since a check suite is of one App. A suite of neither
-	// has no App here, and its gap touches every name, because nothing says what it could hide.
 	apps := make(map[int64]int64, len(h.Suites)+len(h.Runs))
 	for _, run := range h.Runs {
 		if run.CheckSuiteID != 0 && run.AppID != 0 {
@@ -161,9 +155,6 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	return input, writtenOnly
 }
 
-// words says what g lacks, as a detail names it. A gap with no suite and a name is a status
-// context's (record_statuses.go), or, for a repair that gave up, a status's or a run's whose suite
-// the need did not name, and names it; a gap with neither is of the whole lane or head.
 func (g Gap) words() string {
 	switch g.Reason {
 	case GapLaneNotActive:

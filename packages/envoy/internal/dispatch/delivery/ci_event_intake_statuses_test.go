@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// statusDeliveryBody is a status delivery of context ci/x at head abc123, success, from bot-a[bot].
 const statusDeliveryBody = `{"id":4242,"sha":"abc123","name":"octo-org/octo-repo","context":"ci/x","state":"success",` +
 	`"created_at":"2026-12-19T05:02:00Z","target_url":"https://example.invalid/x","description":"ok","branches":[],` +
 	`"sender":{"login":"bot-a[bot]","id":5},"repository":{"id":1,"full_name":"octo-org/octo-repo"}}`

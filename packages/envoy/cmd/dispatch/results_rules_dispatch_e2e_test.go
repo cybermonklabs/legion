@@ -2,13 +2,6 @@
 
 package main
 
-// What a result-rule test (results_rules_*_e2e_test.go) does at Dispatch, and what it reads there:
-// this checkout's dispatch command (rulesCLIRun), the architecture sources it syncs, the projects,
-// issues and pull request heads it writes, a check as dispatch results and the results route read
-// it (rulesCheck) and as the check states settler stores it (storedState), and what a test requires
-// of a check it read (requireCI, requireDetail, requireDerived, and the ambiguous rows'
-// ambiguousRequireTwoJobs and ambiguousRequireGap).
-
 import (
 	"bytes"
 	"context"
@@ -33,23 +26,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rulesCLIRun is one run of the dispatch command: its exit code and what it wrote to each stream.
 type rulesCLIRun struct {
 	code           int
 	stdout, stderr string
 }
 
-// said is everything the run wrote, stdout then stderr.
 func (r rulesCLIRun) said() string { return strings.TrimSpace(r.stdout + "\n" + r.stderr) }
 
-// dispatch is dispatchAt the server's own process.
 func (s *rulesServer) dispatch(t *testing.T, args ...string) rulesCLIRun {
 	t.Helper()
 	return s.dispatchAt(t, s.process, args...)
 }
 
-// dispatchAt runs this checkout's dispatch command with args against process (runDispatch), and
-// logs what it said.
 func (s *rulesServer) dispatchAt(t *testing.T, process *dispatchProcess, args ...string) rulesCLIRun {
 	t.Helper()
 	run, err := s.runDispatch(testwait.Context(t), t.TempDir(), process, args...)
@@ -60,9 +48,6 @@ func (s *rulesServer) dispatchAt(t *testing.T, process *dispatchProcess, args ..
 	return run
 }
 
-// runDispatch runs this checkout's dispatch command with args against process, as rulesSession
-// on the shared agent token, in home, which keeps no transpiler cache. It touches no test, so a
-// goroutine may call it.
 func (s *rulesServer) runDispatch(ctx context.Context, home string, process *dispatchProcess, args ...string) (rulesCLIRun, error) {
 	cmd := exec.CommandContext(ctx, s.bun, append([]string{s.cli}, args...)...)
 	cmd.Dir = home
@@ -81,14 +66,11 @@ func (s *rulesServer) runDispatch(ctx context.Context, home string, process *dis
 	return rulesCLIRun{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}, nil
 }
 
-// sync is syncRepo of rulesRepo's main.
 func (s *rulesServer) sync(t *testing.T, project, commit string) {
 	t.Helper()
 	s.syncRepo(t, project, rulesRepo, "main", commit)
 }
 
-// syncRepo runs `dispatch architecture-sync` of project, whose one source imports repo's branch,
-// and fails the test unless it synced commit.
 func (s *rulesServer) syncRepo(t *testing.T, project, repo, branch, commit string) {
 	t.Helper()
 	run := s.dispatch(t, "architecture-sync", "--project", project)
@@ -97,20 +79,16 @@ func (s *rulesServer) syncRepo(t *testing.T, project, repo, branch, commit strin
 	}
 }
 
-// importFrom is importRepo of rulesRepo's main.
 func (s *rulesServer) importFrom(t *testing.T, project string) {
 	t.Helper()
 	s.importRepo(t, project, rulesRepo, "main")
 }
 
-// importRepo makes repo's branch an architecture source of project. The test points that branch at
-// a commit first (rulesGitHub.setBranchOf), since the save reads it.
 func (s *rulesServer) importRepo(t *testing.T, project, repo, branch string) {
 	t.Helper()
 	s.process.call(t, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo, `{"branch":"`+branch+`"}`, http.StatusOK)
 }
 
-// rulesResult is one result of a check as these tests read it.
 type rulesResult struct {
 	ID              string `json:"id"`
 	IssueKey        string `json:"issue_key"`
@@ -122,9 +100,6 @@ type rulesResult struct {
 	} `json:"actor"`
 }
 
-// rulesCheck is one check of a results answer as these tests read it: its block id, its repo
-// (nil where the answer carries none), its ci member, its results, and the subjects of its
-// pass_stands, one for each head it is read at (rulesSubjectState).
 type rulesCheck struct {
 	BlockID    string         `json:"block_id"`
 	Repo       *string        `json:"repo"`
@@ -135,23 +110,17 @@ type rulesCheck struct {
 	} `json:"pass_stands"`
 }
 
-// rulesCheckState is a check's state at one head: its answer, the reason, the roles whose results
-// count there and its ci case, as the check states settler stores it (storedState) and as the
-// subject of a results answer's pass_stands at that head gives it (rulesSubjectState).
 type rulesCheckState struct {
 	Answer, Reason, CICase string
 	Roles                  []string
 }
 
-// equal says whether s and other name one state, their roles in any order.
 func (s rulesCheckState) equal(other rulesCheckState) bool {
 	sorted := func(roles []string) []string { return slices.Sorted(slices.Values(roles)) }
 	return s.Answer == other.Answer && s.Reason == other.Reason && s.CICase == other.CICase &&
 		slices.Equal(sorted(s.Roles), sorted(other.Roles))
 }
 
-// rulesSubjectState is the state of check at head, the subject of its pass_stands whose basis
-// names that commit, and false where none does.
 func rulesSubjectState(check rulesCheck, head string) (rulesCheckState, bool) {
 	for _, subject := range check.PassStands.Subjects {
 		if subject.Basis.Commit != head {
@@ -166,8 +135,6 @@ func rulesSubjectState(check rulesCheck, head string) (rulesCheckState, bool) {
 	return rulesCheckState{}, false
 }
 
-// storedState is the state of check of issue at head of repo, whose name it compares without
-// case, as the check states settler last stored it, and false where it stored none.
 func (s *rulesServer) storedState(t *testing.T, issue, repo, head, check string) (rulesCheckState, bool) {
 	t.Helper()
 	var state rulesCheckState
@@ -183,15 +150,11 @@ func (s *rulesServer) storedState(t *testing.T, issue, repo, head, check string)
 	return state, true
 }
 
-// rulesStateWant is the state Want the check states settler is to store for Check of Issue at Head
-// of Repo.
 type rulesStateWant struct {
 	Issue, Repo, Head, Check string
 	Want                     rulesCheckState
 }
 
-// requireStoredStates waits, until testwait's give-up at the test binary's deadline, for the
-// settler to store each of wants, and fails the test naming each it has not, with what it stored.
 func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant) {
 	t.Helper()
 	unmet := testwait.Until(t, "the check states settler to store each state the test wants", func() ([]string, bool) {
@@ -209,9 +172,6 @@ func (s *rulesServer) requireStoredStates(t *testing.T, wants ...rulesStateWant)
 	}
 }
 
-// rulesReadWant is the state the check states settler is to store for read, a check of issue as a
-// results answer gave it, at head of repo: the state of its pass_stands subject there
-// (rulesSubjectState). It fails the test where read names no subject at head.
 func rulesReadWant(t *testing.T, issue, repo, head string, read rulesCheck) rulesStateWant {
 	t.Helper()
 	state, found := rulesSubjectState(read, head)
@@ -221,15 +181,11 @@ func rulesReadWant(t *testing.T, issue, repo, head string, read rulesCheck) rule
 	return rulesStateWant{Issue: issue, Repo: repo, Head: head, Check: read.BlockID, Want: state}
 }
 
-// requireStoredAsRead fails the test unless the check states settler stores for check of issue at
-// head of repo the state dispatch results reads it at there (rulesReadWant).
 func (s *rulesServer) requireStoredAsRead(t *testing.T, issue, repo, head, check string) {
 	t.Helper()
 	s.requireStoredStates(t, rulesReadWant(t, issue, repo, head, s.results(t, issue, check, "")))
 }
 
-// rulesChecks decodes the checks of a results answer, body, which holds them under list, and
-// answers the one whose block id is id, failing the test where it holds none.
 func rulesChecks(t *testing.T, body, list, id string) rulesCheck {
 	t.Helper()
 	var answer map[string]json.RawMessage
@@ -249,8 +205,6 @@ func rulesChecks(t *testing.T, body, list, id string) rulesCheck {
 	return rulesCheck{}
 }
 
-// results is check id of issue as `dispatch results --issue <issue> --json` reads it, with --at
-// at where at is not empty.
 func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 	t.Helper()
 	args := []string{"results", "--issue", issue, "--json"}
@@ -264,14 +218,11 @@ func (s *rulesServer) results(t *testing.T, issue, id, at string) rulesCheck {
 	return rulesChecks(t, run.stdout, "checks", id)
 }
 
-// storedResults is check id of issue as GET /api/v1/issues/{issue}/results answers the test's
-// person, for a step that reads what a write stored.
 func (s *rulesServer) storedResults(t *testing.T, issue, id string) rulesCheck {
 	t.Helper()
 	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), "checks", id)
 }
 
-// project creates project key and, where repo is not empty, names repo its default repository.
 func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
@@ -280,15 +231,11 @@ func (s *rulesServer) project(t *testing.T, key, repo string) {
 	}
 }
 
-// issue is issueUnder with no parent.
 func (s *rulesServer) issue(t *testing.T, project, title, repo, verification string) string {
 	t.Helper()
 	return s.issueUnder(t, project, title, repo, "", verification)
 }
 
-// issueUnder creates an issue of project titled title, whose own repository is repo where repo is
-// not empty, under parent where parent is not empty, with verification as its Verification
-// document, and answers its key.
 func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, verification string) string {
 	t.Helper()
 	fields := map[string]any{"project": project, "title": title, "spec": "A spec of " + title + ".\n", "force": true}
@@ -310,35 +257,21 @@ func (s *rulesServer) issueUnder(t *testing.T, project, title, repo, parent, ver
 	return created.Key
 }
 
-// rulesCheckBlock is check block id with words and attributes, each attribute followed by a
-// space, as markdown writes it, naming rulesNegativeControl.
 func rulesCheckBlock(id, attributes, words string) string {
 	return fmt.Sprintf(":::check{#%s %snegative_control=%q}\n%s\n:::\n\n", id, attributes, rulesNegativeControl, words)
 }
 
-// openPullRequest is openPullRequestAt now.
 func (s *rulesServer) openPullRequest(t *testing.T, issue, repo string, number int, head string) {
 	t.Helper()
 	s.openPullRequestAt(t, issue, repo, number, head, time.Now())
 }
 
-// openPullRequestAt hands the server the event the Envoy listener publishes for a webhook of pull
-// request number of repo, opened at head, titled after issue and updated at updatedAt
-// (publishGitHubEvent), once Dispatch's delivery intake holds its durable, and waits for the head
-// row the intake writes from it, attributed to issue, whose event_at is updatedAt to the second.
-// Dispatch serves no webhook route of its own: a pull request's head reaches it as this event,
-// through NATS.
 func (s *rulesServer) openPullRequestAt(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time) {
 	t.Helper()
 	s.publishPullRequest(t, issue, repo, number, head, updatedAt, map[string]string{"action": "opened", "merged": "false", "state": "open"})
 	s.waitForHead(t, issue, repo, number, head, "open", updatedAt)
 }
 
-// mergedPullRequest hands the server the event the Envoy listener publishes for a webhook of pull
-// request number of repo, closed and merged at head, its final head, and waits for the head row
-// the intake writes from it in the state merged, attributed to issue. The event's id is its
-// subject's (publishGitHubEvent), so NATS drops it where the test published an event of the
-// same pull request before.
 func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number int, head string) {
 	t.Helper()
 	updatedAt := time.Now()
@@ -348,8 +281,6 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 	s.waitForHead(t, issue, repo, number, head, "merged", updatedAt)
 }
 
-// publishPullRequest publishes the event of pull request number of repo at head, titled after
-// issue and updated at updatedAt, with fields, once Dispatch's delivery intake holds its durable.
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
@@ -367,8 +298,6 @@ func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, numbe
 	publishGitHubEvent(t, s.publisher, contracts.GithubResourceSubject(owner, name, "pr", strconv.Itoa(number)), payload)
 }
 
-// waitForHead waits for the head row of pull request number of repo at head, in state, attributed
-// to issue, whose event_at is eventAt to the second.
 func (s *rulesServer) waitForHead(t *testing.T, issue, repo string, number int, head, state string, eventAt time.Time) {
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("the %s head row of %s#%d at %s, attributed to %s", state, repo, number, head, issue), func() bool {
@@ -381,8 +310,6 @@ func (s *rulesServer) waitForHead(t *testing.T, issue, repo string, number int, 
 	})
 }
 
-// requireCI fails the test unless check's ci member reads state for the case ciCase at commit,
-// naming the derived result result ("" for none).
 func requireCI(t *testing.T, check rulesCheck, state, ciCase, commit, result string) {
 	t.Helper()
 	if check.CI == nil {
@@ -395,7 +322,6 @@ func requireCI(t *testing.T, check rulesCheck, state, ciCase, commit, result str
 	}
 }
 
-// requireDetail fails the test unless check's ci detail holds each of parts.
 func requireDetail(t *testing.T, check rulesCheck, parts ...string) {
 	t.Helper()
 	if check.CI == nil {
@@ -408,9 +334,6 @@ func requireDetail(t *testing.T, check rulesCheck, parts ...string) {
 	}
 }
 
-// requireDerived fails the test unless check holds id, the result derived from a run or runs at a
-// head, with verdict, named after the App whose slug is app. A check read at two heads holds the
-// result derived at each of them.
 func requireDerived(t *testing.T, check rulesCheck, id, verdict, app string) {
 	t.Helper()
 	for _, result := range check.Results {
@@ -426,17 +349,14 @@ func requireDerived(t *testing.T, check rulesCheck, id, verdict, app string) {
 	t.Errorf("check %s holds %+v, want among them the result %s", check.BlockID, check.Results, id)
 }
 
-// ambiguousResultOf is the id of the result run derives where it decides a check.
 func ambiguousResultOf(run map[string]any) string {
 	return "ci-run:" + fmt.Sprint(run["id"])
 }
 
-// ambiguousID is run's id, as a detail names it.
 func ambiguousID(run map[string]any) string {
 	return fmt.Sprint(run["id"])
 }
 
-// ambiguousURLs is the URL of each of runs, as a detail names a run.
 func ambiguousURLs(runs ...map[string]any) []string {
 	urls := make([]string, len(runs))
 	for index, run := range runs {
@@ -445,9 +365,6 @@ func ambiguousURLs(runs ...map[string]any) []string {
 	return urls
 }
 
-// ambiguousRequireOffer fails the test unless check's detail says that the repository's
-// .dispatch/ci-checks.yaml can name the workflow where offered, and holds no such offer where not:
-// runs that stand in one suite are of one workflow, which no workflows entry chooses between.
 func ambiguousRequireOffer(t *testing.T, check rulesCheck, offered bool) {
 	t.Helper()
 	if check.CI == nil {
@@ -458,10 +375,6 @@ func ambiguousRequireOffer(t *testing.T, check rulesCheck, offered bool) {
 	}
 }
 
-// ambiguousRequireTwoJobs fails the test unless check reads ambiguous at head with a detail that
-// names each of runs, the runs of a suite that holds two jobs of the name, and each of attempts,
-// the attempts they belong to, says how to recover (give the jobs distinct names, or push a new
-// head), and offers no workflows entry.
 func ambiguousRequireTwoJobs(t *testing.T, check rulesCheck, head string, attempts []int, runs ...map[string]any) {
 	t.Helper()
 	requireCI(t, check, "no_result", "ambiguous", head, "")
@@ -473,7 +386,6 @@ func ambiguousRequireTwoJobs(t *testing.T, check rulesCheck, head string, attemp
 	ambiguousRequireOffer(t, check, false)
 }
 
-// ambiguousRequireNone fails the test unless check holds no result.
 func ambiguousRequireNone(t *testing.T, check rulesCheck) {
 	t.Helper()
 	if len(check.Results) != 0 {
@@ -481,9 +393,6 @@ func ambiguousRequireNone(t *testing.T, check rulesCheck) {
 	}
 }
 
-// ambiguousRequireGap fails the test unless check reads unread for read_failed at head, with no
-// result, and a detail that names suite, the check suite a gap of Dispatch's CI record is of, and
-// holds words, the gap's own words (cievents.Gap's words).
 func ambiguousRequireGap(t *testing.T, check rulesCheck, head string, suite int64, words string) {
 	t.Helper()
 	requireCI(t, check, "unread", "read_failed", head, "")
@@ -491,7 +400,6 @@ func ambiguousRequireGap(t *testing.T, check rulesCheck, head string, suite int6
 	ambiguousRequireNone(t, check)
 }
 
-// The words of the record's gaps these rows read (cievents.Gap's words).
 const (
 	ambiguousSuiteRunning = "has not completed"
 	ambiguousNoWorkflow   = "no workflow run"

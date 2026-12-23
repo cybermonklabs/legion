@@ -6,15 +6,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
-// runLegacyCIPolling owns both of the legacy loops and the verify watch. A new legacy session gets
-// a fresh watch; a discarded event-serving interval cannot leave the old watch following NATS.
-func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubreads.Recorder) {
+func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubreads.Recorder) func(time.Time) {
 	const (
 		retryMin = time.Second
 		retryMax = 5 * time.Second
@@ -22,6 +21,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 	retryDelay := retryMin
 	var retryTimer *time.Timer
 	var stop func()
+	var endWatch func(time.Time)
 	defer func() {
 		if retryTimer != nil {
 			retryTimer.Stop()
@@ -37,17 +37,21 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 	for ctx.Err() == nil {
 		serving, err := cievents.Serving(ctx, s.database.Pool)
 		if ctx.Err() != nil {
-			return
+			return endWatch
 		}
 		retry := err != nil
 		switch {
 		case err != nil:
-			// A failed read cannot change the last known serving mode.
 			slog.Error("dispatch: read CI serving mode", "error", err)
 		case serving:
 			if stop != nil {
 				stop()
 				stop = nil
+				if ctx.Err() != nil {
+					return endWatch
+				}
+				endWatch(time.Time{})
+				endWatch = nil
 				firstTick = duty.TickAtStart
 			}
 		case stop == nil:
@@ -62,13 +66,17 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 				runCtx, cancel := context.WithCancel(ctx)
 				tick := firstTick
 				var stopped sync.WaitGroup
-				stopped.Go(func() { duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass) })
+				stopped.Go(func() {
+					duty.RunLeased(runCtx, s.leases.ciReconcile, cireconcile.Lease, s.ciReconcileInterval, tick, r.Pass)
+				})
 				stopped.Go(func() { duty.RunWoken(runCtx, duty.WokenLoop{MinGap: cireconcile.VerifyInterval, Pass: r.Verify}) })
 				s.ciPollingActive.Store(true)
 				stop = func() {
 					cancel()
 					stopped.Wait()
-					endCIVerifyWatch(watch.End, time.Time{})
+				}
+				endWatch = func(exitDeadline time.Time) {
+					endCIVerifyWatch(clock.Real(), watch.End, exitDeadline)
 					s.ciPollingActive.Store(false)
 				}
 			}
@@ -87,7 +95,7 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return endWatch
 		case <-s.wakes.ciServing:
 			if retryAt != nil {
 				retryTimer.Stop()
@@ -95,4 +103,5 @@ func (s *startupState) runLegacyCIPolling(ctx context.Context, record githubread
 		case <-retryAt:
 		}
 	}
+	return endWatch
 }

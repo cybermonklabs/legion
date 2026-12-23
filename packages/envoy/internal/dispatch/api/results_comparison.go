@@ -123,8 +123,6 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-// newComparisonReader is the reader of one results read at at, holding repos, the repositories
-// the read already resolved by issue key (repositoryOf).
 func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
 		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
@@ -1032,8 +1030,6 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 	return stored, unattributed, err
 }
 
-// The read seeds the issue's repository answer from its Verification document read.
-// A failed lookup is memoized separately from a lookup that found no repository.
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered

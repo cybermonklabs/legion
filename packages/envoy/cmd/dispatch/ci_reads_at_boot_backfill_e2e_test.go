@@ -2,10 +2,6 @@
 
 package main
 
-// The backfill step of TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached, and what both of its
-// steps share: the lane they publish GitHub's deliveries on, the answers both fakes give GitHub's
-// App calls, the waits on the server and its record, and the main step's conflict worker.
-
 import (
 	"context"
 	"fmt"
@@ -32,54 +28,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootReadsBackfillLimit is the core limit the backfill step's fake answers, so --steady-hour
-// cybermonklabs=5400 leaves the backfill an allowance of 600.
 const bootReadsBackfillLimit = 15000
 
-// bootReadsBackfillOtherApp is the App of B13's one check suite, which is not GitHub Actions.
 const bootReadsBackfillOtherApp = 9101
 
-// bootReadsBackfillTimes are the backfill step's GitHub times, set as the step goes: before is an
-// hour before the step, ahead of its intake's first position; preActivation falls after the intake
-// stored its first position and more than a second before the lane's first activation; activation
-// is that activation's stored time; window falls between 5 minutes 30 seconds and 5 minutes 40
-// seconds after it, so window and the 20 seconds after it lie between 5:30 and 6:00; early falls
-// between 4 and 5 minutes after it.
 type bootReadsBackfillTimes struct {
 	before, preActivation, activation, window, early time.Time
 }
 
-// bootReadsBackfillHead is one head of the backfill step and what GitHub holds of it.
 type bootReadsBackfillHead struct {
-	// name is what the step calls it, B1 to B13.
-	name string
-	// sha is its commit (bootReadsBackfillSHA).
-	sha string
-	// number is its pull request's, 0 for B6, the merge-group head no pull request names.
-	number int
-	// merged says its pull request merged 31 days before; every other one is open.
-	merged bool
-	// runs, suites and workflowRuns are its CI as GitHub holds it.
+	name                       string
+	sha                        string
+	number                     int
+	merged                     bool
 	runs, suites, workflowRuns []map[string]any
-	// statusPages are its status list as GitHub holds it, newest first, one entry for each page
-	// GitHub answers; a page past the last answers no status.
-	statusPages [][]map[string]any
-	// record publishes what the record holds of it before the first run.
-	record func(lane *bootReadsLane)
+	statusPages                [][]map[string]any
+	record                     func(lane *bootReadsLane)
 }
 
-// bootReadsBackfillSHA is the commit of the backfill step's head i, B<i+1>.
 func bootReadsBackfillSHA(i int) string {
 	return strings.Repeat(fmt.Sprintf("%02x", 0xc1+i), 20)
 }
 
-// bootReadsBackfillApp is the App of B13's suite.
 func bootReadsBackfillApp() map[string]any {
 	return map[string]any{"id": bootReadsBackfillOtherApp, "slug": "external-ci", "name": "External CI"}
 }
 
-// bootReadsFillStatuses are n pending statuses of context, ids from id on, made a second apart
-// going back from before createdAt: the older statuses a long status list holds.
 func bootReadsFillStatuses(id int64, context string, createdAt time.Time, n int) []map[string]any {
 	out := make([]map[string]any, n)
 	for i := range out {
@@ -88,38 +62,6 @@ func bootReadsFillStatuses(id int64, context string, createdAt time.Time, n int)
 	return out
 }
 
-// bootReadsBackfillHeads are B1 to B13 at the step's times at, each GitHub Actions suite of one
-// workflow run, with a status list of backfillPerPage statuses to a full page:
-//
-//   - B1, open, pushed after the activation: no row; GitHub's status list holds no status.
-//   - B2, open, pushed after the activation: one run of its completed suite missing; GitHub's list
-//     holds a status of a context the record lacks.
-//   - B3, open, pushed after the activation: whole but for ci/b3, which reads as an incomplete read
-//     after the step's first lane gap; GitHub's list's newest status of ci/b3 is the record's.
-//   - B4, open, pushed after the activation: whole, with no status.
-//   - B5, merged 31 days before: no row.
-//   - B6, the merge-group head: ci/b6 an incomplete read after the first gap, GitHub's list holding
-//     a newer status of it, which no run may read; ci/b6-early, whose only stored status GitHub made
-//     before the activation and the intake applied after it; ci/b6-late, made in window, which the
-//     step applies after its second lane gap and before its second activation.
-//   - B7, open, pushed after the activation: no row until the first run has ended; the step then
-//     publishes its whole record and ci/b7, and its second gap makes ci/b7 an incomplete read;
-//     GitHub's list holds the newer status.
-//   - B8, open at the activation: the record holds an older success of ci/b8, made before the
-//     activation, from a delivery the intake applied after it; GitHub's list holds ci/b8's newer
-//     failure, made before the activation, on its first, full page and a failure of ci/b8-more, which
-//     the record lacks, on its second.
-//   - B9, as B8, with a status list of 11 full pages.
-//   - B10, open, pushed after the intake's first position and before the activation: the record holds
-//     an older success of ci/b10 the intake applied after the activation; GitHub's list's newest is a
-//     newer failure, both made before the activation.
-//   - B11, as B10 but pushed before the first position, whose pull request first reaches Dispatch
-//     after the activation.
-//   - B12, open, pushed after the activation, whole on GitHub and in the record, every fact made
-//     early, between 4 and 5 minutes after the activation.
-//   - B13, open, pushed before the activation: one completed suite of another App, made before the
-//     activation, and its one check run, which the App started in window, whole on GitHub and in
-//     the record.
 func bootReadsBackfillHeads(at bootReadsBackfillTimes) []bootReadsBackfillHead {
 	ci := func(head string, number int, n int64, from time.Time, names ...string) (runs, suites, workflowRuns []map[string]any) {
 		suite, workflowRun := n*1000+101, n*1000+201
@@ -215,19 +157,11 @@ func bootReadsBackfillHeads(at bootReadsBackfillTimes) []bootReadsBackfillHead {
 	return heads
 }
 
-// bootReadsBackfillGitHub is the backfill step's GitHub: the App's installation and token, the rate
-// reading's and the redelivery sweep's reads, GET /rate_limit, and each head's CI and status list,
-// with the rate headers on every answer. It keeps each request with its User-Agent. The step sets
-// its heads once the lane's activation fixes their times (set).
 type bootReadsBackfillGitHub struct {
-	// t is the step's test.
-	t *testing.T
-	// counter is the fake's server.
+	t       *testing.T
 	counter *githubtest.Counter
-	// mu guards heads.
-	mu sync.Mutex
-	// heads are what GitHub holds of each head, by commit.
-	heads map[string]bootReadsBackfillHead
+	mu      sync.Mutex
+	heads   map[string]bootReadsBackfillHead
 }
 
 func newBootReadsBackfillGitHub(t *testing.T) *bootReadsBackfillGitHub {
@@ -236,7 +170,6 @@ func newBootReadsBackfillGitHub(t *testing.T) *bootReadsBackfillGitHub {
 	return g
 }
 
-// set makes heads what GitHub holds.
 func (g *bootReadsBackfillGitHub) set(heads []bootReadsBackfillHead) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -245,7 +178,6 @@ func (g *bootReadsBackfillGitHub) set(heads []bootReadsBackfillHead) {
 	}
 }
 
-// held is what GitHub holds of sha.
 func (g *bootReadsBackfillGitHub) held(sha string) (bootReadsBackfillHead, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -272,9 +204,6 @@ func (g *bootReadsBackfillGitHub) serve(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// head answers a read of a head's check runs, suites, workflow runs or status list: page 1 of a
-// list of CI holds it all and each later page none; page n of a status list is the head's nth
-// status page, and a page past the last holds none.
 func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 	repo, rest, ok := bootReadsSplitRepoPath(r.URL.Path)
 	query := r.URL.Query()
@@ -307,8 +236,6 @@ func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 	case kind == "check-suites":
 		list("check_suites", head.suites)
 	case kind == "statuses" && page >= 1 && page <= len(head.statusPages):
-		// GitHub names the next and last pages in its Link header, on the API's own origin, and a
-		// client walks them by it: the last page names no next.
 		link := func(n int) string {
 			return fmt.Sprintf("<http://%s%s?page=%d&per_page=%d>", r.Host, r.URL.Path, n, backfillPerPage)
 		}
@@ -323,15 +250,11 @@ func (g *bootReadsBackfillGitHub) head(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// bootReadsRow is one row of a head's record: the id it carries and its stream pair.
 type bootReadsRow struct {
-	// delivery is the id of the message whose state it holds.
-	delivery string
-	// seq and epoch are its stream pair.
+	delivery   string
 	seq, epoch int64
 }
 
-// bootReadsRows are sha's rows of the record by their object.
 func bootReadsRows(t *testing.T, pool *store.Pool, sha string) map[string]bootReadsRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -358,16 +281,6 @@ func bootReadsRows(t *testing.T, pool *store.Pool, sha string) map[string]bootRe
 	return out
 }
 
-// bootReadsBackfillStep runs the backfill's step: B1 to B13 on a database, a hub and a fake of their
-// own, the production build serving with its CI intake on, and `envoy-dispatch ci-backfill` run as
-// an operator runs it. Before the intake stores its first position, B5's pull request has merged and
-// B6, B8, B9 and B11 are pushed; B10 and B13 are pushed after that position and before the lane's
-// activation, which the step records as the cutover does; B1 to B4, B7 and B12 are pushed after
-// the activation, and B11's pull request first reaches Dispatch after it. The step runs the
-// backfill first with --statuses-only, as the gap's alert tells an operator to, then, after a
-// second lane gap at B7, in full; then it records a second activation, as a roll forward after a
-// listener rollback (a suspension, then an activation), and runs the backfill in full a third time.
-// Each run starts more than ciBackfillWait after the latest activation's stored time.
 func bootReadsBackfillStep(t *testing.T) {
 	database := storetest.Open(t)
 	databaseURL := databaseURLOf(t, database)
@@ -668,8 +581,6 @@ func bootReadsBackfillStep(t *testing.T) {
 			t.Errorf("B9 reads whole after a status-list read cut at 10 pages: %+v", record(b(9)))
 		}
 	})
-	// B8's, B10's and B11's statuses are not required here: the --statuses-only run reads those
-	// status lists too, and an unchanged status writes no new row.
 	bootReadsBackfillRows(t, "the full run", lane, database.Pool, heads, fullFrom, beforeFull,
 		map[string][]string{"B1": {"check_run 81001", "check_suite 81101", "workflow_run 81201/1"}, "B2": {"check_run 82002"}, "B7": {"status ci/b7"}},
 		open("B1", "B2", "B3", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
@@ -716,8 +627,6 @@ func bootReadsBackfillStep(t *testing.T) {
 		open("B1", "B2", "B3", "B4", "B7", "B8", "B9", "B10", "B11", "B12", "B13"))
 	bootReadsBackfillLine(t, "the third run", thirdOutput, thirdRequests, 11, -1)
 
-	// The server's CI repair reads a short suite on its own (B2's); no results read and no
-	// merge-window read starts any CI read of the step.
 	t.Run("the fake takes no check-run, suite, workflow-run or status request but the backfill's and the CI repair's", func(t *testing.T) {
 		for _, r := range github.counter.Requests() {
 			if (bootReadsCIKind(r.Kind) || r.Kind == githubtest.WorkflowRuns) && r.UserAgent != ciBackfillUserAgent && r.UserAgent != ciRepairUserAgent {
@@ -727,10 +636,6 @@ func bootReadsBackfillStep(t *testing.T) {
 	})
 }
 
-// bootReadsBackfillRows checks the rows one backfill run, label, wrote: each row of heads new since
-// before, or holding another message's state, carries the id of one of the run's own lane messages
-// (backfill:<kind>:…, published after stream sequence from) and that message's boundary pair; the
-// run writes only the heads writable names; and it writes each object required names.
 func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool *store.Pool, heads []bootReadsBackfillHead, from uint64,
 	before map[string]map[string]bootReadsRow, required map[string][]string, writable map[string]bool) {
 	t.Helper()
@@ -767,10 +672,6 @@ func bootReadsBackfillRows(t *testing.T, label string, lane *bootReadsLane, pool
 	})
 }
 
-// bootReadsBackfillLine checks one backfill run's last line, label: it counts the calls the fake
-// took from the backfill's User-Agent in requests, read heads read, none whole before read, the
-// allowance of --steady-hour cybermonklabs=5400 and, where capped is not -1, capped heads whose
-// status list stopped at 10 pages.
 func bootReadsBackfillLine(t *testing.T, label, output string, requests []githubtest.Request, read, capped int) {
 	t.Helper()
 	t.Run(label+"'s last line counts its calls, its heads and its allowance", func(t *testing.T) {

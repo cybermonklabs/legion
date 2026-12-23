@@ -58,7 +58,6 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 		!appliedAt.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) {
 		phase, unknown = "unknown", CIReceiptWindowIncomplete
 	}
-	// A newer FirstSeq extends the same unknown interval while the checkpoint stays put.
 	tag, err := tx.Exec(ctx, `with previous as materialized (
 		select id from ci_loss_recovery
 		where $7 = 'unknown' and stream_epoch=$1 and first_seq=$2 and phase=$7 and unknown_reason=$8
@@ -105,8 +104,6 @@ type interiorCursor struct {
 	after          lossPosition
 }
 
-// An applied raw copy normally leaves no debt. Avoid reading the broker at
-// all when neither a prefix nor a receipt in the intake's epoch needs a scan.
 const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coalesce(c.after_raw,0),
 	coalesce(c.after_receipt,0), coalesce(c.after_guid,'')
 	from ci_event_positions p left join ci_loss_interior_scan c using (stream_epoch)
@@ -114,8 +111,6 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 		select 1 from ci_receipt_debts d where d.stream_epoch=p.stream_epoch
 		and d.raw_seq > d.claimed_through and d.raw_seq > d.answered_through and not d.recovery_checked)`
 
-// Materialize the bounded index page before checking the apply and parked claims.
-// Do not count a filtered or empty receipt page as proof the stream lost no CI.
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3
@@ -208,9 +203,6 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			return err
 		}
 		requestsLeft -= started
-		// At the end, wrap on the next pass. Claims stay durable; only new or
-		// still-unread receipts can reappear, including receipts that came late
-		// for a raw sequence behind this pass's cursor.
 		next := c.after
 		finished := false
 		if end && processed == len(page) {
@@ -249,8 +241,6 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	}
 	next := c.after
 	if len(page) < scan && processed == len(page) {
-		// Cycle even without new traffic: a previous receipt can now name
-		// an expired copy, or an earlier receipt could have committed late.
 		through, next = 0, lossPosition{}
 	} else if processed > 0 {
 		r := page[processed-1]
@@ -266,8 +256,6 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	return len(page), started, err
 }
 
-// A nonzero interiorThrough is the last sequence read from the same epoch
-// before exact broker lookups; the prefix path already has range evidence.
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
 	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, err error) {
 	for _, r := range page {
@@ -310,8 +298,6 @@ func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, th
 	if err != nil || !missing {
 		return false, err
 	}
-	// The lookup does not carry an epoch. Bracket it with the pass's initial
-	// stream info and this read before authorizing even a credential request.
 	stream, err := s.Publisher.Bus.NotificationStreamInfo(ctx)
 	if err != nil {
 		return false, err
@@ -322,9 +308,6 @@ func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, th
 	return true, nil
 }
 
-// Readiness is proven by the receipt intake, not by a clock on the repair step.
-// The durable's quiet acknowledgement state covers its filtered subjects up to
-// the earlier pinned watermark even when unrelated later messages advance LastSeq.
 func (s *RepairStep) lossReceiptsReady(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
 	if stream.Now.IsZero() || !c.earliest.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) ||
 		stream.FirstSeq > uint64(c.last)+1 || stream.LastSeq < uint64(c.watermark) {

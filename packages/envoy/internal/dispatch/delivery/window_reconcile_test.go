@@ -35,11 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// windowTestCI is a fake of Dispatch's CI record (cievents.Reader): every head answers the same,
-// head where a test gives one, and otherwise windowGreenRecord, so a head the window reads from the
-// record alone has each check its repository requires passed there; a head the record holds no row
-// of where present is false, and err with either. during, when set, runs as each read arrives,
-// before the fake answers it.
 type windowTestCI struct {
 	mu      sync.Mutex
 	head    cievents.Head
@@ -74,22 +69,12 @@ func (c *windowTestCI) set(head cievents.Head, present bool, err error) {
 	c.head, c.present, c.err = head, present, err
 }
 
-// windowGreenRecord is a CI record in which each check the window's repository requires passed:
-// ci-ok, which seedWindowRepository and windowTestGitHub's rules require, run 1, and CodeQL, the
-// code scanning tool those rules require too, run 2, at generation 1, each GitHub Actions' run in
-// a check suite of its own, started before contracts.CIOKEvidenceEnd (windowRunStart), so ci-ok
-// passes before a read of the rules has recorded it as required too.
 var windowGreenRecord = cievents.Head{Known: true, Generation: 1, Runs: []cievidence.CheckRun{
 	{ID: 1, Name: "ci-ok", AppID: 15368, CheckSuiteID: 1, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart},
 	{ID: 2, Name: "CodeQL", AppID: 15368, CheckSuiteID: 2, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess, StartedAt: windowRunStart}}}
 
-// windowRunStart is the start of each run of the window tests' records: before
-// contracts.CIOKEvidenceEnd, so a ci-ok run proves its check whether or not it is required.
 var windowRunStart = contracts.CIOKEvidenceEnd.Add(-time.Hour)
 
-// recordGreenChecks records the window's view of windowGreenRecord as the checks of
-// acme/widgets#number at head (recordWindowView), so each required check passed there and a later
-// read of that record is the same view again.
 func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
 	recordWindowView(t, ctx, pool, number, head, windowGreenRecord)
@@ -199,18 +184,6 @@ var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
 
 var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 
-// newWindowTestReconcile is a reconcile of repos (acme/widgets when none is named) against a
-// fake GitHub whose list answers #7, approved at its head, whose head row is seeded as the
-// pull request's events would have written it. It paces nothing: its clock is a fake that stands
-// at windowTestStart and that no query moves, so each query takes no time and is followed by a
-// wait of zero, and no deadline of a pass or a refresh passes until the row moves the fake. Its
-// GitHub client is built through newAppClient, on a spec that counts each request the fake answers
-// (windowTestGitHub.requests), with the window's rate limits and each call's end at the test's
-// give-up (githubtest.RequestDeadlineAtTheGiveUp), the deadline newHoldingClient adds: a row's
-// fake may hold a call while the row takes its next step (beforeQuery, beforeQueue, beforeDirect,
-// beforeREST), which on a loaded machine can come more than 20 s after the hold, and at the
-// client's own bound (githubapp.RequestTimeout) the held call would end by itself, which the
-// reconcile takes for GitHub's own failure.
 func newWindowTestReconcile(t *testing.T, ci cievents.Reader, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
 	if len(repos) == 0 {

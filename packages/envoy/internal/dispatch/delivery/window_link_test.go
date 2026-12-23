@@ -716,10 +716,6 @@ func setIssueRank(t *testing.T, ctx context.Context, pool *store.Pool, key, rank
 	}
 }
 
-// seedReadyPull writes acme/widgets#number as a ready pull request of the window: open at
-// head-<number> on main, read and credited to issue by its title, alice's approval at that head as
-// a writers-only read returns one, and a view of its checks there in which each check the
-// window's repository requires passed (recordGreenChecks).
 func seedReadyPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
 	t.Helper()
 	head := fmt.Sprintf("head-%d", number)

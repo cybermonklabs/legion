@@ -48,12 +48,12 @@ const MergeWindowChannel = "dispatch_merge_window"
 // (Ready): an unread reviews fact in review mode alone, an unread approval check in check mode
 // alone.
 const (
-	UnreadState         = "state"          // the head the facts were read at and its draft flag
-	UnreadReviews       = "reviews"        // the reviewers' opinions
-	UnreadChecks        = "checks"         // the checks at the head
-	UnreadStack         = "stack"          // the GitHub stack the pull request is in
-	UnreadQueue         = "queue"          // whether it is in the merge queue
-	UnreadApprovalCheck = "approval_check" // the approval check at the head
+	UnreadState         = "state"
+	UnreadReviews       = "reviews"
+	UnreadChecks        = "checks"
+	UnreadStack         = "stack"
+	UnreadQueue         = "queue"
+	UnreadApprovalCheck = "approval_check"
 )
 
 // UnreadCodeOwners is a PullRequest.Unread entry the snapshot derives where the base's rules
@@ -90,13 +90,8 @@ type DeliveryRank struct {
 	HasIssue          bool
 	IssueKey, Project string
 	Ranked            deliveryrank.Ranked
-	// Priority is the priority the issue resolves to (its own, else its nearest ancestor's; nil
-	// for none) and BoardRank its own board rank, as the snapshot read them for a known rank. No
-	// rule of the window reads either: CompareRank, the verdicts, the cap's order and the check
-	// run's text read Ranked alone. They are carried for readers that show or compare the issue's
-	// facts.
-	Priority  *int
-	BoardRank string
+	Priority          *int
+	BoardRank         string
 }
 
 // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
@@ -203,8 +198,8 @@ type PullRequest struct {
 	RunningChecks                     []string
 	NotPassedChecks                   map[string]string `json:",omitempty"`
 	SuccessfulChecks                  []string
-	StatusContexts                    []string `json:",omitempty"`
-	EventCIEvidence                    bool     `json:",omitempty"`
+	StatusContexts                    []string   `json:",omitempty"`
+	EventCIEvidence                   bool       `json:",omitempty"`
 	CheckRuns                         []CheckRun `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace

@@ -19,16 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// newRouteServer is a server of the results route on the rig's database, which reads each head's
-// CI from the rig's CI record, as the settler does. Its GitHub holds every repository and every
-// commit, answers no pull request for a commit, says every comparison diverged and answers a pull
-// request's state from the rig's stored row. That GitHub counts every request it takes
-// (githubtest.Counter), and as the test ends it fails the test where the route read check runs,
-// check suites, commit statuses or workflow runs over REST, or asked GraphQL for a status context,
-// a statusCheckRollup or checkSuites (ciReadKinds, requireNoCIReadOfGitHub). A read of a run's jobs
-// or of a check run's annotations counts as githubtest.Other, which the test does not check. The
-// server asks it for a token first (probeGitHubOf), so the count is of a GitHub the server's own
-// client reaches.
 func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	t.Helper()
 	mux := http.NewServeMux()

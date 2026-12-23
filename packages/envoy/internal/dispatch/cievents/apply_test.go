@@ -20,26 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The apply's and the replay's tests: each on a database of its own (storetest.Open), with handlers
-// of the test's own (fakeKind) in registries of their own, so they run before any kind's real
-// handler exists and never through Default.
-
-// fakeKind is the kind these tests register their handlers on: check_suite, a kind on dispatch-ci's
-// filters (so the intake does not refuse its subject). Each test applies it through a registry of its
-// own, never the build's (Default), which handles it with CheckSuiteHandler.
 const fakeKind = "check_suite"
 
-// applyEpoch is the stream epoch of every message these tests apply unless a row names another.
 const applyEpoch int64 = 1_797_000_000_000_001
 
-// applyBase is the publish time of sequence 0; sequence n is published n seconds later.
 var applyBase = time.Date(2026, 12, 19, 6, 0, 0, 0, time.UTC)
 
-// published is the publish time of sequence seq.
 func published(seq uint64) time.Time { return applyBase.Add(time.Duration(seq) * time.Second) }
 
-// deliveryRaw is a GitHub delivery of kind on its GitHub-lane copy subject, as the stream holds it
-// at (epoch, seq): its envelope under the delivery id, with body as its payload.
 func deliveryRaw(t *testing.T, kind string, epoch int64, seq uint64, delivery, body string) Raw {
 	t.Helper()
 	item := contracts.Envelope{
@@ -50,7 +38,6 @@ func deliveryRaw(t *testing.T, kind string, epoch int64, seq uint64, delivery, b
 	return envelopeRaw(t, item, epoch, seq)
 }
 
-// envelopeRaw is item as the stream holds it at (epoch, seq), live: it can be held.
 func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64) Raw {
 	t.Helper()
 	data, err := json.Marshal(item)
@@ -63,7 +50,6 @@ func envelopeRaw(t *testing.T, item contracts.Envelope, epoch int64, seq uint64)
 	}
 }
 
-// applyCommitted applies raws in one transaction of pool by registry and commits it.
 func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...Raw) []Result {
 	t.Helper()
 	ctx := t.Context()
@@ -82,7 +68,6 @@ func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...
 	return results
 }
 
-// handlerCalls records each message a test handler was handed.
 type handlerCalls struct {
 	mu       sync.Mutex
 	messages []Message
@@ -100,8 +85,6 @@ func (c *handlerCalls) all() []Message {
 	return slices.Clone(c.messages)
 }
 
-// recordingHandler is a handler of fakeKind under effect that records each message and answers
-// answer's error (nil where answer is nil).
 func recordingHandler(effect string, calls *handlerCalls, answer func(Message) error) Handler {
 	return Handler{Kind: fakeKind, Effect: effect, Version: 1, Apply: func(_ context.Context, _ pgx.Tx, msg Message) (Applied, error) {
 		calls.add(msg)
@@ -112,14 +95,12 @@ func recordingHandler(effect string, calls *handlerCalls, answer func(Message) e
 	}}
 }
 
-// parkedRowOf is a parked row as a test reads it.
 type parkedRowOf struct {
 	kind, reason, errText, payload, delivery string
 	attempts                                 int
 	notBefore                                time.Time
 }
 
-// readParked reads the parked row at (epoch, seq); ok false where there is none.
 func readParked(t *testing.T, pool *store.Pool, epoch int64, seq uint64) (parkedRowOf, bool) {
 	t.Helper()
 	var row parkedRowOf
@@ -209,8 +190,6 @@ func TestAnUndecodableMessageIsParkedWithItsReasonAndAcknowledged(t *testing.T) 
 	}
 }
 
-// insertTestRun stores a check run of the record (ci_check_runs) with no read, as its handler would
-// have stored it from a delivery.
 func insertTestRun(t *testing.T, pool *store.Pool, runID int64) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
@@ -223,7 +202,6 @@ func insertTestRun(t *testing.T, pool *store.Pool, runID int64) {
 	}
 }
 
-// checkRunRepair is a repair answer for check run runID, read at seq's publish time.
 func checkRunRepair(t *testing.T, runID int64, seq uint64) Raw {
 	t.Helper()
 	readAt := published(seq)
@@ -341,8 +319,6 @@ func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	}
 }
 
-// fakeRowsTable makes the table the ordering handler writes: one row per object, holding the pair of
-// the newest message that wrote it, as a kind's record keeps its rows' pairs.
 func fakeRowsTable(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), `create table ci_fake_rows (object text primary key, stream_epoch bigint not null,
@@ -351,9 +327,6 @@ func fakeRowsTable(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// orderingHandler stores the pair and publish time of each live message of fakeKind on its object
-// (the body's object), where the pair is newer than the stored one, epoch first; a replayed row
-// answers NeedsMessage, as a handler whose work needs a hold does.
 func orderingHandler(calls *handlerCalls) Handler {
 	return Handler{Kind: fakeKind, Effect: "ci_fake_ordered", Version: 1, Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 		calls.add(msg)
@@ -375,7 +348,6 @@ func orderingHandler(calls *handlerCalls) Handler {
 	}}
 }
 
-// readFakeRow reads object's stored pair and publish time.
 func readFakeRow(t *testing.T, pool *store.Pool, object string) (int64, uint64, time.Time) {
 	t.Helper()
 	var epoch, seq int64

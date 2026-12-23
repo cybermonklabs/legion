@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A historical results read cannot compare a result with a commit named by ?at=.
-// It reads neither GitHub nor the current CI record.
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "at",
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
@@ -60,8 +58,6 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-// A read at a cut leaves out live comparison and CI evidence, and any field
-// whose value the record cannot reconstruct at that cut.
 func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {

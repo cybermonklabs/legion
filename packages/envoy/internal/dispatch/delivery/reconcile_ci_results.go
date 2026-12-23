@@ -26,7 +26,6 @@ func (r *Reconcile) WithCIResults(repair *CIResultsRepair) *Reconcile {
 	return r
 }
 
-// passTimeout is one pass's bound: PassTimeout, else the interval the loop ticks on.
 func (r *Reconcile) passTimeout() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout
@@ -34,10 +33,6 @@ func (r *Reconcile) passTimeout() time.Duration {
 	return r.tickInterval()
 }
 
-// ciResultsUntil is where the CI-results repair's share of the pass that began at start ends, on
-// the pass's clock: CIResultsShare's part of passTimeout after start, or a test's PassDeadline in
-// its place, and the zero time for a PassDeadline of no end. The repair arms it on its own deadline
-// clock, which in a deployment is the pass's, clock.Real.
 func (r *Reconcile) ciResultsUntil(start time.Time) time.Time {
 	if r.PassDeadline.IsZero() {
 		return start.Add(r.passTimeout() / CIResultsShare)
@@ -49,9 +44,6 @@ func (r *Reconcile) ciResultsUntil(start time.Time) time.Time {
 	return r.clock.Now().Add(span)
 }
 
-// repairCIResults runs one pass of the CI-results repair, where one is set, within its share of
-// the pass that began at start (ciResultsUntil), its calls to GitHub counted under
-// CIResultsRepairCaller.
 func (r *Reconcile) repairCIResults(ctx context.Context, start time.Time) {
 	if r.ciResults == nil {
 		return

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -13,22 +14,136 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// What the rows of the case group ci-from-events (check_states_live_ci_from_events_test.go) read
-// and require: every message the broker carries under the CI kind of GitHub's lane (statesCILane),
-// k3 as both results routes and the daemon's own client read it (reads, requireReads,
-// requireDerived), the states Dispatch publishes and holds (requireState, requireNeverYes), the
-// reads of GitHub whose answer can reach Dispatch (requireLaneOnly), and the daemon's hold of a
-// state (daemonHoldsState).
+type statesLostRun struct {
+	delivery     string
+	raw, receipt uint64
+	epoch        int64
+	from         time.Time
+}
 
-// statesCICopy is one message the broker carried under the CI kind of GitHub's lane: when the
-// driver read it, its subject, its kind (the subject's token after `ci`: check_run, check_suite,
-// workflow_run, workflow_job, status or repair), its data, and, for a repair answer, the object it
-// answers (repair).
+func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done statesRun) statesLostRun {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), statesWait)
+	defer cancel()
+	js, err := jetstream.New(r.bus.conn)
+	if err != nil {
+		r.fail("pause-ci-intake", "open JetStream: %v", err)
+	}
+	if _, err := js.PauseConsumer(ctx, statesNotificationStream, statesCIDurable, time.Now().Add(statesWait)); err != nil {
+		r.fail("pause-ci-intake", "pause %s: %v", statesCIDurable, err)
+	}
+	defer func() {
+		resume, cancel := context.WithTimeout(context.WithoutCancel(r.t.Context()), statesWait)
+		defer cancel()
+		if _, err := js.ResumeConsumer(resume, statesNotificationStream, statesCIDurable); err != nil {
+			r.fail("resume-ci-intake", "resume %s: %v", statesCIDurable, err)
+		}
+	}()
+
+	lost := statesLostRun{delivery: fmt.Sprintf("check-states-lost-run-%d", done.id), from: time.Now()}
+	r.listener.postAs("check_run", lost.delivery, checkRunHook("completed", pull, head, done))
+	receiptSubject := "notifications.github." + strings.ReplaceAll(liveRepo, "/", ".") + ".ci.receipt"
+	receipt, err := r.bus.js.GetLastMsg(statesNotificationStream, receiptSubject, nats.Context(ctx))
+	if err != nil {
+		r.fail("lost-copy-receipt", "read the listener's receipt for %s: %v", lost.delivery, err)
+	}
+	var envelope struct {
+		Source        string `json:"source"`
+		SourceEventID string `json:"source_event_id"`
+		Payload       string `json:"payload"`
+	}
+	var proof struct {
+		HeadSHA     string `json:"head_sha"`
+		Kind        string `json:"kind"`
+		ObjectID    int64  `json:"object_id"`
+		RawSequence uint64 `json:"raw_sequence"`
+	}
+	if json.Unmarshal(receipt.Data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &proof) != nil ||
+		envelope.Source != "envoy" || envelope.SourceEventID != lost.delivery || proof.HeadSHA != head ||
+		proof.Kind != "check_run" || proof.ObjectID != done.id || proof.RawSequence == 0 || proof.RawSequence >= receipt.Sequence {
+		r.fail("lost-copy-receipt", "receipt #%d does not name %s, check run %d at %.12s: %+v", receipt.Sequence, lost.delivery, done.id, head, proof)
+	}
+	lost.raw, lost.receipt = proof.RawSequence, receipt.Sequence
+	raw, err := r.bus.js.GetMsg(statesNotificationStream, lost.raw, nats.Context(ctx))
+	rawSubject := strings.TrimSuffix(receiptSubject, "receipt") + "check_run.completed"
+	if err != nil || raw.Subject != rawSubject || !bytes.Contains(raw.Data, []byte(lost.delivery)) {
+		r.fail("lost-copy-raw", "receipt #%d points to %s raw #%d: found %v, error %v", lost.receipt, rawSubject, lost.raw, raw != nil, err)
+	}
+	info, err := r.bus.js.ConsumerInfo(statesNotificationStream, statesCIDurable, nats.Context(ctx))
+	if err != nil || info.Delivered.Stream >= lost.raw {
+		r.fail("pause-ci-intake", "%s could already have received the raw copy #%d: %+v, %v", statesCIDurable, lost.raw, info, err)
+	}
+	stream, err := r.bus.js.StreamInfo(statesNotificationStream, nats.Context(ctx))
+	if err != nil || stream.State.FirstSeq >= lost.raw {
+		r.fail("lost-copy-raw", "raw #%d is not an interior copy in %s: %v", lost.raw, statesNotificationStream, err)
+	}
+	lost.epoch = stream.Created.UnixMicro()
+	if err := r.bus.js.DeleteMsg(statesNotificationStream, lost.raw, nats.Context(ctx)); err != nil {
+		r.fail("lost-copy-raw", "remove raw #%d: %v", lost.raw, err)
+	}
+	if _, err := r.bus.js.GetMsg(statesNotificationStream, lost.raw, nats.Context(ctx)); !errors.Is(err, nats.ErrMsgNotFound) {
+		r.fail("lost-copy-raw", "raw #%d did not read back as missing: %v", lost.raw, err)
+	}
+	kept, err := r.bus.js.GetMsg(statesNotificationStream, lost.receipt, nats.Context(ctx))
+	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, receipt.Data) {
+		r.fail("lost-copy-receipt", "receipt #%d did not survive removal of copy #%d: %v", lost.receipt, lost.raw, err)
+	}
+	r.note("with %s paused, removed check_run %d copy #%d at %.12s; receipt #%d survived (epoch %d)", statesCIDurable, done.id, lost.raw, head, lost.receipt, lost.epoch)
+	return lost
+}
+
+func (r *statesProof) awaitReceiptRepair(head string, done statesRun, lost statesLostRun, assertion string) statesLoggedRequest {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), statesWait)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var claimed, answered int64
+	for {
+		err := r.dispatchDB.QueryRow(ctx, `
+			select claimed_through, answered_through from ci_receipt_debts
+			where repo = $1 and head_sha = $2 and kind = 'check_run' and object_id = $3
+			and stream_epoch = $4 and delivery_guid = $5 and raw_seq = $6 and receipt_seq = $7`,
+			liveRepo, head, done.id, lost.epoch, lost.delivery, int64(lost.raw), int64(lost.receipt)).Scan(&claimed, &answered)
+		if err == nil && claimed >= int64(lost.raw) && answered >= int64(lost.raw) {
+			break
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+			r.fail(assertion, "read durable recovery of receipt #%d: %v", lost.receipt, err)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			r.fail(assertion, "receipt #%d did not prove an applied repair of raw #%d at %.12s: claimed through %d, answered through %d",
+				lost.receipt, lost.raw, head, claimed, answered)
+		}
+	}
+	return r.requireReceiptRepairRead(head, done, lost, assertion)
+}
+
+func (r *statesProof) requireReceiptRepairRead(head string, done statesRun, lost statesLostRun, assertion string) statesLoggedRequest {
+	r.t.Helper()
+	var repaired []statesLoggedRequest
+	for _, request := range r.github.readsOf(head, lost.from) {
+		if request.maker == statesMakerRepair {
+			repaired = append(repaired, request)
+		}
+	}
+	want := fmt.Sprintf("/repos/%s/check-runs/%d", liveRepo, done.id)
+	if len(repaired) != 1 || repaired[0].path != want {
+		r.fail(assertion, "receipt #%d authorized repair requests %s, want one read of %s", lost.receipt, requestLines(repaired), want)
+	}
+	r.note("receipt #%d's answer is applied; its one repair read of %.12s: %s", lost.receipt, head, repaired[0])
+	return repaired[0]
+}
+
 type statesCICopy struct {
 	at      time.Time
 	subject string
@@ -44,9 +159,6 @@ func (c statesCICopy) String() string {
 	return c.at.UTC().Format("15:04:05.000") + " " + c.subject
 }
 
-// statesRepairAnswer is the part of a repair answer's payload a row reads (contracts.CIRepair): the
-// kind and id of the object read, the head it is of, the need and reason it was read under, and
-// GitHub's status.
 type statesRepairAnswer struct {
 	Kind     string `json:"kind"`
 	ObjectID int64  `json:"object_id"`
@@ -56,15 +168,11 @@ type statesRepairAnswer struct {
 	Status   int    `json:"status"`
 }
 
-// statesCILane is every message the driver read under the CI kind of GitHub's lane, in the order
-// it read them.
 type statesCILane struct {
 	mu     sync.Mutex
 	copies []statesCICopy
 }
 
-// watchCILane subscribes to every repository's CI kind on GitHub's lane on the run's broker
-// (`notifications.github.*.*.ci.>`) until the test ends, and keeps what it carries.
 func watchCILane(r *statesProof) *statesCILane {
 	r.t.Helper()
 	lane := &statesCILane{}
@@ -79,8 +187,6 @@ func watchCILane(r *statesProof) *statesCILane {
 	return lane
 }
 
-// take keeps one message, decoding a repair answer's payload, which the envelope carries as a
-// string of its JSON (contracts.GithubCIRepairEnvelope).
 func (l *statesCILane) take(message *nats.Msg) {
 	copied := statesCICopy{at: time.Now(), subject: message.Subject, data: slices.Clone(message.Data)}
 	if tokens := strings.Split(message.Subject, "."); len(tokens) > 5 && tokens[4] == "ci" {
@@ -100,8 +206,6 @@ func (l *statesCILane) take(message *nats.Msg) {
 	l.copies = append(l.copies, copied)
 }
 
-// of is each message of kind the driver read at or after from that names head: a repair answer by
-// its head_sha, any other copy where its data holds head.
 func (l *statesCILane) of(kind, head string, from time.Time) []statesCICopy {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -118,7 +222,6 @@ func (l *statesCILane) of(kind, head string, from time.Time) []statesCICopy {
 	return out
 }
 
-// copyLines is copies, one per line, for a failure's text.
 func copyLines(copies []statesCICopy) string {
 	if len(copies) == 0 {
 		return "none"
@@ -130,8 +233,6 @@ func copyLines(copies []statesCICopy) string {
 	return strings.Join(lines, "; ")
 }
 
-// requireCopies ends the row at assertion unless the lane carried, since from, a copy of each of
-// kinds naming head, and notes them.
 func (g *ciEventsRows) requireCopies(head string, from time.Time, assertion string, kinds ...string) {
 	g.t.Helper()
 	var seen []string
@@ -145,7 +246,6 @@ func (g *ciEventsRows) requireCopies(head string, from time.Time, assertion stri
 	g.note("read back: GitHub's lane carried, naming %.12s: %s", head, strings.Join(seen, "; "))
 }
 
-// ciEventsCI is k3's ci member as a results route answers it (Dispatch's model.CheckCI).
 type ciEventsCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state"`
@@ -157,7 +257,6 @@ type ciEventsCI struct {
 	Result string `json:"result"`
 }
 
-// ciEventsResult is one result of k3 as a results route answers it.
 type ciEventsResult struct {
 	ID        string    `json:"id"`
 	Verdict   string    `json:"verdict"`
@@ -171,8 +270,6 @@ type ciEventsResult struct {
 	} `json:"actor"`
 }
 
-// ciEventsSubject is one subject of k3's pass_stands as a results route answers it: the head it is
-// at, the answer and reason there, and the ci member read at that head.
 type ciEventsSubject struct {
 	Basis struct {
 		Commit string `json:"commit"`
@@ -182,8 +279,6 @@ type ciEventsSubject struct {
 	CI     *ciEventsCI `json:"ci"`
 }
 
-// ciEventsCheck is k3 as a results route answers it: its ci member, its results, and the subject
-// of its pass_stands at each head.
 type ciEventsCheck struct {
 	BlockID    string           `json:"block_id"`
 	CI         *ciEventsCI      `json:"ci"`
@@ -193,21 +288,16 @@ type ciEventsCheck struct {
 	} `json:"pass_stands"`
 }
 
-// ciEventsRoute is k3 as one results route answered it: the route, and the check.
 type ciEventsRoute struct {
 	route string
 	check ciEventsCheck
 }
 
-// ciEventsReads is k3 of an issue as each reader of Dispatch's results answer gave it: the two
-// routes, each with the agent token, and the daemon's own client (daemon).
 type ciEventsReads struct {
 	routes []ciEventsRoute
 	daemon dispatch.CheckBlock
 }
 
-// reads reads k3 of issue from both results routes and through the daemon's client, and ends the
-// row at assertion where an answer holds no k3 or the daemon's client fails.
 func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads {
 	g.t.Helper()
 	var v1 struct {
@@ -243,18 +333,12 @@ func (g *ciEventsRows) reads(issue *statesIssue, assertion string) ciEventsReads
 	return reads
 }
 
-// ciEventsWant is k3's read at one head every reader must give: its ci member's state, case and
-// derived result ("" for none), words its detail must hold, and its pass_stands answer and reason
-// there.
 type ciEventsWant struct {
 	state, ciCase, result string
 	detail                []string
 	answer, reason        string
 }
 
-// requireReads ends the row at assertion unless both routes give k3 at head want's ci member, the
-// same one, with want's pass_stands subject there, and the daemon's client reads that subject's
-// answer and reason; it notes what they read.
 func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string, want ciEventsWant) {
 	g.t.Helper()
 	for _, read := range reads.routes {
@@ -296,9 +380,6 @@ func (g *ciEventsRows) requireReads(reads ciEventsReads, head, assertion string,
 		head, ci.State, ci.Case, ci.Result, ci.Detail, want.answer, want.reason)
 }
 
-// requireDerived ends the row at assertion unless both routes give k3 the result derived from run
-// at head: a fail or a pass as verdict says, of the role ci, by the actor github_app
-// github-actions, made when run completed, whose observed text is observed.
 func (g *ciEventsRows) requireDerived(reads ciEventsReads, head string, run statesRun, verdict, observed, assertion string) {
 	g.t.Helper()
 	id := "ci-run:" + strconv.FormatInt(run.id, 10)
@@ -323,9 +404,6 @@ func (g *ciEventsRows) requireDerived(reads ciEventsReads, head string, run stat
 	g.note("read back: both routes give k3 the result %s, a %s by github_app github-actions at %s, observed %q", id, verdict, completed.Format(time.RFC3339), observed)
 }
 
-// requireState waits up to statesWait for an event of k3 at head of issue, read at or after from,
-// in state for reason with the CI case ciCase, which Dispatch's check_states must then hold, and
-// ends the row at assertion where none comes. It answers that event.
 func (g *ciEventsRows) requireState(issue *statesIssue, head string, from time.Time, after, assertion, state, reason, ciCase string) statesEvent {
 	g.t.Helper()
 	event := g.awaitState(issue, head, from, after, assertion, func(event statesEvent) bool {
@@ -338,7 +416,6 @@ func (g *ciEventsRows) requireState(issue *statesIssue, head string, from time.T
 	return event
 }
 
-// requireNeverYes ends the row at assertion where k3 at head of issue was published yes since from.
 func (g *ciEventsRows) requireNeverYes(issue *statesIssue, head string, from time.Time, assertion string) {
 	g.t.Helper()
 	if events := g.bus.statesOf(issue.key, "k3", head, from); isYesAny(events) {
@@ -346,11 +423,6 @@ func (g *ciEventsRows) requireNeverYes(issue *statesIssue, head string, from tim
 	}
 }
 
-// feedingReads is each read of head's CI evidence since from by a process whose answer can reach
-// Dispatch's record or its states: the CI repair and the backfill, which publish what they read on
-// the lane, and Dispatch's API client, which the settler and the results routes share. The CI
-// reconcile pass's reads are left out: it writes only the listener's record, which no reader of
-// this group reads.
 func (g *ciEventsRows) feedingReads(head string, from time.Time) []statesLoggedRequest {
 	var out []statesLoggedRequest
 	for _, read := range g.github.readsOf(head, from) {
@@ -361,9 +433,6 @@ func (g *ciEventsRows) feedingReads(head string, from time.Time) []statesLoggedR
 	return out
 }
 
-// requireLaneOnly ends the row at lane-only unless no read whose answer can reach Dispatch
-// (feedingReads) read head since from and before event, so event came from the deliveries the
-// lane carried; it notes each read of head since from, by any process.
 func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
 	for _, read := range g.feedingReads(head, from) {
@@ -376,9 +445,6 @@ func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event states
 		head, event, requestLines(g.github.readsOf(head, from)))
 }
 
-// requireLaneOrRepairOnly is requireLaneOnly but for reads by the CI repair, whose answers travel on
-// the lane to the CI intake as a delivery's copy does: it ends the row at lane-only where the
-// backfill or Dispatch's API client read head since from and before event.
 func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, event statesEvent) {
 	g.t.Helper()
 	for _, read := range g.feedingReads(head, from) {
@@ -391,9 +457,6 @@ func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, even
 		head, event, requestLines(g.github.readsOf(head, from)))
 }
 
-// daemonHoldsState holds that the daemon took event, a state of k3 of issue: its store holds the
-// event's state, reason and CI case at its head, and its engine logged that it holds the state. It
-// waits up to statesWait and ends the row at daemon-holds where it does not.
 func (g *ciEventsRows) daemonHoldsState(issue *statesIssue, event statesEvent) {
 	g.t.Helper()
 	deadline := time.Now().Add(statesWait)

@@ -20,22 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The App of a run a test plants beside GitHub Actions' own: an App installed with checks:write,
-// as Dispatch's review App is, which can write a run of any name at a head.
 const (
 	ciOtherAppID   = 424242
 	ciOtherAppSlug = "legion-review"
 )
 
-// The CodeQL run of testdata/check-runs-two-apps.jsonl, App 57789's one run there.
 const (
 	ciCodeQLRunID   = 142960497662
 	ciCodeQLAppID   = 57789
 	ciCodeQLAppSlug = "github-advanced-security"
 )
 
-// checkRunsFixture is the check runs of testdata/name, one JSON object a line, each as GitHub
-// listed it, which must hold count runs.
 func checkRunsFixture(t *testing.T, name string, count int) []map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -56,14 +51,11 @@ func checkRunsFixture(t *testing.T, name string, count int) []map[string]any {
 	return runs
 }
 
-// twoAppsRuns is the 143 check runs of testdata/check-runs-two-apps.jsonl, followed by more.
 func twoAppsRuns(t *testing.T, more ...map[string]any) []map[string]any {
 	t.Helper()
 	return append(checkRunsFixture(t, "check-runs-two-apps.jsonl", 143), more...)
 }
 
-// runOfApp is completedRun created by the App app, whose slug is slug, in place of GitHub
-// Actions.
 func runOfApp(id int64, name, conclusion string, app int64, slug string) map[string]any {
 	run := completedRun(id, name, conclusion)
 	run["app"] = map[string]any{"id": app, "slug": slug}
@@ -152,8 +144,6 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	assertAppsResult(t, checkOf(t, read, "c1"), 990002, ciCheckRun, model.CIStateFail, ciAppSlug)
 }
 
-// assertAppsResult asserts that check reads state from the run id named run, and that its one
-// result is the one derived from that run, whose actor is the App slug names.
 func assertAppsResult(t *testing.T, check displaymodel.CheckBlock, id int64, run, state, slug string) {
 	t.Helper()
 	want := fmt.Sprintf("ci-run:%d", id)

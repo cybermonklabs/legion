@@ -90,8 +90,6 @@ func TestTheWebhookListenerPullsItsRepairsDurable(t *testing.T) {
 	})
 }
 
-// awaitRefused waits for the permissions violation that names subject among refusals, the
-// asynchronous errors of one connection, logging any other.
 func awaitRefused(t *testing.T, refusals <-chan error, subject, what string) {
 	t.Helper()
 	for {

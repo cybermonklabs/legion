@@ -17,12 +17,7 @@ import (
 func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// older is how many runs, 8001 on, were created more than CIResultsRetention ago: run
-		// 8000+k 8 days and 4k hours ago. stop is the k of the run the sweep stops at, and failing
-		// the one whose read GitHub fails in the first pass, 0 for none. Runs 9001 and 9002 are 2
-		// hours and 1 hour old: the hour's listing (readRecentRuns) reads run 9002 first, so the cap
-		// leaves one run more of the sweep than it would without it.
+		name                 string
 		older, stop, failing int64
 		firstRead, nextRead  int
 	}{
@@ -89,8 +84,6 @@ func TestADailySweepCutShortGoesOnFromItsOwnPosition(t *testing.T) {
 	}
 }
 
-// skippedLine is the line a process logs once of each CI-results run it moves past because GitHub
-// left it queued for more than a day (abandonedRun).
 const skippedLine = "dispatch: CI-results repair skips a CI-results run GitHub left queued for more than a day"
 
 // TestASweepPassesARunGitHubLeftQueuedWithNoJob: GitHub can leave a run queued with no job for

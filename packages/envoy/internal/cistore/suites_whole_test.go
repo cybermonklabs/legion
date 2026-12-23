@@ -6,8 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// codeQLRun is a completed check run of another App than GitHub Actions (CodeQL, 57789) at h in
-// suite.
 func codeQLRun(h head, id uint64, suite string) contracts.CIObservation {
 	run := actionsRun(h, "codeql", id, suite, "2026-11-19T15:40:00Z", "2026-11-19T15:44:00Z")
 	run.AppID = "57789"
@@ -45,8 +43,6 @@ func TestAnotherAppsSuitesHoldNoHead(t *testing.T) {
 	})
 }
 
-// rerunOf records attempt 1 of suite at h, its runs a (100) and b (101) and its completion, and,
-// with started set, attempt 2's start from its workflow_run delivery.
 func rerunOf(r *missedRig, h head, suite string, started bool) {
 	r.attempt(h, suite, 1, "2026-11-19T15:30:00Z")
 	r.record(

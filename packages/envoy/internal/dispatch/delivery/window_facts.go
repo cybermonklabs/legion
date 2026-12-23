@@ -124,7 +124,6 @@ func windowChecksSourceCauseKey(head string, legacy bool) string {
 	return "event-checks@" + head
 }
 
-// windowApprovalCheckRead is the reconcile's stored approval check read, nil where it found none.
 type windowApprovalCheckRead struct {
 	head, name string
 	run        *mergewindow.ApprovalCheckRun
@@ -282,9 +281,6 @@ func (e windowEnvelope) number() (int, error) {
 	return number, nil
 }
 
-// recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
-// flat string map (flatPayload). A repository outside repos records nothing, and so does every
-// other kind, a checks settlement among them.
 func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
@@ -468,20 +464,6 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 	})
 }
 
-// askWindowApprovalCheckRead asks for one direct read of repo's pull request number for run, the
-// newest run of the approval check named name in the view of head's checks the CI intake took
-// (CIWindow.RecordHead), and notifies MergeWindowRefreshChannel in the same statement: it records
-// run's id as the row's approval_check_asked and the time as its approval_check_asked_at, which the
-// refresh's read ends (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks
-// only where head is the facts row's head, the repository's rules as its last complete read
-// recorded them require the check (check mode), run's id is greater than every id asked for before
-// (approval_check_asked, which only this writes), and the read stored at that head holds no newer
-// run, nor this one completed where the view says it completed. So each run id asks at most once, a
-// newer one asks again, and a run of that name by another App, which no read holds, asks at most
-// once. No read writes approval_check_asked, so a read that stored run still running stops no ask
-// of its completion. The ask moves no updated_at, so it fences off no read in flight, whose write
-// ends only an ask recorded before that read began: this one stays due. It answers whether it
-// asked.
 func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run cievents.RunRef) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		with asked as (
@@ -496,12 +478,6 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	return tag.RowsAffected() > 0, err
 }
 
-// recordWindowMergeGroup records a merge group GitHub asked checks of, and marks one GitHub
-// destroyed. The destroyed row stays for as long as Dispatch's webhook redelivery can bring the
-// group's checks_requested back (WindowReconcile.readQueue deletes it after that), so a queue read
-// older than the event finds the group there and does not record it open again, and checks asked
-// again of a destroyed group do not reopen it. GitHub's metadata replaces a queue fallback only;
-// another delivery never replaces already recorded GitHub metadata.
 func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {

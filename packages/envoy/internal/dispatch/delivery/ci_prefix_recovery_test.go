@@ -22,8 +22,6 @@ import (
 
 const stepFExpiredTTL = "3s"
 
-// stepF does not write a synthetic sequence checkpoint. An actual intake applies the
-// anchor, commits its position and stops before any of the missed copies arrive.
 type stepFRig struct {
 	*repairRig
 	sha    string
@@ -42,7 +40,6 @@ func newStepFRig(t *testing.T, anchorTTL string, retainedPush ...bool) *stepFRig
 	}
 	_, stop := r.start()
 	r.awaitBound()
-	// A completed status at another, untracked head does not invent ordinary repair debt.
 	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	anchor := ciEnvelope(contracts.GithubStatusKind, "step-f-checkpoint", receiptStatusBody(repairSHA(120), "anchor", "success", at))
 	anchor.Topic = contracts.GithubSubject("octo-org", "octo-repo", "ci.status.success")
@@ -195,8 +192,6 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	if held, _ := r.debts(); held != 0 {
 		t.Fatalf("stopped receipt intake must be empty, found %d rows", held)
 	}
-	// Observe the proved prefix while the receipt intake is still behind. No read
-	// or final empty coverage is allowed before the existing receipt lane catches up.
 	r.step.Run(t.Context(), time.Now().Add(20*time.Second))
 	if got := r.paths(); len(got) != 0 {
 		t.Errorf("lagging receipt intake cannot authorize reads: got %v", got)
@@ -235,8 +230,6 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 			answered, len(receipts), pos.lastApplied, trace)
 	}
 	stop()
-	// Only the second receipt batch now exists. A fresh step/process must retain the
-	// proved range and the earlier claims, but make progress on the new identity.
 	r.receipt(lateDup)
 	tail = r.receipt(late)
 	_, stop = r.start()
@@ -264,7 +257,6 @@ func TestStepFInteriorExpiryRecoversOneCanonicalObjectAcrossRestart(t *testing.T
 	t.Parallel()
 	r := newStepFRig(t, "2m", true)
 	receipt := r.missedRun(72001, "step-f-interior")
-	// Scale 12h and 24h to 3s and 6s. The older push keeps the stream's 72h MaxAge.
 	tail := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
 	state := r.expire(false)
 	older, err := r.js.GetMsg(bus.Stream, state.FirstSeq)
@@ -301,8 +293,6 @@ func TestStepFRetainedUnappliedCopyDoesNotSendHTTP(t *testing.T) {
 	run := runSeed{id: 72002, suite: 70002, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
 	raw := publishTTLCheck(t, r.repairRig, run, "step-f-retained-unapplied", "2m")
 	tail := publishTTLReceipt(t, r.repairRig, contracts.GithubCheckRun, raw)
-	// Model a retained raw sequence the durable will not deliver again, without
-	// forging a receipt row or moving the database's checkpoint.
 	sub, err := r.js.PullSubscribe("", "", natsgo.Bind(bus.Stream, bus.DispatchCIDurable))
 	if err != nil {
 		t.Fatal(err)
@@ -489,7 +479,6 @@ func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
 			}
 			if tc.lostBoth {
 				receipt := r.missedRun(73003, "step-f-expired-interior-receipt")
-				// Scale 12h and 24h to 3s and 6s for the messages, not the shared stream.
 				seq := publishTTLItem(t, r.repairRig, receipt, receipt.DedupeKey, "6s")
 				r.expire(false)
 				testwait.Until(t, "broker to expire the matching receipt", func() (error, bool) {
@@ -505,9 +494,6 @@ func TestStepFReceiptCoverageOfInteriorOutage(t *testing.T) {
 				t.Fatalf("need the original 72h stream with an unrelated message older than checkpoint %d: state=%+v message=%+v err=%v",
 					r.floor, state, oldest, err)
 			}
-			// Keep the actual checkpoint sequence and epoch. Model elapsed time in
-			// Postgres against the broker clock, including an old applied event even
-			// when the consumer had a more recent quiet watch.
 			tag, err := r.pool.Exec(t.Context(), `update ci_event_positions
 				set last_applied_published_at=$1, behind_since=$2
 				where durable=$3 and worker=0 and stream_epoch=$4 and last_applied_seq=$5`,
@@ -675,8 +661,6 @@ func TestStepFReceiptCoverageLostWhileWaitingPagesOnce(t *testing.T) {
 func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
-	// A duplicate-rich range exercises the receipt scan cap independently of
-	// the smaller request cap. Claiming it must not read a duplicate.
 	const distinct, duplicates, budget = 44, 90, 6
 	var receipts []contracts.Envelope
 	var want []string
@@ -707,7 +691,6 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 		defer inFlight.Add(-1)
 		for p := peak.Load(); p < n && !peak.CompareAndSwap(p, n); p = peak.Load() {
 		}
-		// Hold the stand-in's response long enough for concurrent requests to overlap.
 		release := time.NewTimer(10 * time.Millisecond)
 		defer release.Stop()
 		select {

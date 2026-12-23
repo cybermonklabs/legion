@@ -2,10 +2,6 @@
 
 package main
 
-// What both steps of TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached share: the lane they
-// publish GitHub's deliveries on, the answers both fakes give GitHub's App calls, the waits on the
-// server and its record, and the main step's conflict worker.
-
 import (
 	"context"
 	"encoding/json"
@@ -31,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bootReadsMergeGroup is a merge-group head's CI as GitHub holds it: one GitHub Actions suite, run
-// for the merge_group event and counted from n, of one completed run, so its record is whole; no
-// pull request names the head.
 func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
 	suiteID, runID := n*1000+101, n*1000+201
 	branch := "gh-readonly-queue/main/pr-101-" + head[:8]
@@ -45,7 +38,6 @@ func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, work
 	return run, suite, workflowRun
 }
 
-// publishWhole publishes run, suite and workflowRun, one head's whole suite, on lane.
 func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun map[string]any) uint64 {
 	l.t.Helper()
 	l.workflowRun(workflowRun)
@@ -55,20 +47,13 @@ func (l *bootReadsLane) publishWhole(runs []map[string]any, suite, workflowRun m
 	return l.checkSuite(suite)
 }
 
-// bootReadsLane publishes GitHub's deliveries on the GitHub lane as the listener does, and reads the
-// lane back.
 type bootReadsLane struct {
-	// t is the run's test.
-	t *testing.T
-	// js is the hub's JetStream.
-	js nats.JetStreamContext
-	// sent counts the deliveries, so each takes a delivery id of its own.
+	t    *testing.T
+	js   nats.JetStreamContext
 	sent int
-	// last is the stream sequence of the newest message published.
 	last uint64
 }
 
-// deliver publishes the copy of GitHub's delivery of event, body, and answers its stream sequence.
 func (l *bootReadsLane) deliver(event string, body map[string]any) uint64 {
 	l.t.Helper()
 	raw, decoded := l.encode(body)
@@ -80,8 +65,6 @@ func (l *bootReadsLane) deliver(event string, body map[string]any) uint64 {
 	return l.publish(envelope)
 }
 
-// marker publishes the lane's marker in place of the copy of a status delivery, body, whose body the
-// hub cannot take whole, and answers its stream sequence.
 func (l *bootReadsLane) marker(body map[string]any) uint64 {
 	l.t.Helper()
 	raw, decoded := l.encode(body)
@@ -93,14 +76,12 @@ func (l *bootReadsLane) marker(body map[string]any) uint64 {
 	return l.publish(contracts.GithubCICopyMarker(copied, input, 2_000_000, "past the hub's max payload of 1048576 bytes"))
 }
 
-// input is a delivery of event, body as GitHub sent it decoded, under a delivery id of its own.
 func (l *bootReadsLane) input(event string, decoded map[string]any) contracts.GithubEnvelopeInput {
 	l.sent++
 	delivery := fmt.Sprintf("boot-reads-%s-%d", event, l.sent)
 	return contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: decoded, EventID: "event-" + delivery, TraceID: "trace-" + delivery}
 }
 
-// encode is body as GitHub sends it, and decoded as a listener decodes it.
 func (l *bootReadsLane) encode(body map[string]any) ([]byte, map[string]any) {
 	l.t.Helper()
 	raw, err := json.Marshal(body)
@@ -114,7 +95,6 @@ func (l *bootReadsLane) encode(body map[string]any) ([]byte, map[string]any) {
 	return raw, decoded
 }
 
-// publish stores envelope on the stream under the listener's message id and answers its sequence.
 func (l *bootReadsLane) publish(envelope contracts.Envelope) uint64 {
 	l.t.Helper()
 	data, err := json.Marshal(envelope)
@@ -130,38 +110,31 @@ func (l *bootReadsLane) publish(envelope contracts.Envelope) uint64 {
 	return ack.Sequence
 }
 
-// checkRun publishes GitHub's check_run delivery of action of run.
 func (l *bootReadsLane) checkRun(action string, run map[string]any) uint64 {
 	l.t.Helper()
 	return l.deliver(contracts.GithubCheckRun, map[string]any{"action": action, "check_run": run, "repository": bootReadsRepository()})
 }
 
-// checkSuite publishes GitHub's completed check_suite delivery of suite.
 func (l *bootReadsLane) checkSuite(suite map[string]any) uint64 {
 	l.t.Helper()
 	return l.deliver(contracts.GithubCheckSuite, map[string]any{"action": "completed", "check_suite": suite, "repository": bootReadsRepository()})
 }
 
-// workflowRun publishes GitHub's completed workflow_run delivery of run.
 func (l *bootReadsLane) workflowRun(run map[string]any) uint64 {
 	l.t.Helper()
 	return l.deliver(contracts.GithubWorkflowRun, map[string]any{"action": "completed", "workflow_run": run, "repository": bootReadsRepository()})
 }
 
-// workflowJob publishes GitHub's completed workflow_job delivery of job.
 func (l *bootReadsLane) workflowJob(job map[string]any) uint64 {
 	l.t.Helper()
 	return l.deliver(contracts.GithubWorkflowJob, map[string]any{"action": "completed", "workflow_job": job, "repository": bootReadsRepository()})
 }
 
-// status publishes GitHub's status delivery body.
 func (l *bootReadsLane) status(body map[string]any) uint64 {
 	l.t.Helper()
 	return l.deliver(contracts.GithubStatusKind, body)
 }
 
-// rerun publishes r: its two attempts' workflow runs, attempt 1's first; its runs, the withheld one
-// left out; the jobs of its attempt-2 runs where they are fed; and its attempt-2 completion.
 func (l *bootReadsLane) rerun(r bootReadsRerun) {
 	l.t.Helper()
 	for attempt := range 2 {
@@ -183,7 +156,6 @@ func (l *bootReadsLane) rerun(r bootReadsRerun) {
 	l.checkSuite(r.suiteObject())
 }
 
-// awaitApplied waits until the CI intake has applied the stream's messages through seq.
 func (l *bootReadsLane) awaitApplied(seq uint64) {
 	l.t.Helper()
 	bootReadsAwait(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
@@ -196,18 +168,12 @@ func (l *bootReadsLane) awaitApplied(seq uint64) {
 	})
 }
 
-// bootReadsRepair is one repair message the lane holds: its stream sequence, its id and its payload.
 type bootReadsRepair struct {
-	// seq is its stream sequence.
-	seq uint64
-	// id is its message id, the claim of the rows it writes.
-	id string
-	// read is its payload.
+	seq  uint64
+	id   string
 	read contracts.CIRepair
 }
 
-// repairs are the repair and backfill messages of the run's repository the lane holds after
-// sequence after, oldest first.
 func (l *bootReadsLane) repairs(after uint64) []bootReadsRepair {
 	l.t.Helper()
 	info, err := l.js.StreamInfo(bus.Stream)
@@ -237,14 +203,11 @@ func (l *bootReadsLane) repairs(after uint64) []bootReadsRepair {
 	return repairs
 }
 
-// bootReadsInstallationObject is installation id of the App on owner's repositories, with the
-// permissions each of the server's readers and the window's check writes need.
 func bootReadsInstallationObject(id int64, owner string) map[string]any {
 	permissions := map[string]any{"actions": "read", "checks": "write", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"}
 	return map[string]any{"id": id, "app_id": bootReadsAppID, "app_slug": "dispatch", "account": map[string]any{"login": owner}, "permissions": permissions, "repository_selection": "selected"}
 }
 
-// bootReadsRepositoryObject is repo as GitHub answers a read of it.
 func bootReadsRepositoryObject(repo string) map[string]any {
 	owner, name, _ := strings.Cut(repo, "/")
 	id := bootReadsRepoID
@@ -254,8 +217,6 @@ func bootReadsRepositoryObject(repo string) map[string]any {
 	return map[string]any{"id": id, "name": name, "full_name": repo, "owner": map[string]any{"login": owner}, "default_branch": "main", "private": false}
 }
 
-// bootReadsMint answers a token mint with the permissions it asked for and, for a mint scoped to
-// repositories, those repositories.
 func bootReadsMint(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	var grant struct {
 		Permissions   map[string]string `json:"permissions"`
@@ -279,7 +240,6 @@ func bootReadsMint(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	bootReadsWrite(w, http.StatusCreated, token)
 }
 
-// bootReadsRateHeaders writes the rate headers every answer of GitHub carries, of limit.
 func bootReadsRateHeaders(header http.Header, limit int) {
 	header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
 	header.Set("X-RateLimit-Remaining", strconv.Itoa(limit-1))
@@ -288,24 +248,20 @@ func bootReadsRateHeaders(header http.Header, limit int) {
 	header.Set("X-RateLimit-Resource", "core")
 }
 
-// bootReadsRateLimit is GitHub's answer to GET /rate_limit, of limit.
 func bootReadsRateLimit(limit int) map[string]any {
 	bucket := map[string]any{"limit": limit, "used": 1, "remaining": limit - 1, "reset": time.Now().Add(time.Hour).Unix()}
 	return map[string]any{"resources": map[string]any{"core": bucket, "graphql": bucket}, "rate": bucket}
 }
 
-// bootReadsWrite answers status with value.
 func bootReadsWrite(w http.ResponseWriter, status int, value any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-// bootReadsNotFound answers 404 as GitHub does.
 func bootReadsNotFound(w http.ResponseWriter) {
 	bootReadsWrite(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 }
 
-// bootReadsSplitRepoPath is the repository and the rest of a path under /repos/{owner}/{name}.
 func bootReadsSplitRepoPath(path string) (repo, rest string, ok bool) {
 	tail, found := strings.CutPrefix(path, "/repos/")
 	if !found {
@@ -321,7 +277,6 @@ func bootReadsSplitRepoPath(path string) (repo, rest string, ok bool) {
 	return parts[0] + "/" + parts[1], rest, true
 }
 
-// bootReadsTarget is r's method, path and query.
 func bootReadsTarget(r githubtest.Request) string {
 	if r.Query == "" {
 		return r.Method + " " + r.Path
@@ -329,7 +284,6 @@ func bootReadsTarget(r githubtest.Request) string {
 	return r.Method + " " + r.Path + "?" + r.Query
 }
 
-// bootReadsValues are the segments of r's path and the values of its query.
 func bootReadsValues(r githubtest.Request) []string {
 	values := strings.Split(strings.Trim(r.Path, "/"), "/")
 	query, _ := url.ParseQuery(r.Query)
@@ -339,25 +293,19 @@ func bootReadsValues(r githubtest.Request) []string {
 	return values
 }
 
-// bootReadsCIKind reports whether kind is a read of check runs, check suites, statuses or rollups.
 func bootReadsCIKind(kind githubtest.Kind) bool {
 	return kind == githubtest.CheckRuns || kind == githubtest.CheckSuites || kind == githubtest.Statuses || kind == githubtest.Rollups
 }
 
-// bootReadsCredentialRead reports whether r reads no CI: an installation lookup, a token mint or
-// another of the App's own reads.
 func bootReadsCredentialRead(r githubtest.Request) bool {
 	return strings.HasSuffix(r.Path, "/installation") || r.Path == "/app" || strings.HasPrefix(r.Path, "/app/")
 }
 
-// bootReadsMetrics is what process's /metrics serves.
 func bootReadsMetrics(t *testing.T, process *dispatchProcess) string {
 	t.Helper()
 	return string(process.call(t, http.MethodGet, "/metrics", "", http.StatusOK))
 }
 
-// bootReadsSample is the value of name, a series with no labels, in text, and whether text holds a
-// sample of it: a counter serves none until it counts.
 func bootReadsSample(text, name string) (float64, bool) {
 	for line := range strings.Lines(text) {
 		value, found := strings.CutPrefix(strings.TrimSpace(line), name+" ")
@@ -370,14 +318,11 @@ func bootReadsSample(text, name string) (float64, bool) {
 	return 0, false
 }
 
-// bootReadsAwait waits up to bootReadsWait until read holds, and fails the run naming what it
-// waited for and its last reading.
 func bootReadsAwait(t *testing.T, what string, read func() (string, bool)) {
 	t.Helper()
 	bootReadsAwaitFor(t, bootReadsWait, what, read)
 }
 
-// bootReadsAwaitFor is bootReadsAwait bounded by bound.
 func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func() (string, bool)) {
 	t.Helper()
 	var last string
@@ -390,9 +335,6 @@ func bootReadsAwaitFor(t *testing.T, bound time.Duration, what string, read func
 	}
 }
 
-// bootReadsAwaitBound waits until the server's CI intake has made dispatch-ci and stored its
-// position, after which a message published on the lane reaches the record, and answers dispatch-ci
-// as the hub then holds it.
 func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Pool) *nats.ConsumerInfo {
 	t.Helper()
 	var bound *nats.ConsumerInfo
@@ -411,12 +353,6 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 	return bound
 }
 
-// bootReadsLaneControl records the CI lane control op (contracts.LaneActivate or LaneSuspend) of
-// generation, with the fresh id id, as the cutover and a rollback do: it runs binary's
-// `ci-lane <op>`, an activation with an operator's evidence record of one receiver whose one
-// replica copies every CI delivery, against databaseURL and natsURL, and returns the control's
-// stored time, which the CI intake took from the database's clock when it applied the control,
-// read through pool.
 func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databaseURL, natsURL, op string, generation int64, id string) time.Time {
 	t.Helper()
 	home := t.TempDir()
@@ -451,7 +387,6 @@ func bootReadsLaneControl(t *testing.T, binary string, pool *store.Pool, databas
 	return recorded
 }
 
-// bootReadsWorker is a conflict worker that answers every question clean.
 func bootReadsWorker(t *testing.T) string {
 	t.Helper()
 	worker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -478,7 +413,6 @@ func bootReadsWorker(t *testing.T) string {
 	return worker.URL
 }
 
-// dumpRepairFactsOnFailure logs the stored facts that determine the suite's completeness.
 func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 	if !s.t.Failed() {
 		return

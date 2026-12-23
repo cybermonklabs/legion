@@ -10,29 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// These fixtures characterize the legacy need view still used by the per-head
-// record. The reference query is only a test oracle, never a repair scheduler.
-
 const otherApp = 9999
 
-// headSHA is a head commit of the test's own.
 func headSHA(n int) string { return fmt.Sprintf("%040x", 0xa000000+n) }
 
-// openRun seeds check run id of suite, open (in_progress), first delivered at first.
 func (w *world) openRun(id, suite int64, sha string, app int64, first time.Time) {
 	w.t.Helper()
 	w.run(runRow{ID: id, HeadSHA: sha, runState: runState{AppID: app, AppSlug: "app", CheckSuiteID: suite, Status: "in_progress",
 		StartedAt: &first}, FirstDeliveryAt: &first, LastDeliveryAt: &first})
 }
 
-// doneRun seeds check run id of suite, completed with success at at.
 func (w *world) doneRun(id, suite int64, sha string, app int64, at time.Time) {
 	w.t.Helper()
 	w.run(runRow{ID: id, HeadSHA: sha, runState: runState{AppID: app, AppSlug: "app", CheckSuiteID: suite, Status: "completed",
 		Conclusion: "success", StartedAt: &at, CompletedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at})
 }
 
-// doneSuite seeds suite id completed by a delivery at at, counting latest runs.
 func (w *world) doneSuite(id int64, sha string, latest int, attempt int16, at time.Time) {
 	w.t.Helper()
 	w.suite(suiteSeed{id: id, sha: sha, status: "completed", conclusion: "success", latest: latest, updatedAt: at,
@@ -208,14 +201,12 @@ func TestMarkOwedOwesThePullRequestsOfAHeadAndOfAFormerHead(t *testing.T) {
 	}
 }
 
-// readStatus records a repair answer of status about context at sha at readAt, with no status of it.
 func (w *world) readStatus(sha, context string, readAt time.Time, status int32) {
 	w.t.Helper()
 	w.exec(`update ci_commit_statuses set read_at = $3, read_status = $4, read_phase = 'object',
 		last_message_at = greatest(last_message_at, $3) where head_sha = $1 and context = $2`, sha, context, readAt, status)
 }
 
-// issue makes the issue key in the project GVUP.
 func (w *world) issue(key string) {
 	w.t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee) values ('GVUP', 'GVUP', 'alice') on conflict do nothing`)
@@ -223,7 +214,6 @@ func (w *world) issue(key string) {
 		values ($1, 'GVUP', split_part($1, '-', 2)::integer, $1, 'todo', '{"kind":"system","id":"test"}', $1)`, key)
 }
 
-// owed is how many check-state marks the issue key holds.
 func (w *world) owed(key string) int {
 	w.t.Helper()
 	var n int
@@ -515,7 +505,6 @@ func TestOneContextMarkedAtTwoHeadsIsReadAtBoth(t *testing.T) {
 	w.wantDue(mins(10), "status 0 ci/marked need 5", "status 0 ci/marked need 5")
 }
 
-// statusMarker seeds context at sha stored from a marker at at, with no status.
 func (w *world) statusMarker(sha, context string, at time.Time) {
 	w.t.Helper()
 	w.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,

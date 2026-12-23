@@ -24,21 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deliveryReconcileLeaseName is the lease the delivery reconcile's pass runs under
-// (delivery.deliveryReconcileLease), and the CI repair step with it.
 const deliveryReconcileLeaseName = "delivery-reconcile"
 
-// A leased pass holds its lease's database connection for the whole pass (duty.Exclusive), and the
-// delivery reconcile's pass runs the CI repair step (delivery.Reconcile.WithCIRepair), whose first
-// NATS read for a recorded loss range is the notification stream's info on the publisher's own
-// connection (cievents.RepairStep.Run), a request that waits for nats.go's connection lock. A pass
-// that starts while a socket write of the publisher takes no byte waits behind that write with the
-// lease connection held, and the pool's close at shutdown (closePool) waits for every connection in
-// use for as long as the database answers. The shutdown must still end by its exit deadline, so the
-// two NATS closes fit inside stopGrace: the step reads on the pass's context, which the signal
-// ends. Mutant: the step's read on a context the signal does not end (the shutdown runs past its
-// exit deadline; fails).
-//
 //nolint:paralleltest // it holds the shutdown to its exit deadline, a wall-clock bound load could break.
 func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher(t *testing.T) {
 	testnats.RequireSocketQueues(t)
@@ -55,7 +42,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		t.Fatalf("reserve the delivery reconcile pass's lease connection: %v", err)
 	}
 	step := cievents.NewRepairStep(database.Pool, &lanerepair.Publisher{Bus: publisher}, slog.Default())
-	// Record a lost prefix so the repair pass reaches the publisher rather than returning idle.
 	stream, err := publisher.NotificationStreamInfo(t.Context())
 	if err != nil || stream.Epoch == 0 || stream.Now.IsZero() {
 		t.Fatalf("read the notification stream for the loss fixture: %+v (%v)", stream, err)
@@ -72,7 +58,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		return
 	}
 
-	// The signal's context: main runs its leased loops and its serving on one.
 	ctx, signal := context.WithCancel(t.Context())
 	defer signal()
 	passes, passed := make(chan uint64, 1), make(chan struct{})
@@ -80,13 +65,10 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		defer close(passed)
 		duty.Exclusive(ctx, nil, deliveryReconcileLeases, deliveryReconcileLeaseName, time.Now(), time.Minute, func(ctx context.Context) {
 			passes <- goroutinetest.ID()
-			// What the delivery reconcile's pass runs before its settings gate (runCIRepair).
 			step.Run(ctx, time.Now().Add(time.Minute))
 		})
 	}()
 	pass := testwait.Receive(t, "the delivery reconcile pass to start under its lease", passes)
-	// The stalled write keeps the repair pass's stream info request from being sent. Each reading
-	// dumps every goroutine, so it is asked every 100 ms rather than at the package's pace.
 	trace := testwait.UntilPolling(t, 100*time.Millisecond, "the repair step to wait in its stream info read behind the stalled publisher", func() (string, bool) {
 		select {
 		case <-passed:
@@ -123,8 +105,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		returned <- stopped{deadline, err, time.Now()}
 	}()
 	shutdown := testwait.Receive(t, "the shutdown to start", ids)
-	// The shutdown's result has no bound of the test's own; got.at still measures the product's
-	// exit deadline.
 	select {
 	case got := <-returned:
 		if got.err != nil {
@@ -139,8 +119,6 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	}
 }
 
-// traceOf is the trace in traces, one dump of every goroutine (goroutinetest.Traces), of the
-// goroutine whose id is id (goroutinetest.ID), or "" once it has returned.
 func traceOf(traces []string, id uint64) string {
 	header := fmt.Sprintf("goroutine %d [", id)
 	for _, trace := range traces {

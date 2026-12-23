@@ -44,54 +44,26 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
-	pool     *store.Pool
-	github   *githubapp.Client
-	ci       cievents.Reader
-	legacyCI CIRecords
-	repos    []string
-	// every is the repositories whose window judges every open pull request that is not a draft
-	// (WithEveryPullRequest), each as repos names it.
-	every  []string
-	logger *slog.Logger
-	// attributor and broker write the head row of a pull request no event reached (headRow), and
-	// read a pull request an issue link changed (readLinkedHeads): the process's own, which
-	// WithHeads hands over, else an attributor of its own and no broker.
-	attributor *Attributor
-	broker     *events.Broker
-	// clock is the time the reconcile reads and waits on: the deadline of a Pass's repository
-	// reads and of a Refresh (windowPassTimeout), the choosing and the end of a Pass's file reads
-	// (windowFileChooseTimeout, windowFileReadsLeast), the bound of a second on
-	// the write after a failed read (markReviewsUnread, markApprovalsUnread, answerApprovalCheckAsks,
-	// readQueue, readPull) and on a link read's end (answerLinkRead), a pass's time in its log line,
-	// Run's due times, its retries and its woken loop's timer and gaps (duty.WokenLoop.Clock), and a
-	// head row's refresh and a linked pull request's read, each one's moment and the waits between
-	// its page reads' tries (headRow, readLinkedHeads). clock.Real, which NewWindowReconcile gives
-	// it; a test sets a clocktest.Fake, on which a wait or a deadline passes only where the test
-	// moves the fake. The write fences read the database's clock instead (windowClock), which every
-	// event write stamps. The client measures each GraphQL request and slot wait on its own
-	// clock (githubapp.Client.GraphQLTimed).
-	clock clock.Clock
-	// waiting is told each time Run's woken loop is about to wait (duty.WokenLoop.Waiting): the
-	// moment its one timer is armed for. Nil in production; a test reads through it where the
-	// loop's timer stands.
-	waiting func(at time.Time, ok bool)
-	// fileChoosing runs before a complete pass chooses each repository's pull requests whose files
-	// it reads (readPassFiles). Nil in production; a test moves its clock there, as choosing takes
-	// time on the real one, so the choosing's bound (windowFileChooseTimeout) is in force.
-	fileChoosing func()
-	rulesMu      sync.Mutex
-	rulesCache   map[string]windowRulesRead // One entry per configured repository.
-	// approvalCheck is the deployment's approval check (WithApprovalCheck), Name "" for none, and
-	// selection what the list and the direct read ask of each pull request: windowPullSelection,
-	// and GitHub's runs of that check where one is configured (windowApprovalCheckSelection).
+	pool                *store.Pool
+	github              *githubapp.Client
+	ci                  cievents.Reader
+	legacyCI            CIRecords
+	repos               []string
+	every               []string
+	logger              *slog.Logger
+	attributor          *Attributor
+	broker              *events.Broker
+	clock               clock.Clock
+	waiting             func(at time.Time, ok bool)
+	fileChoosing        func()
+	rulesMu             sync.Mutex
+	rulesCache          map[string]windowRulesRead
 	approvalCheck       mergewindow.ApprovalCheck
 	selection           string
 	mergeableReadSince  time.Time
 	mergeableLiveWindow time.Duration
 	mergeableMore       bool
-	// verdictAppID is the verdict App's id (WithVerdictApp), whose tester and architect runs alone
-	// the view of a head's checks keeps (contracts.ReviewerVerdictDecision).
-	verdictAppID string
+	verdictAppID        string
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -1871,8 +1843,6 @@ func (row windowChecksRow) table() string {
 	return "pull_request_event_window_checks"
 }
 
-// windowChecksVersionLock locks a head's checks row and answers whether its write version is still
-// $4, the one a read of its CI record took before it read.
 const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_event_window_checks
 	where repo = $1 and number = $2 and head_sha = $3 for update`
 
@@ -1941,8 +1911,6 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 	return tx.Commit(ctx)
 }
 
-// clearChecksReasons takes every checks reason, any head's, out of #number's facts row: a read of
-// its head's CI record answered. It runs in the transaction that answers the checks row.
 func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, legacy bool) error {
 	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil)
 	return err

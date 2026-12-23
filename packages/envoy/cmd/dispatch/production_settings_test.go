@@ -16,35 +16,22 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// productionGitHubLoopsFile is production's settings of the GitHub loops, the file a test that
-// boots the server as production runs those loops takes its settings from (readSettingsFile).
 const productionGitHubLoopsFile = "testdata/production-github-loops.env"
 
-// approvalCheckFile is the merge window's approval check, Legion verification by its App, which a
-// test adds over productionGitHubLoopsFile to boot the window that takes approval from that check.
 const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
-// gitHubLoopGroupAnchors each name one row of the settings table, and the whole settings group
-// that declares it holds GitHub loop settings: the GitHub App's group (the App each loop runs as,
-// the merge window's verdict App and the redelivery sweep's hook), the merge window's (the window,
-// its bot, the merge-group cancel and the delivery reconcile's close step) and the merge bot's
-// broker's.
 var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
 
-// notGitHubLoopSettings are the rows the derivation counts that no GitHub loop reads, each with
-// why.
 var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":         "the GitHub account link's web origin: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":  "the GitHub account link's callback: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
 	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
-	gitHubReadProfileSetting:            "the broker-backed result comparison route alone uses this profile",
-	gitHubReadRepositorySetting:         "the broker-backed result comparison route alone reads this repository",
-	gitHubReadServiceSetting:            "the broker-backed result comparison route alone uses this service identity",
+	gitHubReadProfileSetting:             "the broker-backed result comparison route alone uses this profile",
+	gitHubReadRepositorySetting:          "the broker-backed result comparison route alone reads this repository",
+	gitHubReadServiceSetting:             "the broker-backed result comparison route alone uses this service identity",
 }
 
-// testSuppliedSettings are the GitHub loop settings productionGitHubLoopsFile leaves to the test
-// that boots with it, each with why; the file's top comment names each.
 var testSuppliedSettings = map[string]string{
 	"DISPATCH_APP_PEM_B64":             "the App's private key, a secret",
 	"DISPATCH_CANCEL_APP_PEM_B64":      "the cancel App's private key, a secret",
@@ -156,7 +143,6 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 			if err := mergeBotNeedsAppKey(boot, app); err != nil {
 				t.Fatalf("the merge bot refuses %s: %v", row.name, err)
 			}
-			// The reader took the files' values, not its defaults.
 			if app == nil || strconv.FormatInt(app.ID, 10) != values["DISPATCH_APP_ID"] {
 				t.Errorf("the App read from %s is %+v, want DISPATCH_APP_ID %q", row.name, app, values["DISPATCH_APP_ID"])
 			}
@@ -167,9 +153,6 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 	}
 }
 
-// suppliedValues is each setting a test that boots with productionGitHubLoopsFile supplies
-// (testSuppliedSettings): a throwaway App key for both Apps, a GitHub API base nothing listens on,
-// and a merge window worker URL.
 func suppliedValues(t *testing.T) map[string]string {
 	t.Helper()
 	_, pem := githubtest.Key(t)
@@ -280,8 +263,6 @@ func TestTheApprovalCheckFixtureNamesTheLegionApp(t *testing.T) {
 	}
 }
 
-// gitHubLoopSettings is every row of the settings table the GitHub loops read, by
-// TestTheProductionSettingsNameEveryGitHubLoopSetting's derivation, each with the reason it counts.
 func gitHubLoopSettings(t *testing.T) map[string]string {
 	t.Helper()
 	counted := map[string]string{}
@@ -318,12 +299,8 @@ func gitHubLoopSettings(t *testing.T) map[string]string {
 	return counted
 }
 
-// settingsFile is a settings file under testdata: one KEY=VALUE a line, where KEY= with no value
-// names a setting production leaves unset; a line whose first character past any blanks is # is a
-// comment, and blank lines are skipped.
 type settingsFile struct {
-	path string
-	// comments is every comment line, joined by newlines.
+	path     string
 	comments string
 	lines    []settingsLine
 }
@@ -335,9 +312,6 @@ type settingsLine struct {
 
 var settingName = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
-// readSettingsFile reads the settings file at path, relative to this package. It fails the test,
-// naming the file and line, on a line that is no comment and no KEY=VALUE, and on a name given
-// twice.
 func readSettingsFile(t testing.TB, path string) settingsFile {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.FromSlash(path))
@@ -374,9 +348,6 @@ func readSettingsFile(t testing.TB, path string) settingsFile {
 	return file
 }
 
-// settingsFileValues is the environment files give a process, a later file's value over an
-// earlier one's: each line's value, and no variable for a line with no value, since production
-// leaves that setting unset and some settings refuse a value set empty.
 func settingsFileValues(files ...settingsFile) map[string]string {
 	values := map[string]string{}
 	for _, file := range files {

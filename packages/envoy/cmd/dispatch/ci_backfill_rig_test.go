@@ -26,20 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The backfill's test rig: a migrated database, a hub holding the notification stream, the CI
-// intake where a test needs its answers applied, a fake GitHub that answers the backfill's reads
-// with rate-limit headers on every answer, and a fake clock that moves to each wait the backfill
-// arms, so hours of pacing pass at once.
-
-// backfillRepo is the repository every rig head is of, and its owner the installation acme.
 const backfillRepo = "acme/widgets"
 
-// backfillSHA is a 40-hex head commit named by n.
 func backfillSHA(n int) string { return fmt.Sprintf("%040x", n) }
 
-// backfillRequest is one request the fake GitHub received: its method, path and query, its
-// User-Agent, the installation whose token it carried ("" for none), when the fake clock read it,
-// and for a token's request its number among that installation's answers (1-based).
 type backfillRequest struct {
 	method, path, query, agent, owner string
 	at                                time.Time
@@ -50,9 +40,6 @@ func (r backfillRequest) String() string {
 	return fmt.Sprintf("%s %s?%s (%s, %s)", r.method, r.path, r.query, r.owner, r.at.Format(time.RFC3339))
 }
 
-// fakeInstallation is one installation of the fake: its id, its limit, and for the answers to its
-// token, by number, a header left out (omit) or a remaining count at 60 % of the limit with a reset
-// that far ahead (low).
 type fakeInstallation struct {
 	id      int64
 	limit   int
@@ -61,15 +48,12 @@ type fakeInstallation struct {
 	low     map[int]time.Duration
 }
 
-// fakeHead is what GitHub holds of one head: its check runs, suites and workflow runs, and its
-// status list, newest first, whose page failPage (1-based, 0 for none) answers 502.
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
 	statuses                   []map[string]any
 	failPage                   int
 }
 
-// backfillGitHub is the fake GitHub of the backfill's tests.
 type backfillGitHub struct {
 	t     *testing.T
 	clock *clocktest.Fake
@@ -79,8 +63,7 @@ type backfillGitHub struct {
 	installations map[string]*fakeInstallation
 	heads         map[string]*fakeHead
 	requests      []backfillRequest
-	// onRequest, where set, runs for each request before the fake answers it, outside its lock.
-	onRequest func(backfillRequest)
+	onRequest     func(backfillRequest)
 }
 
 func newBackfillGitHub(t *testing.T, clk *clocktest.Fake) *backfillGitHub {
@@ -89,7 +72,6 @@ func newBackfillGitHub(t *testing.T, clk *clocktest.Fake) *backfillGitHub {
 	return g
 }
 
-// installation adds owner's installation, its limit limit.
 func (g *backfillGitHub) installation(owner string, id int64, limit int) *fakeInstallation {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -98,21 +80,18 @@ func (g *backfillGitHub) installation(owner string, id int64, limit int) *fakeIn
 	return inst
 }
 
-// head sets what GitHub holds of sha.
 func (g *backfillGitHub) head(sha string, head *fakeHead) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.heads[sha] = head
 }
 
-// seen is every request the fake received, in order.
 func (g *backfillGitHub) seen() []backfillRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]backfillRequest(nil), g.requests...)
 }
 
-// tokenPattern names the owner of a fake installation token, ghs_<owner>.
 var tokenPattern = regexp.MustCompile(`^Bearer ghs_([a-z]+)$`)
 
 func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -183,9 +162,6 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// rateHeaders writes the rate-limit headers of an answer: the installation's limit, a remaining
-// count one below it (60 % of it, with a reset low ahead, for an answer low names), a reset an hour
-// ahead, less any header omit names; the App's own for a request no installation token made.
 func (g *backfillGitHub) rateHeaders(header http.Header, inst *fakeInstallation, request backfillRequest) {
 	limit, remaining, reset := 5000, 4999, request.at.Add(time.Hour)
 	if inst != nil {
@@ -213,8 +189,6 @@ func writeBackfillList(w http.ResponseWriter, member string, objects []map[strin
 	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(objects), member: objects})
 }
 
-// writeStatusPage answers one page of 100 of head's status list, with the next page's link where
-// the list goes on.
 func (g *backfillGitHub) writeStatusPage(w http.ResponseWriter, r *http.Request, head *fakeHead) {
 	page, err := strconv.Atoi(r.URL.Query().Get("page"))
 	if err != nil || page < 1 {
@@ -236,7 +210,6 @@ func (g *backfillGitHub) writeStatusPage(w http.ResponseWriter, r *http.Request,
 	_ = json.NewEncoder(w).Encode(statuses)
 }
 
-// fakeCheckRun is a check run of suite at sha as GitHub's REST answer carries it.
 func fakeCheckRun(id, suite int64, sha, name, status, conclusion string) map[string]any {
 	run := map[string]any{
 		"id": id, "name": name, "head_sha": sha, "status": status, "conclusion": nil,
@@ -252,7 +225,6 @@ func fakeCheckRun(id, suite int64, sha, name, status, conclusion string) map[str
 	return run
 }
 
-// fakeCheckSuite is a completed GitHub Actions suite of sha holding runs runs.
 func fakeCheckSuite(id int64, sha string, runs int) map[string]any {
 	return map[string]any{
 		"id": id, "head_sha": sha, "head_branch": "feature", "status": "completed", "conclusion": "success",
@@ -261,7 +233,6 @@ func fakeCheckSuite(id int64, sha string, runs int) map[string]any {
 	}
 }
 
-// fakeWorkflowRun is a completed workflow run of suite at sha.
 func fakeWorkflowRun(id, suite int64, sha string) map[string]any {
 	return map[string]any{
 		"id": id, "check_suite_id": suite, "head_sha": sha, "path": ".github/workflows/ci.yaml", "event": "pull_request",
@@ -270,8 +241,6 @@ func fakeWorkflowRun(id, suite int64, sha string) map[string]any {
 	}
 }
 
-// fakeStatus is a status of context at state, created minutesAgo before 2026-12-19T10:00Z, by
-// creator (login and id), or by no creator where login is "".
 func fakeStatus(id int64, context, state string, minutesAgo int, login string, creatorID int64) map[string]any {
 	status := map[string]any{
 		"id": id, "context": context, "state": state, "description": "", "target_url": "",
@@ -285,7 +254,6 @@ func fakeStatus(id int64, context, state string, minutesAgo int, login string, c
 	return status
 }
 
-// backfillRig is one test's database, hub, fake GitHub and fake clock.
 type backfillRig struct {
 	t       *testing.T
 	db      *store.Store
@@ -294,12 +262,9 @@ type backfillRig struct {
 	github  *backfillGitHub
 	clock   *clocktest.Fake
 	env     map[string]string
-	// network, where set, is the transport the backfill's GitHub client sends through.
 	network http.RoundTripper
 }
 
-// newBackfillRig makes the rig, its fake clock at start, moving to each wait as it is armed, on a
-// lane activated long ago (activateLongAgo).
 func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	t.Helper()
 	r := &backfillRig{t: t, db: storetest.Open(t), clock: clocktest.New(start)}
@@ -329,8 +294,6 @@ func newBackfillRig(t *testing.T, start time.Time) *backfillRig {
 	return r
 }
 
-// startIntake runs the CI intake until the test ends, and waits for it to make its durable, so
-// what the backfill publishes reaches it.
 func (r *backfillRig) startIntake() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -349,9 +312,6 @@ func (r *backfillRig) startIntake() {
 	})
 }
 
-// activateLongAgo records an activation of the lane, generation 1, long before every GitHub time a
-// test writes, as the intake writes one (cievents.LaneControlHandler) but for its time: a test of
-// the backfill's other rules reads its facts as made after the activation.
 func (r *backfillRig) activateLongAgo() {
 	r.t.Helper()
 	if _, err := r.db.Pool.Exec(context.Background(), `insert into ci_lane_controls
@@ -361,7 +321,6 @@ func (r *backfillRig) activateLongAgo() {
 	}
 }
 
-// exec runs a statement on the rig's database.
 func (r *backfillRig) exec(sql string, args ...any) {
 	r.t.Helper()
 	if _, err := r.db.Pool.Exec(context.Background(), sql, args...); err != nil {
@@ -369,33 +328,27 @@ func (r *backfillRig) exec(sql string, args ...any) {
 	}
 }
 
-// openPR records pull request number of the rig's repository open at sha.
 func (r *backfillRig) openPR(number int, sha string) {
 	r.t.Helper()
 	r.openPRIn(backfillRepo, number, sha)
 }
 
-// openPRIn records pull request number of repo open at sha.
 func (r *backfillRig) openPRIn(repo string, number int, sha string) {
 	r.t.Helper()
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, event_at) values ($1, $2, $3, 'open', now())`, repo, number, sha)
 }
 
-// mergedPR records pull request number merged at sha at mergedAt.
 func (r *backfillRig) mergedPR(number int, sha string, mergedAt time.Time) {
 	r.t.Helper()
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, state, event_at, merged_at) values ($1, $2, $3, 'merged', $4, $4)`,
 		backfillRepo, number, sha, mergedAt)
 }
 
-// formerHead records sha as a former head of open pull request number.
 func (r *backfillRig) formerHead(number int, sha string) {
 	r.t.Helper()
 	r.exec(`insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`, backfillRepo, number, sha)
 }
 
-// storeRun stores check run id of suite at sha in the record, completed with success, and
-// unresolved where unresolved is set, with its suite completed (wholeRun).
 func (r *backfillRig) storeRun(sha string, id, suite int64, name string, unresolved bool) {
 	r.t.Helper()
 	for _, statement := range wholeRun(sha, id, suite, name) {
@@ -406,11 +359,6 @@ func (r *backfillRig) storeRun(sha string, id, suite int64, name string, unresol
 	}
 }
 
-// wholeRun are the statements that store check run id of suite at sha, completed with success, and
-// its suite completed by its one attempt: a run of an App other than GitHub Actions, so the suite
-// owes no workflow run, and a head of such runs alone reads whole. The suite's GitHub creation time,
-// on the run and on the suite, is the database's now, long after the rig's activation
-// (activateLongAgo), so both count as made after it.
 func wholeRun(sha string, id, suite int64, name string) []string {
 	return []string{
 		fmt.Sprintf(`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id,
@@ -426,7 +374,6 @@ func wholeRun(sha string, id, suite int64, name string) []string {
 	}
 }
 
-// run runs `envoy-dispatch ci-backfill args` on the rig and answers its exit code and its output.
 func (r *backfillRig) run(args ...string) (int, string) {
 	r.t.Helper()
 	var out bytes.Buffer
@@ -434,17 +381,14 @@ func (r *backfillRig) run(args ...string) (int, string) {
 	return code, out.String()
 }
 
-// lastLinePattern reads the backfill's last line.
 var lastLinePattern = regexp.MustCompile(`ci-backfill: started (\S+), last call (\S+), (\d+) heads listed, (\d+) heads read, (\d+) heads whole before read, (\d+) heads covered after the activation, (\d+) open heads still held, (\d+) objects published, (\d+) GitHub calls, (\d+) heads still not whole, (\d+) heads whose only gaps are suites running now, (\d+) heads GitHub holds no CI for, (\d+) status contexts the list did not reach, (\d+) heads whose status list stopped at 10 pages; window ([^;]+)(.*)`)
 
-// backfillLastLine is the backfill's last line, read.
 type backfillLastLine struct {
 	started, lastCall                                                                                      string
 	listed, read, wholeBefore, covered, held, published, calls, notWhole, running, noCI, unreached, capped int
 	window, installations                                                                                  string
 }
 
-// lastLine reads the last line of out, failing the test where there is none.
 func lastLine(t *testing.T, out string) backfillLastLine {
 	t.Helper()
 	match := lastLinePattern.FindStringSubmatch(out)
@@ -462,7 +406,6 @@ func lastLine(t *testing.T, out string) backfillLastLine {
 	}
 }
 
-// headRequests are the requests among requests that read sha's CI, by its path or its query.
 func headRequests(requests []backfillRequest, sha string) []backfillRequest {
 	var named []backfillRequest
 	for _, request := range requests {
@@ -473,8 +416,6 @@ func headRequests(requests []backfillRequest, sha string) []backfillRequest {
 	return named
 }
 
-// countedRequests are the requests among requests that Dispatch's counter counts: all but
-// GET /rate_limit, which GitHub does not count.
 func countedRequests(requests []backfillRequest) []backfillRequest {
 	var counted []backfillRequest
 	for _, request := range requests {
@@ -485,8 +426,6 @@ func countedRequests(requests []backfillRequest) []backfillRequest {
 	return counted
 }
 
-// tokenCalls are the requests among requests made with owner's token that its limit counts, in
-// order.
 func tokenCalls(requests []backfillRequest, owner string) []backfillRequest {
 	var calls []backfillRequest
 	for _, request := range countedRequests(requests) {
@@ -497,38 +436,23 @@ func tokenCalls(requests []backfillRequest, owner string) []backfillRequest {
 	return calls
 }
 
-// The rig's helpers for a test whose GitHub times run from an activation the intake records, rather
-// than from the activation of long ago (activateLongAgo): the lane's controls published on the hub,
-// a status delivered through the intake, and the record's and the fake's objects at given times.
-
-// fakeApp is a GitHub App as a check run or suite names it.
 type fakeApp struct {
 	id   int64
 	slug string
 }
 
 var (
-	// actionsApp is GitHub Actions, whose suite owes a workflow run.
 	actionsApp = fakeApp{id: 15368, slug: "github-actions"}
-	// otherCIApp is the App of every run and suite the rig stores (wholeRun, storeSuiteAt): not
-	// GitHub Actions, so its suite owes no workflow run.
 	otherCIApp = fakeApp{id: 9999, slug: "other-ci"}
 )
 
-// githubTime is at as GitHub's answers write a time, to the second.
 func githubTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 
-// forgetActivation deletes the rig's activation of long ago, before the intake starts, for a test
-// that records each activation through the intake: the lane then has no control.
 func (r *backfillRig) forgetActivation() {
 	r.t.Helper()
 	r.exec(`delete from ci_lane_controls where id = 'rig-long-ago'`)
 }
 
-// laneControl publishes the lane control (op, generation, id) on the rig's hub as the operator's
-// command publishes it (contracts.GithubLaneControlEnvelope, its message id as Nats-Msg-Id), waits
-// until the intake has written its row, and answers the row's recorded_at, the database's clock at
-// that write. A control the intake parks fails the test.
 func (r *backfillRig) laneControl(op string, generation int64, id string) time.Time {
 	r.t.Helper()
 	c := contracts.CILaneControl{Op: op, Generation: generation, ID: id}
@@ -558,21 +482,16 @@ func (r *backfillRig) laneControl(op string, generation int64, id string) time.T
 	})
 }
 
-// activate records the lane's activation generation through the intake (laneControl).
 func (r *backfillRig) activate(generation int64, id string) time.Time {
 	r.t.Helper()
 	return r.laneControl(contracts.LaneActivate, generation, id)
 }
 
-// suspend records the lane's suspension generation through the intake (laneControl).
 func (r *backfillRig) suspend(generation int64, id string) time.Time {
 	r.t.Helper()
 	return r.laneControl(contracts.LaneSuspend, generation, id)
 }
 
-// moveLaneControl moves the recorded_at of control generation back by back, as only a test does,
-// so a backfill may start more than 10 minutes after it without the test waiting, and answers the
-// moved time.
 func (r *backfillRig) moveLaneControl(generation int64, back time.Duration) time.Time {
 	r.t.Helper()
 	var moved time.Time
@@ -583,7 +502,6 @@ func (r *backfillRig) moveLaneControl(generation int64, back time.Duration) time
 	return moved
 }
 
-// failParked fails the test where the intake parked the message delivery.
 func (r *backfillRig) failParked(delivery string) {
 	r.t.Helper()
 	var parked string
@@ -596,9 +514,6 @@ func (r *backfillRig) failParked(delivery string) {
 	}
 }
 
-// deliverStatus publishes, as the listener's copy of a `status` delivery, the status id of context
-// name at sha in state, created at created, its sender (login, senderID), and waits until the intake
-// has applied it. Its delivery id is step-status-<id>.
 func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created time.Time, login string, senderID int64) {
 	r.t.Helper()
 	raw, err := json.Marshal(map[string]any{
@@ -634,10 +549,6 @@ func (r *backfillRig) deliverStatus(sha, name, state string, id int64, created t
 	})
 }
 
-// recordLaneGap records a lane gap of the intake's next five stream sequences, a minute wide and
-// ending now on the wall clock, as the lane's times are, and answers its end: every status context
-// last written before it, at an open pull request's current head or a merge-group head, reads as
-// an incomplete read (cievents.GapStatusBeforeLaneGap).
 func (r *backfillRig) recordLaneGap() time.Time {
 	r.t.Helper()
 	now := time.Now().UTC()
@@ -650,8 +561,6 @@ func (r *backfillRig) recordLaneGap() time.Time {
 	return to
 }
 
-// storeSuiteAt stores suite of otherCIApp at sha in the record, completed by its one attempt with
-// runs runs, GitHub's created_at created and its updated_at a minute later, as fakeSuiteAt answers it.
 func (r *backfillRig) storeSuiteAt(sha string, suite int64, runs int, created time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
@@ -661,9 +570,6 @@ func (r *backfillRig) storeSuiteAt(sha string, suite int64, runs int, created ti
 		suite, backfillRepo, sha, otherCIApp.id, otherCIApp.slug, runs, created.Add(time.Minute), created, fmt.Sprintf("seeded-suite-%d", suite))
 }
 
-// storeCheckRunAt stores check run id of suite at sha in the record, an otherCIApp run completed
-// with success a minute after it started at started, whose own delivery carried its suite's GitHub
-// created_at suiteCreated, as fakeRunAt answers it.
 func (r *backfillRig) storeCheckRunAt(sha string, id, suite int64, name string, suiteCreated, started time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status,
@@ -674,17 +580,12 @@ func (r *backfillRig) storeCheckRunAt(sha string, id, suite int64, name string, 
 		fmt.Sprintf("seeded-%d", id))
 }
 
-// storeRunAt stores check run id of suite at sha and its suite (storeSuiteAt, storeCheckRunAt): the
-// suite's one run, the suite created at created and the run started a second later.
 func (r *backfillRig) storeRunAt(sha string, id, suite int64, name string, created time.Time) {
 	r.t.Helper()
 	r.storeSuiteAt(sha, suite, 1, created)
 	r.storeCheckRunAt(sha, id, suite, name, created, created.Add(time.Second))
 }
 
-// storeStatusAt stores the status id of context name at sha in the record, in state, GitHub's
-// created_at created, its messages written now on the wall clock, as
-// the lane's publish times are.
 func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
@@ -693,14 +594,10 @@ func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created t
 		backfillRepo, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 
-// fakeRunURL is the html_url of check run id, in the record and on the fake alike.
 func fakeRunURL(id int64) string {
 	return fmt.Sprintf("https://github.com/%s/runs/%d", backfillRepo, id)
 }
 
-// fakeRunAt is check run id of suite at sha as GitHub's REST answer carries it: app's, completed with
-// success a minute after it started at started, its check_suite naming the suite's created_at
-// suiteCreated.
 func fakeRunAt(id, suite int64, sha, name string, app fakeApp, suiteCreated, started time.Time) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "head_sha": sha, "status": "completed", "conclusion": "success",
@@ -711,8 +608,6 @@ func fakeRunAt(id, suite int64, sha, name string, app fakeApp, suiteCreated, sta
 	}
 }
 
-// fakeSuiteAt is app's completed suite id of sha holding runs runs, created at created and updated a
-// minute later.
 func fakeSuiteAt(id int64, sha string, runs int, app fakeApp, created time.Time) map[string]any {
 	return map[string]any{
 		"id": id, "head_sha": sha, "head_branch": "feature", "status": "completed", "conclusion": "success",
@@ -721,8 +616,6 @@ func fakeSuiteAt(id int64, sha string, runs int, app fakeApp, created time.Time)
 	}
 }
 
-// fakeWorkflowRunAt is the completed attempt 1 of workflow run id of suite at sha, started at
-// started.
 func fakeWorkflowRunAt(id, suite int64, sha string, started time.Time) map[string]any {
 	return map[string]any{
 		"id": id, "check_suite_id": suite, "head_sha": sha, "path": ".github/workflows/ci.yaml", "event": "pull_request",
@@ -731,8 +624,6 @@ func fakeWorkflowRunAt(id, suite int64, sha string, started time.Time) map[strin
 	}
 }
 
-// fakeStatusAt is the status id of context in state, created at created by creator (login and id),
-// or by no creator where login is "".
 func fakeStatusAt(id int64, context, state string, created time.Time, login string, creatorID int64) map[string]any {
 	status := map[string]any{
 		"id": id, "context": context, "state": state, "description": "", "target_url": "",
@@ -744,8 +635,6 @@ func fakeStatusAt(id int64, context, state string, created time.Time, login stri
 	return status
 }
 
-// deliveries is the message id each row of the record holds, by its kind and key:
-// check_run:<id>, check_suite:<id>, workflow_run:<id>:<attempt> and status:<sha>:<context>.
 func (r *backfillRig) deliveries() map[string]string {
 	r.t.Helper()
 	rows, err := r.db.Pool.Query(context.Background(), `select 'check_run:' || check_run_id, delivery from ci_check_runs

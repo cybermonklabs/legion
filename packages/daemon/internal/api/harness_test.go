@@ -217,8 +217,6 @@ func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supe
 	return s.store.ReadClaim(ctx, token)
 }
 
-// Step is the narrow read behind every operator answer about one claim, the store's own
-// (store.Store.ClaimStep), unless a test has had the store refuse it (refuseStep).
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr

@@ -48,9 +48,7 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 		number                   int
 		job, conclusion, observe string
 		id                       int64
-		// started is the run's started_at where it began before it was observed; "" starts it when
-		// it was observed. A run with neither has no started_at in its delivery.
-		started string
+		started                  string
 	}
 	for index, row := range []struct {
 		name string
@@ -127,8 +125,6 @@ func TestTheSettlerReadsNoResultFromACIOKRunFromTheEvidenceEndOn(t *testing.T) {
 			if w.conclusion != "" {
 				conclusion = w.conclusion
 			}
-			// Each run arrives as its own delivery, in the row's order, and its suite is completed
-			// whole right after it.
 			deliverCIRuns(t, r, repo, sha, []map[string]any{{
 				"id": id, "name": w.job, "status": status, "conclusion": conclusion, "started_at": started, "completed_at": completed,
 				"html_url": fmt.Sprintf("https://github.com/%s/runs/%d", repo, id),

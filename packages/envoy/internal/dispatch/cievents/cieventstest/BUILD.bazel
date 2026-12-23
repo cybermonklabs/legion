@@ -14,10 +14,13 @@ go_library(
 
 go_test(
     name = "cieventstest_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "cieventstest_test.go",
         "main_test.go",
     ],
+    services = ["postgres"],
     deps = [
         ":cieventstest",
         "//packages/envoy/cievidence",

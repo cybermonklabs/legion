@@ -25,9 +25,6 @@ type CIRecords interface {
 	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
 
-// windowRunClass is what a check's newest run came to, as the settlement that reported it
-// grouped it: failed, cancelled, or neither (passed, skipped, or still running in a record that
-// has not settled, none of which fails the head).
 type windowRunClass int
 
 const (
@@ -153,13 +150,6 @@ func windowStatusContexts(s cistore.Summary) []string {
 	return contexts
 }
 
-// windowPullRequestCheckRuns is each run by App of the reduced view s (windowAppRuns) as the
-// window's readiness reads one (mergewindow.CheckRun), in the order of name and then App: its App
-// (cistore.CheckRunRef.AppID, 0 for none), its conclusion, and whether that conclusion failed or
-// was cancelled (cievidence.Conclusion.Class), read from the run itself and not from the group of
-// its name, which the newest run of the name decides whatever App posted it. A required check that
-// the rules pin to an App is judged by its App's run alone, which the four lists of
-// windowCheckResults, merging every producer of a name, cannot tell. nil where s holds no run.
 func legacyWindowCheckRuns(s cistore.Summary) []mergewindow.CheckRun {
 	refs := windowAppRuns(s)
 	if len(refs) == 0 {
@@ -282,9 +272,6 @@ func applyWindowChecks(held cistore.Summary, known map[string]windowRun, in cist
 		mergeWindowStatuses(held.Statuses, in.Statuses, false))
 }
 
-// windowView is a reduced view: runs sorted by name, each group sorted and each name once, and
-// appRuns, its runs by App in the order of name and then App, kept where they are more than runs
-// (windowViewAppRuns).
 func legacyWindowView(runs, appRuns []cistore.CheckRunRef, generation uint64, snapshot string, failed, cancelled []string, statuses []cistore.StatusRef) cistore.Summary {
 	runs = slices.Clone(runs)
 	slices.SortFunc(runs, func(a, b cistore.CheckRunRef) int {
@@ -358,12 +345,6 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 	return statuses
 }
 
-// recordWindowObservation reduces one observation of a head's checks into the head's row, in one
-// transaction under the row's lock, and clears the head's checks from unread: an observation was
-// read. It answers whether the reduced view changed. A head with no row yet gets the observation
-// reduced into nothing; one with a row, an earlier observation's or one another writer has just
-// inserted, is locked, reduced into and written again. Where then is given, it runs in the same
-// transaction after the checks row is written, before the commit (commitWindowObservation).
 func recordLegacyWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
@@ -458,10 +439,6 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 	return settlement, nil
 }
 
-// commitWindowObservation commits tx, an observation's transaction, which holds the head's
-// checks row locked, after then, where one is given, runs in it under a savepoint, so a row then
-// locks is locked after the checks row. A then that fails is rolled back alone: the observation is
-// committed as without it, and then's error answered.
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
 	if then == nil {
 		return tx.Commit(ctx)

@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// laneOwed applies the lane control c at seq as a batch of the intake or the replayer does: the
-// handler, then MarkOwed of what it applied, in one transaction.
 func laneOwed(t *testing.T, pool *store.Pool, c contracts.CILaneControl, seq uint64) {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

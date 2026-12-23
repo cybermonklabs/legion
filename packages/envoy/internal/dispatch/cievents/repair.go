@@ -25,9 +25,8 @@ const CIRepairReadsPerPass = 100
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
 type RepairStep struct {
-	Pool      *store.Pool
-	Publisher *lanerepair.Publisher
-	// ReadsPerPass is the maximum GitHub requests a pass sends. Zero uses CIRepairReadsPerPass.
+	Pool         *store.Pool
+	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
 	Logger       *slog.Logger
 }

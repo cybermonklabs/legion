@@ -195,8 +195,6 @@ func TestASuiteRepairAndASuiteDeliveryEndByUpdatedAtInEitherOrder(t *testing.T) 
 		if !readAt.Equal(stamp(60)) {
 			t.Errorf("%s: an equal answer's read = %s, want %s recorded", order, readAt, stamp(60))
 		}
-		// The completed state held is the delivery's, at its own sequence; an equal answer moves no
-		// position (D3).
 		if want := int64(2 + i); seq != want {
 			t.Errorf("%s: after an equal answer the suite sits at sequence %d, want the delivery's %d", order, seq, want)
 		}

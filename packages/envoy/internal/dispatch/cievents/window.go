@@ -59,7 +59,6 @@ type RunRef struct {
 	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
-// concluded is r's conclusion where r has completed, and "" where it has not.
 func (r RunRef) concluded() string {
 	if r.Status != string(cievidence.RunCompleted) {
 		return ""
@@ -75,7 +74,6 @@ type WindowStatus struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// windowPending is the Running detail of a name a pending status runs.
 const windowPending = "pending"
 
 // WindowView is the merge window's view of h, a head's record (Read), once the runs
@@ -119,12 +117,6 @@ func WindowView(h Head, verdictAppID string) WindowChecks {
 	return view
 }
 
-// decide puts the name of runs, the newest run of each App of one name, in its set: Failed with the
-// conclusion of the newest of them that failed or was cancelled, where one did; else Running with
-// the status of the newest of them that has not concluded, where one has not; else Passed, with
-// success where each concluded success, and else the conclusion of the newest of them that
-// concluded neutral or skipped. So the strict successes are the names each App's newest run
-// concluded success.
 func (v *WindowChecks) decide(runs []RunRef) {
 	var failed, running, passed *RunRef
 	newest := func(held **RunRef, run *RunRef) {
@@ -136,7 +128,6 @@ func (v *WindowChecks) decide(runs []RunRef) {
 		run := &runs[i]
 		switch cievidence.Conclusion(run.concluded()).Class() {
 		case cievidence.ClassPass:
-			// Nothing disqualifies strict success.
 		case cievidence.ClassNoResult:
 			newest(&passed, run)
 		case cievidence.ClassFail, cievidence.ClassCancelled:
@@ -158,8 +149,6 @@ func (v *WindowChecks) decide(runs []RunRef) {
 	}
 }
 
-// verdictRefused says whether contracts.ReviewerVerdictDecision drops the run named name that the
-// App appID created.
 func verdictRefused(name string, appID int64, verdictAppID string) bool {
 	switch contracts.ReviewerVerdictDecision(name, strconv.FormatInt(appID, 10), verdictAppID) {
 	case contracts.VerdictNotAVerdict, contracts.VerdictTrusted:
@@ -168,9 +157,6 @@ func verdictRefused(name string, appID int64, verdictAppID string) bool {
 	return true
 }
 
-// newestRuns is the newest run, the highest id, of each name of runs that the verdict rule keeps,
-// by name, or with byApp of each name and App, in the order of name and then App, with its App;
-// each marked unresolved where a gap of missing says so.
 func newestRuns(runs []cievidence.CheckRun, missing []Gap, verdictAppID string, byApp bool) []RunRef {
 	type key struct {
 		name string

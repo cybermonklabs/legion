@@ -33,7 +33,6 @@ const (
 	GitHubActionsAppSlug = "github-actions"
 )
 
-// epoch is the stream epoch every seeded message names, in microseconds as the intake reads it.
 const epoch = int64(1766000000000000)
 
 // Run is one check run a test writes. Status "" is completed; Conclusion is GitHub's word, "" for a
@@ -79,16 +78,15 @@ type Suite struct {
 // Writer writes deliveries into pool's record, each at the next stream sequence. It keeps the
 // created_at it gave each suite (createdAt).
 type Writer struct {
-	t       testing.TB
-	pool    *store.Pool
-	seq     atomic.Uint64
-	now     time.Time
+	t           testing.TB
+	pool        *store.Pool
+	seq         atomic.Uint64
+	now         time.Time
 	streamEpoch int64
-	mu      sync.Mutex
-	created map[suiteKey]time.Time
+	mu          sync.Mutex
+	created     map[suiteKey]time.Time
 }
 
-// suiteKey is one check suite of one head.
 type suiteKey struct {
 	repo, sha string
 	id        int64
@@ -139,9 +137,6 @@ func ServeForTest(t testing.TB, pool *store.Pool) {
 	}
 }
 
-// createdAt is the created_at of suite id of repo at sha as GitHub's deliveries carry it: the
-// earliest of start and each time the Writer gave the suite before, so it is at or before the start
-// of each run and attempt written of it.
 func (w *Writer) createdAt(repo, sha string, id int64, start time.Time) time.Time {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -344,8 +339,6 @@ func (w *Writer) runObject(run Run) map[string]any {
 	return object
 }
 
-// raw is the listener's copy of a delivery of event for repo, with the GitHub body body, at the
-// Writer's next stream sequence.
 func (w *Writer) raw(event, repo, action string, body map[string]any) cievents.Raw {
 	w.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -424,7 +417,6 @@ func repository(repo string) map[string]any {
 	return map[string]any{"id": repositoryID(repo), "full_name": repo, "name": name, "default_branch": "main"}
 }
 
-// repositoryID is a stable positive id of repo.
 func repositoryID(repo string) int64 {
 	var id int64 = 7
 	for _, b := range []byte(strings.ToLower(repo)) {
@@ -442,8 +434,6 @@ func nullable(text string) any {
 	return text
 }
 
-// numberOf is an id as a check run object carries it, decoded from JSON or written by a test; 0
-// where it is none of those.
 func numberOf(value any) int64 {
 	switch v := value.(type) {
 	case int64:

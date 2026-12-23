@@ -31,8 +31,6 @@ func minute(n int) time.Time { return selectStart.Add(time.Duration(n) * time.Mi
 
 func runURL(id int64) string { return fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id) }
 
-// ran is a check run of GitHub Actions named name in suite, which started at minute start and
-// completed a minute later with conclusion.
 func ran(id int64, name string, suite int64, conclusion string, start int) Run {
 	return Run{
 		ID: id, Name: name, AppID: GitHubActionsAppID, AppSlug: "github-actions", SuiteID: suite,
@@ -41,15 +39,12 @@ func ran(id int64, name string, suite int64, conclusion string, start int) Run {
 	}
 }
 
-// ranUntil is ran that completed at minute end.
 func ranUntil(id int64, name string, suite int64, conclusion string, start, end int) Run {
 	run := ran(id, name, suite, conclusion, start)
 	run.CompletedAt = minute(end)
 	return run
 }
 
-// running is a check run of GitHub Actions named name in suite, which started at minute start
-// and has not completed.
 func running(id int64, name string, suite int64, start int) Run {
 	return Run{
 		ID: id, Name: name, AppID: GitHubActionsAppID, AppSlug: "github-actions", SuiteID: suite,
@@ -57,41 +52,33 @@ func running(id int64, name string, suite int64, start int) Run {
 	}
 }
 
-// byApp is run as the App app, whose slug is slug, made it.
 func byApp(app int64, slug string, run Run) Run {
 	run.AppID, run.AppSlug = app, slug
 	return run
 }
 
-// inZone is run with its start and end written in a zone an hour east of UTC.
 func inZone(run Run) Run {
 	zone := time.FixedZone("UTC+1", 3600)
 	run.StartedAt, run.CompletedAt = run.StartedAt.In(zone), run.CompletedAt.In(zone)
 	return run
 }
 
-// unended is run with no end.
 func unended(run Run) Run {
 	run.CompletedAt = time.Time{}
 	return run
 }
 
-// unstarted is run with no start.
 func unstarted(run Run) Run {
 	run.StartedAt = time.Time{}
 	return run
 }
 
-// facts is a GitHub Actions suite of the workflow file path, run for event as workflow run
-// workflowRun, with attempts.
 func facts(path, event string, workflowRun int64, attempts ...Attempt) Suite {
 	return Suite{State: SuiteKnown, Path: path, Event: event, WorkflowRunID: workflowRun, Attempts: attempts}
 }
 
 func attempt(number, start int) Attempt { return Attempt{Number: number, StartedAt: minute(start)} }
 
-// openHead is the current head of an open pull request, whose repository's map is mapText,
-// holding runs, whose suites' facts are suites.
 func openHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run) Head {
 	t.Helper()
 	ciMap, err := Parse([]byte(mapText))
@@ -101,7 +88,6 @@ func openHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run)
 	return Head{Map: ciMap, Runs: runs, Suites: suites, OpenCurrent: true, Repo: selectRepo, Place: selectPlace}
 }
 
-// closedHead is openHead at a head that is no open pull request's current head.
 func closedHead(t *testing.T, mapText string, suites map[int64]Suite, runs ...Run) Head {
 	t.Helper()
 	head := openHead(t, mapText, suites, runs...)
@@ -127,8 +113,6 @@ type selectRow struct {
 	want answerWant
 }
 
-// selectOne asks Select for ask at head, given every run of the head, as cievents.SelectionInput
-// gives it.
 func selectOne(head Head, ask string) Answer {
 	return Select(head, []string{ask})[ask]
 }
@@ -232,8 +216,6 @@ func TestTheMapsAppIsTheCIAppOfItsRepository(t *testing.T) {
 	})
 }
 
-// touching is head with Unread answering reason for each of names and for no other name, as
-// Dispatch's CI record answers a gap that touches those check-run names.
 func touching(head Head, reason string, names ...string) Head {
 	head.Unread = func(name string, _ int64) (string, bool) {
 		if slices.Contains(names, name) {
@@ -306,12 +288,6 @@ func TestRunsOfTwoWorkflowsOfOneNameReadAsAmbiguous(t *testing.T) {
 	})
 }
 
-// The captured cases below copy the runs and workflow runs a row needs from the fixtures of
-// ../api/testdata: check-runs-two-workflows.jsonl and workflow-runs-two-workflows.jsonl
-// (LINUX-3358), check-runs-skipped-run.jsonl and workflow-runs-skipped-run.jsonl (BET-2252),
-// check-runs-dispatched-pass.jsonl and workflow-runs-dispatched-pass.jsonl (INFRA-6274),
-// workflow-run-attempts-rerun.jsonl (workflow run 48668129440), and check-runs-partial-rerun.jsonl
-// with workflow-run-attempts-partial-rerun.jsonl (suite 124668340223).
 const (
 	linuxName      = "unit-tests-2 / test"
 	linuxPRRun     = int64(149587544943)
@@ -335,7 +311,6 @@ func timeOf(text string) time.Time {
 	return parsed
 }
 
-// captured is a completed check run of GitHub Actions as GitHub's listing gave it.
 func captured(id int64, name string, suite int64, conclusion, started, completed, url string) Run {
 	return Run{
 		ID: id, Name: name, AppID: GitHubActionsAppID, AppSlug: "github-actions", SuiteID: suite,
@@ -343,8 +318,6 @@ func captured(id int64, name string, suite int64, conclusion, started, completed
 	}
 }
 
-// capturedSuite is a suite's facts as its workflow run's attempts gave them, each attempt's start
-// in its number's order from 1.
 func capturedSuite(path, event string, workflowRun int64, starts ...string) Suite {
 	attempts := make([]Attempt, len(starts))
 	for index, start := range starts {
@@ -901,7 +874,6 @@ func TestACopyOfAJobThatAPartialReRunDidNotRunCountsForNothing(t *testing.T) {
 	})
 }
 
-// ciOKEnd is the minute of the selection's fixtures that is contracts.CIOKEvidenceEnd.
 const ciOKEnd = 8*24*60 + 3*60
 
 func TestARunOfCIOKThatStartedFromTheEvidenceEndProvesNothing(t *testing.T) {

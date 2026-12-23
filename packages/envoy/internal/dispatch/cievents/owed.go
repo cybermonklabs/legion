@@ -62,7 +62,6 @@ func MarkOwed(ctx context.Context, tx pgx.Tx, applied []Applied) error {
 	return nil
 }
 
-// execer is what MarkOpenHeadsOwed writes through: a pool or a transaction.
 type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }

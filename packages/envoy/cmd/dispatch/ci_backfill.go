@@ -20,21 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciBackfillUserAgent is the User-Agent of every request the backfill sends, token mints included
-// (githubapp.WithUserAgent), so a fake GitHub that also serves the server counts its calls apart.
 const ciBackfillUserAgent = "envoy-dispatch-ci-backfill"
 
-// ciBackfill is `envoy-dispatch ci-backfill`, an operator's command the server never runs: it reads
-// from GitHub the CI of each head someone can still ask about whose record holds no row or is not
-// whole, and publishes each object it read on the CI lane for the CI intake to apply, within the
-// hours and the allowance the operator's readings give (plan D15). It writes no table of the
-// record, and keeps no store, queue or timer between runs.
 func ciBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	return runCIBackfill(ctx, args, env, out, errOut, clock.Real(), nil)
 }
 
-// runCIBackfill is ciBackfill on clk, which the window and the pace read and wait on, with network
-// the transport its GitHub client sends through (a clone of Go's default where it is nil).
 func runCIBackfill(ctx context.Context, args []string, env settingValues, out, errOut io.Writer, clk clock.Clock, network http.RoundTripper) int {
 	flags := flag.NewFlagSet("ci-backfill", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -66,7 +57,6 @@ func runCIBackfill(ctx context.Context, args []string, env settingValues, out, e
 		fmt.Fprintln(errOut, "ci-backfill: DATABASE_URL is required")
 		return 2
 	}
-	// Before anything connects, as the server refuses it at boot (gitHubAPIBaseRefusal).
 	gitHubAPIBase := strings.TrimSpace(env.get("DISPATCH_GITHUB_API_BASE"))
 	if gitHubAPIBase != "" {
 		if err := gitHubAPIBaseRefusal(gitHubAPIBase); err != nil {

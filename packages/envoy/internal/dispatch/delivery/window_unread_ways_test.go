@@ -202,10 +202,6 @@ func windowRefreshStoppedWay() windowUnreadWay {
 		answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[30] = windowTestPull(30, "main") }}
 }
 
-// windowAskedAgain has a view of #7's head with a run of its approval check newer than the last
-// one asked ask a read of that check again, as the CI intake asks one (recordApprovalView), and the
-// refresh's read of #7 meet GitHub's refusal of its mergeable field, quoting id: its state,
-// reviews and approval check are left unread for that answer.
 func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	run := int64(702)
 	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
@@ -290,8 +286,6 @@ func windowUnreadWays() []windowUnreadWay {
 		fake.reviewsPastBound, fake.reviewsRefused, fake.reviewsGone = false, false, false
 		fake.pulls = []map[string]any{windowTestPull(7, "main"), windowTestPull(20, "main")}
 	}
-	// checkRead is a read of #7's approval check after a pass that read run 701 of it, at the
-	// refresh that the CI intake's view of run 702 asks for (recordApprovalView).
 	checkRead := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
 		fake.mu.Unlock()

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The historical scheduler is an oracle for the existing per-head need view.
 type repairViewOracle struct{ pool *store.Pool }
 
 const (
@@ -39,9 +38,6 @@ func (n owed) key() lanerepair.Object {
 	return receiptObjectKey(o)
 }
 
-// withinBudget is the first of chosen, in their order, whose requests sum to at most budget: one an
-// object, a listing's pages. The first that does not fit ends the pass's reads, so a later, smaller
-// read never goes before it.
 func withinBudget(chosen []owed, budget int) []owed {
 	spent := 0
 	for i, n := range chosen {
@@ -53,11 +49,6 @@ func withinBudget(chosen []owed, budget int) []owed {
 	return chosen
 }
 
-// dueNeeds are the needs of ci_repair_needs due by cutoff and not given up by now, with their due
-// times (plan D7): a need never read after its origin is due at its origin plus G (GJob for need 6;
-// nothing for needs 4 and 5; G plus W for need 9); one read after its origin at its read time plus
-// the larger of W and the time from origin to that read, at most longestWait. Need 9 is due only at
-// a head with no delivery within W of the cutoff.
 func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) ([]owed, error) {
 	rows, err := s.pool.Query(ctx, `select kind, object_id, object_name, repo, head_sha, suite_id, attempt, need,
 			origin, due, never_read, can_hold, requests
@@ -106,9 +97,6 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 	})
 }
 
-// choose orders due (as dueNeeds orders it: never read first, then by due time) into the reads of
-// one pass: each object under its earliest due need, and at most one object of need 9 a head,
-// those that can hold the listener's settlement first, then those never read, then the earliest due.
 func choose(due []owed) []owed {
 	earliest := map[lanerepair.Object]owed{}
 	for _, n := range due {
@@ -148,8 +136,6 @@ func choose(due []owed) []owed {
 	return chosen
 }
 
-// quietFirst reports whether a comes before b for the one need-9 read of a head: an object that
-// can hold the listener's settlement first, then one never read, then the earliest due.
 func quietFirst(a, b owed) bool {
 	switch {
 	case a.canHold != b.canHold:

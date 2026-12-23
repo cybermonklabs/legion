@@ -50,14 +50,11 @@ func checkStatesBlock(id, attributes, words string) string {
 	return ":::check{#" + id + " " + attributes + "}\n" + words + "\n:::\n"
 }
 
-// checkStatesJob is the CI job k3 names: its runs are what Dispatch's CI record holds of it.
 const checkStatesJob = "acme-unit"
 
 var checkStatesTwoChecks = checkStatesBlock("k1", ciCheckOrdinary, "The server records a result against a check.") + "\n" +
 	checkStatesBlock("k2", ciCheckOrdinary, "The server answers a read of the results.")
 
-// checkStatesWithCI adds k3, a check CI proves: its ci_check names checkStatesJob, whose runs
-// Dispatch's CI record holds at each head.
 var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
@@ -95,10 +92,6 @@ func (g *gitHubTrap) logged() []string {
 	return slices.Clone(g.requests)
 }
 
-// newSettlerServer is a server on database, as a second process on the rig's database is, whose
-// GitHub client is a gitHubTrap of its own, App key and all, and whose deps the settler is built
-// of (newCheckStatesSettler, Background.RunCheckStates). It reads Dispatch's CI record in database,
-// as every deployment does.
 func newSettlerServer(t *testing.T, database *store.Store) (*server, *gitHubTrap) {
 	t.Helper()
 	trap, base := newGitHubTrap(t)
@@ -108,21 +101,12 @@ func newSettlerServer(t *testing.T, database *store.Store) (*server, *gitHubTrap
 	return served, trap
 }
 
-// failingCIReader is a reader of Dispatch's CI record whose every read fails with err, as a read of
-// the record's tables fails where the database does not answer.
 type failingCIReader struct{ err error }
 
 func (r failingCIReader) Read(context.Context, string, string) (cievents.Head, error) {
 	return cievents.Head{}, r.err
 }
 
-// checkStatesRig is a Dispatch on a database of its own, whose server, handler, records every
-// write a test makes and holds no GitHub client, with project ACME, whose default repository is
-// ciJobRepository, and its issue ACME-1, issue, whose Verification document, verification, a test
-// gives; Dispatch's CI record in that database, which ci writes as the CI-lane intake does, each
-// batch marking owed the issues at the heads it changed; and a settler built of the deps of a
-// second server on the same database (newSettlerServer), on a lease connection of the rig's own
-// lease pool.
 type checkStatesRig struct {
 	handler      http.Handler
 	database     *store.Store
@@ -165,7 +149,6 @@ func (r *checkStatesRig) newSettler(t *testing.T, caller string) *checkStatesSet
 	return r.settlerOf(t, r.served.deps, caller, checkStatesHooks{})
 }
 
-// settlerOf is a settler of deps with hooks, on a reservation of the rig's lease pool for caller.
 func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks checkStatesHooks) *checkStatesSettler {
 	t.Helper()
 	leases, err := r.callers.For(caller)
@@ -175,9 +158,6 @@ func (r *checkStatesRig) settlerOf(t *testing.T, deps Deps, caller string, hooks
 	return newCheckStatesSettler(deps, leases, checkStatesTestSchedule, hooks)
 }
 
-// countedSettler is a settler as newSettler's, of a settler server of its own on a store of the
-// rig's database whose pool records each statement it sends (statementCounter,
-// storetest.TracedStore), so a test counts the statements of a settle.
 func (r *checkStatesRig) countedSettler(t *testing.T, caller string) (*checkStatesSettler, *statementCounter) {
 	t.Helper()
 	counter := &statementCounter{}

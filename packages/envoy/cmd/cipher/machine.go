@@ -20,21 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// refuseUnexpectedArgument prints form's refusal of an argument it does not take
-// (unexpectedArgument) and answers exitUsageError.
 func refuseUnexpectedArgument(stderr io.Writer, form string) int {
 	fmt.Fprintf(stderr, "agent-secrets %s: %s\n", form, unexpectedArgument)
 	return exitUsageError
 }
 
-// cmdMachineLogin implements "machine login". It asks agent-secrets-helper to start a machine
-// login, prints the broker's confirmation code and where to type it — AGENT_SECRETS_APPROVE_URL's
-// /credentials/machine when that is set, else the broker's verification_uri the helper relays,
-// else the Dispatch credential page by name — then polls the helper until the login reaches a
-// terminal state. clk bounds the login op and each login-status read (helper.CallContext): the
-// login op waits helper.BrokerCallWait, because its answer is the outcome of a broker call; each
-// read takes the helper's own state and waits 10 s. Between two reads it sleeps pollBackoff, 2 s
-// first and then nextBackoff's step.
 func cmdMachineLogin(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	if err := newFlagSet("machine login", stderr).Parse(flagArgs); err != nil {
@@ -179,7 +169,6 @@ func credentialExpiry(expiresAt string, now time.Time, failure cipherclient.Fail
 	return cipherclient.Lapse(failure, expiresAt, roughDuration(left))
 }
 
-// roughDuration is d to the minute, with days: 6d23h59m, 3h5m, 0m.
 func roughDuration(d time.Duration) string {
 	minutes := int(d / time.Minute)
 	days, hours := minutes/(24*60), minutes/60%24
@@ -193,11 +182,6 @@ func roughDuration(d time.Duration) string {
 	}
 }
 
-// cmdMachineList implements "machine list": the logins of the operator's own machines, and of the
-// pods whose account BROKER_POD_OPERATORS maps to the operator, that can still reach a secret,
-// newest first, each row as Dispatch's machine-login page lists it; that page also lists every
-// service's login, which this leaves out, so the table has no service column. --json prints the
-// broker's answer verbatim.
 func cmdMachineList(args []string, stdout, stderr io.Writer) int {
 	const form = "machine list"
 	flagArgs, positional := splitArgs(args, nil)
@@ -238,13 +222,6 @@ func cmdMachineList(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// machineRow is one machine login's cells, in the table's column order: its credential id, its
-// host, who approved it ("-" for none), when it was issued and expires, and its state. The first
-// three are the broker's, so each prints as the broker's address base lets its answer print
-// (cipheraddr.Address.Words): as it came on one line, Go-quoted where a control character in it,
-// a tab among them, would start a line of its own or split the cell, and not at all beside an
-// address that carries a credential; the credential id, as every id the broker answers prints
-// (idWords), still whole there where it is a UUID the address does not hold.
 func machineRow(base cipheraddr.Address, m OperatorMachine) []string {
 	state := "ok"
 	if m.Expired {
@@ -254,11 +231,6 @@ func machineRow(base cipheraddr.Address, m OperatorMachine) []string {
 		m.IssuedAt.UTC().Format(time.RFC3339), m.ExpiresAt.UTC().Format(time.RFC3339), state}
 }
 
-// cmdMachineRevoke implements "machine revoke CREDENTIAL_ID": it ends one of the operator's own
-// machines' logins, or a login of one of the operator's pods, as Dispatch's machine-login page
-// does, and every session it enrolled; a service's login is not found here. Revoking this
-// machine's own login, its id in any case the broker reads, ends this machine's broker access
-// too, which it warns about on stderr.
 func cmdMachineRevoke(args []string, stdout, stderr io.Writer) int {
 	const form = "machine revoke"
 	flagArgs, positional := splitArgs(args, nil)
@@ -285,20 +257,12 @@ func cmdMachineRevoke(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// sameID reports whether a and b are one UUID, in whatever case or form uuid.Parse reads, as the
-// broker reads the id a revoke names.
 func sameID(a, b string) bool {
 	x, errA := uuid.Parse(a)
 	y, errB := uuid.Parse(b)
 	return errA == nil && errB == nil && x == y
 }
 
-// operatorFail prints a machine or grant command's failure and answers 1, naming the broker it
-// asked (src), so a refusal is never read as another secrets CLI's answer. The helper's refusal
-// to sign (launcherRefusal) prints as it stands: it is this machine's own helper refusing, with
-// no broker asked anything. The broker refusing the machine's credential is followed by the hint
-// of failure, the class of the helper's mode the signer read (launcherSigner.failure): a machine
-// login in machine-login mode, the helper's own trade loop in identity mode.
 func operatorFail(stderr io.Writer, form string, src source, failure cipherclient.Failure, err error) int {
 	var broker *apiError
 	var refused *launcherRefusal

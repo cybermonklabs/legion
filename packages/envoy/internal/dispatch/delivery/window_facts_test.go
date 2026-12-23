@@ -338,10 +338,6 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 	}
 }
 
-// recordWindowView records the window's view of record, a CI record of acme/widgets#number at
-// head (windowViewOf), with statuses merged into it (cievents.WindowChecks.MergeStatuses), as the
-// CI intake and the reconcile record a view (recordWindowObservation), failing the test on an
-// error.
 func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, record cievents.Head, statuses ...cievents.WindowStatus) {
 	t.Helper()
 	cieventstest.ServeForTest(t, pool)
@@ -361,8 +357,6 @@ func advanceWindowFixtureEvidence(ctx context.Context, pool *store.Pool, head st
 	return err
 }
 
-// windowRecord is a CI record at generation that holds runs, each GitHub Actions' run in one check
-// suite, started at windowRunStart.
 func windowRecord(generation uint64, runs ...windowRecordRun) cievents.Head {
 	head := cievents.Head{Known: true, Generation: generation}
 	for _, run := range runs {
@@ -375,8 +369,6 @@ func windowRecord(generation uint64, runs ...windowRecordRun) cievents.Head {
 	return head
 }
 
-// windowRecordRun is a run of a windowRecord: its name, its id, and what it concluded, "" while it
-// runs.
 type windowRecordRun struct {
 	name       string
 	id         int64
@@ -591,8 +583,6 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 		}, "checks=h1 failed=[] passed=[ci-ok] running=[] unread=false"},
 		{"a required check a gap of the record touches", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			seedApprovedSeven(t, ctx, pool, "h1")
-			// The run passed, but a state of it the record holds differs and no read has settled
-			// which is GitHub's, so the run may hide a failure.
 			record := windowRecord(1, windowRecordRun{"ci-ok", 100, ok})
 			record.Missing = []cievents.Gap{{SuiteID: 1, Name: "ci-ok", Reason: cievents.GapUnresolved}}
 			recordWindowView(t, ctx, pool, 7, "h1", record)

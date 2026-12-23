@@ -22,20 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// ciReadsRoute is one of the two results routes: name for a failure message, pattern as its
-// access-log line names it, and path, its request path for an issue.
 type ciReadsRoute struct {
 	name, pattern string
 	path          func(issue string) string
 }
 
-// ciReadsRoutes are the two results routes.
 var ciReadsRoutes = []ciReadsRoute{
 	{"v1 results", "/api/v1/issues/{key}/results", func(issue string) string { return "/api/v1/issues/" + issue + "/results" }},
 	{"v2 checks", "/api/v2/issues/{key}/checks", func(issue string) string { return "/api/v2/issues/" + issue + "/checks" }},
 }
 
-// checks is each check of issue as route answers it, by block id.
 func (route ciReadsRoute) checks(t *testing.T, handler http.Handler, issue string) map[string]displaymodel.CheckBlock {
 	t.Helper()
 	var read issueResults
@@ -51,8 +47,6 @@ func (route ciReadsRoute) checks(t *testing.T, handler http.Handler, issue strin
 	return checks
 }
 
-// gitHubCallKinds is the caller kind of each call to GitHub a githubrate.Counter told it of
-// (githubrate.Counter.SetRecorder), in the order of the calls.
 type gitHubCallKinds struct {
 	mu      sync.Mutex
 	callers []string
@@ -64,7 +58,6 @@ func (k *gitHubCallKinds) record(call githubrate.Call) {
 	k.callers = append(k.callers, call.Caller)
 }
 
-// since is the caller kind of each call after the first n.
 func (k *gitHubCallKinds) since(n int) []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -124,7 +117,6 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	}
 }
 
-// failingCIEvidence is a reader of Dispatch's CI record whose every read fails (Deps.CIEvidence).
 type failingCIEvidence struct{}
 
 func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
@@ -263,8 +255,6 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 	requireNoCIReadOfGitHub(t, github, "the reads of a head with a gap")
 }
 
-// ciApprovalCheck is the approval check of production's settings: the run Legion verification of
-// the one Legion App that writes it, App 5341240.
 var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
 
 // TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is Legion verification, and the CI

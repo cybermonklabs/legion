@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// listing is what list prints, in the shape the hub's storage sizing reads: the file store each
-// hub member needs for the rows (reconcile.FileStore), in bytes, and every row.
 type listing struct {
 	FileStore int64         `json:"fileStore"`
 	Stores    []listedStore `json:"stores"`

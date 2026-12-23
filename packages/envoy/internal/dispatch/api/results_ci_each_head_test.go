@@ -59,23 +59,16 @@ func newCIEachHeadGitHub() *ciEachHeadGitHub {
 	return &ciEachHeadGitHub{}
 }
 
-// deliver writes runs, check runs as GitHub's REST answer gives them, into Dispatch's CI record of
-// repo at sha, as the CI-lane intake writes their check_run deliveries, each suite completed
-// (deliverCIRuns): each GitHub Actions suite as a pull request's run of ciWorkflowPath.
 func (g *ciEachHeadGitHub) deliver(t *testing.T, repo, sha string, runs ...map[string]any) {
 	t.Helper()
 	deliverCIRuns(t, g.record, repo, sha, runs)
 }
 
-// requireNoCIRead fails t where the server asked its GitHub for any CI (requireNoCIReadOfGitHub).
 func (g *ciEachHeadGitHub) requireNoCIRead(t *testing.T, what string) {
 	t.Helper()
 	requireNoCIReadOfGitHub(t, g.counter, what)
 }
 
-// resultsGitHubOfHeads is resultsGitHubServed over repos, whose CI record github.record writes and
-// whose GitHub github.counter keeps the requests of, which the server's client has reached
-// (probeGitHubOf); it makes both.
 func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *server) {
 	t.Helper()
 	options, counter := resultsGitHubCountedOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })

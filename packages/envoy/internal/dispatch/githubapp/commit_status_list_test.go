@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// statusListFake serves one commit's status list, GET /repos/acme/widgets/commits/abc/statuses,
-// in pages of 100, newest first: status n (1-based) has id n and context contexts(n), and a page
-// whose number is in failing answers 502. It counts the pages asked for.
 type statusListFake struct {
 	total    int
 	contexts func(n int) string

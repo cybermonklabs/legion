@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciLaneUsage is what `envoy-dispatch ci-lane` prints on a usage error.
 const ciLaneUsage = `usage: envoy-dispatch ci-lane status
        envoy-dispatch ci-lane suspend --generation N --id ID [--wait 2m]
        envoy-dispatch ci-lane activate --generation N --id ID --evidence FILE [--wait 2m]
@@ -45,24 +44,14 @@ Exit codes: 0 applied (or already applied), 1 a failure before anything was publ
 before anything was published, 3 published and not applied, or not known to be applied.
 `
 
-// ciLaneWait is how long suspend and activate wait, by default, for the CI intake to apply or park
-// the control they published.
 const ciLaneWait = 2 * time.Minute
 
-// ciLanePoll is how often the read-back reads the record while it waits.
 const ciLanePoll = 200 * time.Millisecond
 
-// ciLane is `envoy-dispatch ci-lane`, an operator's command the server never runs: it records the
-// CI lane's activations and suspensions (INFRA-7179 spec v25). It publishes a control
-// (contracts.CILaneControl) on the lane control subject; the CI intake alone applies it
-// (cievents.LaneControlHandler), and the command reads ci_lane_controls and ci_event_parked to tell
-// what the intake did. It calls neither GitHub nor Kubernetes.
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	return runCILane(ctx, args, env, os.Stdin, out, errOut, nil)
 }
 
-// runCILane is ciLane reading activate's `--evidence -` from stdin. beforePublish, where it is set,
-// runs after the check and before the publish: a test's hook, nil in every deployed run.
 func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
 	if len(args) == 0 {
 		fmt.Fprint(errOut, ciLaneUsage)
@@ -113,7 +102,6 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 	return 0
 }
 
-// laneControlRow is one ci_lane_controls row as the command reads it.
 type laneControlRow struct {
 	generation int64
 	op, id     string
@@ -124,8 +112,6 @@ func (r laneControlRow) String() string {
 	return fmt.Sprintf("generation %d (%s, id %q, digest %s)", r.generation, r.op, r.id, r.digest)
 }
 
-// openCILaneDatabase opens DATABASE_URL, and answers the exit code of a failure: 2 where it is not
-// set, 1 where it does not open. The caller closes the pool.
 func openCILaneDatabase(ctx context.Context, env settingValues, errOut io.Writer) (*store.Store, int) {
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
@@ -140,10 +126,6 @@ func openCILaneDatabase(ctx context.Context, env settingValues, errOut io.Writer
 	return database, 0
 }
 
-// ciLaneStatus is `ci-lane status`: one line for each ci_lane_controls row, newest first, then the
-// lane's state, `ci-lane: not active` where no control is recorded, `ci-lane: active since
-// generation N` where the latest is an activation, and `ci-lane: suspended at generation N` where
-// it is a suspension.
 func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("ci-lane status", flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -195,15 +177,12 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 	return 0
 }
 
-// laneReport writes the one line of a suspend or activate run: the op, the generation, the id, the
-// digest and the outcome, on out for exit 0 and on errOut otherwise.
 type laneReport struct {
 	out, errOut io.Writer
 	control     contracts.CILaneControl
 	digest      string
 }
 
-// done writes the line with the outcome format names and answers code.
 func (r laneReport) done(code int, format string, args ...any) int {
 	w := r.out
 	if code != 0 {
@@ -214,13 +193,6 @@ func (r laneReport) done(code int, format string, args ...any) int {
 	return code
 }
 
-// ciLaneControl is `ci-lane suspend` and `ci-lane activate` (op). In order, it builds the control
-// and refuses one the contract refuses (contracts.CILaneControl.Validate); checks it against
-// ci_lane_controls (checkLaneControl), succeeding at once where the same request is applied and
-// refusing one the lane does not take next; publishes it on contracts.CILaneControlSubject under its
-// message id; and reads back what the CI intake did with it (readBackLaneControl). It exits 2 on
-// every refusal before the publish, and 3 on a publish the stream did not acknowledge or a control
-// the read-back does not find applied.
 func ciLaneControl(ctx context.Context, op string, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, beforePublish func()) int {
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
@@ -296,8 +268,6 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 		return 1
 	}
 	defer natsClient.Close()
-	// The stream's epoch, read before the publish, with the acknowledgement's sequence names the
-	// stored copy whose parked row the read-back looks for.
 	stream, err := natsClient.NotificationStreamInfo(ctx)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: read the notification stream: %v\n", op, err)
@@ -318,8 +288,6 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 	return readBackLaneControl(ctx, database.Pool, report, stream.Epoch, ack.Sequence, *wait)
 }
 
-// readLaneEvidence reads the evidence record at path, standard input for "-": one JSON object of
-// contracts.LaneEvidence, with no field it does not name and nothing after it.
 func readLaneEvidence(path string, stdin io.Reader) (contracts.LaneEvidence, error) {
 	source := stdin
 	if path != "-" {
@@ -342,19 +310,10 @@ func readLaneEvidence(path string, stdin io.Reader) (contracts.LaneEvidence, err
 	return evidence, nil
 }
 
-// laneControlRows reads, in one statement, the rows the check weighs: the row of generation $1, the
-// row holding id $2, and the latest row.
 const laneControlRows = `select generation, op, id, digest from ci_lane_controls
 	where generation = $1 or id = $2 or generation = (select max(generation) from ci_lane_controls)
 	order by generation desc`
 
-// checkLaneControl checks c, of digest, against ci_lane_controls before it is published, as the CI
-// intake will apply it (cievents.LaneControlHandler). It answers applied where a row of c's
-// generation holds c's digest: the same request is applied, and nothing is to be published. It
-// answers a refusal where a row of c's generation holds another digest; where the latest row is not
-// c's generation less one (no row for generation 1); where c's op does not follow the latest (an
-// activation after no row or a suspension, a suspension after an activation); and where another row
-// holds c's id.
 func checkLaneControl(ctx context.Context, q store.Queryer, c contracts.CILaneControl, digest string) (applied bool, refusal string, err error) {
 	rows, err := q.Query(ctx, laneControlRows, c.Generation, c.ID)
 	if err != nil {
@@ -405,17 +364,6 @@ func checkLaneControl(ctx context.Context, q store.Queryer, c contracts.CILaneCo
 	return false, "", nil
 }
 
-// readBackLaneControl waits, up to wait, for the CI intake's verdict on the control report names,
-// published as the copy at seq of the stream's epoch. It reads only the record: the CI cursor
-// passing the copy is no verdict.
-//
-//   - A ci_event_parked row of that copy (its delivery the control's message id) exits 3, with its
-//     reason and error text: the intake refused it.
-//   - A row of the control's generation holding its digest exits 0: it is applied.
-//   - A row of the generation holding another digest means the control can never apply; the
-//     read-back still waits for the parked row, which says why, and exits 3 naming the row where
-//     the wait ends first.
-//   - The wait ending with neither exits 3: the outcome is unknown, and the control may still apply.
 func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport, epoch int64, seq uint64, wait time.Duration) int {
 	c := report.control
 	ctx, cancel := context.WithTimeout(ctx, wait)

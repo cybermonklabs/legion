@@ -78,7 +78,6 @@ func TestANotePastTheRecordBoundGivesWay(t *testing.T) {
 	}
 }
 
-// droppedRun is a GitHub Actions run of suite 9000 at h, numbered number ("" for none), with id.
 func droppedRun(h head, number string, id uint64) contracts.CIObservation {
 	return contracts.CIObservation{Owner: h.owner, Repo: h.repo, Number: number, SHA: h.sha, AppID: contracts.GithubActionsAppID,
 		CheckName: "tester", CheckRunID: id, SuiteID: "9000", Status: "completed", Conclusion: "success"}

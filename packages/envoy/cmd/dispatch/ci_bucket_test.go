@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// ciStateBucket binds the listener's CI state bucket on the test's NATS at natsURL.
 func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
@@ -31,9 +30,6 @@ func ciStateBucket(t *testing.T, natsURL string) natsgo.KeyValue {
 	return bucket
 }
 
-// makeCIStateBucket makes envoy_ci_state on the test's NATS, as `envoy-infra buckets` makes it for
-// a deployment, here through a fixture's connection (bustest.Connect), on which the listener's own
-// store creates it.
 func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 	t.Helper()
 	conn := bustest.Connect(t, natsURL)

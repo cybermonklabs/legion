@@ -11,19 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The lane's activations (INFRA-7179 spec v26): the operator's controls, applied in generation
-// order; no head whole before the first activation or while suspended; a fact proves it was made
-// after the latest activation only by a GitHub source time more than 5 minutes after the
-// activation's database time; and a complete backfill read after an activation covers a head.
-
-// laneEvidence is a well-formed evidence record: one receiver, one copying replica.
 func laneEvidence() *contracts.LaneEvidence {
 	return &contracts.LaneEvidence{ObservedAt: time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC), Receivers: []contracts.LaneReceiver{{
 		Name: "listener", Platform: "k8s", Endpoints: []string{"pod-1"}, Replicas: []contracts.LaneReplica{{ID: "pod-1", Copies: true}},
 	}}}
 }
 
-// controlMessage is the lane control c as the intake decodes it from the stream at (testEpoch, seq).
 func controlMessage(t *testing.T, c contracts.CILaneControl, seq uint64) Message {
 	t.Helper()
 	envelope, err := contracts.GithubLaneControlEnvelope(c)
@@ -41,8 +34,6 @@ func controlMessage(t *testing.T, c contracts.CILaneControl, seq uint64) Message
 	return msg
 }
 
-// control applies the lane control (op, generation, id) at seq with LaneControlHandler, in a
-// transaction of its own, and answers the handler's error.
 func control(t *testing.T, pool *store.Pool, op string, generation int64, id string, seq uint64) error {
 	t.Helper()
 	c := contracts.CILaneControl{Op: op, Generation: generation, ID: id}
@@ -65,7 +56,6 @@ func applyControl(t *testing.T, pool *store.Pool, msg Message) error {
 	return tx.Commit(t.Context())
 }
 
-// controlRow is one ci_lane_controls row's generation, op, id and time.
 type controlRow struct {
 	generation int64
 	op, id     string
@@ -148,7 +138,6 @@ func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	}
 }
 
-// reasonsAt is the reasons of the gaps Read answers at sha, in order.
 func reasonsAt(t *testing.T, pool *store.Pool, sha string) []string {
 	t.Helper()
 	head, err := Read(t.Context(), pool, testRepo, sha)
@@ -162,7 +151,6 @@ func reasonsAt(t *testing.T, pool *store.Pool, sha string) []string {
 	return reasons
 }
 
-// touchedBy is the reason of the gap that touches name at sha, "" where none.
 func touchedBy(t *testing.T, pool *store.Pool, sha, name string) string {
 	t.Helper()
 	head, err := Read(t.Context(), pool, testRepo, sha)
@@ -173,26 +161,22 @@ func touchedBy(t *testing.T, pool *store.Pool, sha, name string) string {
 	return gap.Reason
 }
 
-// statusAt applies a success status of context at sha that GitHub created at created, at seq.
 func statusAt(t *testing.T, pool *store.Pool, sha, context string, id int64, created time.Time, seq uint64) {
 	t.Helper()
 	applyEach(t, pool, statusAnswer(t, sha, context, []testStatus{{sha: sha, context: context, state: "success", id: id, created: created}},
 		1, time.Now(), seq))
 }
 
-// nameHeld reports whether Read at sha holds name by the lane's name hold (GapBeforeActivation).
 func nameHeld(t *testing.T, pool *store.Pool, sha, name string) bool {
 	t.Helper()
 	return slices.ContainsFunc(laneHead(t, pool, sha).Missing, func(gap Gap) bool { return gap.Reason == GapBeforeActivation && gap.Name == name })
 }
 
-// headHeld reports whether Read at sha holds the head as a whole (GapHeadBeforeActivation).
 func headHeld(t *testing.T, pool *store.Pool, sha string) bool {
 	t.Helper()
 	return slices.Contains(reasonsAt(t, pool, sha), GapHeadBeforeActivation)
 }
 
-// latestActivation is the latest activation's time.
 func latestActivation(t *testing.T, pool *store.Pool) time.Time {
 	t.Helper()
 	var at time.Time
@@ -240,8 +224,6 @@ func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 1); err != nil {
 		t.Fatal(err)
 	}
-	// GitHub's created_at counts whole seconds; the activation's time, the database's clock, has
-	// microseconds. A whole second here makes "exactly 5 minutes after" exact.
 	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set recorded_at = date_trunc('second', recorded_at)`); err != nil {
 		t.Fatal(err)
 	}
@@ -264,8 +246,6 @@ func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.
 	}
 }
 
-// runAt is a completed check run of run's id, suite and head whose own delivery carries the suite's
-// created_at suiteCreated and the run's started_at started.
 func runAt(t *testing.T, run testRun, suiteCreated, started time.Time, seq uint64) Message {
 	t.Helper()
 	return delivery(t, recorded(t, "completed", run, func(_, checkRun map[string]any) {
@@ -307,7 +287,6 @@ func TestACheckRunIsDatedByItsSuitesCreationNotItsStart(t *testing.T) {
 	}
 }
 
-// storedName is the name ci_check_runs holds of run id.
 func storedName(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var name string
@@ -358,8 +337,6 @@ func TestAJobIsDatedByItsOwnAttemptsStart(t *testing.T) {
 	}
 }
 
-// coverOf is the lane_start_cover answer of sha, read after activation with the stream's boundary
-// (epoch, seq), complete or not, naming components, published at (testEpoch, at).
 func coverOf(t *testing.T, sha string, activation, epoch int64, seq uint64, complete bool, components []string, at uint64) Message {
 	t.Helper()
 	body, err := json.Marshal(contracts.LaneStartCover{Activation: activation, Complete: complete, Components: components})
@@ -372,15 +349,11 @@ func coverOf(t *testing.T, sha string, activation, epoch int64, seq uint64, comp
 	}, at)
 }
 
-// staleEpoch is msg published on the stream's next epoch: its read began on the epoch before, after
-// the activation, and the stream was made again before the answer was published.
 func staleEpoch(msg Message) Message {
 	msg.StreamEpoch = testEpoch + 1
 	return msg
 }
 
-// applyCover applies msg with the lane_start_cover handler in a transaction of its own and answers
-// its result and error; it commits only where the handler did not fail.
 func applyCover(t *testing.T, pool *store.Pool, msg Message) (Applied, error) {
 	t.Helper()
 	tx, err := pool.Begin(t.Context())

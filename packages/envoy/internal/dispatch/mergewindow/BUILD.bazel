@@ -9,6 +9,8 @@ go_library(
         "check_write_budget.go",
         "checkrun.go",
         "codeowners.go",
+        "completion.go",
+        "completion_rank.go",
         "decisions.go",
         "evaluator.go",
         "evaluator_state.go",
@@ -46,7 +48,6 @@ go_library(
     ],
 )
 
-# The test mergewindow_check_states_test runs; mergewindow_test skips it.
 CHECK_STATES_TESTS = [
     "TestForwardMergeOnly",
 ]
@@ -87,6 +88,7 @@ go_test(
         "publisher_test.go",
         "queue_hold_test.go",
         "queue_stay_test.go",
+        "queuecap_completion_test.go",
         "queuecap_giveway_test.go",
         "queuecap_pass_test.go",
         "queuecap_setting_test.go",
@@ -109,17 +111,13 @@ go_test(
         "window_lease_test.go",
         "window_test.go",
     ],
-    # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
-    # package runs it once.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":mergewindow"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
-    # CI can place each shard separately without raising the per-binary PostgreSQL test limit.
     shards = 4,  # keep
     deps = [
         "//packages/envoy/checknames",
@@ -129,7 +127,6 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cievents",
-        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
@@ -156,9 +153,6 @@ go_test(
     ],
 )
 
-# The forward-merge test a check names, under one name at every head, and its one run in a CI run:
-# mergewindow_test skips it. Its data is mergewindow_test's and the check.state_changed contract,
-# so a change to the contract selects it. It starts mergewindow_test's Postgres service.
 # keep
 go_test_part(
     name = "mergewindow_check_states_test",
@@ -170,8 +164,6 @@ go_test_part(
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
 )
 
-# The script mergewindowtest's Run and NewOrigin run, which that library holds in its data for
-# every test that imports it.
 # keep
 exports_files(
     ["testdata/origin.sh"],

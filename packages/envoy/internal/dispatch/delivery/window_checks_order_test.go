@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// windowChecksAnswer is a write of the view of record (windowViewOf) as head-7's checks, into a row
-// the failed read finds absent (before ""), unread, or read at windowGreenRecord's view; writes
-// says whether it changes the row.
 type windowChecksAnswer struct {
 	name   string
 	before string
@@ -40,10 +37,6 @@ func windowChecksAnswers() []windowChecksAnswer {
 	}
 }
 
-// windowChecksWriter is a writer of the view of a head's checks, as the CI intake writes one after
-// a batch (CIWindow.RecordHead): this build's through recordWindowObservation, and the preceding
-// build's through its own statements (precedingChecksObservationWrite), each with the approval
-// check's ask where ask is set. The rows call each such write a settlement.
 type windowChecksWriter struct {
 	name      string
 	preceding bool

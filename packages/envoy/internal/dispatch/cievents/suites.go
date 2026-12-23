@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// checkSuiteEffect is the check_suite handler's claim of a message in applied_deliveries.
 const checkSuiteEffect = "ci_check_suite"
 
 func init() { Register(CheckSuiteHandler()) }
@@ -49,8 +48,6 @@ func CheckSuiteHandler() Handler {
 	return Handler{Kind: contracts.GithubCheckSuite, Effect: checkSuiteEffect, Version: 2, Apply: applyCheckSuite, Lock: lockCheckSuites}
 }
 
-// lockCheckSuites locks, for update, the held row of each check suite msgs name, in id order, so
-// two batches that share suites take their locks in one order (plan D6).
 func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	ids := make([]int64, 0, len(msgs))
 	for _, msg := range msgs {
@@ -69,7 +66,6 @@ func lockCheckSuites(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	return nil
 }
 
-// applyCheckSuite applies msg to the suite it names in tx. A message it cannot read is ErrPoison.
 func applyCheckSuite(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	in, err := incomingSuiteOf(msg)
 	if err != nil {
@@ -106,8 +102,6 @@ func applyCheckSuite(ctx context.Context, tx pgx.Tx, msg Message) (Applied, erro
 	return Applied{}, fmt.Errorf("cievents: check suite %d was inserted under its apply twice", in.id)
 }
 
-// newestAttempt is the newest workflow-run attempt the record holds whose own check_suite_id is
-// suiteID, 1 where it holds none (plan D5).
 func newestAttempt(ctx context.Context, tx pgx.Tx, suiteID int64) (int16, error) {
 	var newest int16
 	if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 1)::smallint from ci_workflow_runs where check_suite_id = $1`,
@@ -117,7 +111,6 @@ func newestAttempt(ctx context.Context, tx pgx.Tx, suiteID int64) (int16, error)
 	return newest, nil
 }
 
-// suiteState is GitHub's fields of a suite, every one of which check_suite owns (plan D4).
 type suiteState struct {
 	AppID            int64
 	AppSlug          string
@@ -129,9 +122,6 @@ type suiteState struct {
 	UpdatedAt        time.Time
 }
 
-// suiteRow is a ci_check_suites row. A stub (Stub) holds no state of its suite, only the read facts
-// of a repair answer about a suite the record lacked: its state's columns are null in the table and
-// empty here.
 type suiteRow struct {
 	ID, RepositoryID int64
 	Repo, HeadSHA    string
@@ -139,27 +129,21 @@ type suiteRow struct {
 	CompletedAttempt  *int16
 	BodyOmitted, Gone bool
 	rowFacts
-	Stub bool
-	// CreatedAt is GitHub's created_at of the suite: the source time the lane's activation rule
-	// reads for it (INFRA-7179 spec v26). A message that does not carry it keeps the held one.
+	Stub      bool
 	CreatedAt *time.Time
 }
 
-// suiteColumns are ci_check_suites's columns in suiteRow's order (values).
 const suiteColumns = `check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion, head_branch,
 	latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, body_omitted, gone, first_stored_at,
 	first_delivery_at, last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery,
 	stub, ok_read_at, created_at`
 
-// suiteSelect reads suiteColumns into suiteRow's order (scanTargets), a stub's null state as empty.
 const suiteSelect = `check_suite_id, coalesce(repository_id, 0), repo, head_sha, coalesce(app_id, 0), coalesce(app_slug, ''),
 	coalesce(status, ''), conclusion, head_branch, latest_check_runs_count, coalesce(lists_pull_request, false),
 	coalesce(updated_at, 'epoch'), completed_attempt, body_omitted, gone, first_stored_at, first_delivery_at,
 	last_delivery_at, last_message_at, read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, ok_read_at,
 	created_at`
 
-// upsertSuite writes a row whole; its last argument says whether the apply read the row for update
-// (upsertRun says why).
 const upsertSuite = `insert into ci_check_suites (` + suiteColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
 		$22, $23, $24, $25, $26, $27, $28)
@@ -183,14 +167,12 @@ func (r *suiteRow) scanTargets() []any {
 		&r.ReadPhase, &r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.OKReadAt, &r.CreatedAt}
 }
 
-// values are the row's columns in suiteColumns' order; a stub's state columns are null.
 func (r *suiteRow) values() []any {
 	values := []any{r.ID, r.RepositoryID, r.Repo, r.HeadSHA, r.AppID, r.AppSlug, r.Status, r.Conclusion, r.HeadBranch,
 		r.LatestRuns, r.ListsPullRequest, r.UpdatedAt, r.CompletedAttempt, r.BodyOmitted, r.Gone, r.FirstStoredAt,
 		r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq,
 		r.StreamEpoch, r.Delivery, r.Stub, r.OKReadAt, r.CreatedAt}
 	if r.Stub {
-		// repository_id, app_id, app_slug, status, lists_pull_request and updated_at.
 		for _, i := range []int{1, 4, 5, 6, 10, 11} {
 			values[i] = nil
 		}
@@ -198,7 +180,6 @@ func (r *suiteRow) values() []any {
 	return values
 }
 
-// lockSuite reads suite id's row for update, and whether the record holds one.
 func lockSuite(ctx context.Context, tx pgx.Tx, id int64) (suiteRow, bool, error) {
 	var r suiteRow
 	err := tx.QueryRow(ctx, `select `+suiteSelect+` from ci_check_suites where check_suite_id = $1 for update`, id).Scan(r.scanTargets()...)
@@ -211,7 +192,6 @@ func lockSuite(ctx context.Context, tx pgx.Tx, id int64) (suiteRow, bool, error)
 	return r, true, nil
 }
 
-// suiteServed is what a reader serves of a suite row, as a value two rows compare by.
 type suiteServed struct {
 	state             suiteState
 	updatedAt         int64
@@ -228,13 +208,11 @@ func (r *suiteRow) served() suiteServed {
 	return s
 }
 
-// suiteRowsEqual reports whether two rows hold the same values, times compared as instants.
 func suiteRowsEqual(a, b suiteRow) bool {
 	return a.served() == b.served() && a.RepositoryID == b.RepositoryID && a.Repo == b.Repo && a.HeadSHA == b.HeadSHA &&
 		factsEqual(a.rowFacts, b.rowFacts)
 }
 
-// factsEqual reports whether two rows' facts are the same, times compared as instants.
 func factsEqual(a, b rowFacts) bool {
 	return a.FirstStoredAt.Equal(b.FirstStoredAt) && instant(a.FirstDeliveryAt) == instant(b.FirstDeliveryAt) &&
 		instant(a.LastDeliveryAt) == instant(b.LastDeliveryAt) && a.LastMessageAt.Equal(b.LastMessageAt) &&
@@ -257,18 +235,16 @@ func derefText(p *string) string {
 	return *p
 }
 
-// incomingSuite is one check_suite message as the handler applies it.
 type incomingSuite struct {
 	id     int64
-	repo   string // owner/repo, as the message spells it
-	repoID int64  // 0 where the message names none
+	repo   string
+	repoID int64
 	sha    string
-	marker bool   // a marker of a delivery whose body the lane left out
-	fields object // the suite's members, nil where the message carries no state of it
+	marker bool
+	fields object
 	laneFacts
 }
 
-// incomingSuiteOf reads msg: a repair answer of one suite, a marker, or a GitHub delivery.
 func incomingSuiteOf(msg Message) (incomingSuite, error) {
 	in := incomingSuite{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
@@ -327,9 +303,6 @@ func incomingSuiteOf(msg Message) (incomingSuite, error) {
 	return in.withSuite(suite, 0)
 }
 
-// withSuite takes the suite's id and head from suite, a check suite object as GitHub's delivery and
-// REST answer carry it, and keeps its members as the message's state. A repair answer's object must
-// be of the suite the answer names (want, 0 for none).
 func (in incomingSuite) withSuite(suite object, want int64) (incomingSuite, error) {
 	if err := suite.number("id", &in.id); err != nil {
 		return incomingSuite{}, err
@@ -344,10 +317,6 @@ func (in incomingSuite) withSuite(suite object, want int64) (incomingSuite, erro
 	return in, nil
 }
 
-// onto is the row the message leaves of held (found false: no row), and whether the row then holds
-// a completed state the message stored or observed again, whose completed_attempt the apply sets. A
-// read answer with no body about a suite the record lacks leaves a stub of its read facts; a
-// delivery, a marker or an answer with a body replaces a stub whole.
 func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	next := held
 	if !found {
@@ -395,7 +364,6 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	case cievidence.Newer:
 		next.suiteState = state
 		next.CompletedAttempt = nil
-		// While the suite is body_omitted, its position stays at or after the marker's.
 		in.observe(&next.rowFacts, !next.BodyOmitted)
 		return &next, state.Status == statusCompleted
 	case cievidence.Equal:
@@ -408,8 +376,6 @@ func (in incomingSuite) onto(held suiteRow, found bool) (*suiteRow, bool) {
 	}
 }
 
-// mergeSuite is held with the members suite carries (plan D4): a member's value replaces it, an
-// explicit null clears it, and a member suite does not carry leaves it.
 func mergeSuite(held suiteState, suite object) suiteState {
 	s := held
 	_ = suite.text("status", &s.Status)

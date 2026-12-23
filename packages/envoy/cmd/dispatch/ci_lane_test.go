@@ -18,20 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The operator's lane controls (INFRA-7179 spec v25): `envoy-dispatch ci-lane` checks each control
-// against ci_lane_controls before it publishes it, publishes it on the lane control subject, and
-// reads back what the CI intake did with it. The rig is the backfill's database and hub with the CI
-// intake running, which alone applies a control.
-
-// laneRig is a backfill rig with the CI intake running, and the hook ci-lane runs between its check
-// and its publish (runCILane's beforePublish), nil for none.
 type laneRig struct {
 	*backfillRig
 	beforePublish func()
 }
 
-// newLaneRig makes the rig on a bare lane, no control recorded (the backfill rig's activation long
-// ago deleted), and starts the CI intake (startIntake).
 func newLaneRig(t *testing.T) *laneRig {
 	t.Helper()
 	r := &laneRig{backfillRig: newBackfillRig(t, time.Now().UTC())}
@@ -40,8 +31,6 @@ func newLaneRig(t *testing.T) *laneRig {
 	return r
 }
 
-// lane runs `envoy-dispatch ci-lane args` on the rig, stdin its standard input, and answers its exit
-// code, its standard output and its standard error.
 func (r *laneRig) lane(stdin string, args ...string) (int, string, string) {
 	r.t.Helper()
 	var out, errOut bytes.Buffer
@@ -49,14 +38,12 @@ func (r *laneRig) lane(stdin string, args ...string) (int, string, string) {
 	return code, out.String(), errOut.String()
 }
 
-// laneRow is one ci_lane_controls row as a test reads it.
 type laneRow struct {
 	generation int64
 	op, id     string
 	digest     string
 }
 
-// controls are the rows of ci_lane_controls, oldest first.
 func (r *laneRig) controls() []laneRow {
 	r.t.Helper()
 	rows, err := r.db.Pool.Query(context.Background(), `select generation, op, id, digest from ci_lane_controls order by generation`)
@@ -78,7 +65,6 @@ func (r *laneRig) controls() []laneRow {
 	return got
 }
 
-// published is how many messages the notification stream holds on the lane control subject.
 func (r *laneRig) published() uint64 {
 	r.t.Helper()
 	subject := contracts.CILaneControlSubject()
@@ -89,7 +75,6 @@ func (r *laneRig) published() uint64 {
 	return info.State.Subjects[subject]
 }
 
-// evidenceFile writes evidence as JSON to a file of its own and answers its path.
 func (r *laneRig) evidenceFile(evidence contracts.LaneEvidence) string {
 	r.t.Helper()
 	data, err := json.Marshal(evidence)
@@ -103,8 +88,6 @@ func (r *laneRig) evidenceFile(evidence contracts.LaneEvidence) string {
 	return path
 }
 
-// laneEvidence is a valid evidence record: one receiver, two replicas, each copying, none
-// terminating, each endpoint one of them.
 func laneEvidence() contracts.LaneEvidence {
 	return contracts.LaneEvidence{
 		ObservedAt: time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC),
@@ -116,17 +99,14 @@ func laneEvidence() contracts.LaneEvidence {
 	}
 }
 
-// laneActivation is the control `ci-lane activate` builds of generation, id and evidence.
 func laneActivation(generation int64, id string, evidence contracts.LaneEvidence) contracts.CILaneControl {
 	return contracts.CILaneControl{Op: contracts.LaneActivate, Generation: generation, ID: id, Evidence: &evidence}
 }
 
-// laneSuspension is the control `ci-lane suspend` builds of generation and id.
 func laneSuspension(generation int64, id string) contracts.CILaneControl {
 	return contracts.CILaneControl{Op: contracts.LaneSuspend, Generation: generation, ID: id}
 }
 
-// laneDigest is c's digest, failing the test where it has none.
 func laneDigest(t *testing.T, c contracts.CILaneControl) string {
 	t.Helper()
 	d, err := c.Digest()
@@ -136,7 +116,6 @@ func laneDigest(t *testing.T, c contracts.CILaneControl) string {
 	return d
 }
 
-// wantRows fails the test where ci_lane_controls holds other rows than want, oldest first.
 func (r *laneRig) wantRows(what string, want ...contracts.CILaneControl) {
 	r.t.Helper()
 	got := r.controls()
@@ -149,7 +128,6 @@ func (r *laneRig) wantRows(what string, want ...contracts.CILaneControl) {
 	}
 }
 
-// wantPublished fails the test where the stream holds other than n lane control messages.
 func (r *laneRig) wantPublished(what string, n uint64) {
 	r.t.Helper()
 	if got := r.published(); got != n {
@@ -157,7 +135,6 @@ func (r *laneRig) wantPublished(what string, n uint64) {
 	}
 }
 
-// wantState fails the test where `ci-lane status` does not end with the state line want.
 func (r *laneRig) wantState(what, want string) string {
 	r.t.Helper()
 	code, out, errOut := r.lane("", "status")

@@ -102,7 +102,6 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	return h
 }
 
-// settle waits for each declared stream's copies and each declared durable's.
 func (h *commandHub) settle(t *testing.T) {
 	t.Helper()
 	for _, store := range topology.Declared() {
@@ -121,7 +120,6 @@ func (h *commandHub) args(word string, extra ...string) []string {
 	return append([]string{word, "--servers", h.url, "--token-file", h.tokenFile}, extra...)
 }
 
-// madeLines lists the changes an empty hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream KV_envoy_listener",
@@ -453,7 +451,6 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	for _, flag := range []string{"--seed-file", "--token-file"} {
 		t.Run(flag+"_read_error", func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			// A seed pasted in the path is not a path the error is allowed to repeat.
 			require.Equal(t, 1, command.Command(testwait.Context(t), []string{"apply", "--servers", h.url, flag, h.seed}, &stdout, &stderr))
 			require.Contains(t, stderr.String(), flag)
 			require.Contains(t, stderr.String(), "no such file or directory")
@@ -516,8 +513,6 @@ func TestTopologyTreatsBlankCredentialFlagsAsUnset(t *testing.T) {
 		} {
 			t.Run(word+"/"+args[0], func(t *testing.T) {
 				var stdout, stderr bytes.Buffer
-				// No server is supplied: the command must get past credential selection,
-				// without reading a file or dialing a server.
 				require.Equal(t, 2, command.Command(t.Context(), append([]string{word}, args...), &stdout, &stderr))
 				require.Contains(t, stderr.String(), "--servers is required")
 			})
@@ -571,8 +566,6 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// applyRun is one run of an apply stand-in, or what the apply command's wait returned: the
-// changes made and the error it ended on.
 type applyRun struct {
 	made []reconcile.Change
 	err  error
@@ -610,8 +603,6 @@ func (c *endingClock) Sleep(_ context.Context, d time.Duration) error {
 	return nil
 }
 
-// noPlacement is a create of the CI events stream refused with nats-server's "no suitable peers
-// for placement" answer whose description is description, as Apply returns it.
 func noPlacement(description string) error {
 	return fmt.Errorf("make stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: description})
@@ -714,9 +705,6 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, []reconcile.Change{events}, got.made)
 		})
 	}
-	// A create answered "temporarily unavailable" may have been made: its change counts once a later
-	// run is taken, which finds the stream made and reports nothing for it, and where the wait ends
-	// on an error only when a later run made the stream itself.
 	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{events}, Err: fmt.Errorf("make stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
 	for _, row := range []struct {

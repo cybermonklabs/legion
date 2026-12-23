@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// UnansweredCreate is CreateOnly's error for a create that may have reached JetStream's meta leader
-// and drew no answer from it: no answer, one that could not be decoded, or "temporarily
-// unavailable". The leader may have carried the create out, so a later read can find what Change
-// names on the hub.
 type UnansweredCreate struct {
 	Change Change
 	err    error
@@ -33,21 +29,6 @@ func unanswered(change Change, err error) error {
 	return &UnansweredCreate{Change: change, err: err}
 }
 
-// CreateOnly makes, through conn, store's stream when the hub lacks it, and each consumer the row
-// declares that the hub lacks under its declared name, each with exactly its row's configuration,
-// and returns a change for each it made. A stream or a consumer the hub holds it reads and compares
-// with its row as Check does, returns the differences, and leaves as it is: it sends no update and
-// no delete, so a store some operator changed keeps that change. It sends the info request of each,
-// and the create of each it found missing; a request the server refuses, or answers with an error,
-// ends it with that error and the changes it made so far, and a create that may have reached
-// JetStream's meta leader with no answer from it ends it with an *UnansweredCreate (unanswered
-// says which).
-//
-// A "not found" answer is not taken as final: a member that has not applied the store's create
-// gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that
-// exists at other settings with JSStreamNameExistErr or JSConsumerAlreadyExists). A create the
-// server refuses with either is followed by a second read, and the store that read finds is
-// compared as any held store.
 func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Change, []Difference, error) {
 	name := store.Name()
 	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)

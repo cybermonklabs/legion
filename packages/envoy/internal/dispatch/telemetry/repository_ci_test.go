@@ -13,30 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// repositoryCIVersion is the migration of the repository CI views.
 const repositoryCIVersion = 20261222110830
 
-// repositoryCIFixture is one day, 2026-12-10, of acme/widgets' CI, with a run and a job of
-// 2026-12-11 and a run of acme/gadgets the day's reads must leave out. Pull request 7's head aaaa
-// has two required runs, CI (build, then test, then ci-ok, with lint beside build) and PR title
-// (pr-title), a run of the workflow Slow that no required check names, and a second attempt of CI;
-// its merge group bbbb runs build, test and ci-ok. Head dddd of pull request 8 is still queued.
-// Head eeee of pull request 9 has a job written before its steps were read. Head ffff of pull
-// request 10 runs PR title, then CI ten minutes later. Run 600 was cancelled with no job, and run 700
-// of a push holds a job cancelled at 360 minutes, one cancelled after 1, and one no runner took.
-// Pull request 7 entered the merge queue twice, left it once on CI_FAILURE and merged 0.5 s after
-// its last removal; 9 merged on its removal of reason MERGE; 8 was dropped by hand; 11 merged into
-// release, and 14 closed unmerged. A queue delivery's updated_at is hours before its receipt.
-// In acme/edits, head 5555 of pull request 21 has a CI run its push started and, 20 minutes later,
-// a PR title run its edit started: each run is made just after the delivery that started it, and an
-// edit was received 100 ms after the push. In acme/later, head 6666 of pull request 31 has a CI run
-// its push started on 2026-12-10 and another a label started on 2026-12-12, on a self-hosted pool
-// whose label names no cores and a GitHub-hosted runner; on 2026-12-12 CI also ran by hand, and a
-// push's Lint run completed while its job's last delivery says it is still running. Its workflow
-// Check ran on pull request 32 on 2026-12-10 and by hand on 2026-12-12; on 2026-12-12 the store
-// also holds a job of a run it does not hold, and a marker. In acme/forks, the build job of pull
-// request 41 ran 300 s and 600 s on it and 2,400 s on a fork's run that names no pull request, then
-// 300 s in its merge group.
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
 ('acme/widgets', 101, 1, 'completed', 3, 'completed', 'success', 'PR title', '.github/workflows/pr-title.yml', 'pull_request_target', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:02', '2026-12-10 10:00:03', '2026-12-10 10:00:45', 'r101', '2026-12-10 10:00:45', now64(3)),
@@ -125,13 +103,10 @@ INSERT INTO events.ci_jobs (repository, run_id, run_attempt, job_id, action, act
 ('acme/forks', 4102, 1, 41021, 'completed', 4, 'completed', 'success', 'build', 'CI', 'fork', 'adadadadadadadadadadadadadadadadadadadad', ['ubuntu-24.04'], 'GitHub Actions 43', '2026-12-10 12:00:05', '2026-12-10 12:00:05', '2026-12-10 12:40:05', 'j41021', '2026-12-10 12:40:05', now64(3), 'GitHub Actions', 'main', [], 1),
 ('acme/forks', 4103, 1, 41031, 'completed', 4, 'completed', 'success', 'build', 'CI', 'gh-readonly-queue/main/pr-41-afafafafafafafafafafafafafafafafafafafaf', 'aeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeae', ['ubuntu-24.04'], 'GitHub Actions 44', '2026-12-10 13:00:05', '2026-12-10 13:00:05', '2026-12-10 13:05:05', 'j41031', '2026-12-10 13:05:05', now64(3), 'GitHub Actions', 'main', [], 1);`
 
-// repositoryCIDay is the window of the fixture's day, the arguments of a read of a view.
 const repositoryCIDay = "repository = 'Acme/Widgets', since = '2026-12-10 00:00:00', until = '2026-12-11 00:00:00'"
 
-// repositoryCIRequired names the fixture's required checks.
 const repositoryCIRequired = repositoryCIDay + ", required = ['ci-ok', 'pr-title']"
 
-// loadRepositoryCIFixture inserts the fixture's rows as the admin login.
 func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	for _, statement := range strings.Split(repositoryCIFixture, ";\n") {
@@ -141,18 +116,11 @@ func loadRepositoryCIFixture(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// repositoryCIQuery answers sql as the admin login. The repository CI views are read by
-// legion_reader, whose role sets no read limit; under legion_dispatch_reader's 5 s a read of the
-// nested views on a loaded machine can time out before it reads a row, which would test the
-// machine, not the figure. TestTheReaderRolesReadTheStoreUnderTheirLimits reads each view as both
-// reader roles.
 func repositoryCIQuery(t *testing.T, store *telemetrytest.Store, sql string) string {
 	t.Helper()
 	return store.Query(t, telemetrytest.Admin, sql)
 }
 
-// replaceRepositoryCIView makes view again from its statement in the migration with old replaced
-// by new, and makes it as the migration wrote it when the test ends.
 func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
 	t.Helper()
 	text, err := telemetry.SchemaFiles.ReadFile(fmt.Sprintf("schema/%d_repository_ci.up.sql", repositoryCIVersion))
@@ -185,8 +153,6 @@ func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old
 	})
 }
 
-// ciJobDelivery is GitHub's workflow_job body of job id of run 61 of Acme/Steps at action, with
-// steps, runner group and default branch where the action carries them.
 func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
 	t.Helper()
 	job := map[string]any{"id": id, "run_id": 61, "run_attempt": 1, "name": fmt.Sprintf("build-%d", id), "workflow_name": "CI",
@@ -211,7 +177,6 @@ func ciJobDelivery(t *testing.T, id int, action string) telemetrytest.Publish {
 		Delivery: fmt.Sprintf("00000000-0000-4000-8000-%012d", id*10+len(action)), Body: body}
 }
 
-// insertBusIn inserts each message of the publishes into events.bus_in, as the reader does.
 func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetrytest.Publish) {
 	t.Helper()
 	var rows strings.Builder
@@ -234,13 +199,6 @@ func insertBusIn(t *testing.T, store *telemetrytest.Store, publishes ...telemetr
 	}
 }
 
-// A job's steps, runner group and repository default branch reach events.ci_jobs from its
-// workflow_job delivery through events.bus_in, from the job's newest action: job 72, delivered
-// completed and then queued again, holds its three steps, the skipped one with no times, and
-// events.ci_job_steps gives each step's time. Job 71, delivered before the migration, is a row of
-// steps_read 0 with no step, and events.repository_ci_jobs reads its runner kind not collected.
-// Job 71 is the control: the same deliveries through the view before the migration type nothing of
-// them, so the check of job 72 can fail.
 func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	schema := store.Client(telemetrytest.Schema)
@@ -274,21 +232,6 @@ func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.
 	}
 }
 
-// The wait of each pull-request head and merge group of the fixture's day, from its first required
-// run's creation to its required runs' last job's end, first attempts only: 1,560 s for head aaaa,
-// whose Slow run and second attempt of CI end later and count for nothing; 1,260 s for merge group
-// bbbb; 300 s for eeee; 3,000 s for ffff, whose CI run starts 600 s after its PR title run; and dddd
-// open. The median and 90th percentile by nearest rank of the three ended pull-request waits are
-// 1,560 and 3,000 s. Each wait's critical path is in parts that add up to it: aaaa's runs build, test
-// and ci-ok of CI, lint off the path, each job's runner wait, steps and the rest of its time, with
-// the 5 s between jobs; eeee's job, whose steps were not collected, is one part; ffff's path starts
-// with the 600 s its CI run was made later. The ranks over the heads at or above the 90th percentile
-// put ffff's ci-ok first. In acme/edits, head 5555 waits 599 s, to its push run's end, and its
-// later run, which an edit started, is its one edit run of 40 s. Controls: with no required check
-// the summary reads "no required check";
-// with Slow's job as the required check aaaa waits 3,600 s; and with a path rule that takes every
-// earlier job of the run, lint joins aaaa's path, so its parts are not the ones above; and with no
-// run typed edit-triggered, 5555's wait ends at its edit run's end, 1,234 s.
 func TestRepositoryCIWaitsSplitIntoTheirCriticalPaths(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
@@ -371,14 +314,6 @@ func TestRepositoryCIReads(t *testing.T) {
 	)
 }
 
-// A head's runs and their triggers whatever the window. In acme/edits, an edit received 100 ms
-// after the push of head 5555 leaves the push's CI run push-triggered, so the head keeps its 599 s
-// wait. In acme/later, head 6666's first run is on 2026-12-10 and a label starts another on
-// 2026-12-12: the head starts on 2026-12-10 in a query of that day and of the week, with both runs
-// and a wait of 173,399 s, and a query of 2026-12-12 holds no head. Controls: with the delivery
-// received last deciding a run's trigger, the push's CI run reads edit-triggered and head 5555
-// drops out; and with a head's history read from its latest run in place of its first, the query of
-// 2026-12-12 takes head 6666 with its start that day.
 func repositoryCIHeads(t *testing.T, store *telemetrytest.Store) {
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
@@ -416,24 +351,6 @@ func repositoryCIHeads(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// INFRA-4858's cost, R5 counts and R7 ceilings, and completeness, from the store's records. The
-// runner-minutes of acme/widgets' day priced by class: 85 standard 2-core minutes at $0.006, 60
-// minutes of the 16-core runner at $0.042, 377 self-hosted minutes on a 4-cpu pool at the 4-core
-// runner's $0.012, and acme/later's 10 minutes on a pool whose label names no cores unpriced. R5:
-// the day's 2 double runs over 10 minutes and the 3 jobs of its push to main; acme/later's run by
-// hand of CI and its run a label started on 2026-12-12. R7: the longest ended run of each job, Slow's
-// 3,598 s allowing 60 minutes, and the merge queue's longest wait, 1,260 s, allowing 45. Completeness:
-// acme/later's 10:00 hour holds two completed runs, one of whose jobs never completed, so half of
-// them hold every job ended, and its 11:00 hour holds only a job of a run it does not hold and its
-// 12:00 hour only a marker. Check ran by hand on 2026-12-12 and on a pull request on 2026-12-10
-// alone, so it is a pull-request workflow in a read of 2026-12-12 to 2026-12-19. In acme/forks the
-// merge group's build job is a double run over 10 minutes: its 90th percentile on pull requests,
-// over 300, 600 and a fork's 2,400 s, is 2,400 s. Controls: with
-// cancelled jobs among the ended runs, the cancelled apply job's 21,600 s sets a ceiling of 360
-// minutes; with a pull-request workflow read from the window's runs alone, Check's run by hand is
-// not counted; and with the hours of the run attempts alone, the orphan job's and the marker's
-// hours are gone; and with jobs that name no pull request left out of a job's pull-request
-// percentile, acme/forks' merge-group build is not over 10 minutes.
 func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 	loadRepositoryCIFixture(t, store)
 	query := func(sql string) string { return repositoryCIQuery(t, store, sql) }
@@ -501,17 +418,6 @@ func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 	}
 }
 
-// The merge queue, the work done again, the runner-minutes, the merges and the job times of the
-// fixture's day. Pull request 7 waited 2,462 s from its first entry to its merge, with one removal
-// (CI_FAILURE): its last removal, 0.5 s before its merge, is the merge. Pull request 9 waited 601 s,
-// and 8's removal by hand is the day's other removal. The second attempt of CI is a re-run of 5
-// minutes; runs 600 (no job) and 700 ended cancelled; build, test and ci-ok ran on pull request 7 and
-// again in its merge group, test and ci-ok with a pull-request 90th percentile over 10 minutes; the
-// apply job cancelled at 360 minutes timed out and the notify job did not. Each job's minutes are
-// rounded up and added by runner kind. Two of the three pull requests merged that day merged into
-// main, the default branch, against the day's 11 run attempts. Control: the queue timed by the
-// deliveries' updated_at, which does not move when the queue takes or drops a pull request, gives 7
-// a queue time of 12,062 s.
 func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
@@ -547,11 +453,6 @@ func TestRepositoryCIQueueReworkRunnerMinutesAndMerges(t *testing.T) {
 	}
 }
 
-// legion_reader reads the repository CI views only through their public views, which give no row
-// before Dispatch's first snapshot, every row once a public project names the repository, and none
-// once a project not marked public names it too; it is refused each view that has a public one.
-// Control: legion_dispatch_reader reads the same rows of the views with no visibility rule all
-// along.
 func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
@@ -598,8 +499,6 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	}
 }
 
-// ciRunDelivery is GitHub's workflow_run body of attempt 1 of run 62 of Acme/Steps at action,
-// updated at updated.
 func ciRunDelivery(t *testing.T, action, updated, delivery string) telemetrytest.Publish {
 	t.Helper()
 	status, conclusion := "queued", any(nil)
@@ -616,11 +515,6 @@ func ciRunDelivery(t *testing.T, action, updated, delivery string) telemetrytest
 	return telemetrytest.Publish{Route: "github-ci", Event: json.RawMessage(`"workflow_run"`), Delivery: delivery, Body: body}
 }
 
-// A run attempt's request outlives the merge that folds its requested row into its completed one:
-// run 62's requested delivery, updated at 09:00:00, then its completed one, updated at 09:07:00, and
-// the requested delivery again, updated at 09:00:05 as a later copy says, leave
-// events.ci_run_requests the request at 09:00:00 once both tables are merged. Control: events.ci_runs, merged, holds the completed row alone, with no trace of the
-// request's time.
 func repositoryCIRunRequest(t *testing.T, store *telemetrytest.Store) {
 	insertBusIn(t, store, ciRunDelivery(t, "requested", "2026-12-10T09:00:00Z", "00000000-0000-4000-8000-000000000621"),
 		ciRunDelivery(t, "completed", "2026-12-10T09:07:00Z", "00000000-0000-4000-8000-000000000622"))

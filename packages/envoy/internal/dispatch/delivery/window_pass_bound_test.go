@@ -476,8 +476,6 @@ func TestEachRepositoryTakesItsTurnAtTheHeadOfAPass(t *testing.T) {
 	}
 }
 
-// windowSlowCI answers every head green and moves the clock by 237 seconds on each read of an
-// acme/widgets head, and by 5 seconds on each read of another repository's.
 type windowSlowCI struct{ clock *clocktest.Fake }
 
 func (c windowSlowCI) Read(_ context.Context, repo, _ string) (cievents.Head, error) {
