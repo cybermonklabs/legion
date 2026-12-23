@@ -210,6 +210,21 @@ ci_tools_archive(
     strip_prefix = "nats-server-v{version}-linux-arm64",
 )
 
+# The exporter used by the clustered NATS hub live tests.
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_amd64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter",
+)
+
+ci_tools_archive(
+    name = "prometheus_nats_exporter_linux_arm64",
+    build_file_content = 'exports_files(["prometheus-nats-exporter"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "prometheus-nats-exporter-aarch64",
+)
+
 ci_tools_archive(
     name = "jj_linux_amd64",
     build_file_content = 'exports_files(["jj"])',
@@ -471,6 +486,39 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     output = "rust-evaluator-v{version}",
     row = "quint-evaluator-aarch64",
+)
+
+# Apalache is architecture-independent; the JVM used by the model comes from the matching host.
+ci_tools_archive(
+    name = "apalache_linux_amd64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "apalache_linux_arm64",
+    build_file_content = 'filegroup(name = "dist", srcs = glob(["apalache-dist-{version}/**"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    output = "apalache-dist-{version}",
+    row = "apalache",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_amd64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre",
+    strip_prefix = "jdk-{version}+2-jre",
+)
+
+ci_tools_archive(
+    name = "temurin_jre_linux_arm64",
+    build_file_content = 'exports_files(["release"])\nfilegroup(name = "jre", srcs = glob(["**"], exclude = ["BUILD.bazel", "ci_tools_row.txt"]), visibility = ["//visibility:public"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "temurin-jre-aarch64",
+    strip_prefix = "jdk-{version}+2-jre",
 )
 
 ci_tools_archive(
