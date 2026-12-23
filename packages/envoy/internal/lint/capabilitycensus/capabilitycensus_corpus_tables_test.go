@@ -506,6 +506,10 @@ var corpusTables = map[string]corpusTable{
 				later: "api.labelsMergeRefused", code: "b20dfb2c46f6fa95"},
 			{"api.pinnedProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make answers no refusal of the probe; a move that is not between equal neighbours has none",
 				code: "189bb094ac945ae5"},
+			{"carrystore.Span", "err != nil", 1}: {reason: "carryunits.Offset answers a plain error, which carries no refusal, and Span answers ErrHeld in its place",
+				code: "a0c81513775cebf7"},
+			{"carrystore.Skip", "carryunits.Offset", 1}: {reason: "carryunits.Offset answers a plain error, which carries no refusal, and only for an empty body, " +
+				"which Skip refuses before the call", code: "eb3405ceeb3951dd"},
 		},
 		results: map[corpusSite]corpusResult{
 			{"api.closureJudged", "api.laterRefusal", 1}: {reason: "the function laterRefusal answers is called at once, and its error returned", code: "da20146ad49990b0"},

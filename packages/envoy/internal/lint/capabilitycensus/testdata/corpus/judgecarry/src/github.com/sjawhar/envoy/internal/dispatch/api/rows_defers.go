@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/carrystore"
+	"github.com/sjawhar/envoy/internal/dispatch/carryunits"
 )
 
 func (s *server) handleDefers(w http.ResponseWriter, r *http.Request) {
@@ -21,6 +22,8 @@ func (s *server) handleDefers(w http.ResponseWriter, r *http.Request) {
 		answeredRefusal(r.Method),
 		forgottenDraftRefusal(r.Method),
 		carrystore.Hold(r.Method),
+		carryunits.DroppedClaim(r.Method),
+		carryunits.TurnedClaim(r.Method),
 	} {
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -56,6 +59,18 @@ func (s *server) judgeDefers(input string) (stepOutcome, error) {
 		return stepOutcome{}, err
 	}
 	if err := carrystore.Hold(input); err != nil {
+		return stepOutcome{}, err
+	}
+	if err := carrystore.Span(input); err != nil {
+		return stepOutcome{}, err
+	}
+	if err := carrystore.Skip(input); err != nil {
+		return stepOutcome{}, err
+	}
+	if err := carrystore.DropClaim(input); err != nil {
+		return stepOutcome{}, err
+	}
+	if err := carrystore.TurnClaim(input); err != nil {
 		return stepOutcome{}, err
 	}
 	return claimOutcome(input)

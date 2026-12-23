@@ -240,19 +240,20 @@ func Holds(fn *Function) bool {
 }
 
 // carriedLive is, for each function of pkg, a summary the closure carries, whether a call of it can
-// run something a rule reads: it holds a call or an effect, it returns a func value that is no nil
-// and no value the census cannot follow (FuncReturns), which a caller's read of the call's result
-// follows into, as the summary of its own package counts it (readEffects), it writes a parameter
-// into a variable or a field (a Store's Params), whose calls the census follows the parameter at
-// (storedParamHolder), or it holds a literal that can, which the census walks with it, one of a go
-// statement among them.
+// run something a rule reads: it holds a call or an effect, it returns an error or a code
+// (Returns) or a func value (FuncReturns) that is no nil and no value the census cannot follow,
+// which a caller's read of the call's result follows into, as the summary of its own package
+// counts it (readEffects), it writes a parameter into a variable or a field (a Store's Params),
+// whose calls the census follows the parameter at (storedParamHolder), or it holds a literal that
+// can, which the census walks with it, one of a go statement among them.
 func carriedLive(pkg *Package) []bool {
 	live := make([]bool, len(pkg.Functions))
+	followed := func(each Returned) bool {
+		return slices.ContainsFunc(each.From, func(read Read) bool { return read.Kind != ReadNil && read.Kind != ReadUnread })
+	}
 	for index := range pkg.Functions {
 		fn := &pkg.Functions[index]
-		live[index] = Holds(fn) || slices.ContainsFunc(fn.FuncReturns, func(each Returned) bool {
-			return slices.ContainsFunc(each.From, func(read Read) bool { return read.Kind != ReadNil && read.Kind != ReadUnread })
-		})
+		live[index] = Holds(fn) || slices.ContainsFunc(fn.Returns, followed) || slices.ContainsFunc(fn.FuncReturns, followed)
 	}
 	for _, store := range pkg.Stores {
 		for _, param := range store.Params {

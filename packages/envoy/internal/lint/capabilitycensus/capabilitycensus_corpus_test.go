@@ -550,6 +550,21 @@ var corpusRows = []corpusRow{
 	{kind: "judgecarry", form: "defer-clears-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-helper-rewrites-result", check: ckCarry},
 	{kind: "judgecarry", form: "defer-clears-result-other-package", check: ckCarry},
+	// A function of another package than api on a judge's walk that answers the plain error of a
+	// function of a third package as a refusal of its own at its check, or binds it to _, each
+	// where Census.Translations names that site: the call is kept as a call of the function's own
+	// package would be, so the entry is needed and holds.
+	{kind: "judgecarry", form: "imported-plain-translation", check: ckAdmitted},
+	{kind: "judgecarry", form: "imported-plain-drop", check: ckAdmitted},
+	// A function of another package than api on a judge's walk that loses the coded refusal of a
+	// function of a third package, which the route's handler answers: it binds the refusal to _, or
+	// answers it as a refusal of another code at a check Census.Translations does not name. The
+	// rule reports as its same-package forms do (helper-one-down-drops, errors-is-return-other),
+	// naming the call that does not carry it.
+	{kind: "judgecarry", form: "imported-refusal-dropped", check: ckRule,
+		naming: []string{"carrystore.DropClaim calls carryunits.DroppedClaim: it is bound to _"}},
+	{kind: "judgecarry", form: "imported-refusal-turned", check: ckRule,
+		naming: []string{`carrystore.TurnClaim calls carryunits.TurnedClaim: it needs Translations to name its site "err != nil" #1`}},
 	{kind: "judgecarry", form: "context-cause-dropped", check: ckCarry},
 	{kind: "judgecarry", form: "context-value-error", check: ckCarry},
 	{kind: "judgecarry", form: "admitted-context-value", check: ckAdmitted},

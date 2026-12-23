@@ -80,4 +80,6 @@ var _ = capabilityMatrixStates{
 	"api.concreteRefusal":            {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.loggedRefusal":              {noFixture: "a rule of the corpus's judgecarry tree"},
 	"api.scopeCode":                  {noFixture: "a rule of the corpus's judgecarry tree"},
+	"carryunits.DroppedClaim":        {noFixture: "a rule of the corpus's judgecarry tree"},
+	"carryunits.TurnedClaim":         {noFixture: "a rule of the corpus's judgecarry tree"},
 }

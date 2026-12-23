@@ -49,6 +49,40 @@ var origins = &analysis.Analyzer{
 	},
 }
 
+// TestACallOfAnotherPackageKeepsItsErrorAsACallOfItsOwnPackageDoes: a call of a function of another
+// package that answers a plain error is kept with the translation its check makes, as a call of an
+// equal function of the caller's own package is.
+func TestACallOfAnotherPackageKeepsItsErrorAsACallOfItsOwnPackageDoes(t *testing.T) {
+	t.Parallel()
+	analysistest.Run(t, analysistest.TestData(), keptCalls, "github.com/sjawhar/envoy/internal/offsets")
+}
+
+var keptCalls = &analysis.Analyzer{
+	Name:     "keptcalls",
+	Doc:      "reports how each call the summary of the pass's package keeps keeps each result that can hold a refusal",
+	Requires: []*analysis.Analyzer{program.Analyzer},
+	Run: func(pass *analysis.Pass) (any, error) {
+		result := pass.ResultOf[program.Analyzer].(*program.Result)
+		for _, pkg := range result.Summary.Packages {
+			if pkg.Path != pass.Pkg.Path() {
+				continue
+			}
+			for _, fn := range pkg.Functions {
+				for _, call := range fn.Calls {
+					for _, kept := range pkg.KeptReads(call.Kept) {
+						var needs []string
+						for _, need := range kept.Needs {
+							needs = append(needs, strconv.Quote(need.Form)+" #"+strconv.Itoa(need.Ordinal))
+						}
+						report.Reportf(pass, positionOf(pass, pkg, call.At), "kept result %d carried %t needs %s", kept.Result, kept.Carried, strings.Join(needs, ", "))
+					}
+				}
+			}
+		}
+		return nil, nil
+	},
+}
+
 func TestAStoredFunctionIsReached(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer,

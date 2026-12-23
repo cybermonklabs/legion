@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/carrystore"
+	"github.com/sjawhar/envoy/internal/dispatch/carryunits"
 )
 
 type server struct{}
@@ -57,6 +59,16 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
 		writeError(w, r, apiErr.code, apiErr.message)
+		return
+	}
+	var claimed *carryunits.ClaimedError
+	if errors.As(err, &claimed) {
+		writeError(w, r, apicode.IssueClaimed, err.Error())
+		return
+	}
+	var settled *carrystore.SettledError
+	if errors.As(err, &settled) {
+		writeError(w, r, apicode.PreconditionFailed, err.Error())
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
