@@ -1,0 +1,34 @@
+{
+  "name": "@legion/activity",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "build:server": "bun server/build.ts",
+    "start": "bun server/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@legion/design": "workspace:*",
+    "@tanstack/react-query": "^5",
+    "@tanstack/react-table": "^8",
+    "@tanstack/react-virtual": "^3",
+    "echarts": "^6",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "zod": "4.3.6"
+  },
+  "devDependencies": {
+    "@legion/test-fixtures": "workspace:*",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/bun": "1.4.2",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.7",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.3.3",
+    "typescript": "^5.9.3",
+    "vite": "^5"
+  }
+}

@@ -47,6 +47,30 @@
         "typescript": "^5.3.0",
       },
     },
+    "packages/activity": {
+      "name": "@legion/activity",
+      "dependencies": {
+        "@legion/design": "workspace:*",
+        "@tanstack/react-query": "^5",
+        "@tanstack/react-table": "^8",
+        "@tanstack/react-virtual": "^3",
+        "echarts": "^6",
+        "react": "catalog:",
+        "react-dom": "catalog:",
+        "zod": "4.3.6",
+      },
+      "devDependencies": {
+        "@legion/test-fixtures": "workspace:*",
+        "@tailwindcss/vite": "^4.3.3",
+        "@types/bun": "1.4.2",
+        "@types/react": "^19.2.18",
+        "@types/react-dom": "^19.2.7",
+        "@vitejs/plugin-react": "^4.3.4",
+        "tailwindcss": "^4.3.3",
+        "typescript": "^5.9.3",
+        "vite": "^5",
+      },
+    },
     "packages/cipher-client": {
       "name": "@legion/cipher-client",
       "version": "0.1.0",
@@ -787,6 +811,8 @@
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.5.5", "", {}, "sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og=="],
 
     "@jridgewell/trace-mapping": ["@jridgewell/trace-mapping@0.3.31", "", { "dependencies": { "@jridgewell/resolve-uri": "^3.1.0", "@jridgewell/sourcemap-codec": "^1.4.14" } }, "sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw=="],
+
+    "@legion/activity": ["@legion/activity@workspace:packages/activity"],
 
     "@legion/cipher-client": ["@legion/cipher-client@workspace:packages/cipher-client"],
 

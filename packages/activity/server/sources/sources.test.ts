@@ -1,0 +1,232 @@
+import { expect, test } from "bun:test";
+
+import { createSources, TranscriptObservationError } from "./index";
+import type { Sources } from "./types";
+
+const cut = { from: 1_900_000_000_000, to: 1_900_000_060_000, previous: null };
+const host = "fixture-host";
+const sessionId = "fixture-session";
+
+async function collect<T>(rows: AsyncIterable<T>) {
+  const out: T[] = [];
+  for await (const row of rows) out.push(row);
+  return out;
+}
+
+async function fixture(run: (source: Sources, requests: FormData[]) => Promise<void>) {
+  const requests: FormData[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const form = await request.formData();
+      requests.push(form);
+      const sql = String(form.get("query"));
+      const rows = sql.includes("events.session_intervals_lag")
+        ? [
+            {
+              host,
+              loaded: cut.to - 1,
+              classified: cut.to,
+              heldSince: null,
+              pending: "0",
+              refused: "0",
+              aboveCut: "0",
+              invalidations: "0",
+            },
+            {
+              host: "fixture-no-coverage",
+              loaded: null,
+              classified: null,
+              heldSince: null,
+              pending: "0",
+              refused: "0",
+              aboveCut: "0",
+              invalidations: "0",
+            },
+            {
+              host: "fixture-lagging",
+              loaded: cut.to,
+              classified: cut.to,
+              heldSince: null,
+              pending: "2",
+              refused: "0",
+              aboveCut: "0",
+              invalidations: "0",
+            },
+          ]
+        : sql.includes("transcripts.messages") && form.has("param_session")
+          ? form.get("param_session") === "changed"
+            ? [{ at: 0, id: "", kind: "source.snapshot_changed", text: "" }]
+            : [{ at: cut.from, id: "message-4", kind: "assistant", text: "Synthetic reply." }]
+          : sql.includes("events.issue_sessions")
+            ? [
+                {
+                  issueKey: "DEMO-1",
+                  host,
+                  sessionId,
+                  title: null,
+                  role: "implementer",
+                  startedAt: cut.from,
+                  endedAt: null,
+                  evidence: ["title", "folder", "parent", "claim"],
+                },
+              ]
+            : null;
+      return rows === null
+        ? new Response("Unexpected query", { status: 400 })
+        : new Response(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+    },
+  });
+  try {
+    await run(createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href }), requests);
+  } finally {
+    await server.stop(true);
+  }
+}
+
+test("reads the canonical membership identity and preserves each evidence kind", async () => {
+  await fixture(async (source) => {
+    expect(await collect(source.memberships(cut, new AbortController().signal))).toEqual([
+      {
+        issueKey: "DEMO-1",
+        host,
+        sessionId,
+        title: null,
+        role: "implementer",
+        startedAt: cut.from,
+        endedAt: null,
+        evidence: ["title", "folder", "parent", "claim"],
+      },
+    ]);
+  });
+});
+
+test("binds transcript scope and a tie-breaking cursor as typed parameters", async () => {
+  await fixture(async (source, requests) => {
+    const requestHost = "fixture'host";
+    const rows = await source.transcript(
+      requestHost,
+      sessionId,
+      cut.from,
+      cut.to,
+      { at: cut.from, id: "message-3" },
+      5,
+      new AbortController().signal,
+      cut.to + 100
+    );
+    expect(rows).toEqual([
+      { at: cut.from, id: "message-4", kind: "assistant", text: "Synthetic reply." },
+    ]);
+    const [form] = requests;
+    if (!form) throw new Error("The transcript reader issued no request.");
+    const sql = String(form.get("query"));
+    expect(sql).toContain("{host:String}");
+    expect(sql).toContain("{session:String}");
+    expect(sql).toContain("{afterId:String}");
+    expect(sql).not.toContain(requestHost);
+    expect(form.get("param_host")).toBe("fixture\\'host");
+    expect(form.get("param_afterId")).toBe("message-3");
+    expect(form.get("param_limit")).toBe("5");
+    expect(form.get("param_observedAt")).toBe(String(cut.to + 100));
+  });
+});
+
+test("an abort after a yielded row prevents iteration from continuing", async () => {
+  await fixture(async (source) => {
+    const controller = new AbortController();
+    const items = source.memberships(cut, controller.signal)[Symbol.asyncIterator]();
+    expect((await items.next()).done).toBe(false);
+    const reason = new Error("cancel fixture");
+    controller.abort(reason);
+    await expect(items.next()).rejects.toBe(reason);
+  });
+});
+
+test("a changed transcript cannot return an empty page under the old observation", async () => {
+  await fixture(async (source) => {
+    await expect(
+      source.transcript(
+        host,
+        "changed",
+        cut.from,
+        cut.to,
+        null,
+        1,
+        new AbortController().signal,
+        cut.to
+      )
+    ).rejects.toBeInstanceOf(TranscriptObservationError);
+  });
+});
+
+test("only a clean interval frontier can certify a historical selection", async () => {
+  await fixture(async (source) => {
+    const rows = (await source.coverage(cut, new AbortController().signal)).filter(
+      (row) => row.source === "intervals"
+    );
+    expect(
+      rows.map(({ host, state, completeThrough }) => ({ host, state, completeThrough }))
+    ).toEqual([
+      { host, state: "partial", completeThrough: cut.to - 1 },
+      { host: "fixture-no-coverage", state: "unknown", completeThrough: undefined },
+      { host: "fixture-lagging", state: "partial", completeThrough: undefined },
+    ]);
+  });
+});
+
+test("a non-host source receipt reports the observation without claiming complete data", async () => {
+  await fixture(async (source) => {
+    const observedAt = cut.to + 100;
+    const rows = (
+      await source.coverage({ ...cut, observedAt }, new AbortController().signal)
+    ).filter((row) => row.host === null);
+    expect(rows.map((row) => row.source)).toEqual([
+      "dispatch",
+      "memberships",
+      "stage_visits",
+      "pull_requests",
+    ]);
+    for (const row of rows) {
+      expect(row.state).toBe("unknown");
+      expect(row.through).toBeNull();
+      expect(row.detail).toContain(new Date(observedAt).toISOString());
+    }
+  });
+});
+
+test("an empty replacement set does not open heavy reads", async () => {
+  await fixture(async (source, requests) => {
+    const emptyCut = { ...cut, sessions: [] };
+    const signal = new AbortController().signal;
+    expect(await collect(source.activity(emptyCut, signal))).toEqual([]);
+    expect(await collect(source.intervals(emptyCut, signal))).toEqual([]);
+    expect(requests).toHaveLength(0);
+  });
+});
+
+test("a lone signal aborts an outstanding store request", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch() {
+      entered.resolve();
+      await release.promise;
+      return new Response("");
+    },
+  });
+  const controller = new AbortController();
+  try {
+    const source = createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
+    const read = collect(source.issues(cut, controller.signal));
+    await entered.promise;
+    const reason = new Error("abort active request");
+    controller.abort(reason);
+    await expect(read).rejects.toBe(reason);
+  } finally {
+    release.resolve();
+    await server.stop(true);
+  }
+});

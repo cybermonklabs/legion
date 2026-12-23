@@ -1,0 +1,56 @@
+# Activity
+
+Activity shows recorded agent activity across an issue tree, a project, or all projects visible to the store reader.
+Open Timeline to scan activity by issue.
+Expand an issue to see its roles and expand a role to see its sessions.
+
+## Build and run
+
+From the repository root:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts --filter @legion/activity
+cd packages/activity
+bun run build
+bun run build:server -- ./dist/server
+```
+
+Run `bun ./dist/server/activity-server.js` with the following environment:
+
+- `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
+- `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service.
+- `ACTIVITY_TRANSCRIPT_STORE_URL`: URL of the read-only store endpoint. The service also accepts the deployment's `TRANSCRIPT_STORE_URL`.
+- `TRANSCRIPT_STORE_TOKEN_FILE`: file that holds the store credential, when the endpoint requires one. A Google metadata deployment can set `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL` instead.
+- `ACTIVITY_PORT`: loopback port. The default is 8788. Set it to 0 to use a port the operating system selects.
+- `ACTIVITY_REVISION`: revision of the deployed artifact. The preview route reports `unversioned` if no revision is set.
+- `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`.
+- `ACTIVITY_REFRESH_HOURS`: number of hours retained in the read model. The default is 192.
+- `ACTIVITY_REFRESH_SECONDS`: delay between refreshes. The default is 300.
+- `ACTIVITY_REFRESH_TO`: fixed UTC end time for a replay. Leave it unset for normal operation.
+
+Set `ACTIVITY_DISPATCH_URL` in a browser deployment so issue links open Dispatch on the web.
+
+The listener binds to `127.0.0.1`.
+Put an authenticated edge in front of it.
+The edge must remove any caller-supplied `Tailscale-User-Login` header and set it to the verified login.
+Only grant access to callers who can see the store reader's full data.
+Do not expose the SQLite file or its journal files.
+
+## Read with an agent
+
+Get `/api/openapi.json` from the authenticated preview for request and response shapes.
+Use the same scope and time bounds for each page of a read.
+A root and any `related` keys select the named issues and their descendants.
+Do not combine roots with a project or with `scope=all`.
+
+For example, use `/api/timeline?root=DEMO-17&related=DEMO-25&hours=24` to read one day for two roots.
+Use `from` and `to` instead of `hours` to pin the window across requests.
+
+1. Read `/api/overview` for totals or `/api/timeline` for buckets and the first issue page.
+2. Read `receipt.coverage` before interpreting a zero or an empty list.
+3. Use the returned continuation as `cursor`. Keep the selection the same.
+4. Pass `receipt.generation` as `generation` when you open detail. On a conflict, reload the overview before you continue.
+
+Session identity includes the host and session ID.
+A membership link alone does not prove activity on that issue at a given time.
+Use classified work time only where interval coverage supports it.

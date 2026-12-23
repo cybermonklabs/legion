@@ -1,0 +1,104 @@
+import { z } from "zod";
+import { issueKeySchema, pageSchema, receiptSchema, timestampSchema } from "./contract";
+
+export const activityResolutionMs = 60_000;
+
+const count = z.int().nonnegative();
+const buckets = z.array(count).max(168);
+const work = z.record(z.string().min(1), count).nullable();
+const evidence = z.enum(["title", "folder", "parent", "claim"]);
+const sourceLink = z
+  .string()
+  .refine((text) => {
+    try {
+      return ["https:", "http:", "dispatch:"].includes(new URL(text).protocol);
+    } catch {
+      return false;
+    }
+  })
+  .nullable();
+
+export const issueRowSchema = z.strictObject({
+  key: issueKeySchema,
+  title: z.string().nullable(),
+  status: z.string().nullable(),
+  href: sourceLink.optional(),
+  sessions: count,
+  buckets,
+  work,
+  marks: z.array(z.strictObject({ bucket: count.max(167), kind: z.string().min(1) })),
+});
+export const roleRowSchema = z.strictObject({
+  role: z.string().min(1),
+  sessions: count,
+  buckets,
+  work,
+});
+export const sessionRowSchema = z.strictObject({
+  host: z.string().min(1),
+  sessionId: z.string().min(1),
+  title: z.string().nullable(),
+  startedAt: timestampSchema,
+  endedAt: timestampSchema.nullable(),
+  evidence: z.array(evidence).min(1),
+  buckets,
+  work,
+});
+export const markerSchema = z.strictObject({
+  id: z.string().min(1),
+  at: timestampSchema,
+  kind: z.string().min(1),
+  label: z.string().min(1),
+  href: sourceLink,
+});
+export const entrySchema = z.strictObject({
+  id: z.string().min(1),
+  at: timestampSchema,
+  kind: z.string().min(1),
+  text: z.string(),
+});
+export const summarySchema = z.strictObject({
+  receipt: receiptSchema,
+  totals: z.strictObject({ issues: count, sessions: count, work }),
+});
+export const timelineSchema = summarySchema
+  .safeExtend({
+    bucketMs: z.int().positive(),
+    density: buckets,
+    issues: pageSchema(issueRowSchema),
+  })
+  .refine(({ density, issues }) =>
+    issues.rows.every(
+      (row) =>
+        row.buckets.length === density.length &&
+        row.marks.every((mark) => mark.bucket < density.length)
+    )
+  );
+export const rolesSchema = z.strictObject({
+  receipt: receiptSchema,
+  roles: z.array(roleRowSchema),
+});
+export const sessionsSchema = z.strictObject({
+  receipt: receiptSchema,
+  sessions: pageSchema(sessionRowSchema),
+});
+export const markersSchema = z.strictObject({
+  receipt: receiptSchema,
+  markers: pageSchema(markerSchema),
+});
+export const transcriptSchema = z.strictObject({
+  receipt: receiptSchema,
+  entries: pageSchema(entrySchema),
+});
+
+export type IssueRow = z.infer<typeof issueRowSchema>;
+export type RoleRow = z.infer<typeof roleRowSchema>;
+export type SessionRow = z.infer<typeof sessionRowSchema>;
+export type Marker = z.infer<typeof markerSchema>;
+export type Entry = z.infer<typeof entrySchema>;
+export type Summary = z.infer<typeof summarySchema>;
+export type Timeline = z.infer<typeof timelineSchema>;
+export type Roles = z.infer<typeof rolesSchema>;
+export type Sessions = z.infer<typeof sessionsSchema>;
+export type Markers = z.infer<typeof markersSchema>;
+export type Transcript = z.infer<typeof transcriptSchema>;
