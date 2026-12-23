@@ -9,13 +9,15 @@ body: |-
   the lease callers and opens only the pools of its roles. An unknown role stops the boot
   and names the word it refused. Each pool size is a
   setting with today's size as its default and a floor below which the boot stops:
-  `DISPATCH_POOL_SIZE_SHARED` (55), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
+  `DISPATCH_POOL_SIZE_SHARED` (51), `_ROOMS` (4), `_ROOM_APPENDS` (8), `_COMPACTION` (2),
   `_EVENT_HORIZON` (2), `_OUTBOX` (2), `_TEXT_TREES` (2) and `_LEASES` (the callers the roles
   declare). Each process logs `dispatch: roles`, with its roles, its pool sizes, its connection
   demand and its lease callers, and `dispatch: jobs`, the loops it started. The delivery resume
   runs under a lease of its own, `delivery-resume`, apart from the maintenance sweep's
   `suggestion-outcomes`. The merge window evaluator runs on `worker` under `merge-window`. The
-  boot repairs, the CI intake and the private-projects bucket's writer run on `worker`; the GitHub
+  boot repairs, the CI intake and the private-projects bucket's writer run on `worker`, and so do
+  the outbox and its relay of delivery intents, with or without NATS, on the relay's pool of 4
+  connections, which a process opens only where its roles include `worker`; the GitHub
   GraphQL lanes open where their reads run, the bulk lane on `worker` and the targeted lane on
   `api` and `worker`; the health retirement allowance counts in every process. With
   the delivery resume's lease counted, `store.LeasePoolSize` is 39, one more than without it, and
@@ -42,9 +44,9 @@ body: |-
   and its pods at one time. The server's start check multiplies `DISPATCH_CONNECTION_PROCESSES` by
   the demand of its own roles at its pool sizes (`store.ConnectionsFor`), not by
   `store.ConnectionsPerProcess`.
-  The separate pools for leases, event horizon, outbox, display tree fill and registry use
-  `dispatch-leases`, `dispatch-horizon`, `dispatch-outbox`, `dispatch-text-trees` and
-  `dispatch-registry`, respectively. The event relay, delivery hub and outbox LISTEN connections
+  The separate pools for leases, event horizon, outbox, display tree fill and registry, which had
+  no name of their own, use `dispatch-leases`, `dispatch-horizon`, `dispatch-outbox`,
+  `dispatch-text-trees` and `dispatch-registry`, respectively. The event relay, delivery hub and outbox LISTEN connections
   use `dispatch-event-relay`, `dispatch-delivery-hub` and `dispatch-outbox-listen`; the test hooks
   listener uses `dispatch-test-hooks`. Each named separate pool and each of these listeners puts
   the `application_name` that `DATABASE_URL` gives before its own name, joined with `/` (for
