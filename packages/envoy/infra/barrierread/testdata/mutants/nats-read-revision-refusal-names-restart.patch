@@ -1,4 +1,4 @@
-# nats-read-revision-refusal-names-restart: the refusal of an update revision whose pod template lacks the deny digest names a rollout restart as its remedy, though the restart keeps that template's annotation, so a caller that runs it reads the same refusal again.
+# nats-read-revision-refusal-names-restart: the refusal of an update revision whose pod template lacks the deny digest names a rollout restart as its remedy, and the rows that read it expect that remedy, though the restart keeps that template's annotation, so the read after the restart refuses again: only the check that a restart clears its refusal can see it.
 # package: ./infra/barrierread/
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/missing-annotation
 # must fail: TestTheBarrierReadRefusesAPodWithoutTheDenyRender/earlier-annotation
@@ -19,3 +19,29 @@
  	}
  	var missing []string
  	for i := range sts.Replicas {
+--- a/packages/envoy/infra/barrierread/read_test.go
++++ b/packages/envoy/infra/barrierread/read_test.go
+@@ -61,7 +61,7 @@
+ 				requirePassed(t, result, err)
+ 				return
+ 			}
+-			requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
++			requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+ 		})
+ 	}
+ }
+@@ -267,12 +267,12 @@
+ 		s := releaseStack(t)
+ 		set(s.object("controllerrevision", updateRev), nil, "data", "spec", "template", "metadata", "annotations", core.DenyRenderAnnotation)
+ 		result, err := s.read()
+-		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
++		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+ 	})
+ 	t.Run("earlier-annotation", func(t *testing.T) {
+ 		s := newRolledStack(t, releaseRender(t), mainRender(t), mainRender(t))
+ 		result, err := s.read()
+-		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev})
++		requireRefused(t, result, err, Refusal{Rule: RuleRevisionWithoutDenyRender, Object: updateRev, Remedy: RemedyRestartHubPods})
+ 	})
+ 	t.Run("lagging-generation", func(t *testing.T) {
+ 		s := releaseStack(t)

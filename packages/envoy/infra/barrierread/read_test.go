@@ -243,12 +243,21 @@ func TestTheReadRefusesAnAuthPodOfAnOlderImage(t *testing.T) {
 // The update revision's template must carry the deny digest of the render the ConfigMap holds,
 // every hub pod must run the update revision, and the StatefulSet's status must be current. Each
 // row fails one alone. A pod of another revision names a rollout restart of the hub's pods as its
-// remedy; a template without the digest names none, since a restart keeps that template's
+// remedy, with --role-lease-keys too, where the read after that restart passes naming the keys it
+// covered; a template without the digest names none, since a restart keeps that template's
 // annotation. A grant-only change leaves the digest as it was, so a stack whose pods rolled before
 // it passes: that proves only the barrier prerequisites, never that a server took the change.
 func TestTheBarrierReadRefusesAPodWithoutTheDenyRender(t *testing.T) {
 	t.Run("older-revision", func(t *testing.T) {
 		s := releaseStack(t)
+		set(s.object("pod", "example-nats-1"), olderRev, "metadata", "labels", "controller-revision-hash")
+		result, err := s.read()
+		requireRefused(t, result, err, Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{"example-nats-1"}, Object: olderRev,
+			Remedy: RemedyRestartHubPods})
+	})
+	t.Run("older-revision-with-role-lease-keys", func(t *testing.T) {
+		s := releaseStack(t)
+		s.in.RoleLeaseKeys = true
 		set(s.object("pod", "example-nats-1"), olderRev, "metadata", "labels", "controller-revision-hash")
 		result, err := s.read()
 		requireRefused(t, result, err, Refusal{Rule: RuleHubPodOfOtherRevision, Pods: []string{"example-nats-1"}, Object: olderRev,
