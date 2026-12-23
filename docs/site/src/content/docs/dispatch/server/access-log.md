@@ -20,6 +20,19 @@ A member whose single read panics ends the read of several as a panicking handle
 The live-stream relay also writes agent-stop and late-answer diagnostic lines.
 [`createAgentInterrupt`, `recordLateAgentStop` and `logAgentStop`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/agent_interrupts.go) define their timing, asynchronous registry lookup and withdrawal fields.
 
+## Upload alignment
+
+Each successful whole-document Markdown upload writes an INFO line:
+
+```text
+msg="dispatch: an upload orphaned the open anchors of blocks its alignment's bound left undecided" artifact=<artifact-id> orphans=<count>
+```
+
+`orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget.
+It includes fallen-back parts and unfinished searches in degraded parts, not anchors whose text the upload deleted elsewhere.
+A markless open anchor counts when its stored block id identifies one such live block.
+An upload under the bound logs zero, even when it deletes anchored text.
+
 
 ## Handler error lines
 

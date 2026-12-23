@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// placement is where one read of a comment or an ask says its anchor stands: the anchor's quote
-// and orphaned flag, the block id the row holds (nil for the read that gives anchor.block_id
-// null, and a pointer to "" for the row holding the empty id), and the id of the block
-// anchor_block names ("" for a read holding no anchor_block key).
 type placement struct {
 	quote       string
 	orphaned    bool
@@ -29,8 +25,6 @@ type placement struct {
 	anchorBlock string
 }
 
-// requirePlacement fails t unless anchor and position stand where want says. It reports rather
-// than ends the row, so a run records every answer a row gives.
 func requirePlacement(t *testing.T, when string, anchor *model.Anchor, position model.AnchorPosition, want placement) {
 	t.Helper()
 	if anchor == nil {
@@ -59,8 +53,6 @@ func describePlacement(want placement) string {
 		want.quote, want.orphaned, block, want.anchorBlock)
 }
 
-// anchorRig is the server, the database, the document service and the issue one row of this
-// test's table runs on. Every row seeds its own, since each needs a document of its own.
 type anchorRig struct {
 	handler   http.Handler
 	database  *store.Store
@@ -70,7 +62,6 @@ type anchorRig struct {
 	markers   int
 }
 
-// newAnchorRig is a server built as options says, holding one issue whose spec is markdown.
 func newAnchorRig(t *testing.T, options testServerOptions, markdown string) *anchorRig {
 	t.Helper()
 	handler, database, deps := newTestServer(t, options)
@@ -82,15 +73,11 @@ func newAnchorRig(t *testing.T, options testServerOptions, markdown string) *anc
 	return &anchorRig{handler: handler, database: database, documents: documents, key: issue.Key, spec: issue.PrimaryArtifactID}
 }
 
-// newPeerAnchorRig is the rig of a row with a peer's update: a settle delay no timer reaches, so
-// nothing settles until the row asks for it, and a socket whose identity admits the peer.
 func newPeerAnchorRig(t *testing.T, markdown string) *anchorRig {
 	t.Helper()
 	return newAnchorRig(t, testServerOptions{settle: time.Hour, documentSocket: true}, markdown)
 }
 
-// comment creates a comment anchored on quote through POST /api/v1/issues/{key}/comments, so it
-// holds the block id its create gives. occurrence is zero-based and nil names the only match.
 func (r *anchorRig) comment(t *testing.T, body, quote string, occurrence *int) model.Comment {
 	t.Helper()
 	anchor := map[string]any{"artifact": "spec", "quote": quote}
@@ -104,7 +91,6 @@ func (r *anchorRig) comment(t *testing.T, body, quote string, occurrence *int) m
 	return created
 }
 
-// suggestion creates a suggestion comment anchored on quote, whose accept writes replaceWith.
 func (r *anchorRig) suggestion(t *testing.T, quote, replaceWith string, occurrence *int) model.Comment {
 	t.Helper()
 	anchor := map[string]any{"artifact": "spec", "quote": quote}
@@ -121,8 +107,6 @@ func (r *anchorRig) suggestion(t *testing.T, quote, replaceWith string, occurren
 	return decodeBody[model.Comment](t, created)
 }
 
-// ask creates an ask anchored on quote through POST /api/v1/issues/{key}/asks, so its anchor
-// alone holds the block id.
 func (r *anchorRig) ask(t *testing.T, question, quote string) model.Ask {
 	t.Helper()
 	created := dispatchRequest(t, r.handler, http.MethodPost, "/api/v1/issues/"+r.key+"/asks", map[string]any{
@@ -138,7 +122,6 @@ func (r *anchorRig) ask(t *testing.T, question, quote string) model.Ask {
 	return created2
 }
 
-// post sends one write of the document's own routes and fails the row unless it was taken.
 func (r *anchorRig) post(t *testing.T, what, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodPost, target, body, "alice")
@@ -148,8 +131,6 @@ func (r *anchorRig) post(t *testing.T, what, target string, body any) *httptest.
 	return response
 }
 
-// edit runs one POST /api/v1/artifacts/{id}/edits of ops, in one batch, and fails the row unless
-// the server took it.
 func (r *anchorRig) edit(t *testing.T, what string, ops ...map[string]any) {
 	t.Helper()
 	response := editDocument(t, r.handler, r.spec, map[string]any{"ops": ops})
@@ -158,19 +139,16 @@ func (r *anchorRig) edit(t *testing.T, what string, ops ...map[string]any) {
 	}
 }
 
-// upload replaces the issue's spec with markdown, as a person uploading the whole document does.
 func (r *anchorRig) upload(t *testing.T, markdown string) {
 	t.Helper()
 	uploadDocument(t, r.handler, "/api/v1/issues/"+r.key, "spec.md", markdown)
 }
 
-// readComment is the single-record read of a comment, which carries anchor_block.
 func (r *anchorRig) readComment(t *testing.T, id string) model.Comment {
 	t.Helper()
 	return readThreadComment(t, r.handler, id)
 }
 
-// readAsk is the single-record read of an ask, which carries anchor_block.
 func (r *anchorRig) readAsk(t *testing.T, id string) model.Ask {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
@@ -194,16 +172,17 @@ func (r *anchorRig) requireAsk(t *testing.T, when, id string, want placement) {
 	requirePlacement(t, when, read.Anchor, read.AnchorPosition, want)
 }
 
-// blocks is the live document's text with the blocks of that text, each with the byte range of
-// its rendering, which is how a row names a block by the words it holds.
 func (r *anchorRig) blocks(t *testing.T) versionBlocksAnswer {
 	t.Helper()
 	return readVersionBlocks(t, r.handler, "/api/v1/artifacts/"+r.spec+"/text?blocks=true")
 }
 
-// blockID is the id of the one live block whose rendering opens with text, which is how a row
-// names the block it means where that block's id is the thing under test.
 func (r *anchorRig) blockID(t *testing.T, text string) string {
+	t.Helper()
+	return r.firstBlockID(t, text, 1)
+}
+
+func (r *anchorRig) firstBlockID(t *testing.T, text string, count int) string {
 	t.Helper()
 	answer := r.blocks(t)
 	var found []model.ArtifactBlock
@@ -212,20 +191,17 @@ func (r *anchorRig) blockID(t *testing.T, text string) string {
 			found = append(found, block)
 		}
 	}
-	if len(found) != 1 {
-		t.Fatalf("%d blocks of %+v open with %q (markdown %q), want one", len(found), *answer.Blocks, text, answer.Markdown)
+	if len(found) != count {
+		t.Fatalf("%d blocks of %+v open with %q (markdown %q), want %d", len(found), *answer.Blocks, text, answer.Markdown, count)
 	}
 	return found[0].ID
 }
 
-// markdown is the live document's rendering.
 func (r *anchorRig) markdown(t *testing.T) string {
 	t.Helper()
 	return r.blocks(t).Markdown
 }
 
-// versions is how many versions the document has written, which a settlement that writes none
-// leaves where it stood.
 func (r *anchorRig) versions(t *testing.T) int {
 	t.Helper()
 	var count int
@@ -236,8 +212,6 @@ func (r *anchorRig) versions(t *testing.T) int {
 	return count
 }
 
-// clearedBlockID is the cleared_block_id the row's stored anchor holds, read by SQL from the
-// anchor column, and "" where the anchor holds no such key.
 func (r *anchorRig) clearedBlockID(t *testing.T, table, id string) string {
 	t.Helper()
 	var cleared *string
@@ -251,8 +225,6 @@ func (r *anchorRig) clearedBlockID(t *testing.T, table, id string) string {
 	return *cleared
 }
 
-// requireCleared fails t unless the row's anchor records want as the block id a clear took off
-// it; want "" asks that no clear is recorded.
 func (r *anchorRig) requireCleared(t *testing.T, when, table, id, want string) {
 	t.Helper()
 	if cleared := r.clearedBlockID(t, table, id); cleared != want {
@@ -260,8 +232,6 @@ func (r *anchorRig) requireCleared(t *testing.T, when, table, id, want string) {
 	}
 }
 
-// eventAnchorBlock is the block id the anchor of the row's newest event of kind names, and
-// whether that event names one at all; it fails the row where no such event stands.
 func (r *anchorRig) eventAnchorBlock(t *testing.T, kind, id string) (string, bool) {
 	t.Helper()
 	var block *string
@@ -277,7 +247,6 @@ func (r *anchorRig) eventAnchorBlock(t *testing.T, kind, id string) (string, boo
 	return *block, true
 }
 
-// clearEvents is the cleared_block_id each of the row's refresh events carries, oldest first.
 func (r *anchorRig) clearEvents(t *testing.T, id string) []string {
 	t.Helper()
 	rows, err := r.database.Pool.Query(context.Background(), `
@@ -302,15 +271,12 @@ func (r *anchorRig) clearEvents(t *testing.T, id string) []string {
 	return cleared
 }
 
-// settle inserts a marker ask block, as every other test that waits for a settlement it does not
-// force does, and returns once that settlement has run.
 func (r *anchorRig) settle(t *testing.T) {
 	t.Helper()
 	r.markers++
 	settleDocument(t, r.handler, r.spec, r.key, fmt.Sprintf("marker-%d", r.markers))
 }
 
-// peer connects alice's browser to the document's room for the rest of the row.
 func (r *anchorRig) peer(t *testing.T) *syncedPeer {
 	t.Helper()
 	peer := connectBrowserPeer(t, r.documents, r.spec)
@@ -318,10 +284,6 @@ func (r *anchorRig) peer(t *testing.T) *syncedPeer {
 	return peer
 }
 
-// settlePeerUpdates settles the burst a peer sent. peer.barrier shows the room's memory and not
-// its append, so the wait is for the document's pending settlement row, the durable record that
-// the peer's last update is in the log and owes a settlement; only then is the timer armed, and
-// the wait for no pending row ends where that settlement committed.
 func (r *anchorRig) settlePeerUpdates(t *testing.T) {
 	t.Helper()
 	testwait.UntilPolling(t, 20*time.Millisecond,
@@ -336,19 +298,12 @@ func (r *anchorRig) settlePeerUpdates(t *testing.T) {
 	r.settleNow(t)
 }
 
-// settleNow runs the settlement the document owes, if it owes one, and returns once it has
-// committed. A row under a settle delay no timer reaches uses it where a settlement is to run
-// after a write of the server's own, which settleDocument's marker ask block could not wait for.
 func (r *anchorRig) settleNow(t *testing.T) {
 	t.Helper()
 	r.documents.SettleNow(r.spec)
 	awaitSettled(t, r.database, r.spec)
 }
 
-// requireOrphanStaysPut holds an orphaned row where it stands through the two edits of the
-// Design's rule for an orphan: an unmarked copy of its quote written into another block's place,
-// and a replace elsewhere. After each, the row is orphaned still, holds the block id it held
-// after the orphaning, and names no block but the one it already named: never the copy.
 func (r *anchorRig) requireOrphanStaysPut(t *testing.T, id string, stood placement) {
 	t.Helper()
 	if !stood.orphaned {
@@ -365,15 +320,10 @@ func (r *anchorRig) requireOrphanStaysPut(t *testing.T, id string, stood placeme
 	r.requireComment(t, "after a replace elsewhere in the document", id, stood)
 }
 
-// calloutHolding is the markdown of a callout under id holding text and no mark.
 func calloutHolding(id, text string) string {
 	return ":::callout{#" + id + " kind=\"note\" title=\"T\"}\n" + text + "\n:::"
 }
 
-// splitPeerBlock splits the first top-level block whose text holds word into two blocks of the
-// same type, the second opening at word. The first keeps the block's id, as the browser's split
-// leaves it, and the second takes secondID, or no id at all where secondID is empty. This is the
-// edit a person makes by typing a paragraph break.
 func splitPeerBlock(tree *pmdoc.Node, word, secondID string) error {
 	index, block, err := peerBlock(tree, word)
 	if err != nil {
@@ -395,9 +345,6 @@ func splitPeerBlock(tree *pmdoc.Node, word, secondID string) error {
 	return nil
 }
 
-// cutRuns cuts a block's runs in two where word opens, splitting the run that holds it. Each
-// part of a split run keeps the marks its run carried, as a split keeps a comment's mark on the
-// words it covers.
 func cutRuns(children []*pmdoc.Node, word string) ([]*pmdoc.Node, []*pmdoc.Node, error) {
 	for index, run := range children {
 		at := strings.Index(run.Text, word)
@@ -414,15 +361,12 @@ func cutRuns(children []*pmdoc.Node, word string) ([]*pmdoc.Node, []*pmdoc.Node,
 	return nil, nil, fmt.Errorf("no text run of the block holds %q", word)
 }
 
-// replaceChild puts the nodes in the place of tree's child at index.
 func replaceChild(tree *pmdoc.Node, index int, nodes ...*pmdoc.Node) {
 	children := append([]*pmdoc.Node{}, tree.Children[:index]...)
 	children = append(children, nodes...)
 	tree.Children = append(children, tree.Children[index+1:]...)
 }
 
-// trimRunEnd drops the space the split left at the end of a block's last text run, and the run
-// itself where nothing of it is left.
 func trimRunEnd(block *pmdoc.Node) {
 	for len(block.Children) > 0 {
 		last := block.Children[len(block.Children)-1]
@@ -437,7 +381,6 @@ func trimRunEnd(block *pmdoc.Node) {
 	}
 }
 
-// peerBlock is the first top-level block of tree whose text holds word, with its index.
 func peerBlock(tree *pmdoc.Node, word string) (int, *pmdoc.Node, error) {
 	for index, block := range tree.Children {
 		if strings.Contains(blockText(block), word) {
@@ -447,7 +390,6 @@ func peerBlock(tree *pmdoc.Node, word string) (int, *pmdoc.Node, error) {
 	return -1, nil, fmt.Errorf("no top-level block holds %q", word)
 }
 
-// blockText is the text a block holds, its runs joined in document order.
 func blockText(block *pmdoc.Node) string {
 	text := ""
 	pmdoc.Walk(block, func(node *pmdoc.Node) bool {
@@ -457,8 +399,6 @@ func blockText(block *pmdoc.Node) string {
 	return text
 }
 
-// blockHolders is how many blocks of the live document hold id, which is two while peers'
-// merged edits have left one id on two blocks and the settlement has not repaired it.
 func blockHolders(t *testing.T, answer versionBlocksAnswer, id string) int {
 	t.Helper()
 	holders := 0
@@ -470,7 +410,6 @@ func blockHolders(t *testing.T, answer versionBlocksAnswer, id string) int {
 	return holders
 }
 
-// parsedBlocks are the blocks of markdown, for a peer writing what a person's editor would.
 func parsedBlocks(markdown string) ([]*pmdoc.Node, error) {
 	parsed, err := pmdoc.Parse(markdown)
 	if err != nil {
@@ -479,8 +418,6 @@ func parsedBlocks(markdown string) ([]*pmdoc.Node, error) {
 	return parsed.Children, nil
 }
 
-// dropPeerBlock takes the one top-level block opening with word out of tree, as a person
-// selecting a whole paragraph and pressing delete does.
 func dropPeerBlock(tree *pmdoc.Node, word string) error {
 	index, _, err := peerBlock(tree, word)
 	if err != nil {
@@ -490,8 +427,6 @@ func dropPeerBlock(tree *pmdoc.Node, word string) error {
 	return nil
 }
 
-// joinPeerBlock joins the top-level block opening with word to the one opening with before,
-// which keeps its own id, as a person pressing backspace at the start of a paragraph does.
 func joinPeerBlock(tree *pmdoc.Node, word, before string) error {
 	_, kept, err := peerBlock(tree, before)
 	if err != nil {
@@ -507,8 +442,6 @@ func joinPeerBlock(tree *pmdoc.Node, word, before string) error {
 	return nil
 }
 
-// appendPeerMarkdown writes the blocks of markdown at the end of tree, as a person pasting them
-// into the editor does.
 func appendPeerMarkdown(tree *pmdoc.Node, markdown string) error {
 	blocks, err := parsedBlocks(markdown)
 	if err != nil {
@@ -518,9 +451,6 @@ func appendPeerMarkdown(tree *pmdoc.Node, markdown string) error {
 	return nil
 }
 
-// splitMarkedRunInThree splits the top-level block opening with word into three blocks of the
-// same type, cut twice inside the one marked run it holds, so that the mark runs across all
-// three. The first keeps the block's id and the other two take ids of their own.
 func splitMarkedRunInThree(tree *pmdoc.Node, word string) error {
 	index, block, err := peerBlock(tree, word)
 	if err != nil {
@@ -556,9 +486,6 @@ func splitMarkedRunInThree(tree *pmdoc.Node, word string) error {
 	return nil
 }
 
-// retypeMarkedRun types over the one marked run of tree and over plain text elsewhere: the edit
-// of a person who rewrites the words a comment was written about and writes those old words in
-// another place of the same paragraph.
 func retypeMarkedRun(tree *pmdoc.Node, marked, becomes, plain, plainBecomes string) error {
 	retyped, written := false, false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -582,8 +509,6 @@ func retypeMarkedRun(tree *pmdoc.Node, marked, becomes, plain, plainBecomes stri
 	return nil
 }
 
-// dropMarkedRuns takes every marked run out of tree and trims the whitespace the removal leaves
-// at each block's ends: the edit of a person who deletes the words a comment was written about.
 func dropMarkedRuns(tree *pmdoc.Node) error {
 	dropped := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -608,9 +533,6 @@ func dropMarkedRuns(tree *pmdoc.Node) error {
 	return nil
 }
 
-// rewritePeerBlock writes the first top-level block holding word again, under id and with no
-// mark on any of its words: the edit of a person whose editor replaces a paragraph rather than
-// typing inside it.
 func rewritePeerBlock(tree *pmdoc.Node, word, id string) error {
 	index, block, err := peerBlock(tree, word)
 	if err != nil {
@@ -621,8 +543,6 @@ func rewritePeerBlock(tree *pmdoc.Node, word, id string) error {
 	return nil
 }
 
-// movePeerMark drops the top-level block holding word and writes its marked run, with the mark
-// it carries, at the end of the block holding into.
 func movePeerMark(tree *pmdoc.Node, word, into string) error {
 	index, block, err := peerBlock(tree, word)
 	if err != nil {
@@ -646,8 +566,6 @@ func movePeerMark(tree *pmdoc.Node, word, into string) error {
 	return nil
 }
 
-// repeatPeerBlockID gives the first top-level block holding word the id another block holds, as
-// peers' merged edits can leave one id on two blocks until a settlement repairs it.
 func repeatPeerBlockID(tree *pmdoc.Node, word, id string) error {
 	_, block, err := peerBlock(tree, word)
 	if err != nil {
@@ -657,10 +575,6 @@ func repeatPeerBlockID(tree *pmdoc.Node, word, id string) error {
 	return nil
 }
 
-// markAcrossTwoParagraphs makes a comment on "beta gamma" of the paragraph "Alpha beta gamma
-// delta." and has a peer split that paragraph between the two words, so that once the settlement
-// has run the comment's mark lies across two top-level paragraphs. It answers the comment, the id
-// of the paragraph it was made in, which the first of the two keeps, and the peer.
 func (r *anchorRig) markAcrossTwoParagraphs(t *testing.T) (model.Comment, string, *syncedPeer) {
 	t.Helper()
 	comment := r.comment(t, "On beta gamma.", "beta gamma", nil)
@@ -674,9 +588,6 @@ func (r *anchorRig) markAcrossTwoParagraphs(t *testing.T) (model.Comment, string
 	return comment, held, peer
 }
 
-// requireClearedWithItsBlock deletes the block an orphan names, held, and fails t unless the
-// orphan then names no block and records the clear of held, on its row and as the last clear its
-// events carry.
 func (r *anchorRig) requireClearedWithItsBlock(t *testing.T, id, held, quote string) {
 	t.Helper()
 	r.edit(t, "delete the block the orphan names", map[string]any{"op": "delete", "block": held})
@@ -687,14 +598,6 @@ func (r *anchorRig) requireClearedWithItsBlock(t *testing.T, id, held, quote str
 	}
 }
 
-// An anchored comment stays on the text it was written about, or is orphaned: a split, a merge,
-// a delete, an accept, an upload and a peer's update each leave the comment's anchor naming the
-// block that holds its mark, and leave an orphan naming the block it stood in while that block
-// stands and no block at all once it is gone. Each case is one subtest, named after what it does.
-//
-// Every comment is made through POST /api/v1/issues/{key}/comments, so it holds the block id its
-// create gives, and read through GET /api/v1/comments/{id}, which carries anchor_block, the
-// place the dashboard draws it at.
 func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	t.Parallel()
 	const seedSplit = "Intro.\n\nAlpha beta gamma.\n\nOutro.\n"
@@ -730,23 +633,14 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	})
 
 	t.Run("split, mark in the later half, by accept", func(t *testing.T) {
-		// No timer settles the document, so the reads below see the accept's own write: a
-		// settlement's repair of a repeated id would otherwise pass a write that left the id on
-		// both halves.
 		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, seedSplit)
 		comment := rig.comment(t, "On gamma.", "gamma", nil)
-		// The quote takes the space on each side of beta: an accept keeps the whitespace at the
-		// split where a replace trims it, so a quote of beta alone would leave the halves
-		// reading "Alpha " and " gamma.".
 		suggestion := rig.suggestion(t, " beta ", "beta\n\nExtra.", nil)
 
 		rig.post(t, "accept the suggestion that splits the paragraph",
 			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
 
 		later := rig.blockID(t, "gamma.")
-		// A write leaves no id on two blocks, so the later half's id names it alone: without
-		// this, a split that left the id on both halves would read as the later half's, since a
-		// read resolves a repeated id to its first holder under the same id.
 		if holders := blockHolders(t, rig.blocks(t), later); holders != 1 {
 			t.Errorf("%d live blocks hold the later half's id %q, want the one block the write left under it", holders, later)
 		}
@@ -862,9 +756,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		peer.barrier(t)
 		rig.settlePeerUpdates(t)
 
-		// The decided result for a block written under the id before the refresh that follows
-		// the delete: one settlement follows the burst, and it does not tell the callout from
-		// the paragraph that stood there. The row records it so that a later change to it shows.
 		stood := placement{quote: "beta", orphaned: true, block: new(held), anchorBlock: held}
 		rig.requireComment(t, "after one settlement of a burst that deleted the block and wrote its id again",
 			comment.ID, stood)
@@ -895,8 +786,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			{name: "made through the API", make: func(t *testing.T, rig *anchorRig, replaceWith string) model.Comment {
 				return rig.suggestion(t, "Alpha beta.", replaceWith, nil)
 			}},
-			// A browser writes the mark itself, under an id of its own, and the create records it
-			// by mark_id, so the suggestion's mark id is not its row id.
 			{name: "browser-created", make: func(t *testing.T, rig *anchorRig, replaceWith string) model.Comment {
 				writeBrowserMark(t, rig.database, rig.documents, rig.spec, docs.MarkSpec{
 					Kind: docs.MarkSuggestion, ID: "m-sugg",
@@ -970,10 +859,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			placement{quote: "R", block: new(kept), anchorBlock: kept})
 	})
 
-	// Catches: an upload that deletes the container holding a comment's block and changes the
-	// container beside it, where the two containers are not one against one and so do not stand
-	// for each other, yet the block inside the kept one stands in for the block inside the
-	// deleted one: the comment's mark would be written again over the same words of other text.
 	for _, nested := range []struct {
 		name, seed, upload string
 	}{
@@ -1004,16 +889,12 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		})
 	}
 
-	// Catches: a stand-in in a place whose text cannot tell the anchored block from another block,
-	// and a refusal where it can. A place is the gap, between children paired as unique and in
-	// order, under the nearest pair that stands in.
 	for _, row := range []struct {
 		name, seed, upload, quote string
 		occurrence                int
-		// markedIn opens the uploaded block that keeps the mark; "" keeps the live id, and
-		// orphaned wants no mark at all.
-		markedIn string
-		orphaned bool
+		markedIn                  string
+		markedOf                  int
+		orphaned                  bool
 	}{
 		{
 			name: "an unchanged paragraph in a changed list item whose sibling item is deleted",
@@ -1128,7 +1009,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		},
 		{
 			name: "a quoted paragraph changed to the words of a live item that stands",
-			seed: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n", quote: "Q", orphaned: true,
+			seed: "> red Q\n\n- blue Q\n", upload: "> blue Q\n\n- blue Q\n", quote: "Q", markedIn: "blue Q", markedOf: 2,
 		},
 		{
 			name: "a paragraph changed to the words of the paragraph after it",
@@ -1238,7 +1119,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		{
 			name:   "the first of four equal paragraphs, a unique one among them moved to the front",
 			seed:   "S\n\nS\n\nU\n\nS\n\nS\n",
-			upload: "U\n\nS\n\nS\n\nS\n\nS\n", quote: "S", orphaned: true,
+			upload: "U\n\nS\n\nS\n\nS\n\nS\n", quote: "S",
 		},
 		{
 			name: "a paragraph between two unique ones that cross, its words on both sides of them in the upload",
@@ -1267,7 +1148,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			case row.markedIn == "":
 				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(held), anchorBlock: held})
 			default:
-				marked := rig.blockID(t, row.markedIn)
+				marked := rig.firstBlockID(t, row.markedIn, max(row.markedOf, 1))
 				rig.requireComment(t, "after the upload", comment.ID, placement{quote: row.quote, block: new(marked), anchorBlock: marked})
 			}
 		})
@@ -1275,9 +1156,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 	t.Run("a resolved orphan, then the upload", func(t *testing.T) {
 		rig := newAnchorRig(t, testServerOptions{}, "Q Q\n\nQ\n")
-		// The finder joins the paragraphs with a space and reads "Q Q Q", so the last Q of the
-		// first paragraph is the second occurrence, and " Q" at occurrence 0 is that Q with the
-		// space before it.
 		comment := rig.comment(t, "On the last Q of the first paragraph.", "Q", new(1))
 		first := *comment.Anchor.BlockID
 
@@ -1295,9 +1173,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "Q\n")
 
-		// A closed row takes the clear's rule on an upload too: no block of the upload stands for
-		// the first of two equal paragraphs, but the uploaded Q holds its id, so the resolved
-		// orphan keeps it.
 		if kept := rig.blockID(t, "Q"); kept != first {
 			t.Fatalf("the uploaded Q holds the id %q, want %q, the first paragraph's", kept, first)
 		}
@@ -1328,11 +1203,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 				comment := rig.comment(t, "On beta.", "beta", nil)
 				held := *comment.Anchor.BlockID
 				rig.post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
-				// The comment's write owes a settlement, whose refresh would write the mark's block
-				// id back over the empty one if it ran after the write below.
 				rig.settleNow(t)
-				// A row a release before block ids wrote can hold the empty id, which names no
-				// block (asof's undated writes hold one).
 				if _, err := rig.database.Pool.Exec(context.Background(),
 					`update comments set anchor = jsonb_set(anchor, '{block_id}', '""'::jsonb) where id = $1`,
 					comment.ID); err != nil {
@@ -1341,8 +1212,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 				mark.take(t, rig)
 
-				// A closed row follows its mark only where the tree holds it: where the edit took
-				// the mark out, the row keeps the id it holds, and an empty id names no block.
 				after := placement{quote: "beta", block: new("")}
 				if mark.name == "its mark standing" {
 					after = placement{quote: "beta", block: new(held), anchorBlock: held}
@@ -1392,8 +1261,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	t.Run("a mark across two paragraphs whose words an accept deletes", func(t *testing.T) {
 		rig := newPeerAnchorRig(t, seedLong)
 		comment, held, _ := rig.markAcrossTwoParagraphs(t)
-		// The suggestion runs past the comment's mark, so the comment's mark does not cover it
-		// whole and the accept does not carry it onto the replacement.
 		suggestion := rig.suggestion(t, "beta gamma delta", "omega", nil)
 
 		rig.post(t, "accept the suggestion whose replacement deletes the marked words",
@@ -1471,8 +1338,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 					map[string]any{"summary": "Named before the settlement"})
 
 				if half.quote == "Alpha" {
-					// A read resolves a repeated id to its first holder, which is the marked
-					// half, so the anchor keeps the id it holds.
 					rig.requireComment(t, "after a named version written before the repeat was repaired",
 						comment.ID, placement{quote: "Alpha", block: new(held), anchorBlock: held})
 					rig.settlePeerUpdates(t)
@@ -1510,8 +1375,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			"body": "On beta.", "anchor": map[string]any{"artifact": "spec", "quote": "beta"},
 		}, "alice")
 
-		// The mark lies in the second holder of the id, which no read of the id reaches, so the
-		// create names no block: not the first half, which every read of the id answers with.
 		if created.Anchor == nil || created.Anchor.BlockID != nil {
 			t.Errorf("the create answers the anchor %+v, want one naming no block", created.Anchor)
 		}
@@ -1591,9 +1454,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		peer.barrier(t)
 		rig.upload(t, "Intro.\n\nAlpha\n\nOutro.\n")
 
-		// The upload takes the resolved comment's mark out with the half that held it, and a closed
-		// row whose mark is gone keeps the id it holds while a block holds it, as the uploaded
-		// Alpha does.
 		if kept := rig.blockID(t, "Alpha"); kept != held {
 			t.Fatalf("the uploaded Alpha holds the id %q, want %q, the paragraph's own", kept, held)
 		}
@@ -1676,9 +1536,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		peer.barrier(t)
 		rig.edit(t, "delete the first half, which holds the mark", map[string]any{"op": "delete", "find": "Alpha"})
 
-		// An edit stamps the ids of the tree it starts from before its operations run, which gives
-		// the later half an id of its own, so no block holds the comment's id once the first half
-		// is gone.
 		if later := rig.blockID(t, "beta."); later == held {
 			t.Fatalf("the later half still holds the repeated id %q after the edit", held)
 		}
@@ -1703,9 +1560,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		rig.post(t, "accept the suggestion over the whole of the first half",
 			"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
 
-		// The decided result: an accept leaves a repeat it did not write as it found it, so the
-		// later half holds the comment's id, and the refresh does not tell that half from the one
-		// the mark stood in: the orphan keeps the id beside it.
 		if later := rig.blockID(t, "beta."); later != held {
 			t.Fatalf("the later half holds %q after the accept, want the id %q the peer's split left on it", later, held)
 		}
@@ -1765,8 +1619,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
 			map[string]any{"op": "delete", "find": "gamma "})
 
-		// Two writes would name the later half: the split's refresh finds the mark there, and the
-		// delete's leaves the orphan beside the block the words left. One batch names it too.
 		later := rig.blockID(t, "delta.")
 		if later == held {
 			t.Fatalf("the later half holds the paragraph's own id %q, want the fresh id a split gives it", held)
@@ -1813,8 +1665,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 					map[string]any{"op": "replace", "find": "beta", "with": "beta\n\nExtra."},
 					map[string]any{"op": "delete", "find": "gamma "})
 
-				// The words left the later half, under its fresh id, which an open row would take;
-				// a closed row whose mark is gone keeps the id it holds, which the first half holds.
 				if later := rig.blockID(t, "delta."); later == held {
 					t.Fatalf("the later half holds the paragraph's own id %q, want the fresh id a split gives it", held)
 				}
@@ -1837,10 +1687,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			map[string]any{"op": "delete", "block": held},
 			map[string]any{"op": "insert", "markdown": calloutHolding(held, "beta"), "after": "end"})
 
-		// The decided result of one write that deletes the block and writes its id again: the
-		// refresh runs on the tree the batch left, where a block holds the id, and does not tell
-		// that block from the one that stood there. The row records it so that a later change
-		// to it shows.
 		stood := placement{quote: "beta", orphaned: true, block: new(held), anchorBlock: held}
 		rig.requireComment(t, "after one batch deleted the anchored block and wrote its id again",
 			comment.ID, stood)
@@ -1859,8 +1705,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 			map[string]any{"op": "delete", "block": held},
 			map[string]any{"op": "delete", "find": "gamma "})
 
-		// The later half the marked words left still stands, so the orphan names it, though no
-		// block holds the row's own id any more.
 		later := rig.blockID(t, "delta.")
 		stood := placement{quote: "gamma", orphaned: true, block: new(later), anchorBlock: later}
 		rig.requireComment(t, "after one batch split the paragraph and deleted its first half and the marked words",
@@ -1937,8 +1781,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		peer.barrier(t)
 		rig.settlePeerUpdates(t)
 
-		// The burst's decided result: one settlement follows the peer's updates, and a block
-		// written under the id before it is not told from the block that stood there.
 		rig.requireAsk(t, "after the id was written again and the settlement ran", ask.ID,
 			placement{quote: "beta", block: new(held), anchorBlock: held})
 	})
@@ -2079,8 +1921,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "- Bravo one\n\n  Bravo two\n- Alpha\n\n  two\n")
 
-		// The upload moves the orphan's own item without change, and no other block of either
-		// text holds its content, so the item keeps its id and the orphan stands beside it.
 		stood := placement{quote: "one Alpha", orphaned: true, block: new(item), anchorBlock: item}
 		rig.requireComment(t, "after an upload swapped the two list items", comment.ID, stood)
 		rig.requireCleared(t, "after an upload swapped the two list items", "comments", comment.ID, "")
@@ -2088,9 +1928,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 	for _, across := range []struct {
 		name, blocks string
-		// holder is the block holding both textblocks the quote crosses: the list of the two
-		// items, the table row of the two cells.
-		holder func(t *testing.T, rig *anchorRig) string
+		holder       func(t *testing.T, rig *anchorRig) string
 	}{
 		{name: "two list items", blocks: "- Alpha one\n- Bravo two\n", holder: func(t *testing.T, rig *anchorRig) string {
 			return rig.blockID(t, "- Alpha one")
@@ -2120,8 +1958,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 			rig.upload(t, "Intro, changed.\n\n"+across.blocks+"\nOutro.\n")
 
-			// The upload's own refresh orphans a row whose mark it finds nowhere, so a row it
-			// leaves standing is one whose mark the upload wrote again.
 			rig.requireComment(t, "after an upload that changed only another paragraph", comment.ID,
 				placement{quote: "one Bravo", block: new(holder), anchorBlock: holder})
 		})
@@ -2134,8 +1970,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "Intro.\n\n- Alpha one\n- Between\n- Bravo two\n\nOutro.\n")
 
-		// Each item keeps its stand-in, but the item between them holds text the mark never
-		// covered, so no occurrence stands for the marked one.
 		rig.requireComment(t, "after an upload put an item between the two the quote crosses", comment.ID,
 			placement{quote: "one Bravo", orphaned: true})
 		rig.requireCleared(t, "after an upload put an item between the two the quote crosses",
@@ -2148,10 +1982,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
 
-		// Both paragraphs keep their stand-ins and still follow one another, but fewer tokens
-		// stand between them now, so the mark ends where it ended in the second paragraph's
-		// own content, not at the first one's offset carried over. The mark now lies in the one
-		// item, whose id the text read does not name, so the row takes it from the comment.
 		read := rig.readComment(t, comment.ID)
 		if read.Anchor == nil || read.Anchor.BlockID == nil {
 			t.Fatalf("after an upload made the two items one item of two paragraphs: the comment names no block, anchor %+v", read.Anchor)
@@ -2168,8 +1998,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, "Intro.\n\n> # Head\n>\n> Bravo two one Bravo\n")
 
-		// The heading and the paragraph each stand in, changed, but the only occurrence of the
-		// quote across them is new words at the paragraph's end, which the mark never covered.
 		rig.requireComment(t, "after an upload wrote the quote anew inside the paragraph", comment.ID,
 			placement{quote: "one Bravo", orphaned: true})
 		rig.requireCleared(t, "after an upload wrote the quote anew inside the paragraph", "comments", comment.ID, held)
@@ -2205,8 +2033,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 
 		rig.upload(t, calloutHolding("new", "Q")+"\n")
 
-		// The callout under another id is another block, and its paragraph, unique in both texts,
-		// keeps its id under it and stands for its live block, so the comment stays on Q.
 		rig.requireComment(t, "after an upload wrote a callout under another typed block's id",
 			comment.ID, placement{quote: "Q", block: new(paragraph), anchorBlock: paragraph})
 	})

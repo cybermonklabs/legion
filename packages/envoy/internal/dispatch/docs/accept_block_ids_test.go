@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// blockIDWant is one block of the document a suggestion's write left: where it stands, what it
-// holds, and the id it carries - one the seed wrote, or "new" for an id of its own, which must be
-// non-empty and held by no other block.
 type blockIDWant struct {
 	path []int
 	typ  string
@@ -21,37 +18,17 @@ type blockIDWant struct {
 	id   string
 }
 
-// newBlockID is the id of a block the write made, which is no id the seed wrote and no other
-// block's.
 const newBlockID = "new"
 
-// A write of an accepted or rejected suggestion gives every block it made an id at once, not at
-// the settlement: the splice can make a block of its own to fit a replacement (the leading
-// paragraph of a list item an accept of a rule writes into), a reject's padding makes a cell and
-// a paragraph, and a list fit wraps each block of the replacement in an item of its own. Each is
-// a block the edit made, which takes a new id. The ids are read from the room's tree right
-// after the write, with the settlement an hour away, so what the write itself wrote is what they
-// show. Every other block keeps the id it held, and a repeat the live document carried elsewhere
-// - the seed's last two paragraphs, written under one id as a peer's edit leaves one - still
-// stands: a repeat is the settlement's to repair and a write's to leave as it found it.
-//
-// At the base the made paragraph holds no id, the padded cell and its paragraph hold none, the
-// two wrappers of a list fit hold one id, and where part of the opening item survives, that item
-// and the first wrapper hold one id.
 func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 	t.Parallel()
-	// Two paragraphs under one id, which no suggestion below touches.
 	const tail = "Tail A.\n\nTail B.\n"
 	for _, test := range []struct {
 		name, markdown string
-		// ids are the ids written over the seeded document, one for each of its blocks in
-		// document order.
-		ids []string
-		// quote and with drive an accepted suggestion; inserts drive a browser's insert, which
-		// the case rejects.
-		quote, with string
-		inserts     []string
-		want        []blockIDWant
+		ids            []string
+		quote, with    string
+		inserts        []string
+		want           []blockIDWant
 	}{
 		{
 			name:     "a rule in a list item",
@@ -80,9 +57,6 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 			want: []blockIDWant{
 				{path: []int{0}, typ: "bullet_list", id: "l"},
 				{path: []int{0, 0}, typ: "list_item", id: "i1"},
-				// The accept replaced the whole text of the item's paragraph, so that
-				// paragraph's id goes to the paragraph written first, as it does over any
-				// paragraph's whole text (carryReplacedBlockIDs).
 				{path: []int{0, 0, 0}, typ: "paragraph", text: "a", id: "i1p"},
 				{path: []int{0, 1}, typ: "list_item", id: newBlockID},
 				{path: []int{0, 1, 0}, typ: "paragraph", text: "b", id: newBlockID},
@@ -91,9 +65,6 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 			},
 		},
 		{
-			// The opening item's id stands on the paragraph inside the second item too, a repeat
-			// as a peer's edit leaves one. The accept replaces that paragraph, and the first
-			// wrapper keeps the opening item's id all the same: the write repairs no repeat.
 			name:     "two paragraphs over two list items, the opening item's id repeated inside the second",
 			markdown: "- one\n- two\n\n" + tail,
 			ids:      []string{"l", "x", "i1p", "i2", "x", "dup", "dup"},
@@ -110,9 +81,6 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 			},
 		},
 		{
-			// The insert runs from the paragraph into the first header cell, so rejecting it
-			// joins the two and leaves the row a cell short, which the reject pads as the
-			// browser's table plugin does.
 			name:     "a reject that pads a table row",
 			markdown: "Intro QQ\n\n| ZZNext | b |\n| --- | --- |\n| c | d |\n\n" + tail,
 			ids: []string{
@@ -138,8 +106,6 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 			},
 		},
 		{
-			// Part of the opening item survives the splice, so that item keeps its id and every
-			// wrapper the fit made takes one of its own.
 			name:     "a part of the opening item and the next item",
 			markdown: "- redONE\n- TWO\n\n" + tail,
 			ids:      []string{"l", "i1", "i1p", "i2", "i2p", "dup", "dup"},
@@ -186,9 +152,6 @@ func TestASuggestionsWriteGivesTheBlocksItMakesAnIDAtOnce(t *testing.T) {
 	}
 }
 
-// writeBlockIDs gives each block of the seeded document, in document order, the id ids names for
-// it, through the live room as a browser's own edit writes ids. Two blocks take one id where ids
-// names it twice, which is the live repeat the write must leave alone.
 func writeBlockIDs(t *testing.T, service *Service, artifactID string, ids []string) {
 	t.Helper()
 	var broke string
@@ -208,10 +171,6 @@ func writeBlockIDs(t *testing.T, service *Service, artifactID string, ids []stri
 	}
 }
 
-// checkWrittenBlockIDs holds the document the write left against want: the same blocks in the
-// same places, each under the id the case names. A block the case gives a new id must hold a
-// non-empty one that the seed wrote on none and that no other block holds; a block the case
-// names by a written id must hold exactly that one, whether or not another block holds it too.
 func checkWrittenBlockIDs(t *testing.T, ids []string, want []blockIDWant, tree *pmdoc.Node) {
 	t.Helper()
 	blocks := blocksInDocumentOrder(tree)
@@ -252,8 +211,6 @@ func checkWrittenBlockIDs(t *testing.T, ids []string, want []blockIDWant, tree *
 	}
 }
 
-// blockIDShapes says what each block of a document holds and which id it carries, so a failure
-// prints the write's whole answer.
 func blockIDShapes(blocks []blockAt) string {
 	shapes := make([]string, 0, len(blocks))
 	for _, block := range blocks {

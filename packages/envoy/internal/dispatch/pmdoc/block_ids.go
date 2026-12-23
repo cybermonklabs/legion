@@ -1,18 +1,22 @@
 package pmdoc
+
 import (
 	"cmp"
 	"crypto/rand"
 	"fmt"
+	"github.com/google/uuid"
 	"slices"
 	"strings"
 	"sync"
-	"github.com/google/uuid"
 )
+
 const BlockIDAttr = "blockId"
+
 var blockIDGenerator = struct {
 	sync.RWMutex
 	mint func() string
 }{mint: newBlockID}
+
 func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.Lock()
 	defer blockIDGenerator.Unlock()
@@ -28,13 +32,17 @@ func MintBlockID() string {
 	blockIDGenerator.RUnlock()
 	return mint()
 }
+
 var blockIDEntropy blockIDBytes
+
 const blockIDEntropyIDs = 256
+
 type blockIDBytes struct {
 	sync.Mutex
 	bytes  [blockIDEntropyIDs * len(uuid.UUID{})]byte
 	unread int
 }
+
 func (b *blockIDBytes) Read(p []byte) (int, error) {
 	b.Lock()
 	defer b.Unlock()
@@ -152,11 +160,13 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 	})
 	return blockID, nil
 }
+
 type RangeBlock struct {
-	ID string
+	ID          string
 	FirstHolder bool
 	InsideBlock bool
 }
+
 func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
 	if tree == nil || tree.Type != "doc" {
 		return nil, nil, ErrTargetNotFound

@@ -1036,15 +1036,15 @@ func removedBlockError(blockID string, removal batchRemoval) error {
 }
 
 type editBatch struct {
-	tree       *pmdoc.Node
-	beforeTree *pmdoc.Node
-	before     string
-	unchanged  []int
-	operations int
-	written    []operationWrite
+	tree         *pmdoc.Node
+	beforeTree   *pmdoc.Node
+	before       string
+	unchanged    []int
+	operations   int
+	written      []operationWrite
 	removedMarks map[pmdoc.MarkRef]markRecord
-	moveBlocks map[string]bool
-	backs      blockReadBacks
+	moveBlocks   map[string]bool
+	backs        blockReadBacks
 }
 
 type operationWrite struct {

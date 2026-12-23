@@ -9,6 +9,11 @@ import (
 type StandIns struct {
 	live, parsed *Node
 	blocks       map[*Node]*Node
+	unread       map[*Node]bool
+}
+
+func (s *StandIns) Unread(block *Node) bool {
+	return s != nil && s.unread[block]
 }
 
 func (s *StandIns) In(live, tree *Node) (map[*Node]*Node, error) {
@@ -69,15 +74,19 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		return nil, fmt.Errorf("pmdoc: the live document without its anchor marks holds other blocks: %w", err)
 	}
 	named := blockIDCounts(next)
-	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}}
-	for block, pair := range alignUpload(compared, next, written, budget).pairs {
+	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}}
+	alignment := alignUpload(compared, next, written, budget)
+	for block, pair := range alignment.pairs {
 		if pair.standsIn {
 			stands.blocks[held[block]] = pair.next
 		}
-		if !pair.carries || pair.kind == pairChanged && !isUntypedContainer(pair.next.Type) {
+		if pair.carry == nil {
 			continue
 		}
-		carryID(pair.next, block, named)
+		carryID(pair.carry, block, named)
+	}
+	for block := range alignment.unread {
+		stands.unread[held[block]] = true
 	}
 	return stands, nil
 }
@@ -170,4 +179,11 @@ func unchangedContentAttrs(next, live *Node) bool {
 		return attrsEqualButBlockID(next.Attrs, live.Attrs)
 	}
 	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, true)
+}
+
+func sameContainerAttrs(next, live *Node) bool {
+	n, l := &Node{Type: next.Type, Attrs: next.Attrs}, &Node{Type: live.Type, Attrs: live.Attrs}
+	setListSpread(n, Attr[bool]{})
+	setListSpread(l, Attr[bool]{})
+	return unchangedContentAttrs(n, l)
 }

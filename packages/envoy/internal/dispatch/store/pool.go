@@ -546,7 +546,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-one names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -586,8 +585,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
-//     (api.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -596,11 +593,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
-// The embeddings, meaning vector, search items and anchor artifact spelling fills are not loops
-// of a cadence: each runs until its progress row reads done. Each holds a connection for its pass
-// and retries after a failed or skipped pass; the meaning fill can pause while an operator takes a
-// backup. Each connection goes back once its pass is done, so each fill is counted like any other
-// caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
 // lease, since the transaction lock each of its batches and each of the fill's batches takes
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
@@ -641,17 +633,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the search items fill one more, the anchor artifact spelling fill one more, the meaning
-// vector fill one more, the check states settler one more, the HNSW freeze one more, the four
-// sequential boot repairs one more and the CI intake's hold two more. The parent status repair
-// before a process serves uses issue owner locks instead of a lease. The HNSW freeze also opens
-// one direct work connection (HNSWFreezeConnections), so a serving process opens at most 131
-// connections (ConnectionsPerProcess, including healthRetirementAllowance taken from
-// sharedPoolSize). Three such processes need 393 connections against the Dispatch deployment's
-// configured 800. A tier with max_connections=500 and three reserved slots admits three processes
-// at that ceiling, not four: 4*131=524 exceeds 497. A tier with 800 admits six (786 of 797), not
-// seven. Count serving, surge and terminating pods and other clients together, and read SHOW
-// max_connections before changing a deployment's replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop

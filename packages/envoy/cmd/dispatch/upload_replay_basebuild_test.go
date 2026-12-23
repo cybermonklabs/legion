@@ -1,14 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads the
-// base release the Verification document's preamble builds once per head (baseRelease), and a
-// replay: two versions of one document and the quotes of the comments on it, which a caller reads
-// from the Dispatch that holds them into the directory UPLOAD_REPLAY_DIR names when the run starts
-// (first.md, second.md and quotes.txt, one quote a line), since this repository is public and holds
-// none of them. It is run as
-//
-//	UPLOAD_REPLAY_DIR=<dir> go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged$' -count=1 -v
-
 package main
 
 import (
@@ -31,20 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// replayInput is the replay a caller read from Dispatch: a document's text before and after one
-// whole-document upload, and the quotes of the comments anchored on it before that upload.
 type replayInput struct {
 	first, second string
 	quotes        []string
 }
 
-// blockPointerAttribute is a typed block's attribute that names blocks of documents by their
-// dispatch:// address (serves, needs, parent), as a directive's opening line writes it.
 var blockPointerAttribute = regexp.MustCompile(` (serves|needs|parent)="[^"]*"`)
 
-// withoutBlockPointers is text with every block pointer attribute taken off its typed blocks: they
-// name blocks of documents the replay's database does not hold, which an upload refuses, and the
-// replay is of the blocks and their text, which keep their places and their words.
 func withoutBlockPointers(text string) string {
 	lines := strings.Split(text, "\n")
 	for index, line := range lines {
@@ -86,13 +70,10 @@ func readReplayInput(t *testing.T) replayInput {
 	return input
 }
 
-// replayBlock is one block of a document's text read with blocks=true: its id and its type, and
-// the markdown its range indexes, which is what it holds.
 type replayBlock struct {
 	id, kind, markdown string
 }
 
-// readReplayBlocks is every block of the document as the text route answers it with blocks=true.
 func readReplayBlocks(t *testing.T, p *dispatchProcess, artifactID string) []replayBlock {
 	t.Helper()
 	body := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text?blocks=true", "", http.StatusOK)
@@ -121,8 +102,6 @@ func readReplayBlocks(t *testing.T, p *dispatchProcess, artifactID string) []rep
 	return blocks
 }
 
-// uniqueContents is the id of each block whose type and markdown no other block of the whole
-// document shares, under any parent: an upload keeps the id of such a block wherever it moved it.
 func uniqueContents(blocks []replayBlock) map[string]string {
 	ids, seen := map[string]string{}, map[string]int{}
 	for _, block := range blocks {
@@ -138,12 +117,6 @@ func uniqueContents(blocks []replayBlock) map[string]string {
 	return ids
 }
 
-// heldInPlace pairs each block of before that is not unique in both texts with the block of after
-// that R5 says keeps its id: a block in a gap between two blocks unique in both texts that keep
-// their places, where the gap reads the same in both. An anchor keeps its place where no other
-// block unique in both texts crosses it, so every longest common subsequence of those blocks holds
-// it. The gap is read in document order, parents and children alike, so a gap that reads the same
-// holds the same blocks under the same parents.
 func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 	key := func(block replayBlock) string { return block.kind + "\x00" + block.markdown }
 	count := func(blocks []replayBlock) map[string]int {
@@ -191,10 +164,6 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 		if !same {
 			continue
 		}
-		// A block unique in both texts is an anchor, so every block between two consecutive
-		// anchors is repeated in one text or the other: one repeated before, and one unique
-		// before that the upload repeated, which uniqueContents leaves out of the texts' unique
-		// blocks.
 		for offset := 1; offset < q.before-p.before; offset++ {
 			pairs = append(pairs, [2]replayBlock{before[p.before+offset], after[p.after+offset]})
 		}
@@ -202,13 +171,6 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 	return pairs
 }
 
-// settledReplay is settledDocument with a bound a document of a megabyte settles within: its
-// settlement reads, stamps and indexes every block of the text, which can take minutes in a slow
-// pod where a small document takes a second. It reads the pending-settlement row until the
-// server's own timer has settled the document, and only then closes the rooms with the quiesce
-// hook, so each later upload loads its room from the store: the hook stops every settle timer and
-// ends a settlement that has not opened its transaction (docs.Service.Quiesce), so asking it while
-// the document still owes one would cancel the settlement the wait is for.
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Minute)
@@ -226,8 +188,6 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 		testwait.UntilPolling(t, 2*oneAnswerSettleDelay, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
 			return "owed", !owes()
 		})
-		// A server still settling another document answers the quiesce hook after the hook's own
-		// wait, which then times out; the wait asks again until its deadline.
 		answer := quiesceWithin(t, ctx, p, 2*time.Minute)
 		if answer.status == http.StatusGatewayTimeout && answer.code() == "TEST_HOOK_TIMEOUT" && time.Now().Before(deadline) {
 			continue
@@ -241,9 +201,6 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 	}
 }
 
-// quiesceWithin asks p's quiesce hook and fails the test if no answer comes within bound: the hook
-// answers within its own wait, so a process that answers nothing is stuck, and the package's
-// client, which sets no timeout, would leave the wait blocked until the binary's deadline.
 func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound time.Duration) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, bound)
@@ -267,19 +224,12 @@ func quiesceWithin(t *testing.T, ctx context.Context, p *dispatchProcess, bound 
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
-// replayFindings is what a replay found against one build: the blocks both texts hold that R5
-// says keep their ids (each block unique in both texts, and each repeated block heldInPlace
-// pairs), each of them the upload gave another id, and each comment whose anchor_block names no
-// block, or another block than the paragraph that holds its quote.
 type replayFindings struct {
 	kept, keptRepeated int
 	lost               []string
 	misnamed           []string
 }
 
-// replayUpload writes the replay's first text as a document under binary on a database of its
-// own, anchors a comment on each quote, uploads the second text over it and reads what the
-// upload left.
 func replayUpload(t *testing.T, binary string, input replayInput) replayFindings {
 	t.Helper()
 	ctx := context.Background()
@@ -393,12 +343,6 @@ func replayUpload(t *testing.T, binary string, input replayInput) replayFindings
 	return found
 }
 
-// An upload that inserts blocks before typed blocks and moves others out, replayed from a
-// document that lost the ids of its unchanged blocks to one (c-upload-ids, part 2): under this
-// head each block both texts hold once each keeps its id, so does each repeated block in a gap
-// whose two anchors kept their places, and each comment's anchor_block names the paragraph that
-// holds its quote. Under the base release the same replay loses ids, which is the control that
-// the replay reaches the defect.
 func TestAReplayedUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged(t *testing.T) {
 	input := readReplayInput(t)
 	base := baseRelease(t)

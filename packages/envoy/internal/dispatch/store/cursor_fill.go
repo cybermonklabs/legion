@@ -34,7 +34,6 @@ type CursorFill struct {
 	// priority_members fill batch", "an issue_resolved fill batch").
 	name, table, article string
 	// gone is the sentinel every read of the progress row wraps an absent row or table in
-	// (ProgressRowGone).
 	gone error
 	// recompute writes the fill's rows for $1, a batch of issue keys, and nothing below them: the
 	// projection's recompute, or the update of the fields priority_members stores from each row's

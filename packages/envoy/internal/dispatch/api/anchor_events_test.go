@@ -19,14 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// anchorEventSpec is the document every row of the inventory anchors in: the comment and the ask
-// of a row stand on beta, in the paragraph a peer deletes before the row's writer runs.
 const anchorEventSpec = "Intro.\n\nAlpha beta.\n\nOutro.\n"
 
-// anchorFields are the three fields of an anchor that a write leaves and a state event carries:
-// the as-of read takes the newest state event's anchor (asof.CommentStateTypes,
-// asof.AskStateTypes), so an event built before the write's own refresh names at a cut a quote,
-// a flag or a block the row no longer holds.
 type anchorFields struct {
 	Quote    string  `json:"quote"`
 	Orphaned bool    `json:"orphaned"`
@@ -41,8 +35,6 @@ func (a anchorFields) String() string {
 	return fmt.Sprintf("quote %q orphaned %t block_id %s", a.Quote, a.Orphaned, block)
 }
 
-// newAnchorEventRig is an anchorRig for one row of the inventory, with the as-of world of the
-// same server: the rows that read at a cut need the server Register mounted.
 func newAnchorEventRig(t *testing.T, options testServerOptions, markdown string) (*anchorRig, *asOfThreadWorld) {
 	t.Helper()
 	handler, database, deps, served := newRegisteredTestServer(t, options)
@@ -58,9 +50,6 @@ func newAnchorEventRig(t *testing.T, options testServerOptions, markdown string)
 	return rig, &asOfThreadWorld{handler: handler, served: served}
 }
 
-// peerDeletesTheAnchoredBlock takes the anchored paragraph out of the live document through a
-// browser peer, with no settlement after it: the writer that runs next refreshes the anchors in
-// its own transaction, which is where an event built before that refresh is left stale.
 func peerDeletesTheAnchoredBlock(t *testing.T, rig *anchorRig) {
 	t.Helper()
 	peer := rig.peer(t)
@@ -68,7 +57,6 @@ func peerDeletesTheAnchoredBlock(t *testing.T, rig *anchorRig) {
 	peer.barrier(t)
 }
 
-// rowAnchor is the anchor the row holds now, and whether it holds one at all.
 func rowAnchor(t *testing.T, database *store.Store, table, id string) (anchorFields, bool) {
 	t.Helper()
 	var encoded []byte
@@ -79,9 +67,6 @@ func rowAnchor(t *testing.T, database *store.Store, table, id string) (anchorFie
 	return decodeAnchorFields(t, "the "+table+" row", encoded)
 }
 
-// eventAnchor is the anchor the newest event of kind naming the row id carries, and whether that
-// event's payload holds one at all. It fails the row where no such event stands after the event
-// id after.
 func eventAnchor(t *testing.T, database *store.Store, kind, id string, after int64) (anchorFields, bool) {
 	t.Helper()
 	var eventID int64
@@ -107,9 +92,6 @@ func decodeAnchorFields(t *testing.T, what string, encoded []byte) (anchorFields
 	return anchor, true
 }
 
-// requireEventCarriesTheRowsAnchor holds the writer's event to the anchor its own write left: the
-// row's quote, orphaned flag and block id as the row holds them after the commit. A row that
-// holds no anchor asks that the event carries none either.
 func requireEventCarriesTheRowsAnchor(t *testing.T, database *store.Store, kind string, write anchoredEventWrite) {
 	t.Helper()
 	carried, carries := eventAnchor(t, database, kind, write.id, write.after)
@@ -124,17 +106,11 @@ func requireEventCarriesTheRowsAnchor(t *testing.T, database *store.Store, kind 
 	}
 }
 
-// anchoredEventWrite is what one row's fixture reached: the table and id of the row whose anchor
-// the event must carry, and the event id the writer's event stands after, which a row whose
-// fixture writes that event type more than once names.
 type anchoredEventWrite struct {
 	table, id string
 	after     int64
 }
 
-// anchoredEventRow is one writer of a state event the as-of read takes: its name, the event it
-// writes, the server options its fixture needs, and the fixture itself, which reaches a
-// successful call of that writer.
 type anchoredEventRow struct {
 	writer  string
 	event   string
@@ -142,9 +118,6 @@ type anchoredEventRow struct {
 	run     func(t *testing.T, rig *anchorRig, world *asOfThreadWorld) anchoredEventWrite
 }
 
-// anchoredEventRows is one row per writer of a comment's or an ask's state events, the events the
-// as-of read takes a row's state from. Each row's fixture reaches a successful call of its
-// writer, and the test holds the event that writer emitted to the anchor its write left.
 func anchoredEventRows(t *testing.T) []anchoredEventRow {
 	peerOptions := testServerOptions{settle: time.Hour, documentSocket: true}
 	settling := testServerOptions{settle: 20 * time.Millisecond, documentSocket: true}
@@ -187,7 +160,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				if answered.Code != http.StatusCreated {
 					t.Fatalf("the session's answer to its mention: status=%d body=%s", answered.Code, answered.Body.String())
 				}
-				// The event carries the reply, whose own anchor is none, as its row's is.
 				return anchoredEventWrite{table: "comments", id: decodeBody[model.Comment](t, answered).ID}
 			},
 		},
@@ -223,8 +195,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 		{
 			writer: "the accept", event: "suggestion.accepted", options: testServerOptions{settle: time.Hour},
 			run: func(t *testing.T, rig *anchorRig, _ *asOfThreadWorld) anchoredEventWrite {
-				// The suggestion keeps its mark, and its replace_with writes a callout under an
-				// id of its own in the whole of the marked block's place.
 				suggestion := rig.suggestion(t, "Alpha beta.", calloutHolding("written-callout", "Replaced."), nil)
 				rig.post(t, "accept the suggestion over the whole block",
 					"/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{})
@@ -254,8 +224,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			run: func(t *testing.T, rig *anchorRig, _ *asOfThreadWorld) anchoredEventWrite {
 				comment := rig.comment(t, "On beta.", "beta", nil)
 				peerDeletesTheAnchoredBlock(t, rig)
-				// The body edit's refresh takes the edited comment's own pending event builder,
-				// so this comment.anchor_refreshed is the route's and not the refresh's own.
 				rig.postPatch(t, "edit the comment's body", "/api/v1/comments/"+comment.ID,
 					map[string]any{"body": "On beta, rewritten."})
 				return anchoredEventWrite{table: "comments", id: comment.ID}
@@ -344,8 +312,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 			run: func(t *testing.T, rig *anchorRig, _ *asOfThreadWorld) anchoredEventWrite {
 				ask := rig.ask(t, "Is beta right?", "beta")
 				peerDeletesTheAnchoredBlock(t, rig)
-				// The close settles the issue's documents before it opens its transaction, so the
-				// anchor is refreshed before the withdrawal reads the ask.
 				rig.postPatch(t, "close the issue", "/api/v1/issues/"+rig.key, map[string]any{"status": "done"})
 				return anchoredEventWrite{table: "asks", id: ask.ID}
 			},
@@ -357,8 +323,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 				held := *ask.Anchor.BlockID
 				peerDeletesTheAnchoredBlock(t, rig)
 				rig.postPatch(t, "close the issue", "/api/v1/issues/"+rig.key, map[string]any{"status": "done"})
-				// The row the close left, which the reopen's own event must carry again: its
-				// anchor is cleared, since the block the ask stood in is gone.
 				closed, _ := rowAnchor(t, rig.database, "asks", ask.ID)
 				if !closed.Orphaned || closed.BlockID != nil {
 					t.Errorf("after the close the ask's row reads %s, want it orphaned and naming no block", closed)
@@ -381,8 +345,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 		{
 			writer: "the approval request", event: "ask.opened", options: settling,
 			run: func(t *testing.T, rig *anchorRig, _ *asOfThreadWorld) anchoredEventWrite {
-				// The server makes an approval request with no anchor, so the event and the row
-				// both hold none.
 				request := requestApproval(t, rig.handler, rig.spec)
 				return anchoredEventWrite{table: "asks", id: request.ID}
 			},
@@ -475,8 +437,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 					t.Fatalf("delete the answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 				}
 				settleDocument(t, rig.handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
-				// A row written before settlement's current rule: the retraction stands while the
-				// answer survives only in the events, which the restoration answers again.
 				if _, err := rig.database.Pool.Exec(context.Background(), `
 					update asks
 					set state = 'resolved', answer = null,
@@ -496,8 +456,6 @@ func anchoredEventRows(t *testing.T) []anchoredEventRow {
 	}
 }
 
-// restoreAskBlock writes the ask block back into the document, as a person undoing its deletion
-// does.
 func restoreAskBlock(t *testing.T, handler http.Handler, artifactID string) {
 	t.Helper()
 	restored := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -508,8 +466,6 @@ func restoreAskBlock(t *testing.T, handler http.Handler, artifactID string) {
 	}
 }
 
-// postPatch sends one PATCH of the API's own routes as alice and fails the row unless it was
-// taken.
 func (r *anchorRig) postPatch(t *testing.T, what, target string, body any) {
 	t.Helper()
 	response := dispatchRequest(t, r.handler, http.MethodPatch, target, body, "alice")
@@ -518,12 +474,6 @@ func (r *anchorRig) postPatch(t *testing.T, what, target string, body any) {
 	}
 }
 
-// Every writer of a state event the as-of read takes carries the anchor its own write left. The
-// as-of read of a comment or an ask at a cut takes the newest state event's anchor
-// (asof.CommentStateTypes, asof.AskStateTypes), so a payload a route built before its own
-// transaction's anchor refresh would name at that cut a quote, an orphaned flag or a block the
-// write had already taken off the row. One row per writer, each fixture reaching a successful
-// call of that writer, and the test fails for a state type no row names.
 func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testing.T) {
 	t.Parallel()
 	rows := anchoredEventRows(t)
@@ -546,17 +496,6 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 		})
 	}
 
-	// The accept and the reject of a suggestion whose mark is gone answer 409 ANCHOR_ORPHANED and
-	// commit the orphaning with a comment.anchor_refreshed of their own, built from the comment
-	// the write read before recordOrphanedCommentAnchor set the flag: the event carries the
-	// orphaned row, says the flag it read, and a cut before the 409 reads the anchor as not
-	// orphaned. The reopen row below it is the one writer whose fixture needs a server of its
-	// own, with the roots of The Spec configured.
-
-	// The reopen of an issue whose approval request its close withdrew judges that request again,
-	// and leaves it resolved where the document breaks the form of The Spec. The ask.resolved is
-	// the reopen's own, not the close's, and the request holds no anchor: the event holds none
-	// either.
 	t.Run("the issue's reopen that leaves a request resolved (ask.resolved)", func(t *testing.T) {
 		fault := formFaults[0]
 		tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: 20 * time.Millisecond})
@@ -569,8 +508,6 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 		peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 		testcleanup.Add(t, peer.close)
 		closeIssueThroughPatch(t, tree.handler, tree.database, issue.Key)
-		// The document breaks the form while the issue is closed, as version 2, which the reopen
-		// judges the withdrawn request against.
 		closed := closedEditFixture{
 			handler: tree.handler, database: tree.database, documents: documents,
 			spec: issue.PrimaryArtifactID, peer: peer,
@@ -644,10 +581,6 @@ func TestEveryWriterOfAnAnchoredStateEventCarriesTheAnchorTheWriteLeft(t *testin
 	}
 }
 
-// refreshEventOrphanedBefore reads the newest anchor-refresh event of kind naming the row id that
-// stands after the event after: whether such an event stands at all, whether its payload carries
-// orphaned_before, and the flag it carries. A refresh that changes neither the quote nor the
-// orphaned flag writes no event at the base, so a row holds the two apart.
 func refreshEventOrphanedBefore(t *testing.T, database *store.Store, kind, id string, after int64) (bool, bool, bool) {
 	t.Helper()
 	var stands bool
@@ -666,8 +599,6 @@ func refreshEventOrphanedBefore(t *testing.T, database *store.Store, kind, id st
 	return stands, true, *flag
 }
 
-// refreshEventBlockID is the block id the newest anchor-refresh event of kind naming the row id
-// after the event after names, "" for none, and whether such an event stands at all.
 func refreshEventBlockID(t *testing.T, database *store.Store, kind, id string, after int64) (string, bool) {
 	t.Helper()
 	var stands bool
@@ -686,9 +617,6 @@ func refreshEventBlockID(t *testing.T, database *store.Store, kind, id string, a
 	return *block, stands
 }
 
-// requireOrphanedBefore holds the newest anchor-refresh event of the row, written after the event
-// after, to carrying orphaned_before as want: the flag the refresh read on the row before it
-// wrote the row again.
 func requireOrphanedBefore(t *testing.T, database *store.Store, when, kind, id string, after int64, want bool) {
 	t.Helper()
 	stands, carried, flag := refreshEventOrphanedBefore(t, database, kind, id, after)
@@ -698,12 +626,6 @@ func requireOrphanedBefore(t *testing.T, database *store.Store, when, kind, id s
 	}
 }
 
-// A refresh event says the orphaned flag it read on the row, in the payload field orphaned_before,
-// so that an as-of read can tell a restoration from a refresh that kept an orphan. The rows read
-// the raw payloads the two commits write: a first orphaning carries the field as false, an
-// explicit restoration of the mark carries it true, and the two refreshes that write no event at
-// all at the base - a split that moves an attached anchor's block id, and a clear of an
-// already-orphaned row - write one at the head.
 func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 	t.Parallel()
 
@@ -734,7 +656,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 		}
 		before := lastEventID(t, rig.database)
 
-		// The rows' own marks come back, which is the one way an orphan attaches again.
 		peer.edit(t, func(tree *pmdoc.Node) error {
 			return restoreMarkedRun(tree, "beta", []pmdoc.Mark{
 				{Type: string(docs.MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(comment.Anchor.MarkID)}}},
@@ -762,8 +683,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 		peer.barrier(t)
 		rig.settlePeerUpdates(t)
 
-		// The base writes no event at all here: the quote and the orphaned flag are as they were,
-		// and only the block id moved.
 		requireOrphanedBefore(t, rig.database, "after the split that moved its block id",
 			"comment.anchor_refreshed", comment.ID, before, false)
 		if moved, stands := refreshEventBlockID(t, rig.database, "comment.anchor_refreshed", comment.ID, before); stands &&
@@ -777,7 +696,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 		comment := rig.comment(t, "On beta.", "beta", nil)
 		held := *comment.Anchor.BlockID
 		peer := rig.peer(t)
-		// The marked words alone go first, which orphans the comment while its block stands.
 		peer.edit(t, func(tree *pmdoc.Node) error { return dropMarkedRuns(tree) })
 		peer.barrier(t)
 		rig.settlePeerUpdates(t)
@@ -790,8 +708,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 		peer.barrier(t)
 		rig.settlePeerUpdates(t)
 
-		// The base writes no event here either: the row was orphaned already, and only the block
-		// id the clear took changed.
 		requireOrphanedBefore(t, rig.database, "after the block of an orphan was deleted",
 			"comment.anchor_refreshed", comment.ID, before, true)
 		if cleared := rig.clearEvents(t, comment.ID); !slices.Contains(cleared, held) {
@@ -800,8 +716,6 @@ func TestARefreshEventSaysTheOrphanedFlagItRead(t *testing.T) {
 	})
 }
 
-// restoreMarkedRun writes the words a comment or an ask was written about back into the block
-// they stood in, under the marks that covered them: the one edit that attaches an orphan again.
 func restoreMarkedRun(tree *pmdoc.Node, words string, marks []pmdoc.Mark) error {
 	for _, child := range tree.Children {
 		if !strings.HasPrefix(blockText(child), "Alpha") {

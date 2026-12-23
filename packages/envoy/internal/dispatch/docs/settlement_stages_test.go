@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// A settlement's stages run one at a time here, each over a live service and its PostgreSQL: a
-// stage reads the room's live instance and writes through a transaction holding the document's
-// owner row, so none of them can be called without the stages before it having run
-// (settleRoomWithin). The helpers below run the stages before the one a test drives exactly as
-// settleRoomWithin runs them.
-
-// stageSettlement is the settlement settleRoomWithin builds for the room's current generation,
-// before any stage has run: the room's state, the generation the room stands at, and how the
-// settlement reports a stop short.
 func stageSettlement(t *testing.T, service *Service, artifactID string) *settlement {
 	t.Helper()
 	state := service.room(artifactID)
@@ -38,13 +29,6 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	return settle
 }
 
-// openStageTransaction opens what settleRoomWithin opens between take and readLocked: the
-// settlement's ledger and the cursor of the instance it holds, a transaction holding the
-// document's owner row, the issue's state as that row reads (issueClosed), and the context the
-// stages after take read and write through. The transaction is rolled back when the test ends,
-// and what the settlement wrote into the room is discarded with it, as abandon discards it, so a
-// settlement left half-run holds neither the document's advisory lock nor the room's persistence
-// worker. A settlement whose own stage committed the transaction finished its writes itself.
 func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
 	t.Helper()
 	service, artifactID := settle.service, settle.room
@@ -70,8 +54,6 @@ func openStageTransaction(t *testing.T, settle *settlement, parent context.Conte
 	return withOwnerVerified(ctx)
 }
 
-// requireStageGoesOn requires the stage named to have left the settlement going on, rather than
-// ending it with an outcome of its own.
 func requireStageGoesOn(t *testing.T, stage string, step settleStep, outcome settleOutcome) {
 	t.Helper()
 	if step != settleOn {
@@ -79,14 +61,8 @@ func requireStageGoesOn(t *testing.T, stage string, step settleStep, outcome set
 	}
 }
 
-// anchoredStageComment is the comment each row of TestTheStampOnlySettlementRefreshesItsAnchors
-// and TestTheBlockIDBackfillAndASettlementBothFinish anchors in its document. One id serves them
-// all: each row runs on a database of its own (newTestService).
 const anchoredStageComment = "00000000-0000-4000-8000-0000000000e1"
 
-// anchorCommentOn marks quote in the document with the comment anchoredStageComment and inserts
-// that comment's row holding the anchor the mark left, as a comment made through the API holds
-// it. It answers the block id the anchor names, the block the mark lies in.
 func anchorCommentOn(t *testing.T, service *Service, artifactID, quote string) string {
 	t.Helper()
 	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
@@ -114,10 +90,6 @@ func anchorCommentOn(t *testing.T, service *Service, artifactID, quote string) s
 	return held
 }
 
-// splitKeepingTheBlockID splits the top-level block holding word in two, right before word, with
-// both halves under the block's own id and the run holding word, which carries the comment's
-// mark, wholly in the second: the repeat peers' merged edits can leave on two blocks until a
-// settlement repairs it, with the mark in the half the repair renames.
 func splitKeepingTheBlockID(t *testing.T, word string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -147,8 +119,6 @@ func splitKeepingTheBlockID(t *testing.T, word string) func(*pmdoc.Node) *pmdoc.
 			for _, children := range [][]*pmdoc.Node{before, after} {
 				halves = append(halves, &pmdoc.Node{Type: block.Type, Attrs: block.Attrs, Children: children})
 			}
-			// The space the split leaves at the end of the first half, which the browser's split
-			// keeps and the renderer would not.
 			if last := before[len(before)-1]; last.Type == "text" {
 				last.Text = strings.TrimRight(last.Text, " ")
 			}
@@ -162,8 +132,6 @@ func splitKeepingTheBlockID(t *testing.T, word string) func(*pmdoc.Node) *pmdoc.
 	}
 }
 
-// repeatTheBlockID gives the top-level block holding word the id of the block holding other, so
-// the document holds one id on two blocks, which is the repair a stamp makes.
 func repeatTheBlockID(t *testing.T, word, other string) func(*pmdoc.Node) *pmdoc.Node {
 	t.Helper()
 	return func(tree *pmdoc.Node) *pmdoc.Node {
@@ -187,7 +155,6 @@ func repeatTheBlockID(t *testing.T, word, other string) func(*pmdoc.Node) *pmdoc
 	}
 }
 
-// blockRunText is the text of block's own runs.
 func blockRunText(block *pmdoc.Node) string {
 	var text strings.Builder
 	for _, run := range block.Children {
@@ -196,19 +163,12 @@ func blockRunText(block *pmdoc.Node) string {
 	return text.String()
 }
 
-// awaitDurableRoomUpdates waits until every update the room has taken has reached its
-// persistence and landed, as settleCurrentGeneration waits before it settles.
 func awaitDurableRoomUpdates(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
 	awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
 	awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
 }
 
-// uploadCommittedNotPublished writes markdown over the whole document in a transaction of its
-// own and commits it without publishing it: the store holds the upload, and the room still holds
-// the document as it stood, with the marks the upload took out of it
-// (TestSettlementBetweenCommitAndPublishWaitsForTheWrite). The write is published when the test
-// ends, before the service is shut down.
 func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, markdown string) {
 	t.Helper()
 	precondition := liveDocumentToken(t, service, artifactID)
@@ -229,13 +189,6 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 	testcleanup.Add(t, ledger.publish)
 }
 
-// commitTheStampAlone runs the stages settleRoomWithin runs before commitStamp and then commits
-// the stamp, on the settlement's own ledger with its transaction as the writer, as
-// settleRoomWithin sets it: openStageTransaction leaves the writer unset, which would run the
-// repair's append at once rather than in the write phase, and the refresh of commitStamp reads
-// the store between the two. moved, where the test gives one, moves the document under the
-// settlement's read, as a live write's slot does; a test whose document is already moved gives
-// none.
 func commitTheStampAlone(t *testing.T, service *Service, artifactID string, moved func()) {
 	t.Helper()
 	settle := stageSettlement(t, service, artifactID)
@@ -263,12 +216,6 @@ func commitTheStampAlone(t *testing.T, service *Service, artifactID string, move
 	requireNoSuppressedSlots(t, service, artifactID, "after the stamp committed alone")
 }
 
-// A settlement that commits its block-id stamp alone, the document having moved under its read,
-// refreshes the document's anchors too: no version write of that settlement will, and the spec
-// has the settlement refresh once for its burst. It refreshes over the document as the store
-// will hold it once its transaction commits - the committed log, the room's updates and the
-// repair this transaction queued (committedTree) - and never over the room, which can still hold
-// a mark a committed write removed.
 func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 	t.Parallel()
 
@@ -280,14 +227,10 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		settleCurrentGeneration(t, service, artifactID)
 		held := anchorCommentOn(t, service, artifactID, "beta")
 
-		// A peer splits the anchored paragraph before the marked words and leaves the
-		// paragraph's id on both halves.
 		editAsPeer(t, service, artifactID, splitKeepingTheBlockID(t, "beta"))
 		awaitDurableRoomUpdates(t, service, artifactID)
 
 		commitTheStampAlone(t, service, artifactID, func() {
-			// The document moves under the settlement's read, as a live write's slot moves it
-			// (openLiveWrite): the stamp already in the room is all this settlement commits.
 			state := service.room(artifactID)
 			state.mu.Lock()
 			state.roomGeneration = service.nextRoomGeneration()
@@ -322,11 +265,8 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 		settleCurrentGeneration(t, service, artifactID)
 		held := anchorCommentOn(t, service, artifactID, "beta")
 
-		// The repeat the settlement below repairs, on two blocks the upload leaves standing.
 		editAsPeer(t, service, artifactID, repeatTheBlockID(t, "Tail.", "Other."))
 		awaitDurableRoomUpdates(t, service, artifactID)
-		// The upload takes the comment's mark and the block it lay in out of the document, and
-		// its refresh clears the anchor's block id.
 		uploadCommittedNotPublished(t, service, artifactID, "Other.\n\nTail.\n")
 		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
 		case block != "":
@@ -335,8 +275,6 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 			t.Fatalf("the upload recorded cleared_block_id %q, want %q, the block it took off", cleared, held)
 		}
 
-		// The document has moved under the settlement's read already: the upload's write is open
-		// until it is published (liveWriter).
 		commitTheStampAlone(t, service, artifactID, nil)
 
 		switch block, cleared := anchorBlockAndClear(t, service, "comments", anchoredStageComment); {
@@ -370,8 +308,6 @@ func TestTheStampOnlySettlementRefreshesItsAnchors(t *testing.T) {
 	})
 }
 
-// requireBackfilledBlockIDs runs the block-id backfill over every document and requires it to
-// have stamped the document the test names, with no failure of its own.
 func requireBackfilledBlockIDs(t *testing.T, service *Service, artifactID string, want int) {
 	t.Helper()
 	reports, err := service.BackfillBlockIDs(context.Background())

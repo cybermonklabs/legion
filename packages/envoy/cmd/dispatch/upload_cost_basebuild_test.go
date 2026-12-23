@@ -1,15 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's tests read the
-// base release the Verification document's preamble builds once per head (baseRelease). They are
-// run as
-//
-//	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestAReuploadCostsAtMostTwiceTheBase$' -count=1 -v
-//
-// and the additional shapes (additionalCostShapes) separately, as
-//
-//	go test -tags basebuild -timeout 60m ./cmd/dispatch -run '^TestTheAdditional(Anchored)?ReuploadShapesCostAtMostTwiceTheBase$' -count=1 -v
-
 package main
 
 import (
@@ -35,11 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// costShape is a document and a whole-document upload over it whose pairing costs most where the
-// pairing is weakest: many blocks of one content, or of one text and different attributes, or a
-// reversal, whose change is the whole document. quotes are words the live text repeats, which the
-// anchored comments of anchoredUploadTimes quote, one occurrence each. Object-valued attributes
-// need a browser update because Markdown cannot express them.
 type costShape struct {
 	name, live, upload string
 	quotes             []string
@@ -91,13 +76,6 @@ func costShapes(t *testing.T) []costShape {
 	}
 }
 
-// additionalCostShapes are 4,000 paragraphs of one text that differ only in an object-valued
-// attribute, and 3,072 paragraphs of texts that hash alike under an unkeyed FNV-1a
-// (crafted.FNVCollidingTexts), so an unkeyed hash alone cannot separate them; each of those
-// uploads inserts one paragraph before them. Two more weigh the landmarks of the stand-ins: a
-// run of 800 unique paragraphs reversed after 12,000 that the upload deletes, which the walks
-// before and after each reversed paragraph read, and one unique paragraph moved past 10,000
-// others between equal paragraphs, which crosses each of them.
 func additionalCostShapes() []costShape {
 	objects := strings.Repeat("Same paragraph.\n\n", 4_000)
 	texts := crafted.FNVCollidingTexts()
@@ -110,9 +88,10 @@ func additionalCostShapes() []costShape {
 	kept := numberedParagraphs(801, func(index int) string { return fmt.Sprintf("Kept-%04d.", index) })
 	reversed := numberedParagraphs(800, func(index int) string { return fmt.Sprintf("Reversed-%04d.", index) })
 	crossed := numberedParagraphs(10_000, func(index int) string { return fmt.Sprintf("Crossed-%05d.", index) })
+	ordered := numberedParagraphs(12_000, func(index int) string { return fmt.Sprintf("Ordered-%05d.", index) })
+	table, editedTable := "| A | B |\n| --- | --- |\n| 0 | 0 |", "| A | B |\n| --- | --- |\n| 0 | 1 |"
 	return []costShape{
 		{
-			// Dropping zz alone renders the same Markdown and takes the upload's no-op branch.
 			name: "object_attributes", live: objects, upload: "Inserted.\n\n" + objects,
 			quotes: []string{"Same paragraph"}, objectParagraphs: 4_000,
 		},
@@ -132,29 +111,25 @@ func additionalCostShapes() []costShape {
 			upload: joinParagraphs(slices.Concat([]string{"Same-words.", "Moved-words.", "Same-words."}, crossed, []string{"Same-words.", "Same-words."})),
 			quotes: []string{"Crossed-"},
 		},
+		{
+			name:   "nine_table_copies_past_the_coupled_bound_before_a_reversal",
+			live:   joinParagraphs(slices.Concat([]string{"Alpha-unique."}, slices.Repeat([]string{table}, 9), ordered, []string{"Omega-unique."})),
+			upload: joinParagraphs(slices.Concat([]string{"Omega-unique.", table}, slices.Repeat([]string{editedTable}, 8), reversedParagraphs(ordered), []string{"Alpha-unique."})),
+			quotes: []string{"Ordered-"},
+		},
 	}
 }
 
-// swapEnds is markdown with its first and its last block swapped, its blocks parted by blank lines.
 func swapEnds(markdown string) string {
 	blocks := strings.Split(strings.TrimRight(markdown, "\n"), "\n\n")
 	blocks[0], blocks[len(blocks)-1] = blocks[len(blocks)-1], blocks[0]
 	return strings.Join(blocks, "\n\n") + "\n"
 }
 
-// shortParagraph is a short paragraph of its own text, each as long as the others up to the
-// 100,000th, so that one paragraph measures what each adds to a document (mostShortParagraphs).
-// Its text holds no space: a space parts a paragraph's text into two inline nodes, which weigh
-// it a quarter more, so a document would hold a fifth fewer such paragraphs.
 func shortParagraph(index int) string {
 	return fmt.Sprintf("Short-%05d.", index)
 }
 
-// mostShortParagraphs is how many short paragraphs (shortParagraph) one upload may hold: as many
-// as both caps of a document, pmdoc.MaxDocumentBytes of markdown and pmdoc.MaxDocumentElements,
-// accept, each paragraph's bytes and weight, and what the document adds beside them, measured as
-// an upload's parse counts them (pmdoc.MeasureDocument). That many measure within both caps, and
-// one more past one of them; each server's upload of them is then taken (uploadTimes).
 func mostShortParagraphs(t *testing.T) int {
 	t.Helper()
 	measure := func(count int) pmdoc.DocumentSize {
@@ -172,7 +147,6 @@ func mostShortParagraphs(t *testing.T) int {
 	return most
 }
 
-// numberedParagraphs is the texts of count paragraphs, text(index) each.
 func numberedParagraphs(count int, text func(index int) string) []string {
 	texts := make([]string, count)
 	for index := range texts {
@@ -181,23 +155,16 @@ func numberedParagraphs(count int, text func(index int) string) []string {
 	return texts
 }
 
-// joinParagraphs is markdown of one paragraph of each text, parted by blank lines.
 func joinParagraphs(texts []string) string {
 	return strings.Join(texts, "\n\n") + "\n"
 }
 
-// reversedParagraphs is texts in reverse order.
 func reversedParagraphs(texts []string) []string {
 	reversed := slices.Clone(texts)
 	slices.Reverse(reversed)
 	return reversed
 }
 
-// firstHalfReversed is texts with the texts of the first half other than repeated in reverse order
-// among the places they hold, each repeated text and the rest of the second half left where they
-// stand, the first text written as repeated and the last one changed, with no space added, which
-// would weigh it more than the cap leaves: the second half's repeated texts then stand at neither
-// end of the list, nor in the same places among the repeated texts alone.
 func firstHalfReversed(texts []string, repeated string) []string {
 	upload := slices.Clone(texts)
 	var places []int
@@ -213,13 +180,11 @@ func firstHalfReversed(texts []string, repeated string) []string {
 	return upload
 }
 
-// timedServer is one build's server on a database of its own, for uploadTimes.
 type timedServer struct {
 	process  *dispatchProcess
 	database *pgx.Conn
 }
 
-// startTimedServer starts binary on a database of its own with a project to write into.
 func startTimedServer(t *testing.T, ctx context.Context, binary string) timedServer {
 	t.Helper()
 	databaseURL := storetest.Empty(t)
@@ -235,9 +200,6 @@ func startTimedServer(t *testing.T, ctx context.Context, binary string) timedSer
 	return timedServer{process: p, database: database}
 }
 
-// settledAndIndexed waits until server's document artifactID owes neither a settlement
-// (settledReplay) nor a block index, which a background tick writes for a version that its own
-// write did not index (docs.RunBlockIndexReconciliation).
 func settledAndIndexed(t *testing.T, ctx context.Context, server timedServer, artifactID string) {
 	t.Helper()
 	settledReplay(t, ctx, server.process, server.database, artifactID)
@@ -354,8 +316,6 @@ func seedCostObjects(t *testing.T, server timedServer, artifactID string, count 
 	}); err != nil {
 		t.Fatalf("seed %s's object-valued attributes: %v", artifactID, err)
 	}
-	// The live room holds the update before its append stores it and writes its pending settlement;
-	// a quiesce in that gap leaves the settlement owed with no timer to run it (settledReplay).
 	testwait.UntilPolling(t, 100*time.Millisecond, artifactID+" to store every object-valued attribute", func() (string, bool) {
 		state := costYjsState(t, server, artifactID)
 		if state.Stored == nil {
@@ -419,12 +379,6 @@ func requireCostUpload(t *testing.T, server timedServer, artifactID string, shap
 	}
 }
 
-// uploadTimes writes each shape's live text as a document under each binary, each on a server and
-// a database of its own, then uploads the shape's upload and its live text over it in turn, three
-// times each, and answers, for each binary, the shortest time of an upload of each shape's upload
-// text, with every server's document settled and indexed before each upload so that no
-// background work runs beside it. The servers take their turns upload by upload, so that neither
-// build runs on a database and a machine the other has already worn.
 func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -444,8 +398,6 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 			issues[side], _ = createCensusIssue(t, server.process, "COST", "An upload timed: "+shape.name, "The issue of a timed document.\n")
 			artifacts[side], _ = upload(side, shape.live)
 		}
-		// Every server's document is settled and indexed before each timed upload, so neither
-		// server's settlement or block-index tick runs beside the other's timed upload.
 		quiet := func() {
 			for side, server := range servers {
 				settledAndIndexed(t, ctx, server, artifacts[side])
@@ -454,8 +406,6 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 		for round := range 3 {
 			for side := range servers {
 				quiet()
-				// Only the timed side is seeded, from a document that holds no zz since its last
-				// upload and restore dropped them, so the seed's wait reads its own update stored.
 				if shape.objectParagraphs > 0 {
 					seedCostObjects(t, servers[side], artifacts[side], shape.objectParagraphs)
 					quiet()
@@ -474,13 +424,11 @@ func uploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.D
 				upload(side, shape.live)
 			}
 		}
-		// Logged as each shape ends, so a run that a later shape cuts short still shows these.
 		t.Logf("%s: the shortest upload took %v, one time per binary in the order given", shape.name, timesOf(times, index))
 	}
 	return times
 }
 
-// timesOf is each binary's time of shape index, in the order of times.
 func timesOf(times [][]time.Duration, index int) []time.Duration {
 	of := make([]time.Duration, len(times))
 	for side := range times {
@@ -489,12 +437,6 @@ func timesOf(times [][]time.Duration, index int) []time.Duration {
 	return of
 }
 
-// A whole-document upload over the documents its pairing finds hardest - many blocks of one
-// content, many of one text that differ in an attribute alone, and reversals of unique and of
-// repeated paragraphs, up to as many as one upload may hold, whose change is the whole document -
-// takes at most twice the time it takes under the base release, each timed on a server of its
-// own in this one run, the two servers taking turns, the shortest of three uploads on each side
-// (c-upload-ids, the cost).
 func TestAReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)
@@ -533,12 +475,8 @@ func testAdditionalUploadCosts(t *testing.T, measure func(*testing.T, []string, 
 	}
 }
 
-// anchoredComments is how many comments anchoredUploadTimes anchors across each live document.
 const anchoredComments = 3_000
 
-// anchorsOf is anchoredComments places of shape's quotes in its live text, spread evenly over
-// every occurrence of each: the quote and its occurrence, counted from 0 as an anchor's
-// occurrence is.
 func anchorsOf(t *testing.T, shape costShape) []map[string]any {
 	t.Helper()
 	type place struct {
@@ -562,13 +500,6 @@ func anchorsOf(t *testing.T, shape costShape) []map[string]any {
 	return anchors
 }
 
-// seedAnchors anchors a comment at each of anchors on server's document artifactID in one batch,
-// with the rows and marks a create writes: one insert of the comment rows, each anchor naming its
-// mark, its quote and the block that holds it, then one browser update that writes every mark
-// (pmdoc.MarkRange, as docs.Service.MarkQuote does). A create a comment at a time writes the whole
-// document once per comment, 3,000 times on each document of each build, and the timed upload
-// reads the same rows and marks either way. The rows go in first, so the settlement the update
-// arms finds a row for every mark. The two builds are seeded alike.
 func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, artifactID string, anchors []map[string]any) {
 	t.Helper()
 	tab := openTab(t, server.process, artifactID, anchors[0]["quote"].(string))
@@ -628,10 +559,6 @@ func seedAnchors(t *testing.T, ctx context.Context, server timedServer, issue, a
 	}
 }
 
-// requireSeeded fails the test unless binary side's settled document artifactID holds every
-// comment seedAnchors anchored on it, each naming a block and not orphaned, and a comment mark
-// for each in its live tree: a build that dropped a mark or a block would time its upload with
-// fewer anchors than the other.
 func requireSeeded(t *testing.T, ctx context.Context, server timedServer, side int, artifactID string, anchors []map[string]any) {
 	t.Helper()
 	var standing int
@@ -659,10 +586,6 @@ func requireSeeded(t *testing.T, ctx context.Context, server timedServer, side i
 	}
 }
 
-// anchoredUploadTimes is uploadTimes with anchoredComments comments anchored across each live
-// document before its upload, so each timed upload also writes its stand-ins and anchors again:
-// one timed upload of each shape on each side, since the upload orphans or moves the comments
-// it is timed with, the servers taking their turns as in uploadTimes.
 func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) [][]time.Duration {
 	t.Helper()
 	ctx := context.Background()
@@ -707,16 +630,11 @@ func anchoredUploadTimes(t *testing.T, binaries []string, shapes []costShape) []
 				requireCostUpload(t, server, artifacts[side], shape, before)
 			}
 		}
-		// Logged as each shape ends, so a run that a later shape cuts short still shows these.
 		t.Logf("%s, %d anchored comments: the upload took %v, one time per binary in the order given", shape.name, anchoredComments, timesOf(times, index))
 	}
 	return times
 }
 
-// Each upload of TestAReuploadCostsAtMostTwiceTheBase, over a document holding 3,000 comments
-// anchored across it, takes at most twice the time of the same upload under the base release, so
-// the stand-ins and the anchor step the upload runs for them stay within the bound (c-upload-ids,
-// the cost).
 func TestAnAnchoredReuploadCostsAtMostTwiceTheBase(t *testing.T) {
 	shapes := costShapes(t)
 	base := baseRelease(t)

@@ -77,13 +77,6 @@ const (
 	// first state event after the cut (or the current row if there is none) names one. A read
 	// of one ask or comment also omits anchor_block, which depends on the id. Otherwise the
 	// answer keeps the event's unpinned anchor or the id that event already named, never the
-	// current row's id. An anchor refresh that takes a block id off an anchor records it as
-	// cleared_block_id on its event: where such a clear stands at or before the cut and no state
-	// event names a block between it and the cut, the anchor named no block at the cut; where the
-	// first state event after the cut is that refresh, its cleared_block_id is the block the anchor
-	// named just before it, so the id is left out. Event logs keep their original anchors. See
-	// backfill-anchor-blocks (docs.Service.BackfillAnchorBlocks), CommentAnchorBlocksNotGivenStatement
-	// and AskAnchorBlocksNotGivenStatement.
 	reasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
 		"No record gives the time of the backfill, so no record gives whether the anchor named a block at the cut."
 	// reasonAskWording applies when the wording of the newest event at the cut differs from

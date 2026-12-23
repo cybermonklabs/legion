@@ -49,12 +49,8 @@ const anchorRefreshMarks = 20
 
 type anchoredRow struct {
 	id, quote string
-	// block is the block the mark lies in, which a create records on the anchor
-	// (docs.Anchored.BlockID): the rows here count the round trips a refresh spends and not the
-	// block ids it writes, so each is seeded with the block its mark gives it and the refresh
-	// leaves that alone.
-	block string
-	ask   bool
+	block     string
+	ask       bool
 }
 
 func (row anchoredRow) table() string {
@@ -251,9 +247,6 @@ func TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount(t *
 	}
 }
 
-// anchorBlockAndClear is the block id a row's anchor names and the block id a refresh took off
-// it (cleared_block_id), each as the stored anchor holds it: "" for a key the anchor does not
-// hold or holds as null.
 func anchorBlockAndClear(t *testing.T, service *Service, table, id string) (string, string) {
 	t.Helper()
 	var block, cleared string
@@ -266,10 +259,6 @@ func anchorBlockAndClear(t *testing.T, service *Service, table, id string) (stri
 	return block, cleared
 }
 
-// A refresh that takes a row's block id off writes the id it took on the row itself, under
-// cleared_block_id, which the block-id backfill and the reads at a cut take and no answer
-// serves. The key stays where a later refresh gives the row a block again: it dates no write,
-// and the backfill passes a row holding it by.
 func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -298,8 +287,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 		t.Fatalf("insert the anchored comment: %v", err)
 	}
 
-	// The block the mark lies in is deleted, so the refresh of that write orphans the row and
-	// takes its block id off.
 	if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{
 		Op: "delete", Block: held,
 	}}, alice, nil); err != nil {
@@ -315,8 +302,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 		t.Errorf("the cleared row records cleared_block_id %q, want %q, the block it named", cleared, held)
 	}
 
-	// The mark is written again, over the text that stands now: the refresh of that write gives
-	// the row the block the restored mark lies in, and the record of the clear stays.
 	restored, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: commentID, By: alice}, "Outro.", nil)
 	if err != nil {
 		t.Fatalf("restore the comment's mark: %v", err)
@@ -331,7 +316,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 		t.Errorf("the restored row records cleared_block_id %q, want %q: nothing takes the record off", cleared, held)
 	}
 
-	// The backfill pins a row with no block id, and this row holds one, so it passes the row by.
 	report, err := service.BackfillAnchorBlocks(context.Background())
 	if err != nil {
 		t.Fatalf("run the anchor block backfill: %v", err)
@@ -347,15 +331,6 @@ func TestTheClearRecordsTheClearedIDOnTheRow(t *testing.T) {
 	}
 }
 
-// Every path that sets an anchor's block gives the same facts the same block through the one rule
-// (anchorBlockAfter), each from the record it keeps of the anchor's mark: a server write that took
-// the mark out (recordRemovedMarkBlocks), a peer's update at its settlement, which keeps no record
-// since the settlement does not know what the peer removed, and an upload that wrote the mark
-// nowhere again, for a row already orphaned before it (uploadAnchors.keptBlock). Each row is the
-// document before the write, with the mark where the anchor's row stands on b, and the document
-// the write left, b standing or gone; the upload's document before it is the same one without the
-// mark, and each block of the upload holding a live block's id stands in for it. The mark lay in
-// the block the row holds, so an open row and a closed one take the same block.
 func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 	t.Parallel()
 	ref := pmdoc.MarkRef{Type: string(MarkComment), ID: "c1"}
@@ -448,29 +423,14 @@ func TestEveryPathGivesAnAnchorTheSameBlockForTheSameFacts(t *testing.T) {
 	}
 }
 
-// writeCostParagraphs is how many paragraphs the documents of the write-cost row hold, every
-// second one but the last holding the whole mark of one anchored comment on the anchored document
-// (writeCostComments of them), and writeCostSamples how many times each write is timed, the two
-// documents in turn: a busy machine only adds to a write's time, so the shortest of each is its
-// cost.
 const (
 	writeCostParagraphs = 6000
 	writeCostComments   = writeCostParagraphs / 2
 	writeCostSamples    = 3
 )
 
-// A write that changes one paragraph of a document of 6,000 paragraphs holding 3,000 anchored
-// comments takes at most twice the time of the same write on the same text holding none. The
-// write refreshes every anchor of its document: the refresh finds each anchor's mark, and the
-// block that mark lies in, in one ordered walk of the tree, so the anchors add work in proportion
-// to their count. A walk of the tree for each anchored range, 3,000 walks of 6,000 blocks, takes
-// the write past the bound.
 func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
-	// Not parallel: it holds one write's wall time to at most twice another's, which the tests
-	// beside it would stretch on either side.
 	if raceEnabled {
-		// The detector's instrumentation changes how long each write takes, so the race build
-		// times nothing of the refresh; docs_norace_test runs this row in a plain build.
 		t.Skip("a timing row runs in the plain build alone")
 	}
 	ctx := context.Background()
@@ -488,8 +448,6 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 		seedServiceText(t, service, document, text.String())
 	}
 
-	// Each comment's row records its mark's quote and block, so every write's refresh reads all of
-	// them and changes none.
 	ids := make([]string, 0, writeCostComments)
 	anchors := make([]string, 0, writeCostComments)
 	editLiveTree(t, service, anchored, func(tree *pmdoc.Node) *pmdoc.Node {
@@ -521,12 +479,10 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 	`, ids, anchors); err != nil {
 		t.Fatalf("insert the anchored comments: %v", err)
 	}
-	// Both documents are settled, so neither write carries a settlement's work the other does not.
 	for _, document := range []string{plain, anchored} {
 		waitForLandedAppends(t, service, document)
 		service.settleRoom(document, 0)
 	}
-	// placed is how many of the comments read their mark found, on its own paragraph.
 	placed := func() int {
 		t.Helper()
 		var count int
@@ -543,8 +499,6 @@ func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t 
 		t.Fatalf("%d of the %d anchored comments read their mark found on its paragraph before the writes", count, writeCostComments)
 	}
 
-	// write changes the last paragraph, which no mark covers, from its text of round to that of the
-	// next round, and answers the write's wall time.
 	write := func(document string, round int) time.Duration {
 		t.Helper()
 		start := time.Now()

@@ -16,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// blockIDCorpusKinds are the kinds of change the spec's Design names for the shared corpus, each
-// of which at least one case with a Go form stands for, as tests/block-id-corpus.test.ts holds
-// them for the browser forms: a corpus that lost a kind on one side would still pass every case
-// it kept, so the inventory is asserted before any case runs. The one-side cases name kinds of
-// their own (an upload, a settlement, a paste), which are no part of this list.
 var blockIDCorpusKinds = []string{
 	"copy-above", "copy-below", "copy-far", "copy-equal", "copy-with-a-difference",
 	"split-start", "split-middle", "split-end", "split-by-blocks", "split-by-split-block",
@@ -29,28 +24,21 @@ var blockIDCorpusKinds = []string{
 	"batch",
 }
 
-// blockIDCorpus is the shared case file both sides read (pmdoc/testdata/block-id-corpus.json),
-// whose "about" says what each field holds.
 type blockIDCorpus struct {
 	Cases []blockIDCorpusCase `json:"cases"`
 }
 
 type blockIDCorpusCase struct {
-	Name   string   `json:"name"`
-	Kinds  []string `json:"kinds"`
-	Change string   `json:"change"`
-	// Only names the side a one-side case runs on, and is empty for a case both sides run.
-	Only   string              `json:"only"`
-	Before blockIDCorpusDoc    `json:"before"`
-	After  []blockIDCorpusWant `json:"after"`
-	// Browser forms are the browser runner's to drive; this runner reads how many there are, so
-	// that a case with forms on one side alone is one the file names as that side's own.
+	Name    string              `json:"name"`
+	Kinds   []string            `json:"kinds"`
+	Change  string              `json:"change"`
+	Only    string              `json:"only"`
+	Before  blockIDCorpusDoc    `json:"before"`
+	After   []blockIDCorpusWant `json:"after"`
 	Browser []json.RawMessage   `json:"browser"`
 	Go      []blockIDCorpusForm `json:"go"`
 }
 
-// blockIDCorpusDoc is the document before the change: the markdown the Go runner seeds, and every
-// block of it with the label that is its id.
 type blockIDCorpusDoc struct {
 	Markdown string               `json:"markdown"`
 	Blocks   []blockIDCorpusLabel `json:"blocks"`
@@ -61,12 +49,9 @@ type blockIDCorpusLabel struct {
 	Type  string `json:"type"`
 	Text  string `json:"text"`
 	Label string `json:"label"`
-	// ID is the id the block holds where that is not its label: two blocks of a case about a
-	// repeat hold one id.
-	ID string `json:"id"`
+	ID    string `json:"id"`
 }
 
-// blockID is the id the labelled block holds before the change.
 func (label blockIDCorpusLabel) blockID() string {
 	if label.ID != "" {
 		return label.ID
@@ -74,8 +59,6 @@ func (label blockIDCorpusLabel) blockID() string {
 	return label.Label
 }
 
-// blockIDCorpusWant is one block of the document after the change: where it stands, what it
-// holds, and the label whose id it keeps, or "new" for an id of its own.
 type blockIDCorpusWant struct {
 	Path []int  `json:"path"`
 	Type string `json:"type"`
@@ -83,8 +66,6 @@ type blockIDCorpusWant struct {
 	ID   string `json:"id"`
 }
 
-// blockIDCorpusForm is one edit the Go side makes the case's change with: one ApplyOps batch, the
-// accept of a suggestion, an upload, or the room's settlement alone.
 type blockIDCorpusForm struct {
 	Name        string         `json:"name"`
 	Says        string         `json:"says"`
@@ -96,13 +77,6 @@ type blockIDCorpusForm struct {
 	Markdown    string         `json:"markdown"`
 }
 
-// The shared corpus holds, for each change, the id every block holds after it, and this is the Go
-// side running each of its Go forms: the document is seeded and each block given its label as its
-// id, the form's edit is made through the document service, and the room's tree is read right
-// after the write, before any settlement, and again after one. Both reads answer the case, since
-// the write itself gives each block the id the rule names and the settlement finds nothing to
-// repair. The browser runner reads the same file and runs the browser forms; neither side reads
-// the other's output.
 func TestTheSharedBlockIDCorpusKeepsEachIDOnTheBlockItsCaseNames(t *testing.T) {
 	t.Parallel()
 	corpus := readBlockIDCorpus(t)
@@ -126,9 +100,6 @@ func TestTheSharedBlockIDCorpusKeepsEachIDOnTheBlockItsCaseNames(t *testing.T) {
 	t.Logf("the corpus holds %d cases; this side ran %d Go forms", len(corpus.Cases), forms)
 }
 
-// requireBlockIDCorpusInventory fails where no case with a Go form stands for a kind the spec's
-// Design names, where a case names no kind, or where a case holds forms on one side alone without
-// naming that side as its own.
 func requireBlockIDCorpusInventory(t *testing.T, corpus blockIDCorpus) {
 	t.Helper()
 	if len(corpus.Cases) == 0 {
@@ -170,14 +141,9 @@ func requireBlockIDCorpusInventory(t *testing.T, corpus blockIDCorpus) {
 	}
 }
 
-// runBlockIDCorpusForm seeds the case's document, gives each block its label as its id, makes the
-// form's edit and reads the answer twice: right after the write, which is where an accept's carry
-// shows, and after the settlement, which must find the same ids.
 func runBlockIDCorpusForm(t *testing.T, test blockIDCorpusCase, form blockIDCorpusForm) {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	// No settlement runs while the write is read, so what the write itself wrote is what the
-	// first read sees.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, test.Before.Markdown)
 	labelBlockIDCorpusDocument(t, service, artifactID, test)
@@ -209,9 +175,6 @@ func runBlockIDCorpusForm(t *testing.T, test blockIDCorpusCase, form blockIDCorp
 	checkBlockIDCorpusAnswer(t, "after the settlement", test, liveTree(t, service, artifactID))
 }
 
-// labelBlockIDCorpusDocument gives every block of the seeded document the id its case names, as a
-// browser's own edit writes ids, and fails where the seeded document is not the one the case's
-// blocks describe.
 func labelBlockIDCorpusDocument(t *testing.T, service *Service, artifactID string, test blockIDCorpusCase) {
 	t.Helper()
 	var broke []string
@@ -240,10 +203,6 @@ func labelBlockIDCorpusDocument(t *testing.T, service *Service, artifactID strin
 	}
 }
 
-// checkBlockIDCorpusAnswer holds the document against the case's answer: the same blocks, in the
-// same places, with the same text, each under the id the case names - the id of the block whose
-// label it keeps, or an id of its own that no other block of the document holds and that is no
-// label's. A block of the document the case does not name fails it.
 func checkBlockIDCorpusAnswer(t *testing.T, when string, test blockIDCorpusCase, tree *pmdoc.Node) {
 	t.Helper()
 	labelled, named := map[string]string{}, map[string]string{}
@@ -290,8 +249,6 @@ func checkBlockIDCorpusAnswer(t *testing.T, when string, test blockIDCorpusCase,
 	}
 }
 
-// blockIDCorpusLabelled names an id by the label the case gave it, so a failure reads in the
-// case's own names, and by the id itself where no label names it.
 func blockIDCorpusLabelled(named map[string]string, id string) string {
 	if label, taken := named[id]; taken {
 		return label
@@ -299,15 +256,11 @@ func blockIDCorpusLabelled(named map[string]string, id string) string {
 	return fmt.Sprintf("the minted id %q", id)
 }
 
-// blockAt is one block of a document with the path that addresses it: the index of
-// each node from the document's own children down, as the case file writes a path.
 type blockAt struct {
 	path []int
 	node *pmdoc.Node
 }
 
-// blocksInDocumentOrder lists every block of tree in document order: every node but the document
-// and the inline ones, which are the nodes an id stands on (pmdoc.EnsureBlockIDs).
 func blocksInDocumentOrder(tree *pmdoc.Node) []blockAt {
 	var blocks []blockAt
 	var descend func(node *pmdoc.Node, path []int)
@@ -325,16 +278,10 @@ func blocksInDocumentOrder(tree *pmdoc.Node) []blockAt {
 	return blocks
 }
 
-// trimmedBlockText is a block's own text (blockOwnText) with the whitespace at its ends trimmed:
-// a browser split keeps the space at the split and a Go replace trims it, and the two sides make
-// the same blocks otherwise, so the corpus holds both sides to the trimmed text. A block holding
-// blocks has no text of its own.
 func trimmedBlockText(node *pmdoc.Node) string {
 	return strings.TrimSpace(blockOwnText(node))
 }
 
-// blockShapes says what a document holds, for a failure that found other blocks than the
-// case names.
 func blockShapes(blocks []blockAt) string {
 	shapes := make([]string, 0, len(blocks))
 	for _, block := range blocks {

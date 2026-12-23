@@ -6,19 +6,6 @@ import (
 	"testing"
 )
 
-// Every read of a document's anchors finds its rows by comparing the anchor's artifact_id with
-// the document's id as text, so a row that names that very document in a spelling only a release
-// before migration 0148_asks_anchor_artifact_id wrote - upper case, braces, no hyphens - is
-// outside all of them: the refresh never gives its mark a block and never takes one off it.
-//
-// Once the one rewrite of those spellings has reached the row, every one of those reads is the
-// placement the ask reader gives it, and the row follows the anchor rules like any other: the
-// block the delete took away is taken off it, with the clear's record, and the callout written
-// afterwards under that id is no block of its own.
-//
-// Both rows run through the server's own reads. Their control is the rewrite that rewrites
-// nothing: under it the open comment keeps the deleted block's id and the closed ask's
-// anchor_block names the callout.
 func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 	t.Parallel()
 	const seed = "Intro.\n\nAlpha beta.\n\nOutro.\n"
@@ -62,9 +49,6 @@ func TestAnAnchorAfterTheSpellingFillStaysOnItsText(t *testing.T) {
 	})
 }
 
-// storeLegacyAnchorSpelling rewrites the row's anchor to name its document in upper case, the
-// spelling a release before migration 0148_asks_anchor_artifact_id could leave stored. It is
-// written by SQL because no route of this build writes one.
 func storeLegacyAnchorSpelling(t *testing.T, rig *anchorRig, table, id string) {
 	t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
@@ -74,8 +58,6 @@ func storeLegacyAnchorSpelling(t *testing.T, rig *anchorRig, table, id string) {
 	}
 }
 
-// runAnchorSpellingFill makes the one pass that rewrites those spellings, as the boot makes it
-// under its lease (api.RunAnchorArtifactSpellingFill).
 func runAnchorSpellingFill(t *testing.T, rig *anchorRig) {
 	t.Helper()
 	if _, err := rig.documents.FillAnchorArtifactSpellings(context.Background()); err != nil {
@@ -83,8 +65,6 @@ func runAnchorSpellingFill(t *testing.T, rig *anchorRig) {
 	}
 }
 
-// requireCanonicalAnchorSpelling fails t unless the row's anchor names its document in the
-// spelling every reader of a document's anchors compares.
 func requireCanonicalAnchorSpelling(t *testing.T, rig *anchorRig, when, table, id string) {
 	t.Helper()
 	var held string

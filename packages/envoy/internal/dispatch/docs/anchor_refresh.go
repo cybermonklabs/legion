@@ -20,8 +20,8 @@ type anchoredMark struct {
 	id       string
 	markType string
 	anchor   model.Anchor
-	closed bool
-	pending *PendingAnchor
+	closed   bool
+	pending  *PendingAnchor
 }
 
 func (m anchoredMark) markRef() pmdoc.MarkRef {
@@ -156,7 +156,7 @@ func commentMarkType(table string) string {
 
 type markRecord struct {
 	kind markRecordKind
-	at pmdoc.RangeBlock
+	at   pmdoc.RangeBlock
 }
 
 type markRecordKind uint8

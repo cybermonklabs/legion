@@ -686,7 +686,6 @@ func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 	return equalNodeMarks(n, o, attrs, sameMark)
 }
 
-// equalNodeMarks is equalNode with marks comparing each corresponding pair of marks.
 func equalNodeMarks(n, o *Node, attrs func(a, b *Node) bool, marks func(a, b Mark) bool) bool {
 	if n == nil || o == nil {
 		return n == o

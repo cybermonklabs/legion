@@ -116,24 +116,10 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // none, an anchor written before anchors named their block, and appends no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
-// backfill writes a block id only where the anchor names none, so the record decides it by n, the
-// item's first state event after the cut, which carries the item as its write read the row, or,
-// with no n, by the present row:
 //   - where that anchor names a block, the backfill wrote it at a time between s and n that the
 //     records do not give, and the answer leaves the block id out;
 //   - where it names none, the anchor named none at the cut either, so the answer keeps the
 //     unpinned anchor from s, though the backfill may have written the row after n.
-//
-// An anchor refresh also takes a block id off a row whose block it can no longer name - one no
-// block of the document holds, one its found mark's block does not carry first, one a write or an
-// upload left no standing block for - and records the id it took on its own event (docs'
-// refreshAnchors, cleared_block_id). That makes s
-// name no block for an orphan whose block is gone, so a later event naming a block again - the
-// refresh that found its mark - would read as the backfill's undated write. Where a clear is
-// recorded (c), the answer keeps s as it is: the backfill takes no row that holds the key, so no
-// undated write can have pinned the row between the clear and that event. And where n is the
-// refresh that cleared the block id, the anchor named that block just before n, so n's
-// cleared_block_id is the block id n gives.
 //
 // A block id that s names is given as s holds it, and no id is read from the row as the anchor's
 // at the cut. A delivery receipt and a follow are no state event, and carry no anchor. The
@@ -150,10 +136,6 @@ func commentStateEvents(id string) string { return postEvents(id, commentStateLi
 // anchor at a cut compare, of the item whose row the alias item names (a comment or an ask, whose
 // events name it by its id in their payload), through the partial index of its state types:
 //   - s, the anchor of its newest state event at the cut $2 (timestamptz), which the shadow gives;
-//   - n, the type and the anchor of its first state event after the cut, null where none is, with
-//     what a refresh event of this release records of the write it made: the block id it took off
-//     the anchor (cleared) and the orphaned flag it read on the row (orphaned_before). Both are
-//     null on an event an earlier release wrote, which cleared no block id and recorded no flag.
 //
 // Each reads the item's state events through events, the read of its own index given the item's
 // id (commentStateEvents or askEvents), and tests the time, orders and limits outside it
@@ -175,11 +157,6 @@ func anchorsAroundTheCut(item string, events func(id string) string) string {
 	) n on true`
 }
 
-// clearRecordedAtTheCut is the lateral read that says whether a refresh had taken the item's block
-// id off its anchor by the cut $2 (timestamptz) and nothing had named a block since: the newest
-// state event at the cut that either records such a clear (cleared_block_id) or names a block,
-// read through the same index as s. Its cleared is the id that clear took, and null where that
-// event named a block or where the item has no such event.
 func clearRecordedAtTheCut(item string, events func(id string) string) string {
 	return `left join lateral (
 		select nullif(r.payload->>'cleared_block_id', '') as cleared from (` + events(item+".id") + `) r

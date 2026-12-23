@@ -5,24 +5,6 @@ import (
 	"fmt"
 )
 
-// DecodeDisplayTree is the tree the display encoding holds (toDisplayJSON), read back as data: it
-// keeps every node type, every attribute and every mark the bytes carry, and checks none of them
-// against this build's schema.
-//
-// It checks nothing because a stored tree is chosen by its text's digest, its mode and the
-// display version (texttrees), never by the build or the block schema that wrote it, and a typed
-// block's attributes are stored whole for that reason (display_encode.go). So in a rolling deploy
-// one process reads a tree whose attributes its own manifest does not declare, and a reader that
-// refused it would answer a version nothing at all. FromJSON, the test decoder, calls Validate
-// and is the reader of fixtures this build wrote itself.
-//
-// The only bytes it refuses are bytes that are no tree: JSON it cannot read, and a node naming no
-// type. A refusal is therefore a defect of the writer or of the store, which a caller answers as
-// one rather than drawing a tree it could not read.
-//
-// Every core attribute the encoding leaves out is filled at the default the encoding leaves it out
-// by (the attribute codecs' fill), which is the default the browser's schema fills it back at, so
-// a tree decoded and encoded again is the bytes it was decoded from.
 func DecodeDisplayTree(encoded []byte) (*Node, error) {
 	var read jsonNode
 	if err := json.Unmarshal(encoded, &read); err != nil {
@@ -34,8 +16,6 @@ func DecodeDisplayTree(encoded []byte) (*Node, error) {
 	return read.displayNode()
 }
 
-// displayNode is the node j holds, with every node under it, or the refusal of a child naming no
-// type. The attributes are filled as DecodeDisplayTree says.
 func (j *jsonNode) displayNode() (*Node, error) {
 	node := &Node{Type: j.Type, Attrs: decodeNodeAttrs(j.Type, j.Attrs, false, false), Text: j.Text}
 	if c, ok := nodeAttrCodecs[j.Type]; ok {

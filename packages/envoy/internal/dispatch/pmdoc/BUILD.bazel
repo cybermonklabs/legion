@@ -3,7 +3,9 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags capped20000
 # gazelle:build_tags corpus
+# gazelle:build_tags drawn40
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
 # keep
@@ -101,6 +103,13 @@ go_library(
         "read.go",
         "readback.go",
         "readback_stored.go",
+        "reading_caps.go",
+        "reading_chain.go",
+        "reading_cut.go",
+        "reading_moves.go",
+        "reading_parts.go",
+        "reading_sorted.go",
+        "readings.go",
         "references.go",
         "refusals.go",
         "removal.go",
@@ -120,8 +129,6 @@ go_library(
         "settle_derived.go",
         "source_lines.go",
         "splice.go",
-        "stand_ins.go",
-        "subsequence.go",
         "table.go",
         "task_form_comments.go",
         "tasks.go",
@@ -166,13 +173,18 @@ go_test(
     name = "pmdoc_test",
     size = "medium",  # keep
     srcs = [
+        "alignment_capped20000_test.go",
         "alignment_corpus_test.go",
         "alignment_cost_test.go",
+        "alignment_drawn40_test.go",
+        "alignment_fallback_oracle_test.go",
         "alignment_generated_test.go",
+        "alignment_id_contract_test.go",
+        "alignment_oracle_bounds_test.go",
+        "alignment_oracle_test.go",
         "alignment_reference_test.go",
         "alignment_rows_test.go",
         "alignment_sources_test.go",
-        "alignment_subsequence_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",
@@ -183,6 +195,7 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "carry_fallback_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
@@ -268,6 +281,9 @@ go_test(
         "read_test.go",
         "read_unshared_test.go",
         "readback_test.go",
+        "reading_chain_test.go",
+        "reading_id_choice_test.go",
+        "reading_preset_test.go",
         "reanchor_test.go",
         "refusals_test.go",
         "render_blocks_test.go",

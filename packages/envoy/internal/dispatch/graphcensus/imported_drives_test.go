@@ -31,10 +31,6 @@ func init() { graphcensus.ImportedDrives = importedDrives }
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
 // spec, an upload and an edit of a document, a comment on the issue and one anchored to the
-// document mentioning a session whose send is held, that send's settle, the rewrite of that
-// comment's anchor spelled as a release before migration 0148 spelled it, a reply to a mention
-// whose send was refused, a targeted message's delivery, an ask a session opens, a follow of it,
-// the spec's approval request renewed on a retry and handed back, a settlement opening an ask a
 // session wrote as a block, and the tick indexing a version a build without the block index
 // wrote. The comment path's drives name the sites the path runs in turn (comment): the path
 // itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
@@ -149,12 +145,6 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: sessionNodeCounted,
 	}, {
-		// The one rewrite of the document ids an anchor spells as only a release before migration
-		// 0148_asks_anchor_artifact_id spelled them (docs.Service.FillAnchorArtifactSpellings),
-		// over the anchored comment above, its anchor put back to name the notes in upper case as
-		// such a release left it. The rewrite states the comment's anchored_to tuple again beside
-		// its row: the tuple the comment's create stated, under the comment.created that recorded
-		// it, so the append drops it and the drive appends nothing.
 		Name: "refs/comment_anchor_spelling.go#Queue", Database: r.database,
 		Sites: []string{"refs/comment_anchor_spelling.go#Queue"},
 		Ready: func(t *testing.T) {

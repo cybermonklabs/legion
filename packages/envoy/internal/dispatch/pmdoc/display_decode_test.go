@@ -9,12 +9,6 @@ import (
 	"testing"
 )
 
-// The production decoder reads the display encoding back into the tree it was written from: every
-// document of both corpora, in both modes, encoded as a response carries it, decoded with no
-// schema check of any kind (DecodeDisplayTree) and encoded again, is the same bytes. The decoder
-// is held to the encoder and to nothing else, because a stored tree is served under whichever
-// schema the reading process holds, and the attributes the encoding leaves out it fills at the
-// defaults the encoding left them out by.
 func TestADisplayTreeDecodesToTheTreeItWasEncodedFrom(t *testing.T) {
 	t.Parallel()
 	for _, path := range displayEncodingCorpus(t) {

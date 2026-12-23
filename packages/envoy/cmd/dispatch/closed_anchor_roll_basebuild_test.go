@@ -1,11 +1,5 @@
 //go:build basebuild
 
-// The basebuild tag, and how a test of it is run: store_census_test.go. This file's test reads
-// the base release the Verification document's preamble builds once per head (baseRelease), and
-// is run as
-//
-//	go test -tags basebuild -timeout 30m ./cmd/dispatch -run '^TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh$' -count=1 -v
-
 package main
 
 import (
@@ -21,28 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// rollSigningKey is the one DISPATCH_SIGNING_KEY both builds of this roll carry: a process whose
-// key a live peer does not share refuses to start (processes.Register).
 const rollSigningKey = "closed-anchor-roll-signing-key"
 
-// rollHeadBuildStamp is the commit this head is stamped with for the test, which no base release
-// carries, so the two processes serve two builds as a roll has them.
 const rollHeadBuildStamp = "2260226022602260226022602260226022602260"
 
-// A write the release before this one takes follows that release's rules, and this release's
-// later refreshes take the marks and ids it left. This is that rule for the clear of a
-// closed anchor's block id.
-//
-// A comment and an ask are anchored in one block through this head and each is closed, so each
-// row names that block and neither is refreshed again by its own mark. The base release then
-// deletes the block: its refresh reads no closed row at all, so each row keeps a block id no
-// block of the document holds. This head then edits the document, and its refresh - which reads
-// the closed rows - takes that id off each row and records the clear. A callout written
-// afterwards under the deleted block's id is no block of either anchor: each read through this
-// head answers no anchor_block.
-//
-// Its control is this head's refresh with the clear of closed rows removed, under which the last
-// read names the callout.
 func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -77,8 +53,6 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	current.call(t, http.MethodPost, "/api/v1/asks/"+ask.id+"/resolve",
 		`{"kind":"resolved","reason":"Decided elsewhere."}`, http.StatusOK)
 
-	// The base release deletes the anchored block. Its refresh reads no closed row, so each row
-	// keeps the id of a block the document no longer holds.
 	previous.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"delete","block":%q}]}`, held), http.StatusOK)
 	for _, row := range []struct{ table, id string }{{"comments", comment.id}, {"asks", ask.id}} {
@@ -88,7 +62,6 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 		}
 	}
 
-	// This head edits the document, and its refresh takes the id off each closed row.
 	current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		`{"ops":[{"op":"replace","find":"Intro.","with":"Intro, revised."}]}`, http.StatusOK)
 	for _, row := range []struct{ table, id string }{{"comments", comment.id}, {"asks", ask.id}} {
@@ -102,7 +75,6 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 		}
 	}
 
-	// A callout written under the deleted block's id is no block of either anchor.
 	current.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
 		fmt.Sprintf(`{"ops":[{"op":"insert","markdown":%q,"after":"end"}]}`,
 			":::callout{#"+held+" kind=\"note\" title=\"T\"}\nbeta\n:::"), http.StatusOK)
@@ -114,12 +86,10 @@ func TestAClosedAnchorWhoseBlockTheBaseDeletedIsClearedAtTheNextRefresh(t *testi
 	}
 }
 
-// rollAnchoredRow is one anchored row this test made: its id and the block its create pinned.
 type rollAnchoredRow struct {
 	id, block string
 }
 
-// rollAnchoredComment creates a comment anchored on quote of the issue's spec through server.
 func rollAnchoredComment(t *testing.T, server *dispatchProcess, issue, quote string) rollAnchoredRow {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -133,7 +103,6 @@ func rollAnchoredComment(t *testing.T, server *dispatchProcess, issue, quote str
 	return rollAnchoredRowOf(t, created, "comment on "+quote)
 }
 
-// rollAnchoredAsk opens an ask anchored on quote of the issue's spec through server.
 func rollAnchoredAsk(t *testing.T, server *dispatchProcess, issue, quote string) rollAnchoredRow {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -147,7 +116,6 @@ func rollAnchoredAsk(t *testing.T, server *dispatchProcess, issue, quote string)
 	return rollAnchoredRowOf(t, created, "ask on "+quote)
 }
 
-// rollAnchoredRowOf reads the id and the anchor's block id out of a create's answer.
 func rollAnchoredRowOf(t *testing.T, created []byte, what string) rollAnchoredRow {
 	t.Helper()
 	var answer struct {
@@ -165,7 +133,6 @@ func rollAnchoredRowOf(t *testing.T, created []byte, what string) rollAnchoredRo
 	return rollAnchoredRow{id: answer.ID, block: *answer.Anchor.BlockID}
 }
 
-// rollAnchorBlockID is the block id the row's stored anchor names, "" where it names none.
 func rollAnchorBlockID(t *testing.T, ctx context.Context, database *pgx.Conn, table, id string) string {
 	t.Helper()
 	var block *string
@@ -179,7 +146,6 @@ func rollAnchorBlockID(t *testing.T, ctx context.Context, database *pgx.Conn, ta
 	return *block
 }
 
-// rollClearedBlockID is the block id a clear took off the row, "" where none is recorded.
 func rollClearedBlockID(t *testing.T, ctx context.Context, database *pgx.Conn, table, id string) string {
 	t.Helper()
 	var cleared *string
@@ -193,8 +159,6 @@ func rollClearedBlockID(t *testing.T, ctx context.Context, database *pgx.Conn, t
 	return *cleared
 }
 
-// rollReadAnchorBlock is the block the single-record read of the row places its anchor beside,
-// "" where the read names none.
 func rollReadAnchorBlock(t *testing.T, server *dispatchProcess, path, key string) string {
 	t.Helper()
 	read := server.call(t, http.MethodGet, path, "", http.StatusOK)
