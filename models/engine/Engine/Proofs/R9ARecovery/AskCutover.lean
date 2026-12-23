@@ -76,7 +76,9 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
       (world discarded).agents.personAskIntents 5 = some ask ∧
       (world discarded).dispatch.personAsks 5 = none ∧
       discarded.fleet.current key ∧ discarded.native.limits.isSome = true ∧
-      (discarded.native.drain.rows 0).dispositions address = some .cancelled := by
+      (discarded.native.drain.rows 0).dispositions address = some .cancelled ∧
+      AskDrainCancellation signed guarded discarded 0 5 ∧
+      ¬ AskDrainCancellation signed guarded discarded 0 6 := by
   let s := R9.dutyDepartureState merge 8
   let authored := authored s
   let down := fenced authored
@@ -96,52 +98,24 @@ theorem authoredAskCancelsAtSameRunFence (merge : OpaqueMerge.State) :
       ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ (by intro impossible; cases impossible)
       (by intro _ impossible; cases impossible)) (by intro _ impossible; cases impossible)
       (Or.inr (Or.inl rfl)) trivial
-  exact ⟨s, authored, down, done, path 8 (by decide), authorAsk merge, fence, cancel,
-    rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl⟩
+  refine ⟨s, authored, down, done, path 8 (by decide), authorAsk merge, fence, cancel,
+    rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩, rfl, rfl, ?_, ?_⟩
+  · exact ⟨ask, root, .a2, .a1, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      (show 0 < 1 by decide), rfl, rfl, rfl, rfl⟩
+  · rintro ⟨_, _, _, _, other, _⟩
+    cases other
 
 #print axioms authoredAskCancelsAtSameRunFence
 
-private theorem cancelKeepsFleet {s t f g p issue addr}
-    (step : NativeDrain.Step s f p (.cancel issue addr) t g) : g = f := by
-  cases step
-  rfl
+/-- The exact native cancellation is a disposition, not a successful ask
+publication. `authoredAskCancelsAtSameRunFence` supplies the underlying
+configured history and rejects an adjacent numeric request ID. -/
+theorem typedAskCancellationIsARecoveryDisposition {rules : Rules} (r : Runner rules)
+    (input : InputTrace) (origin n issue id : Nat)
+    (exactEdge : AskCancellationAt r origin n issue id) :
+    DispositionAt r (project r input) origin n issue (.ask id) .cancelled :=
+  Or.inr ⟨id, rfl, exactEdge⟩
 
-/-- `DispositionAt` still has no arm for the exact cancelled ask above.
-An issue run replacement and a cancellation in a mode fence are different
-events, even when they act on the same issue. -/
-theorem typedAskCancellationIsNotARecoveryDisposition {rules : Rules} (r : Runner rules)
-    (input : InputTrace) (origin n issue id : Nat) (authored : PersonAsk)
-    (intent : (world (r.state origin)).agents.personAskIntents id = some authored)
-    (cancelled : r.event n = .drain (.cancel issue (.personAsk, id)))
-    (notReplaced : ¬ IssueReplaced r n authored.key) :
-    ∀ outcome, ¬ DispositionAt r (project r input) origin n issue (.ask id) outcome := by
-  have step := (r.nativeStepAt n _ cancelled (by intro a impossible; cases impossible)).drainEffect
-  have sameFleet := cancelKeepsFleet step
-  intro outcome disposition
-  cases outcome with
-  | committed =>
-    change (∃ value, (world (r.state n)).dispatch.personAsks id = none ∧
-      (world (r.state (n+1))).dispatch.personAsks id = some value ∧ value.key.issue = issue) at disposition
-    obtain ⟨value, absent, appeared, _⟩ := disposition
-    have same := congrArg NativeDuties.world sameFleet
-    change world (r.state (n+1)) = world (r.state n) at same
-    rw [same, absent] at appeared
-    cases appeared
-  | refused =>
-    obtain ⟨_, _, impossible, _⟩ := disposition
-    cases impossible
-  | failed =>
-    obtain ⟨_, _, impossible, _⟩ := disposition
-    cases impossible
-  | cancelled =>
-    obtain ⟨_, _, impossible, _⟩ := disposition
-    cases impossible
-  | obsolete =>
-    obtain ⟨atKey, ⟨value, found, same, _⟩, replaced⟩ := disposition
-    have exactValue := Option.some.inj (intent.symm.trans found)
-    subst value
-    exact notReplaced (same.symm ▸ replaced)
-
-#print axioms typedAskCancellationIsNotARecoveryDisposition
+#print axioms typedAskCancellationIsARecoveryDisposition
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
