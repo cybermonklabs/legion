@@ -466,6 +466,7 @@ bun_test(
 # Docker-specific behavior use a stand-in client. This target starts no Docker daemon.
 bun_test(
     name = "bun_test_judge_docker",
+    size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
@@ -475,13 +476,15 @@ bun_test(
     git_index = "objects",
     overlay = API_GENERATED,
     script = None,
-    size = "small",
     tags = [
         "block-network",
         "requires-userns",
         "x86_64",
     ],
-    tools = _PLUGIN_TOOLS + ["git", "jq"],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
@@ -548,17 +551,6 @@ bun_script_test(
     data = _PACK_DATA + _PACKS,
 )
 
-# The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
-# fields a read in them names.
-filegroup(
-    name = "reads_pi_shared",
-    srcs = glob([
-        "extensions/**",
-        "src/**",
-    ]),
-    visibility = ["//packages/pi-shared:__pkg__"],
-)
-
 # The skill-scenario files //scripts/e2e/lib reads: the modules its typecheck compiles
 # (scripts/e2e/plan-pointer-drive.ts imports daemon-pane.ts, which imports rig-world.ts,
 # go-overlay.ts and test/prebuilt.ts), and the rig whose process functions unread-proc.test.ts reads
@@ -581,19 +573,6 @@ filegroup(
     name = "reads_claude_envoy",
     srcs = glob(["agents/**"]),
     visibility = ["//packages/claude-envoy:__pkg__"],
-)
-
-# The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.
-filegroup(
-    name = "reads_pi_shared_community",
-    srcs = ["package.json"] + glob(
-        [
-            "agents/**",
-            "profiles/*/agents/**",
-        ],
-        allow_empty = True,
-    ),
-    visibility = ["//packages/pi-shared:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

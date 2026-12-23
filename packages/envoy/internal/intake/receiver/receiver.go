@@ -75,12 +75,8 @@ func Reasons() []Reason {
 	return []Reason{FullStore, StoreTimeout, StoreError, NoRoom, BadSignature, BadRequest, TooLarge, Method, HeadersTooLarge, Malformed}
 }
 
-// loggedUnverified is the most of an unverified X-GitHub-Delivery a refusal line carries: the
-// signature covers no header, and the public server reads up to 48 KiB of them, so a line written
-// before the signature checks holds no more than a GitHub delivery id with room to spare.
 const loggedUnverified = 128
 
-// unverifiedSender is id as a refusal line before its signature checks carries it.
 func unverifiedSender(id string) string { return id[:min(len(id), loggedUnverified)] }
 
 // The receiver's metrics.
@@ -123,36 +119,23 @@ var ErrRefused = errors.New("intake receiver: the store refused the write")
 // the store's own refusal, or a refusal before anything was sent, and nothing of the write is
 // stored. Any other error, a timeout's or a lost connection's, leaves unknown whether it was.
 type Store interface {
-	// PutBody puts body as the object name of the body store, and returns once the store has
-	// acknowledged it whole.
 	PutBody(ctx context.Context, name string, body []byte) error
-	// DeleteBody deletes the object name of the body store.
 	DeleteBody(ctx context.Context, name string) error
-	// Publish stores msg in the delivery stream, and reports whether the stream answered it a
-	// duplicate of a delivery stored within its window.
 	Publish(ctx context.Context, msg *nats.Msg) (duplicate bool, err error)
 }
 
 // Config is one receiver.
 type Config struct {
-	// GitHubSecret and SlackSecret are the two webhook secrets.
 	GitHubSecret string
 	SlackSecret  string
-	// Store is where deliveries are stored (NATSStore in production).
-	Store Store
-	// BodyBudget bounds the bodies not yet stored in memory, Slack's room apart from GitHub's in
-	// it; zero is 64 MiB. RoomWait is how long a body waits for room before its 503.
-	BodyBudget int64
-	RoomWait   time.Duration
-	// GitHubBound and SlackBound are how long after a request's first byte its body must be
-	// read and its delivery stored, or the answer is 503; zero is 7 seconds and 2 seconds.
-	GitHubBound time.Duration
-	SlackBound  time.Duration
-	// Clock stamps each delivery's received time and Slack's signature window.
-	Clock clock.Clock
-	// Logger takes the receiver's lines and Metrics its metrics.
-	Logger  *slog.Logger
-	Metrics *metrics.Registry
+	Store        Store
+	BodyBudget   int64
+	RoomWait     time.Duration
+	GitHubBound  time.Duration
+	SlackBound   time.Duration
+	Clock        clock.Clock
+	Logger       *slog.Logger
+	Metrics      *metrics.Registry
 }
 
 // Receiver holds the route table's shared body budget and observations.
@@ -218,8 +201,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	defer func() {
 		r.answers.Observe(r.config.Clock.Now().Sub(start).Seconds(), [2]string{"route", string(route)})
 	}()
-	// Before its signature checks, a GitHub request's sender's id is bounded in its refusal line
-	// (unverifiedSender); a signed one's is whole.
 	sender, hook := unverifiedSender(request.Header.Get("X-GitHub-Delivery")), UnverifiedHook
 	if route == delivery.Slack {
 		sender = ""
@@ -239,8 +220,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	remaining := bound - r.config.Clock.Now().Sub(start)
 	ctx, cancel := clock.WithShownTimeout(r.config.Clock, request.Context(), remaining)
 	defer cancel()
-	// The socket deadline interrupts a stalled network read. Closing the body also
-	// interrupts readers such as io.Pipe on an in-process HTTP transport.
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(remaining))
 	stopRead := context.AfterFunc(ctx, func() { _ = request.Body.Close() })
@@ -268,7 +247,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 			release()
 		}
 	}()
-	// No JSON parser, hook label or sender id from the body precedes verification.
 	if route == delivery.GitHub {
 		if !verify.Github(r.config.GitHubSecret, body, request.Header.Get("X-Hub-Signature-256")) {
 			refuse(BadSignature, nil)
@@ -285,7 +263,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
 	if route == delivery.Slack {
-		// Validate every value without allocating maps and slices for nested objects.
 		var payload map[string]json.RawMessage
 		err := json.Unmarshal(body, &payload)
 		if err != nil || payload == nil {
@@ -306,7 +283,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		}
 		sender = stringField(payload, "event_id")
 	}
-	// The identity and object name must use the same event metadata as the receipt.
 	if !delivery.HeaderKeeps(event) {
 		event = ""
 	}
@@ -336,8 +312,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		return
 	}
 	if d.Object == "" {
-		// Message copied the inline body. Keep its charge until Publish returns,
-		// but do not keep the original read buffer alive beside msg.Data.
 		body, d.Body = nil, nil
 	}
 	if ctx.Err() != nil {
@@ -345,21 +319,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		return
 	}
 	type result struct {
-		duplicate bool
-		err       error
-		// unanswered is an error that is no refusal of the store's own (refused), a timeout or a
-		// lost connection, after which the write may still be stored.
+		duplicate  bool
+		err        error
 		unanswered bool
 	}
 	stored := make(chan result, 1)
-	// The worker owns the body charge until both calls end, even if a faulty store
-	// ignores its context. Returning 503 must not free memory a store still reads.
 	owned = false
 	go func() {
 		defer release()
-		// A body put or a publish the store refused (refused) stores nothing, so the attempt's
-		// object goes, as it does after a duplicate acknowledgement; after any other error the
-		// store may hold the write, and the object stays for the processor's reclaim.
 		if d.Object != "" {
 			if err := r.config.Store.PutBody(ctx, d.Object, body); err != nil {
 				if refused(err) && ctx.Err() == nil {
@@ -410,18 +377,16 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	_, _ = w.Write([]byte("ok"))
 }
 
-// stringField reads an exact-case string field; absent, null and other values are empty.
 func stringField(payload map[string]json.RawMessage, key string) string {
 	raw := payload[key]
 	if len(raw) == 0 || raw[0] != '"' {
 		return ""
 	}
 	var value string
-	_ = json.Unmarshal(raw, &value) // The complete payload has already passed JSON validation.
+	_ = json.Unmarshal(raw, &value)
 	return value
 }
 
-// refused reports whether err is the store's own refusal of a write (Store).
 func refused(err error) bool { return errors.Is(err, ErrStoreFull) || errors.Is(err, ErrRefused) }
 
 func (r *Receiver) deleteObject(ctx context.Context, name string) {
@@ -461,8 +426,6 @@ func (r *Receiver) RefusedByServer(route delivery.Route, status int) {
 	r.record(route, "", UnverifiedHook, reason, err)
 }
 
-// serverRefusal is the reason and the error of an answer of status that net/http wrote before any
-// handler ran: HeadersTooLarge for its 431, and Malformed for any other.
 func serverRefusal(status int) (Reason, error) {
 	if status == http.StatusRequestHeaderFieldsTooLarge {
 		return HeadersTooLarge, fmt.Errorf("net/http refused its request line and headers: above %d bytes or 500 values", maxRequestHeaderBytes)
@@ -470,7 +433,6 @@ func serverRefusal(status int) (Reason, error) {
 	return Malformed, fmt.Errorf("net/http answered %d %s before any handler ran", status, http.StatusText(status))
 }
 
-// record counts a refusal and writes its line.
 func (r *Receiver) record(route delivery.Route, sender, hook string, reason Reason, err error) {
 	r.count(route, hook, "refused")
 	r.refusals.Inc([2]string{"route", string(route)}, [2]string{"hook", hook}, [2]string{"reason", string(reason)})

@@ -17,7 +17,6 @@ func TestTheGaugesAreSilentOutsideTheActorsRuntime(t *testing.T) {
 		t.Fatal("non-actor runtime enabled owner metrics")
 	}
 	Ran("resume")
-	SetOverdue(55)
 	r := httptest.NewRecorder()
 	g.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if r.Code != http.StatusNotFound || strings.Contains(r.Body.String(), "owner_") {
@@ -51,7 +50,11 @@ func TestTheListenerServesOnlyMetrics(t *testing.T) {
 	}
 	Ran("resume")
 	Ran("timer")
-	g.OutboxRan(time.Now(), 240)
+	Ran("outbox")
+	if body := scrape("/metrics", http.StatusOK); strings.Contains(body, `loop="outbox"`) || strings.Contains(body, "owner_outbox_oldest_overdue_seconds{") {
+		t.Fatalf("loop timestamp call published an outbox sample before the first successful sweep: %s", body)
+	}
+	g.OutboxSwept(time.Now(), 240)
 	body := scrape("/metrics", http.StatusOK)
 	for _, sample := range []string{
 		`owner_loop_last_run_timestamp_seconds{owner="legion-test",loop="resume",deployment="test-daemon"} `,

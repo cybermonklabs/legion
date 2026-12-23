@@ -142,9 +142,9 @@ func heldUnder(p string) string {
 // finishLease ends the run of row id that leaseToken holds, and answers whether that lease held
 // it. A row the run still holds as it claimed it is deleted. A row an enqueue queued again while
 // the run held it (queuedAgainMark) is freed instead, as the row that enqueue would have inserted
-// after the delete: no lease, no attempt, no error and no wait for its pod (awaits_pod_since), due
-// at the next_at it holds, which is past, so the lane's next list runs it again at once with what
-// the change made. The delete is the first
+// after the delete: no lease, no attempt, no error, no wait for its pod (awaits_pod_since), no
+// first publish (first_publish), and no first failure (failing_since). It is due at the next_at
+// it holds, which is past, so the lane's next list runs it again with what the change made. The delete is the first
 // statement, so an enqueue that marks the row while the delete waits on the row's lock leaves the
 // delete nothing, and the free, a later statement, reads the mark that enqueue committed; an
 // enqueue that waits on the delete's lock instead inserts a fresh row once the delete commits.
@@ -156,7 +156,8 @@ func finishLease(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (b
 	if tag.RowsAffected() == 1 {
 		return true, nil
 	}
-	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null, failing_since = null
+	tag, err = tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null, attempts = 0, last_error = '', awaits_pod_since = null,
+		first_publish = null, failing_since = null
 		where id = $1 and lease_token = $2::text || '`+queuedAgainMark+`'`, id, leaseToken)
 	if err != nil {
 		return false, fmt.Errorf("free outbox row %d, queued again while it ran: %w", id, err)
@@ -184,6 +185,39 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
+// KeepFirstPublish is Store.KeepFirstPublish. It writes first only over a null first_publish, so
+// no later attempt replaces what an earlier one may have sent.
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
+	encoded, err := json.Marshal(first)
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("encode the first publish of outbox row %d: %w", id, err)
+	}
+	var kept []byte
+	err = tx.QueryRow(ctx, `update outbox set first_publish = coalesce(first_publish, $3::jsonb)
+		where id = $1 and `+heldUnder("$2")+` returning first_publish`, id, leaseToken, string(encoded)).Scan(&kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, ErrOutboxLeaseLost)
+	}
+	if err != nil {
+		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
+	}
+	var stored FirstPublish
+	if err := json.Unmarshal(kept, &stored); err != nil {
+		return FirstPublish{}, fmt.Errorf("read the first publish that outbox row %d keeps: %w", id, err)
+	}
+	return stored, nil
+}
+
+// AcceptRoleNotice records the listener's acceptance while the publishing attempt holds its
+// lease. The marker lives with the first publish: a retry sends those bytes again, but a newly
+// queued message that reuses the row starts with neither.
+func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish || '{"notice_recorded":true}'::jsonb
+		where id = $1 and `+heldUnder("$2")+` and first_publish is not null
+		and not first_publish ? 'notice_recorded'`, row.ID, row.LeaseToken)
+	return tag.RowsAffected() != 0, err
+}
+
 // FinishStateRows finishes head while its lease still holds it, and with it every row of head's
 // transaction whose sequence is above head's and at most through: the rows published beside head
 // in one message (StateRowsAfter). A lease no longer head's is ErrOutboxLeaseLost, as
@@ -193,6 +227,11 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRow, through int64) error {
 	if err := s.FinishLeasedOutbox(ctx, tx, head.ID, head.LeaseToken); err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, `insert into state_published (project, seq) values ($1, $2)
+		on conflict (project) do update set seq = greatest(state_published.seq, excluded.seq)`,
+		head.Issue, max(head.StateSeq, through)); err != nil {
+		return fmt.Errorf("record state sequence %d of %s published: %w", max(head.StateSeq, through), head.Issue, err)
 	}
 	if through <= head.StateSeq {
 		return nil
@@ -204,6 +243,41 @@ func (s *Postgres) FinishStateRows(ctx context.Context, tx pgx.Tx, head OutboxRo
 	return nil
 }
 
+// PublishedStateSeq answers the project's row of state_published, 0 where it has none.
+func (s *Postgres) PublishedStateSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow(ctx, `select coalesce((select seq from state_published where project = $1), 0)`, project).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("read the state sequence published for %s: %w", project, err)
+	}
+	return seq, nil
+}
+
+// tickRows is the predicate of a tick row of project's worker lane, whose rows carry the bare
+// project key as their issue (internal/daemon's queueWorkerEvent): $1 is the worker_event kind and
+// $2 the project.
+const tickRows = `kind = $1 and issue = $2 and payload @> '{"events":[{"kind":"tick"}]}'`
+
+// RefreshQueuedTick gives each tick of project's worker lane that no run has ever claimed (no
+// lease, and no attempt counted) seq and at, in one statement, and answers whether it gave one:
+// the daemon queues a tick only where no such tick waits, so at most one waits. The answer is the
+// statement's own count, so a tick a run claims or finishes while this runs is not counted and the
+// caller queues one: a due tick is never lost to a racing claim or finish. A tick a run has
+// claimed is never changed again, a retry of a failed attempt and a lease that lapsed included:
+// every attempt of the row sends the bytes its first attempt sent, which the listener stores once
+// under the row's key, so a late attempt cannot store an older tick beside a newer one. Its at and
+// state_seq stay the pair of its last refresh, and the tick that comes due after names the
+// sequence current then.
+func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project string, seq int64, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(jsonb_set(payload, '{events,0,state_seq}', to_jsonb($3::bigint)), '{at}', to_jsonb($4::text))
+		where `+tickRows+` and lease_token = '' and attempts = 0`,
+		string(OutboxKindWorkerEvent), project, seq, at.UTC().Format(time.RFC3339Nano))
+	if err != nil {
+		return false, fmt.Errorf("refresh the tick of %s that waits in the outbox: %w", project, err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// OutboxRetry records when to retry and the outcome of the attempt that just ended.
 type OutboxRetry struct {
 	NextAt      time.Time
 	LastError   string
@@ -211,10 +285,14 @@ type OutboxRetry struct {
 	FailedAt    *time.Time
 }
 
-// RetryOutbox returns a row to the queue while leaseToken holds it, even if an enqueue marked
-// it queued again. It records another attempt and sets the next due time and bounded error text.
-// AwaitsPodAt and FailedAt keep the first time of a pod wait or failure, respectively.
-// A nil field clears its column, ending that run of waits or failures.
+// RetryOutbox returns a row to the queue while leaseToken holds it, even if an enqueue marked it
+// queued again. It records another attempt, clears the lease, and applies its backoff to the new
+// payload too. The row stores storetext.FarSideError of LastError. The caller logs the whole text
+// with storetext.LogWhole.
+//
+// AwaitsPodAt and FailedAt set the respective column only on the first wait or failure. A nil
+// field clears its column, ending that run of waits or failures. Pods read awaits_pod_since
+// (pods.StartWaitsForPodSQL), not LastError.
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, retry OutboxRetry) error {
 	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,

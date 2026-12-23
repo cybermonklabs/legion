@@ -409,11 +409,21 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 	return lanes, nil
 }
 
-var oldestOverdueLifecycleSQL builtSQL = `select coalesce(extract(epoch from ($2::timestamptz - min(coalesce(failing_since, next_at)))), 0)::double precision
-	from outbox where project = $1 and kind in ` + lifecycleKindInList + `
-	and coalesce(failing_since, next_at) <= $2
+// The slot lookup yields NULL while admission holds an unfailed start. After a grant the
+// start cannot be overdue before both its own due time and the grant.
+var lifecycleOverdueSinceSQL = builtSQL(`coalesce(outbox.failing_since, case
+	when outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot + `
+	then (select greatest(outbox.next_at, slots.admitted_at, held_pause.ended_at)
+		from slots where slots.issue = outbox.issue)
+	else greatest(outbox.next_at, held_pause.ended_at) end)`)
+
+var oldestOverdueLifecycleSQL builtSQL = `select greatest(extract(epoch from ($2::timestamptz - min(` + lifecycleOverdueSinceSQL + `))), 0)::double precision
+	from outbox left join project_pauses held_pause on held_pause.id = outbox.held_by_pause
+	where outbox.project = $1 and kind in ` + lifecycleKindInList + `
 	and (lease_until > $2 or ` + outboxPauseFree + `)`
 
+// OldestOverdueLifecycle returns seconds since the oldest lifecycle work became overdue,
+// or zero when no eligible work is past due.
 func OldestOverdueLifecycle(ctx context.Context, tx pgx.Tx, project string, now time.Time) (float64, error) {
 	var seconds float64
 	err := tx.QueryRow(ctx, string(oldestOverdueLifecycleSQL), project, now).Scan(&seconds)
@@ -751,11 +761,11 @@ func (s *Postgres) PendingStatusWrites(ctx context.Context, tx pgx.Tx, project s
 func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var out OutboxRow
 	var kind string
-	var payload []byte
+	var payload, first []byte
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &first}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)
@@ -768,6 +778,12 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	}
 	if stateTx != nil {
 		out.StateTx = *stateTx
+	}
+	if first != nil {
+		out.FirstPublish = new(FirstPublish)
+		if err := json.Unmarshal(first, out.FirstPublish); err != nil {
+			return OutboxRow{}, fmt.Errorf("read the first publish of outbox row %d: %w", out.ID, err)
+		}
 	}
 	return out, nil
 }

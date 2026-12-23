@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
-// knownCache is the store as the cache its watcher feeds (kvwatch.Cache). The hooks are its own
-// type's, not the store's methods, so nothing but the watcher calls them.
 type knownCache struct{ s *KnownSessions }
 
 // BeginRead starts a read of the bucket (kvwatch.Copy.BeginRead), in the copy of its records and
@@ -35,8 +33,6 @@ func (c knownCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
 		c.s.markers.Delivered(entry, c.s.now())
 		return
 	}
-	// The census's keys go to a view of their own, which no read of known sessions reaches, and
-	// only in a process whose census runs; every other process holds none of them.
 	if strings.HasPrefix(entry.Key, CensusKeyPrefix) {
 		if c.s.censusView {
 			_ = c.s.census.Delivered(entry)

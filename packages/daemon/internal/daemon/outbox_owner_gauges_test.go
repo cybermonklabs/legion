@@ -210,6 +210,109 @@ func TestAPauseHeldRowIsNotOverdue(t *testing.T) {
 	assertOutboxAge(t, r, 0)
 }
 
+func TestAPauseReleaseStartsAHealthyRowsOverdueClock(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	var pause int64
+	if err := r.pool.QueryRow(t.Context(), `insert into project_pauses (project, began_at, by_kind, reason)
+		values ('LEGION', $1, 'operator', 'test') returning id`, *now).Scan(&pause); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(59*time.Minute + 40*time.Second)
+	assertOutboxAge(t, r, 0)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := record.NewStore().MarkPauseHeldRows(ctx, tx, r.dispatchProject, pause, *now)
+		if err != nil {
+			return err
+		}
+		if len(held) != 1 || held[0].ID != id {
+			t.Fatalf("the resume marked %v, want only row %d", held, id)
+		}
+		_, err = tx.Exec(ctx, `update project_pauses set ended_at = $2, ended_by_kind = 'operator', ended_by_session = '' where id = $1`, pause, *now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(20 * time.Second)
+	assertOutboxAge(t, r, 20)
+}
+
+func TestAReplacedStartKeepsItsFirstFailure(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	if _, err := r.pool.Exec(t.Context(), `update outbox set kind = 'supervise',
+		payload = '{"op":"start","role":"implementer","phase":"implementing","task":"old"}' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	leased := claimGaugeRow(t, r, id, *now)
+	failedAt := *now
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.RetryOutbox(ctx, tx, id, leased.LeaseToken, record.OutboxRetry{
+			NextAt: failedAt.Add(time.Minute), LastError: "effect failed", FailedAt: &failedAt,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(5 * time.Second)
+	assertOutboxAge(t, r, 5)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.EnqueueStart(ctx, tx, record.OutboxRow{
+			Issue: leased.Issue, NextAt: *now,
+			Payload: []byte(`{"op":"start","role":"implementer","phase":"implementing","task":"new"}`),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var replacement int64
+	var task string
+	var firstFailure *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select id, payload->>'task', failing_since from outbox where issue = $1`, leased.Issue).
+		Scan(&replacement, &task, &firstFailure); err != nil {
+		t.Fatal(err)
+	}
+	if replacement == id || task != "new" {
+		t.Fatalf("row %d task %q did not replace row %d", replacement, task, id)
+	}
+	if firstFailure == nil || !firstFailure.Equal(failedAt) {
+		t.Errorf("rewritten start first failure = %v, want %v", firstFailure, failedAt)
+	}
+	assertOutboxAge(t, r, 5)
+}
+
+func TestAStartWaitingForItsSlotIsNotOverdue(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if _, err := r.pool.Exec(t.Context(), stmt, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'queued', 'admitted', 1, 'in_progress', 'A', 1)`)
+	exec(`update outbox set kind = 'supervise', payload = '{"op":"start","needsSlot":true}' where id = $1`, id)
+	*now = now.Add(time.Hour)
+
+	t.Run("paused start", func(t *testing.T) {
+		exec(`insert into project_pauses (project, began_at, by_kind, reason) values ('LEGION', $1, 'operator', 'test')`, *now)
+		assertOutboxAge(t, r, 0)
+		exec(`delete from project_pauses where project = 'LEGION'`)
+	})
+	t.Run("start held for a slot", func(t *testing.T) {
+		assertOutboxAge(t, r, 0)
+	})
+	t.Run("start granted a slot", func(t *testing.T) {
+		exec(`insert into slots (issue, index, admitted_at) values ('LEGION-208', 0, $1)`, now.Add(-10*time.Second))
+		assertOutboxAge(t, r, 10)
+	})
+	t.Run("start that failed before losing its slot", func(t *testing.T) {
+		r.settle(t.Context(), claimGaugeRow(t, r, id, *now), errors.New("effect failed"))
+		exec(`delete from slots where issue = 'LEGION-208'`)
+		*now = now.Add(time.Minute)
+		assertOutboxAge(t, r, 60)
+	})
+}
+
 func TestAHealthySlowRowStaysUnderTheBound(t *testing.T) {
 	t.Parallel()
 	r, now, id := outboxGaugeFixture(t)

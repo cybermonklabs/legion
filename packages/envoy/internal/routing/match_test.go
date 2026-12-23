@@ -15,10 +15,8 @@ func TestMatch(t *testing.T) {
 		{pattern: "notifications.github.>", topic: "notifications.github.sjawhar.envoy.pr", ok: true},
 		{pattern: "notifications.github.*.envoy.pr", topic: "notifications.github.sjawhar.envoy.pr", ok: true},
 		{pattern: "notifications.github.*.envoy.issue", topic: "notifications.github.sjawhar.envoy.pr", ok: false},
-		// An underscore keeps a normalized thread timestamp in one token.
 		{pattern: slackThread, topic: "notifications.slack.T123.C456.thread.1234567890_123456.message", ok: true},
 		{pattern: slackThread, topic: "notifications.slack.T123.C456.thread.1234567890.123456.message", ok: false},
-		// The dots in a chat identifier are literal parts of the subscription prefix.
 		{pattern: whatsappChat + ".>", topic: whatsappChat + ".message", ok: true},
 		{pattern: whatsappChat + ".>", topic: "notifications.whatsapp.15551234567.group-abc@g.us.message", ok: false},
 	}

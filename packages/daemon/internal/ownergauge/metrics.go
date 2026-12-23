@@ -17,7 +17,6 @@ const Address = ":9464"
 const (
 	resumeLoop = "resume"
 	timerLoop  = "timer"
-	outboxLoop = "outbox"
 )
 
 var active atomic.Pointer[Gauges]
@@ -56,8 +55,11 @@ func (g *Gauges) Serve(listener net.Listener, log *slog.Logger) func() {
 	}
 }
 
-// Ran records a completed pass of the resume, timer or outbox loop.
+// Ran records a completed pass of the resume or timer loop.
 func Ran(loop string) {
+	if loop != resumeLoop && loop != timerLoop {
+		return
+	}
 	g := active.Load()
 	if g == nil {
 		return
@@ -70,23 +72,11 @@ func Ran(loop string) {
 		g.resume = at
 	case timerLoop:
 		g.timer = at
-	case outboxLoop:
-		g.outbox = at
 	}
 }
 
-// SetOverdue records the age read on a successful outbox sweep.
-func SetOverdue(seconds float64) {
-	if g := active.Load(); g != nil {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		g.overdue = seconds
-	}
-}
-
-// OutboxRan publishes the age and the completed pass together so a scrape cannot pair a
-// newer sweep time with the previous sweep's age.
-func (g *Gauges) OutboxRan(at time.Time, seconds float64) {
+// OutboxSwept publishes both gauges from the same successful outbox sweep.
+func (g *Gauges) OutboxSwept(at time.Time, seconds float64) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.outbox, g.overdue = at, seconds
@@ -112,7 +102,7 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, loop := range [...]struct {
 		name string
 		at   time.Time
-	}{{resumeLoop, resume}, {timerLoop, timer}, {outboxLoop, outbox}} {
+	}{{resumeLoop, resume}, {timerLoop, timer}, {"outbox", outbox}} {
 		if !loop.at.IsZero() {
 			_, _ = fmt.Fprintf(w, "owner_loop_last_run_timestamp_seconds{owner=\"%s\",loop=\"%s\",deployment=\"%s\"} %d\n", g.escapedOwner, loop.name, g.escapedDeployment, loop.at.Unix())
 		}

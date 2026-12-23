@@ -4,10 +4,6 @@ import { isAncestor, nearestAncestorNamed } from "../process-ancestry";
 test("isAncestor finds this process and its parent, and not a process outside its chain", () => {
   expect(isAncestor(String(process.pid))).toBe(true);
   expect(isAncestor("1")).toBe(false);
-  // The parent is one of the row's own processes. The test runner's parent is whatever started
-  // it, which can be init (a container whose runner execs the command), and the walk stops at init
-  // by design, so the row starts a child that starts a grandchild, and the grandchild asks about
-  // the child: a parent that is never init, whatever the row runs under.
   const module = new URL("../process-ancestry.ts", import.meta.url).pathname;
   const grandchild = `import { isAncestor } from ${JSON.stringify(module)};
 process.stdout.write(\`\${isAncestor(String(process.ppid))} \${process.ppid}\`);`;
@@ -25,7 +21,6 @@ process.stdout.write(\`\${run.stdout.toString()} \${process.pid} \${run.stderr.t
 });
 
 describe("nearestAncestorNamed", () => {
-  // pid 40 (bash) <- 30 (codex) <- 20 (bash) <- 10 (claude) <- 1
   const table = new Map([
     [40, { command: "bash", parent: 30 }],
     [30, { command: "codex", parent: 20 }],
@@ -44,7 +39,6 @@ describe("nearestAncestorNamed", () => {
   });
 
   test("reads Claude Code's npm binary, claude.exe, as claude", () => {
-    // pid 3 (bash) <- 2 (claude.exe) <- 1 (codex)
     const npm = new Map([
       [3, { command: "bash", parent: 2 }],
       [2, { command: "claude.exe", parent: 5 }],

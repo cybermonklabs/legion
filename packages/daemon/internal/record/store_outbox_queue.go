@@ -103,10 +103,11 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
 // of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
-// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
-// are null on every row but a committed state row's (OutboxRow.StateSeq).
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), the three state columns are
+// null on every row but a committed state row's (OutboxRow.StateSeq), and first_publish is null on
+// every row no publish has been attempted for (OutboxRow.FirstPublish).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, first_publish`
 
 // enqueueOutboxSQL is EnqueueID's insert of an outbox row, created_at its $7 or the column's own
 // now() where $7 is null, and enqueueGatewayClassConflictSQL the clause a gateway_class row adds to it.
@@ -201,9 +202,9 @@ const phaseStartRow = `kind = 'supervise'
 // EnqueueStart writes a phase worker's start as a row of its own, in one statement that takes
 // out the start the issue already owes its worker for the same wait — its oldest pending start
 // of a phase worker (pendingPhaseStart) whose slot mark is the mark row carries and that no live
-// lease holds — and writes row in its place, carrying that row's attempts, next_at, last_error
-// and created_at. Where the issue owes no such row, row is written with its own values, which is
-// the first start of a phase. So two transitions of one task before its worker runs leave one
+// lease holds — and writes row in its place, carrying that row's attempts, next_at, last_error,
+// failing_since and created_at. Where the issue owes no such row, the new row keeps its own
+// values. So two transitions of one task before its worker runs leave one
 // start, the later one, and its caller (workflow.StartOrOwe) has one call to make either way. The
 // task is the plan task whose step the start starts (SuperviseRequest.PlanTask): a start that
 // names one takes out a pending start of the same plan task, or one that names none (a start of a
@@ -312,9 +313,9 @@ const phaseStartRow = `kind = 'supervise'
 // under the number the row took before it, and the rule would end the start the retry had just
 // written.
 //
-// Everything else of the replaced row rides over unchanged — its attempts, when it is next due
-// and the error it last recorded — so a row backing off keeps its backoff and carries the later
-// task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
+// The replacement keeps the old row's attempts, due time, last error and first failure time.
+// A row backing off still ages from its first failure while it carries the later task. Its wait
+// for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
 // does not: the insert names no such column, so the row written holds none, whichever role it
 // starts. That wait was the replaced start's, and whether the new start waits is its own next
 // try's to record. Its last error may still be the text of that wait, which no reader decides on
@@ -386,7 +387,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, created_at, payload),
+			returning attempts, next_at, last_error, failing_since, created_at, payload),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 			select 'supervise', $1,
@@ -405,7 +406,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
 						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
 					and claims.state = $7 and claims.suspended_by = $8))
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, failing_since)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
@@ -421,7 +422,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					'obligationGeneration', owed.payload->'obligationGeneration'))
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null
+			coalesce(owed.created_at, now()), '', null, owed.failing_since
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
 		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {

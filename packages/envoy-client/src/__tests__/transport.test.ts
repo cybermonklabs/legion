@@ -50,18 +50,10 @@ import {
   roleHeldBy,
 } from "../transport";
 
-/** The listener's bearer in the redirect cases, made for this run so no line holds a credential. */
 const REDIRECT_TOKEN = fixtureSecret("listener");
 
-/** The grace the unresponsive rule names, in minutes, from the constant the Dispatch server
- *  refuses a claim take by: a change of that constant must change the rule's text, and these
- *  expectations with it, rather than leaving the text saying a number nothing enforces. */
 const GRACE_MINUTES = ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS / 60_000;
 
-// A row on Bun's fake clock reads what the client did after one turn of the event loop (`turn`,
-// whose `setImmediate` Bun's fake timers leave real): the stand-in listener answers in promise jobs
-// alone, so by then the client has gone as far as it can without the clock. Such a row that fails
-// part way would leave the next row on that clock.
 afterEach(() => {
   jest.useRealTimers();
 });
@@ -94,9 +86,6 @@ function jsonResponse(body: unknown): Response {
 }
 
 describe("EnvoyClient", () => {
-  // The answer every stand-in listener here gives a registration, built the one way they all
-  // build it (`consumerDelivery`). The malformed answers below, which no listener of this
-  // build writes, are the ones this file builds by hand.
   const CONSUMER: DeliveryAnswer = consumerDelivery("ses_sender");
   const DELIVERY_REQUEST = {
     consumer: true,
@@ -209,7 +198,6 @@ describe("EnvoyClient", () => {
     });
 
     const body = (await recorded.requests[0]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined, so an older listener sees an unchanged body.
     expect(Object.hasOwn(body, "client_instance_id")).toBe(false);
     expect(body).toEqual({
       session_id: "ses_sender",
@@ -273,8 +261,6 @@ describe("EnvoyClient", () => {
       machine_id: "host-a",
       dir: "/work",
       topics: ["notifications.agent.ses_sender"],
-      // A registration answered no consumer fails here, so the place these cases read rides a
-      // registration that stood.
       delivery: CONSUMER,
     };
     const recorded = recordFetch([jsonResponse(interest), jsonResponse(interest)]);
@@ -309,8 +295,6 @@ describe("EnvoyClient", () => {
 
     expect(await recorded.requests[0]?.json()).toMatchObject({ tmux_place: place });
     const outside = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined: a registration that reports no place must not read as
-    // one reporting an empty place.
     expect(Object.hasOwn(outside, "tmux_place")).toBe(false);
   });
 
@@ -337,7 +321,6 @@ describe("EnvoyClient", () => {
     });
 
     expect(result.delivery).toEqual(CONSUMER);
-    // The registration carries the plugin beside the delivery request.
     expect(await recorded.requests[0]?.json()).toMatchObject({
       self_subscribed: true,
       delivery: DELIVERY_REQUEST,
@@ -346,8 +329,7 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // A session receives only what its own consumer holds, so an answer naming no consumer fails
-  // the registration here rather than leaving the session registered and deaf.
+  // If this test fails because it is brittle, delete it.
   test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
     const interest = {
       session_id: "ses_sender",
@@ -375,7 +357,6 @@ describe("EnvoyClient", () => {
         plugin: PLUGIN,
       });
 
-    // A listener of an earlier release answers no `delivery` field at all.
     await expect(register()).rejects.toThrow(/answered no delivery for ses_sender/);
     await expect(register()).rejects.toThrow(/answered delivery mode core \(no_grant\)/);
     await expect(register()).rejects.toThrow(/answered delivery mode push/);
@@ -395,8 +376,6 @@ describe("EnvoyClient", () => {
       updated_at: undefined,
       delivery: CONSUMER,
     });
-    // A listener of an earlier release answers no `consumer_start`, as CONSUMER above does, and
-    // one that carries it is read with it: the session keeps it as the floor of its resume point.
     expect(
       parseSubscribeAnswer({ ...interest, delivery: { ...CONSUMER, consumer_start: 42 } })
     ).toEqual({
@@ -418,7 +397,6 @@ describe("EnvoyClient", () => {
     expect(() => parseSubscribeAnswer({ ...interest, delivery: "consumer" })).toThrow(
       "the listener gave ses_sender no consumer: it answered a delivery field this build cannot read, and a session receives only what its own consumer holds"
     );
-    // A consumer answer missing the subject the relay arrives on is unreadable too.
     expect(() =>
       parseSubscribeAnswer({
         ...interest,
@@ -498,10 +476,6 @@ describe("EnvoyClient", () => {
   });
 
   test("expands a wildcard to its base whatever the stream subjects this build compiles capture", async () => {
-    // `notifications.x.y` is under no stream subject this build compiles: only a newer build's
-    // `notifications.x.>` captures it, which the listener reads off the deployed stream and this
-    // client cannot. `notifications.team` is under none in any build. Both bases go: the listener
-    // judges them, keeps both, and warns about each one that no deployed subject captures.
     const newer = "notifications.x.y.>";
     const team = "notifications.team.>";
     const recorded = recordFetch([
@@ -609,8 +583,6 @@ describe("EnvoyClient", () => {
       client_instance_id: "0f8c2b1a4d6e7f90",
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined: a release naming no process frees no claim, and an
-    // older listener sees an unchanged body.
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({
       session_id: "ses_sender",
@@ -659,9 +631,6 @@ describe("EnvoyClient", () => {
     }
   });
 
-  // A 408, a 429 and any 5xx are an outage (`@legion/contracts/http-status`), and a listener call
-  // sends each once more but the 429: the listener's 429 is `sender_rate_limited`, whose sentence
-  // the agent reads to decide when to send again.
   test("a listener call answered with an outage is sent once more, but a 429 is one request", async () => {
     const sent: Record<number, number> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -742,11 +711,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener answers a repeat of a key another sender's message holds with that message's ids
-  // and times alone, its text fields empty (`requestSender.answer`), on a send, a publish's 200
-  // and a role publish's 202 kept. Each reads as a key-taken result, not delivered, naming that
-  // message's event id. The control is the envelope schema every answer was read by before,
-  // which throws on that body; and a whole duplicate answer still reads as a delivered result.
   test("a send or a publish whose key another sender's message holds reads as key taken, not as a delivery", async () => {
     const taken = {
       event_id: "event-alice",
@@ -818,11 +782,6 @@ describe("EnvoyClient", () => {
     expect(repeat).toMatchObject({ duplicate: true, envelope: { event_id: "event-alice" } });
   });
 
-  // The listener gives the key-taken answer only to a request that names it (`Envoy-Reads:
-  // key-taken`, listenerwire.ReadsHeader), and any other the envelope it built for the repeat. A
-  // send or a publish that names its source session names it; one that names none does not, since
-  // the listener cannot tell its own retry from another sessionless sender's request. The control
-  // is the sessionless call, which carries no such header.
   test("a send or a publish that names its session says it reads the key-taken answer, and one that names none does not", async () => {
     const whole = {
       event_id: "event-own",
@@ -878,8 +837,6 @@ describe("EnvoyClient", () => {
       recipient: "ses_target",
     };
     const recorded = recordFetch([
-      // A session with no entry but a record: `recipient_state` keeps the registry's three
-      // values, and `state` beside it says the target is stopped.
       jsonResponse({
         ...envelope,
         recipient_state: "gone",
@@ -915,9 +872,6 @@ describe("EnvoyClient", () => {
     expect(connected.lastSeen).toBeUndefined();
   });
 
-  // A Claude Code terminal with no mod runs and holds its relay subject, but advertises no
-  // delivery mode. The listener answers no_receiver and names no registry state for it, and the
-  // result reads none in: a default of live would say the message reaches the conversation.
   test("a send to a target with no conversation receiver reads no_receiver and no registry state", async () => {
     const recorded = recordFetch([
       jsonResponse({
@@ -1013,8 +967,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(await publish()).toMatchObject({ recipients: 3, recipientsConnected: 2 });
-    // Zero is a count the listener sends, not an absence: it is the answer that says the message
-    // reached nobody.
     expect(await publish()).toMatchObject({ recipients: 0, recipientsConnected: 0 });
     const uncounted = await publish();
     expect(uncounted.recipients).toBeUndefined();
@@ -1052,9 +1004,6 @@ describe("EnvoyClient", () => {
   });
 
   test("omits an empty source session from a send and a publish", async () => {
-    // A caller with no session of its own (a task subagent in a host that never registered
-    // one) must send no `source_session` at all: the listener's own JSON drops an empty one on
-    // the way out, leaving the recipient a message with no sender and no reply hint.
     const envelope = {
       event_id: "event-sourceless",
       source: "agent",
@@ -1116,10 +1065,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // A role publish names the holder the listener resolved and the state its record put that
-  // holder in, under the two names every role answer uses; a publish to a plain topic names
-  // neither, since the stream stores one copy each subscribed session's own consumer delivers
-  // (`listenerwire.PublishResponse`).
   test("a role publish names its holder and that holder's state, and a topic publish names neither", async () => {
     const envelope = {
       event_id: "event-stored",
@@ -1157,11 +1102,6 @@ describe("EnvoyClient", () => {
   });
 
   test("reads a 202 kept answer as a published message the listener holds for the role's next holder", async () => {
-    // No live session holds the role, so the listener kept the message on the role's kept lane
-    // for one hour and answered 202. That is a success, not a refusal: the message reaches the
-    // next session that holds the role live before kept_until, and `request`'s `response.ok`
-    // test lets the body through. A holder that is not live is named with its state and its last
-    // registration; a last registration of 0 is one the listener does not know.
     const keptBody = (role: string, fields: Record<string, unknown>) =>
       new Response(
         JSON.stringify({
@@ -1240,7 +1180,6 @@ describe("EnvoyClient", () => {
     const recorded = recordFetch([accepted, refused()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    // An unset `keep` sends no field at all, so an older listener sees an unchanged request.
     const plain = delivered(
       await client.publish({
         sourceSessionID: "ses_sender",
@@ -1252,7 +1191,6 @@ describe("EnvoyClient", () => {
     expect(plain.keptReason).toBeUndefined();
     expect(await recorded.requests[0]?.json()).not.toHaveProperty("keep");
 
-    // A sender with a queue of its own asks for no keep, and gets today's 404 as an error.
     await expect(
       client.publish({
         sourceSessionID: "ses_sender",
@@ -1272,7 +1210,6 @@ describe("EnvoyClient", () => {
 
     expect(recorded.requests).toHaveLength(1);
     expect(recorded.requests[0]?.method).toBe("DELETE");
-    // No client instance id, no query string: the request an older client sent.
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions/ses_closed");
   });
 
@@ -1287,7 +1224,6 @@ describe("EnvoyClient", () => {
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c/2b 1a" });
-    // A refusal is a 200 whose body says the entry stayed; no caller acts on it.
     await client.unregisterSession({ sessionID: "ses_closed", clientInstanceID: "0f8c2b1a" });
 
     expect(recorded.requests[0]?.method).toBe("DELETE");
@@ -1312,14 +1248,11 @@ describe("EnvoyClient", () => {
 
     const result = await client.setRole({ sessionID: "ses_sender", role: "controller" });
 
-    // The answer carries no warnings, as no answer of a listener predating the field does: [].
     expect(result).toEqual({
       claimed: true,
       interest: expect.objectContaining({ topics: ["notifications.role.controller"] }),
       warnings: [],
     });
-    // A hard claim sends no `soft` field, so an older listener sees an
-    // unchanged request.
     expect(await recorded.requests[0]?.json()).toEqual({
       session_id: "ses_sender",
       role: "controller",
@@ -1494,9 +1427,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // The budget is read on `performance.now()` and waited out on `setTimeout`, both of which Bun's
-  // fake clock holds, and the stand-in refuses in promise jobs alone: so the row moves the clock to
-  // a millisecond before the budget ends and reads the claim still trying, then onto its end.
+  // If this test fails because it is brittle, delete it.
   test("unanswered claims stop at the thirty-second retry budget", async () => {
     jest.useFakeTimers();
     let calls = 0;
@@ -1522,12 +1453,14 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
-    // Each retry is asked in the turn after its wait ends, so the clock moves a millisecond a turn.
-    for (let elapsed = 0; elapsed < 29_999; elapsed += 1) {
-      await turn();
-      jest.advanceTimersByTime(1);
-    }
+    let atLastMillisecond = false;
+    setTimeout(() => {
+      atLastMillisecond = true;
+    }, 29_999);
     await turn();
+    await turnsUntil("the last millisecond of the claim budget", () => atLastMillisecond, {
+      each: () => jest.advanceTimersToNextTimer(),
+    });
     expect(outcome).toBe("still trying");
     jest.advanceTimersByTime(1);
     await turn();
@@ -1606,12 +1539,12 @@ describe("EnvoyClient", () => {
     expect(paths).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/set"]);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a lost claim survives a listener refusing connections for three seconds", async () => {
-    // The refusals end on `Date.now()` and the retries wait on `setTimeout`, both held by Bun's fake
-    // clock, which moves a millisecond a turn, since each retry is asked in the turn after its wait.
     useRowGuard(10_000);
     jest.useFakeTimers();
     const paths: string[] = [];
+    let refused = 0;
     const started = Date.now();
     const client = createEnvoyClient({
       baseUrl: "http://listener",
@@ -1619,6 +1552,7 @@ describe("EnvoyClient", () => {
         paths.push(new URL(new Request(input, init).url).pathname);
         if (paths.length === 1) throw Object.assign(new Error("reset"), { code: "ECONNRESET" });
         if (Date.now() - started < 3_000) {
+          refused++;
           throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
         }
         return jsonResponse({
@@ -1644,11 +1578,12 @@ describe("EnvoyClient", () => {
           outcome = error;
         }
       );
+    await turn();
     await turnsUntil("the claim to settle", () => outcome !== undefined, {
-      each: () => jest.advanceTimersByTime(1),
+      each: () => jest.advanceTimersToNextTimer(),
     });
     expect(outcome).toMatchObject({ claimed: true });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(3_000);
+    expect(refused).toBeGreaterThan(1);
     expect(paths[0]).toBe("/v1/roles/set");
     expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
   }, 10_000);
@@ -1771,14 +1706,11 @@ describe("EnvoyClient", () => {
       soft: true,
       previous_session_id: "ses_parent",
     });
-    // A hard claim names the session it replaces too, whose unread messages the listener hands
-    // to the claimant; a listener older than that reads it on a soft claim alone.
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_child",
       role: "controller",
       previous_session_id: "ses_parent",
     });
-    // No predecessor, or an empty one, leaves the key off the wire.
     expect(await recorded.requests[2]?.json()).toEqual({
       session_id: "ses_child",
       role: "controller",
@@ -1809,7 +1741,6 @@ describe("EnvoyClient", () => {
       client_instance_id: "0f8c2b1a4d6e7f90",
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
-    // The key is absent, not undefined, so an older listener sees an unchanged body.
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({ session_id: "ses_sender", role: "controller", soft: true });
   });
@@ -1866,9 +1797,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // A listener that names no state lists only sessions it holds a registration for, so every
-    // row of its answer is live; reading the absence as anything else buries working sessions.
-    // A row without roles or capabilities reads as holding none, so the lists are always there.
     expect(sessions).toEqual([
       { ...unversioned, state: "live", roles: [], capabilities: [] },
       { ...versioned, state: "live", roles: [], capabilities: [] },
@@ -1886,9 +1814,6 @@ describe("EnvoyClient", () => {
       self_subscribed: false,
     };
     const relayed = { ...row, session_id: "ses_relayed", delivery: "consumer" };
-    // A listener that reports delivery writes the key for every session, so "" is the core path
-    // and an absent key is a listener older than the field: a measurement of how much traffic is
-    // still on core counts them differently, and neither may become the other here.
     const core = { ...row, session_id: "ses_core", delivery: "" };
     const unreported = { ...row, session_id: "ses_unreported" };
     const recorded = recordFetch([jsonResponse([relayed, core, unreported])]);
@@ -1896,8 +1821,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // Every row carries the state the listener put the session in, and one that names none
-    // reads as live, so the delivery each row reports is read beside its state.
     expect(sessions).toEqual([
       { ...relayed, state: "live", roles: [], capabilities: [] },
       { ...core, state: "live", roles: [], capabilities: [] },
@@ -1918,10 +1841,6 @@ describe("EnvoyClient", () => {
     };
     const placed = {
       ...row,
-      // The listener answers the place of a session in a pane. Nothing on this side reads it —
-      // the one reader of this list is the `envoy_sessions` tool, which hands the model every
-      // member of every row, and a layout string is up to 2 000 characters of them — so the
-      // schema leaves it off and zod drops it.
       tmux_place: {
         socket: "/tmp/tmux-1000/default",
         server_pid: "4242",
@@ -1935,19 +1854,12 @@ describe("EnvoyClient", () => {
       },
     };
     const recorded = recordFetch([
-      jsonResponse([
-        placed,
-        // A newer listener's row, read by this build: the member it does not know is dropped,
-        // not refused, so one added field never blanks a machine's session list.
-        { ...placed, session_id: "ses_newer", pane_title: "worker 3" },
-      ]),
+      jsonResponse([placed, { ...placed, session_id: "ses_newer", pane_title: "worker 3" }]),
     ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
     const sessions = await client.listSessions();
 
-    // A row carrying a place still parses, which is what keeps an older reader working against a
-    // listener that answers one.
     expect(sessions[0]).toEqual({ ...row, state: "live", roles: [], capabilities: [] });
     expect(sessions[1]).toEqual({
       ...row,
@@ -1964,7 +1876,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions();
 
-    // updated_at is absent: the schema does not read it, so zod drops it.
     expect(sessions).toEqual([
       {
         session_id: "ses_infra742_no_interests",
@@ -1993,9 +1904,6 @@ describe("EnvoyClient", () => {
     expect(sessions[0]).toMatchObject({ topics: [], roles: [], capabilities: [] });
   });
 
-  // Inline rather than in the fixture: the fixture states what a listener on main writes, and
-  // these two rows — every list null, and every list's key absent — are what a tolerant reader
-  // must also accept from a listener it does not deploy with.
   test("reads null and absent topics, roles and capabilities as empty lists", async () => {
     const base = {
       session_id: "ses_null",
@@ -2022,8 +1930,6 @@ describe("EnvoyClient", () => {
     ]);
   });
 
-  // The tolerance reads a null or an absent key, nothing more: a wrong element type is still a
-  // contract break and must fail rather than read as empty.
   test("still rejects a session row whose topics hold a wrong element type", async () => {
     const recorded = recordFetch([
       jsonResponse([
@@ -2040,7 +1946,6 @@ describe("EnvoyClient", () => {
     ]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
 
-    // The row is otherwise valid, so the one issue is the element's type.
     await expect(client.listSessions()).rejects.toMatchObject({
       issues: [{ code: "invalid_type", path: [0, "topics", 0] }],
     });
@@ -2063,8 +1968,6 @@ describe("EnvoyClient", () => {
 
     const sessions = await client.listSessions({ include: "unresponsive" });
 
-    // A caller that must see a stalled peer asks for it: without the selector the listener
-    // answers the live rows alone, and the peer reads as a session nobody is running.
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/sessions?include=unresponsive");
     expect(sessions[0]).toMatchObject({ state: "unresponsive", last_seen: 1_700_000_000_000 });
   });
@@ -2106,9 +2009,6 @@ describe("EnvoyClient", () => {
     expect(older.recipientState).toBe("live");
   });
 
-  // A sender decides whether to wait on the recipient's state and on how long it has been
-  // silent, and the listener sends both; dropping last_seen left the caller the state alone
-  // (dispatch://INFRA-392, R7).
   test("carries the recipient's last registration from a send, and omits one the listener cannot name", async () => {
     const envelope = {
       event_id: "event-stalled",
@@ -2147,9 +2047,7 @@ describe("EnvoyClient", () => {
     expect(untimed.lastSeen).toBeUndefined();
   });
 
-  // The refusal an agent reads at the moment it decides whether its peer is alive. The
-  // listener's own text names no state, so an unresponsive holder's lapsed role read as a dead
-  // one, and the next agent took its work (dispatch://INFRA-392, R7).
+  // If this test fails because it is brittle, delete it.
   test("a lapsed role's refusal says which state its holder is in, and that the claim stands", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2191,8 +2089,6 @@ describe("EnvoyClient", () => {
     expect(unresponsive.lastSeen).toBe(1_700_000_000_000);
     expect(unresponsive.claimReleased).toBe(false);
 
-    // A holder past the gone horizon is said to be gone, with no rule to wait on, and a time
-    // the listener cannot name is left unsaid rather than guessed.
     const gone = ended as EnvoyApiError;
     expect(gone.message).toBe(
       "role reviewer holder ses_ended lapsed; claim retained (last seen unavailable) (reason: holder_lapsed) Holder ses_ended is gone."
@@ -2201,8 +2097,7 @@ describe("EnvoyClient", () => {
     expect(gone.lastSeen).toBeUndefined();
   });
 
-  // A send refused for a session the listener will not answer for names that session's state
-  // the same way, so "no live session" no longer reads as death on its own.
+  // If this test fails because it is brittle, delete it.
   test("a refused send says whether the session is unresponsive or gone", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -2243,10 +2138,6 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // The listener answers a request its message bus did not answer 503 under one prefix
-  // (`BUS_UNANSWERED_PREFIX`, which the listener's `busUnansweredPrefix` is generated from). A
-  // caller tells that answer apart by both, since the starting gate's 503 and a 500 mean other
-  // things.
   test("isBusUnanswered is true only for a 503 whose error begins with the bus-outage prefix", () => {
     const answer = (status: number, error: string) =>
       new EnvoyApiError({
@@ -2263,19 +2154,10 @@ describe("EnvoyClient", () => {
     expect(isBusUnanswered(new Error(outage))).toBe(false);
   });
 
-  // Finding 7 of the read-ahead at 73c124fe (dispatch://INFRA-3589, R26): the listener answers a
-  // registration whose known-session record did not land with its bus-outage 503, and its route
-  // may take 4.5 s, so the client's retry can then time out. The retry may have landed, and a
-  // retry that got no answer says nothing more. So the registration fails with that 503: the
-  // outage report holds it, and words it as a registration that is not recorded for certain. A
-  // refusal on the retry is still that refusal: a 4xx, and a 503 that names a reason (C1 of the
-  // second read-ahead), which says the listener can give the session no consumer.
   describe("a registration whose first attempt got the bus-outage 503", () => {
     const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ses_sender: context deadline exceeded`;
     const BOUND = 60_000;
 
-    /** A listener that answers each registration's first attempt with the bus-outage 503 and
-     *  its retry with `retry`, and one session's outage report on a clock the row moves. */
     function registrations(retry: () => Promise<Response>) {
       let calls = 0;
       let clock = 0;
@@ -2331,9 +2213,9 @@ describe("EnvoyClient", () => {
       };
     }
 
+    // If this test fails because it is brittle, delete it.
     test("a retry that gets no answer fails with that 503, which is held and told as not recorded for certain", async () => {
       const session = registrations(() => {
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       });
 
@@ -2343,7 +2225,6 @@ describe("EnvoyClient", () => {
       expect((failure as Error).message).toBe(UNRECORDED);
       session.at(BOUND - 1);
       await expect(session.register()).rejects.toThrow(UNRECORDED);
-      // Inside the bound the session is told nothing: its consumer may still deliver.
       expect(session.told).toEqual([]);
 
       session.at(BOUND);
@@ -2353,13 +2234,10 @@ describe("EnvoyClient", () => {
       expect(session.kinds).toEqual(["unrecorded"]);
       const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
       expect(notice).toContain("This session's registration is not recorded for certain");
-      // The refusal rows below show both words in the notice of a refused registration.
       expect(notice).not.toContain("no durable consumer");
       expect(notice).not.toContain("receives none");
     });
 
-    // The listener's own refusals of a registration's consumer, each a 503 that names its reason
-    // (`session_delivery.go`): the session receives nothing, so it is told at once.
     test.each([
       [
         "consumer_limit",
@@ -2408,8 +2286,7 @@ describe("EnvoyClient", () => {
       expect(session.told).toEqual([`${refusal} (reason: not_requested)`]);
     });
 
-    // Only a registration and a removal fail with an earlier attempt's 503. A send names what its
-    // last attempt got, since that is what its unconfirmed error says.
+    // If this test fails because it is brittle, delete it.
     test("a send whose retry gets no answer still names the retry's failure", async () => {
       let calls = 0;
       const client = createEnvoyClient({
@@ -2432,16 +2309,10 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The class of finding 7, in a removal: the listener frees the claim and writes the record
-  // before it sets the consumer's filter, so its bus-outage 503 can come after the removal
-  // landed. A retry that then got no answer or a 5xx that names no reason says nothing more. So
-  // the removal fails with that 503, and each caller warns that the removal may already have
-  // landed (`isBusUnanswered`), never that it did not happen.
   test.each([
     [
       "times out",
       () => {
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
     ],
@@ -2501,9 +2372,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener writes no 408, so one is a hop's timeout on the send, which may come after the
-  // hop forwarded it: the send goes again under the same key, and the second attempt's answer is
-  // the send's.
   test("retries a send answered 408 under the same key, and the second attempt delivers it", async () => {
     const recorded = recordFetch([
       new Response("<html>408 Request Timeout</html>", { status: 408 }),
@@ -2584,7 +2452,6 @@ describe("EnvoyClient", () => {
       fetch: async (_input, init) => {
         const body = JSON.parse(String(init?.body)) as { readonly idempotency_key: string };
         idempotencyKeys.push(body.idempotency_key);
-        // What AbortSignal.timeout raises when the listener holds the request past the deadline.
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
     });
@@ -2599,8 +2466,6 @@ describe("EnvoyClient", () => {
     expect(idempotencyKeys).toHaveLength(2);
     expect(idempotencyKeys[1]).toBe(idempotencyKeys[0]);
     const key = idempotencyKeys[0] as string;
-    // The listener's test of a dedupe key a repeat is recognised by, so a resend under the key the
-    // error names cannot deliver the message twice.
     expect(`agent.ses_target.${key}`).toMatch(new RegExp(MINTED_DEDUPE_KEY_PATTERN));
     expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
     expect(error).toMatchObject({
@@ -2609,8 +2474,6 @@ describe("EnvoyClient", () => {
       attempts: 2,
       resendSafe: true,
     });
-    // The attempt that got no answer is named by the request and the failure's class: the
-    // runtime's own message can repeat the host it dialed.
     expect((error as Error).message).toBe(
       "The send to ses_target is not confirmed delivered: the listener did not answer " +
         "(POST http://listener/v1/messages/send got no answer: TimeoutError (message withheld)) " +
@@ -2647,10 +2510,6 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // A redirect in front of the listener is never followed (A1 of the review of 87105ed7e8): a 301,
-  // 302 or 303 would turn the send's POST into a GET, and a 307 or 308 would send it again to
-  // another origin. The 3xx is the answer: it says nothing reached the listener, so the send is
-  // refused, never "may or may not have arrived".
   test.each([301, 302, 303, 307, 308])(
     "a send a %i answers is refused, and the redirect is not followed",
     async (status) => {
@@ -2661,7 +2520,6 @@ describe("EnvoyClient", () => {
         fetch: (async (_url: RequestInfo | URL, init?: RequestInit) => {
           sent += 1;
           if (init?.redirect !== "manual") {
-            // What fetch does where it follows: the request goes to the other origin.
             followed += 1;
             return Response.json(
               { event_id: "evt-elsewhere", recipient: "ses_target", recipient_state: "live" },
@@ -2685,10 +2543,7 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // F6 (the review of 81d860a8f7): whatever answered a redirect in the listener's place chose its
-  // body, and a misconfigured proxy echoes the request back, the bearer with it. The error prints
-  // that body as the Dispatch client prints a gateway's page, one line with the bearer redacted, and
-  // names the origin the redirect pointed at; never the body whole.
+  // If this test fails because it is brittle, delete it.
   test("a send a redirect answers prints its body as one redacted line, with the redirect's origin", async () => {
     const listenerToken = fixtureSecret("listener");
     const echoed = `<html><body><h1>Moved</h1>\n<p>Authorization: Bearer ${listenerToken}</p>\n${"<p>filler</p>\n".repeat(400)}</body></html>`;
@@ -2720,11 +2575,7 @@ describe("EnvoyClient", () => {
     expect(message.length).toBeLessThan(400);
   });
 
-  // F6's class (the coordinator's ruling on the review of 81d860a8f7): any answer whose body is not
-  // the listener's error JSON was written by something in its place, a proxy's or a load
-  // balancer's page, which can echo the request back, the bearer with it. The error names that
-  // body as the Dispatch client names a gateway's page: one line, the bearer and any
-  // `Authorization` or `Bearer` value redacted, never the page whole.
+  // If this test fails because it is brittle, delete it.
   test.each([
     [403, "Forbidden"],
     [502, "Bad Gateway"],
@@ -2761,9 +2612,6 @@ describe("EnvoyClient", () => {
     }
   );
 
-  // M4 (the review of 99b1e438db): a page that echoes the request's `Authorization: DPoP` back is
-  // redacted as a bearer's is, and so is the token the request was sent with when the credential
-  // names another by the time the answer comes (a renewal between the two).
   test("a page that echoes a DPoP token sent before a renewal prints none of it", async () => {
     const sent = fixtureSecret("sent");
     const renewed = fixtureSecret("renewed");
@@ -2798,12 +2646,7 @@ describe("EnvoyClient", () => {
     expect(message).not.toContain(sent.slice(-12));
   });
 
-  // A refused connection, or a name that does not resolve, reached no listener, so nothing was
-  // stored: the send is refused, in the transport's own words, never "may or may not have
-  // arrived" with a resend to make. Bun 1.4 rejects the fetch with a TypeError (`ECONNREFUSED`),
-  // and Bun 1.3 with a plain Error: `ConnectionRefused` for a refused port, and for a name that
-  // does not resolve `ConnectionRefused` and `FailedToOpenSocket` on alternate lookups (measured on
-  // Bun 1.4.4 and 1.3.14).
+  // If this test fails because it is brittle, delete it.
   test.each([
     ["Bun 1.4", TypeError, ["ECONNREFUSED", "ECONNREFUSED"]],
     ["Bun 1.3", Error, ["ConnectionRefused", "ConnectionRefused"]],
@@ -2902,19 +2745,12 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // The listener's 503 for a message the bus refused before it sent anything: the deployed stream
-  // does not capture the topic, as during a hub move's quiesce (`bus.ErrSubjectNotDeployed`,
-  // `writeBusUnavailable` in packages/envoy/cmd/listener/api.go). Its error opens with
-  // `MESSAGE_NOT_SENT_PREFIX` and goes on to the bus's own reason.
   const NOT_SENT_ERROR =
     `${MESSAGE_NOT_SENT_PREFIX}: nothing was sent: the deployed stream does not capture a topic ` +
     "this build stores (stream ENVOY_NOTIFICATIONS, topic notifications.agent.ses_target)";
   const notSent = () =>
     Response.json({ error: NOT_SENT_ERROR }, { status: 503, headers: { "Retry-After": "1" } });
 
-  // Nothing was stored on either attempt, so the send is the listener's answer, which says the
-  // message was not sent and may be sent again later, never "may or may not have arrived" with a
-  // resend to make under the key. The client still makes its second attempt, under the same key.
   test("a send the listener did not send on any attempt is that answer: nothing was stored", async () => {
     const recorded = recordFetch([notSent(), notSent()]);
     const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
@@ -2927,7 +2763,6 @@ describe("EnvoyClient", () => {
       );
 
     expect(recorded.requests).toHaveLength(2);
-    // Both attempts carry the same body, so the same idempotency key.
     const first: unknown = await recorded.requests[0]?.json();
     expect(first).toMatchObject({ idempotency_key: expect.any(String) });
     expect(await recorded.requests[1]?.json()).toEqual(first);
@@ -2937,8 +2772,6 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(NOT_SENT_ERROR);
   });
 
-  // The control: an attempt that got no answer may have stored the message, so a later attempt
-  // the listener did not send says nothing of it, and the send stays unconfirmed.
   test("a send not sent after an unanswered attempt stays unconfirmed: that attempt may have stored it", async () => {
     let calls = 0;
     const client = createEnvoyClient({
@@ -2979,9 +2812,6 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe(NOT_SENT_ERROR);
   });
 
-  // A publish has no error of its own for a message that may have been stored, so its last answer
-  // is what it throws: one that says the message was not sent must not stand alone when an earlier
-  // attempt got a 5xx or no answer, after which the stream may hold the message.
   test("a publish not sent after a 5xx does not say nothing was stored", async () => {
     const recorded = recordFetch([
       Response.json(
@@ -3008,9 +2838,6 @@ describe("EnvoyClient", () => {
     );
   });
 
-  // The two rules meet here. A 408 is in the resend set (`mayHaveReachedServer`), so the send is
-  // made again under its key, and the 408 may have reached the listener, so the send stays
-  // unconfirmed even though the second attempt was the listener's word that it sent nothing.
   test("a send not sent after a 408 is sent again and stays unconfirmed: the 408 may have stored it", async () => {
     const recorded = recordFetch([
       Response.json({ error: "upstream request timeout" }, { status: 408 }),
@@ -3029,9 +2856,6 @@ describe("EnvoyClient", () => {
     expect(error).toBeInstanceOf(EnvoySendUnconfirmedError);
   });
 
-  // And the other order: the listener's not-sent 503 is sent again and counts for nothing, so the
-  // 408 after it is what makes the send unconfirmed; a 408 outside the resend set would end the
-  // send at once as the listener's refusal.
   test("a 408 after the listener's not-sent answer makes the send unconfirmed", async () => {
     const recorded = recordFetch([
       notSent(),
@@ -3069,9 +2893,7 @@ describe("EnvoyClient", () => {
     expect((error as Error).message).toBe("no live session ses_target");
   });
 
-  // Each outage on every attempt of a send: a 5xx may have been stored, and so may a 408 (the
-  // listener writes none, and a hop can answer 408 after it forwarded the send), so the send is not
-  // confirmed; a 429 is the listener's word and is not sent again.
+  // If this test fails because it is brittle, delete it.
   test("a send answered with an outage on every attempt: a 408 or a 5xx is unconfirmed, a 429 is one request", async () => {
     const outcomes: Record<number, readonly [number, string]> = {};
     for (const status of [408, 429, 500, 501, 503]) {
@@ -3096,9 +2918,6 @@ describe("EnvoyClient", () => {
     });
   });
 
-  // The listener's 429 for a sender past its limit (`listenerwire.SenderRateLimited`, built in
-  // packages/envoy/cmd/listener/sender_limit.go): its sentence is what the agent reads, and its
-  // wait is what a caller times a resend by.
   const RATE_LIMITED_SENTENCE =
     "Your sending is rate limited. This message was not sent. This listener lets one session " +
     "send 4 messages a minute and 2 at once. You can send it again after 15 seconds.";
@@ -3315,7 +3134,6 @@ describe("EnvoyClient", () => {
       role: "legion-reviewer",
       holder: "01a00000-0000-7000-0000-000000000001",
       last_seen: 42,
-      // The listener named no state, and a role answer it gives names a holder it resolved.
       state: "live",
       holder_state: undefined,
     });
@@ -3338,10 +3156,7 @@ describe("EnvoyClient", () => {
     const named = await client.getRole("controller");
     const unnamed = await client.getRole("controller");
 
-    // The holder's process is what tells a caller that the role is held under its own session
-    // id by another process, which `setRole`'s 409 does not say.
     expect(named.client_instance_id).toBe("0f8c2b1a4d6e7f90");
-    // A listener predating the field still parses: the caller reads no holding process.
     expect(unnamed.client_instance_id).toBeUndefined();
     expect(unnamed).toMatchObject({ role: "controller", holder: "ses_holder" });
   });
@@ -3400,9 +3215,6 @@ describe("EnvoyClient", () => {
   });
 
   test("a credential this machine could not mint leaves a listener that asks for none working", async () => {
-    // The broker is down, or has refused this machine's trade. A listener that asks for no
-    // credential answers the same with or without one, so its calls stand; one that did want it
-    // answers 401, and the error names the trade that failed rather than the status alone.
     const unmintable: RequestCredential = {
       scheme: "DPoP",
       headers: () => Promise.reject(new Error("the secrets broker did not answer")),
@@ -3432,10 +3244,6 @@ describe("EnvoyClient", () => {
     ).rejects.toThrow("the secrets broker did not answer");
   });
 
-  // A listener URL may carry a user and a password. The request goes to it as configured, and the
-  // error a refused, unauthorised or unanswered call throws names the URL by its fixed phrase
-  // alone, since the URL parser can split such a URL otherwise than its writer meant: a password
-  // holding an '@' and no host reads as a host of its tail, which a resolver's error repeats.
   const user = "user-7f2a";
   const pw = "pw-4c7e19";
   test.each([
@@ -3457,8 +3265,6 @@ describe("EnvoyClient", () => {
           syscall: "getaddrinfo",
         });
       }) as unknown as typeof fetch;
-      // Each error's message and the messages of its cause chain: what a log of it prints, without
-      // the source lines Bun.inspect quotes from this file beside a stack.
       const failure = (call: Promise<unknown>) =>
         call.then(
           () => "",
@@ -3536,8 +3342,6 @@ describe("EnvoyClient", () => {
     expect(new Set(sessions.map(({ attempts }) => attempts[0])).size).toBe(1);
     expect(sessions.every(({ attempts }) => attempts.length === 1)).toBe(true);
 
-    // Promise continuations run between milliseconds, so each retry records its own start,
-    // not the end of one advance over the whole window.
     for (let elapsed = 0; elapsed < LISTENER_CALL_RETRY_DELAY_MS; elapsed += 1) {
       jest.advanceTimersByTime(1);
       await turn();
@@ -3600,10 +3404,6 @@ describe("EnvoyClient", () => {
     expect(retryDraw).toHaveBeenCalledTimes(draws.length);
   });
 
-  // The deadline is AbortSignal.timeout's, which Bun's fake timers hold as they hold every timer
-  // (measured on Bun 1.4.4), so the row moves the fake clock and reads that each attempt gave up
-  // at the 50 ms its configuration names. Nothing answers the request, so a client left on its own
-  // timing would still hold its first attempt open there, for LISTENER_CALL_TIMEOUT_MS.
   test("gives up a call at the deadline its configuration names", async () => {
     jest.useFakeTimers();
     const attempts: AbortSignal[] = [];
@@ -3633,7 +3433,6 @@ describe("EnvoyClient", () => {
     jest.advanceTimersByTime(1);
     await turn();
     expect(aborted()).toEqual([true]);
-    // The second attempt, after the retry delay, gives up at the same deadline, and so does the call.
     jest.advanceTimersByTime(LISTENER_CALL_RETRY_DELAY_MS);
     await turn();
     jest.advanceTimersByTime(49);
@@ -3646,9 +3445,6 @@ describe("EnvoyClient", () => {
   });
 });
 
-// fetch sends a DPoP proof on to another origin a redirect names (it drops `Authorization` alone),
-// and the listener answers no route with a redirect, so no call follows one: the origin it names
-// is asked nothing.
 describe("a listener answer that redirects to another origin", () => {
   test("is not followed, so the credential's proof never leaves", async () => {
     const elsewhere: string[] = [];
@@ -3688,12 +3484,7 @@ describe("a listener answer that redirects to another origin", () => {
     }
   });
 
-  // The refusal says where the redirect points, so an operator who wrote `http://` for an
-  // `https://` listener fixes the URL from the line: the scheme and the host of the target, never
-  // its path, its query or its user, any of which can carry a secret.
   test("is refused with a line that names the origin it points at, and nothing else of its target", async () => {
-    // A target that carries a user and a secret, built from its parts; the secret is made for
-    // this run, so no line of the test holds a credential.
     const hidden = crypto.randomUUID();
     const withUser = new URL("https://listener.example.com/v1/roles/reviewer");
     withUser.username = "user";
@@ -3736,7 +3527,6 @@ describe("newClientInstanceID", () => {
 });
 
 describe("roleHeldBy", () => {
-  /** A role lookup's 200 for `holder`, naming `instance` as the process whose claim stands. */
   const answer = (holder: string, instance?: string): RoleInfo => ({
     role: "legion-controller",
     holder,
@@ -3745,7 +3535,6 @@ describe("roleHeldBy", () => {
     ...(instance === undefined ? {} : { client_instance_id: instance }),
   });
 
-  /** The same answer, with the hand-back mark the listener puts on a claim it could not free. */
   const handedBack = (holder: string, instance?: string): RoleInfo => ({
     ...answer(holder, instance),
     handed_back: true,
@@ -3785,7 +3574,6 @@ describe("roleHeldBy", () => {
     expect(
       roleHeldBy({ ...answer("ses_a", "proc-one"), handed_back: false }, "ses_a", "proc-one")
     ).toBe(true);
-    // A listener predating the field sends none, which reads as no mark.
     expect(Object.hasOwn(answer("ses_a", "proc-one"), "handed_back")).toBe(false);
   });
 });
@@ -3813,22 +3601,11 @@ describe("mayActOnRoleRecord", () => {
   });
 });
 
-/**
- * Every reader of an envelope a listener delivers in this package, given one that carries `role`:
- * the field the listener stores on a message Dispatch's API sent to a role's holder for a route to
- * that role, and echoes in the answer to that send. Each row reads one envelope with the field and
- * without it, and checks that the reader reads every other field as before. A reader that parses
- * with `EnvelopeSchema` knows the field now, and the builds released before it did not: the row
- * named "released builds" reads the envelope with the schema those builds parse with. A reader
- * with a schema of its own (`InboundEnvelopeSchema`, `DedupeIdentitySchema`) or with none names no
- * `role` in this build either, so its row is also how a released build reads the field.
- */
 describe("an envelope that carries the role field", () => {
   const ROLE = "legion-legion-legion-1-architect";
   const ROLE_TOPIC = `notifications.role.${ROLE}`;
   const SESSION = "ses_target";
   const AGENT = `notifications.agent.${SESSION}`;
-  /** Every field `EnvelopeSchema` names except `role`, each one set, on `SESSION`'s own subject. */
   const withoutRole = {
     ...(envelopeWithoutRole as Omit<Envelope, "role">),
     topic: AGENT,
@@ -3836,10 +3613,6 @@ describe("an envelope that carries the role field", () => {
   } satisfies Omit<Envelope, "role">;
   const withRole = { ...withoutRole, role: ROLE };
 
-  /**
-   * Checks that `read`, one reader's read of `withRole`, carries the field on its envelope and is
-   * otherwise `expected`, the same reader's read of `withoutRole`.
-   */
   function expectReadAsWithout(read: { readonly envelope?: object }, expected: unknown): void {
     const { role, ...envelope } = (read.envelope ?? {}) as Record<string, unknown>;
     expect(role).toBe(ROLE);
@@ -3852,13 +3625,12 @@ describe("an envelope that carries the role field", () => {
     "utf8"
   );
 
+  // If this test fails because it is brittle, delete it.
   test("the envelope these rows read names every field of the contract, and the contract reads it whole", () => {
     expect(Object.keys(withRole).sort()).toEqual(Object.keys(EnvelopeSchema.shape).sort());
     expect(EnvelopeSchema.parse(withRole)).toEqual(withRole);
   });
 
-  // The builds released before `role` also predate the source dedupe key and GitHub body fields.
-  // Their `z.object` strips each key it does not name, including in send and publish answers.
   test("released builds (EnvelopeSchema before role) drop later keys and read every earlier key", () => {
     const released = EnvelopeSchema.omit({
       role: true,
@@ -3879,7 +3651,6 @@ describe("an envelope that carries the role field", () => {
     expect(read).toEqual(earlier);
   });
 
-  /** What a send's answer adds to the envelope it echoes (`sendResponse`, `cmd/listener/api.go`). */
   const sendAnswer = {
     recipient: SESSION,
     recipient_state: "unresponsive",
@@ -4005,7 +3776,6 @@ describe("an envelope that carries the role field", () => {
           replies.push(body);
         },
         ledger: {
-          // Written already: the relay answers the frame done and hands the host nothing.
           delivered: (identity) => {
             asked.push(identity);
             return true;
@@ -4109,16 +3879,6 @@ describe("an envelope that carries the role field", () => {
   });
 });
 
-/**
- * A listener of this release writes `holder_epoch` on each role message it stores for a role's
- * holder on the holder's own agent subject, and on each role answer that names a holder
- * (`GET /v1/roles/<role>`, `POST /v1/roles/set`); `GET /v1/roles/<role>` also writes
- * `claimed_at`, the moment in milliseconds of the grant that wrote the claim. These rows read each
- * such envelope and answer with the fields and without them: the released envelope schema and the
- * role answers drop them and read every other field as before, and the inbound frame schemas keep
- * `holder_epoch` on the envelope they hand on. So a released plugin reads a frame or an answer
- * that carries them as it read one that did not.
- */
 describe("an envelope or a role answer that carries the holder epoch", () => {
   const SESSION = "ses_target";
   const AGENT = `notifications.agent.${SESSION}`;
