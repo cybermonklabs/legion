@@ -130,7 +130,11 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    size = "medium" if src.removeprefix("extensions/").removesuffix("-omp.test.ts") + part in [
+        "card-answer-lists",
+        "card-delivery",
+        "session-surface",
+    ] else "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
     data = _TEST_DATA,
