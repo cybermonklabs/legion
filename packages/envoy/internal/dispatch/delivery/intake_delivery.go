@@ -507,13 +507,13 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 	d.publishHandBack(msg, 0)
 }
 
-// handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and errCheckStatesNotMarked cases,
-// and legion.Intake's owed read through HeldMessage.HandBackAfter): only while this delivery may
-// answer the durable (mayAnswer), which needs !stopping. The bus's connection read in mayHandBack
-// can therefore withhold only when a stop begins between the two checks and its drain was not
-// taken on a live link or the connection reads down. A live write holding nats.go's lock does
-// not withhold it. The stop waits for the handler that makes this answer.
+// handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own (each
+// case of Intake.deliver's switch that sets notStored, and legion.Intake's owed read through
+// HeldMessage.HandBackAfter): only while this delivery may answer the durable (mayAnswer), which
+// needs !stopping. The bus's connection read in mayHandBack can therefore withhold only when a stop
+// begins between the two checks and its drain was not taken on a live link or the connection reads
+// down. A live write holding nats.go's lock does not withhold it. The stop waits for the handler
+// that makes this answer.
 //
 // It reports publishHandBack's answer, whether the hand-back was admitted for its publish, and not
 // whether NATS took it. It returns false when it withheld the hand-back, and then it logs one line
@@ -722,8 +722,8 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored, errMergeGroupNotRecorded and
-// errCheckStatesNotMarked cases). Two things have to hold, and both are the hold's:
+// HeldMessage.HandBackAfter and each case of Intake.deliver's switch that sets notStored). Two
+// things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;

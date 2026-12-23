@@ -136,14 +136,14 @@ type Answerer struct {
 // AnswererConfig configures an Answerer.
 type AnswererConfig struct {
 	// Model is the model that answers, at its endpoint; required. The quota paces each HTTP
-	// attempt as it reads the endpoint's Token (Answerer.paced): every attempt on openai-chat,
-	// the protocol cmd/dispatch builds; agentloop reads no token for an azure-anthropic
-	// endpoint's first attempt, so such a model would not be paced.
+	// attempt that reads the endpoint's Token: every attempt on every kind but azure-anthropic,
+	// where a retry after an outage reads none (Answerer.paced).
 	Model agentloop.Model
 	// Pace is the answerer's share of the process's shared deployment limiter. Each HTTP
-	// attempt reserves its prompt's estimate before it is sent (modelpace.Caller.Reserve), and
-	// each model call settles its last attempt's reservation to the usage its provider reported
-	// (modelpace.Reservation.Settle). Nil paces no call.
+	// attempt that reads the endpoint's Token reserves its prompt's estimate before it is sent
+	// (modelpace.Caller.Reserve), so on azure-anthropic a retry after an outage reserves none;
+	// each model call settles the reservation of the last attempt it sent with one to the usage
+	// its provider reported, where it reported any (answerRun.settle). Nil paces no call.
 	Pace *modelpace.Caller
 	// Loop replaces agentloop.Run, which makes each answer call; a test wraps the callbacks a
 	// call is given with it, to order them as no stream decides.

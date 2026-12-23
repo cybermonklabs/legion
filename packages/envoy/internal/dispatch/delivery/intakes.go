@@ -24,10 +24,11 @@ const (
 	ciRecordWatchConnectionName = "dispatch-ci-record-watch"
 )
 
-// IntakeWriteDeadline is the write deadline of every NATS connection of an intake's client
-// (bus.WithWriteDeadline): the GitHub intakes', the CI record watch's, which StartIntakes connects
-// alone where there is no GitHub App key, and the Legion state intake's, each of which cmd/dispatch
-// connects with it. In the nats.go that packages/envoy/go.mod pins, a write to a socket that takes
+// IntakeWriteDeadline is the write deadline of every NATS connection of the GitHub intakes', the
+// CI record watch's, which StartIntakes connects alone where there is no GitHub App key, and the
+// Legion state intake's clients, each of which cmd/dispatch connects with it
+// (bus.WithWriteDeadline); the CI intake's client (StartCIIntake) takes none.
+// In the nats.go that packages/envoy/go.mod pins, a write to a socket that takes
 // no byte holds nats.go's connection lock until its deadline (timeoutWriter), and the client's
 // Close and nats.go's ping timer wait for that lock, so at nats.go's default of a minute each write
 // to a frozen link would hold the stop of the process, and the standby with it, for a minute. With

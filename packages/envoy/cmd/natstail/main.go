@@ -1,7 +1,9 @@
 // Command natstail writes Dispatch and Envoy envelopes from a NATS subject to stdout. It reads the
 // NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json and connects
-// as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it
-// never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
+// with the credential bus.Connect reads from its environment: the service token
+// NATS_SERVICE_TOKEN_FILE names, or one minted for NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user
+// NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it never reads
+// envoy.natsSeed: a run against a NATS that requires a credential needs one of those variables.
 //
 // It is an operator tool: no image or release ships it.
 package main
@@ -29,9 +31,10 @@ func main() {
 		// The usage goes out as the run ends on a bad flag or -h; a stderr that refuses it leaves no
 		// channel to report that on, and the exit status is the same either way.
 		_, _ = fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
-		_, _ = fmt.Fprintln(flags.Output(), "Reads the NATS servers from envoy.natsUrls in envoy.json and connects as the nkey user")
-		_, _ = fmt.Fprintln(flags.Output(), "NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; it never runs envoy.natsSeed, so a run")
-		_, _ = fmt.Fprintln(flags.Output(), "against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
+		_, _ = fmt.Fprintln(flags.Output(), "Reads the NATS servers from envoy.natsUrls in envoy.json and connects with the service token")
+		_, _ = fmt.Fprintln(flags.Output(), "NATS_SERVICE_TOKEN_FILE names (or one minted for NATS_SERVICE_GOOGLE_AUDIENCE), else as the nkey")
+		_, _ = fmt.Fprintln(flags.Output(), "user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; it never runs envoy.natsSeed, so a run")
+		_, _ = fmt.Fprintln(flags.Output(), "against a NATS that requires a credential needs one of them.")
 		flags.PrintDefaults()
 	}
 	subject := flags.String("subject", "", "NATS subject pattern to subscribe to")

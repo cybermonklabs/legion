@@ -8,9 +8,11 @@
 // It is not a snapshot. Each record keeps the message's sequence, subject, key, time, headers and
 // data, so the bucket's keys, values, delete markers and purge markers survive, but a restore
 // writes each message again, and the restored stream's sequences, first_seq and last_seq start
-// over: it cannot reproduce last_seq. A restore that needs the exact last_seq takes a STREAM.SNAPSHOT
-// under a hold (envoy-infra buckets backup), since a snapshot delivers its chunks to a subject its
-// requester chooses, which outside a hold could be any protected key.
+// over: it cannot reproduce last_seq. A restore that needs the exact last_seq needs a
+// STREAM.SNAPSHOT, which the operator's grant holds only while a hold is set
+// (natsgrant.Operator(OperatorPhaseHeld)), since a snapshot delivers its chunks to a subject its
+// requester chooses, which outside a hold could be any protected key. No envoy-infra command takes
+// that snapshot.
 //
 // The copy is signed with the operator's hold key (signedrecord.RecordsManifest): the manifest
 // names the records file's SHA-256, and the signature covers the manifest, so a copy that anyone
