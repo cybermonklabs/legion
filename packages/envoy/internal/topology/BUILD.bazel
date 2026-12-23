@@ -7,6 +7,25 @@ _DRIFT_CASES = [
     "TestCheckNamesEachDifferenceAndSendsNoWrite",
 ]
 
+# A part of their own, so that each part ends well inside its deadline: the calloutd isolation
+# tests, the longest of the package, and enough of the others to even the two parts.
+_SECOND_PART_CASES = [
+    "TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes",
+    "TestARevisionPublishedBeforeDispatchReadsIsKept",
+    "TestAnAcknowledgedRevisionLeavesTheStream",
+    "TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable",
+    "TestApplyUnderTheTopologyGrantAloneSucceeds",
+    "TestApplyWaitsForAWriteAnsweredAfterTheReadBound",
+    "TestFreshConsumerUpdateDoesNotRecreateALostDurable",
+    "TestNoServingGrantReadsTheRevisionsStream",
+    "TestTheFreshModeChecksAnExistingFixedNameDurable",
+]
+
+# The tests wait far more than they compute: a hub's start waits for its routes to settle, and each
+# three-copy stream for its copies to elect a leader. So more of them run at once than Go's default,
+# one per CPU.
+_PARALLEL = "-test.parallel=8"
+
 go_library(
     name = "topology",
     srcs = [
@@ -38,7 +57,8 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_DRIFT_CASES),
+        anchored(_DRIFT_CASES + _SECOND_PART_CASES),
+        _PARALLEL,
     ],  # keep
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
@@ -160,7 +180,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DRIFT_CASES),
+        _PARALLEL,
     ],
     shared = True,
     tags = ["exclusive-if-local"],
+)
+
+go_test_part(
+    name = "topology_second_part_test",
+    size = "small",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(_SECOND_PART_CASES),
+        _PARALLEL,
+    ],
+    shared = True,
 )
