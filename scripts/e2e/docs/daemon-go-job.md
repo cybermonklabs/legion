@@ -128,7 +128,8 @@ A commit without it gets the release its `require` names, or v2.15.4, the daemon
 The client runs it before it uploads the run's inputs, where the bucket holds no copy of that build, and a node that is not x86_64 runs it before the first step.
 It prints the server's version, the module it was built from, and the `require` it raised or added where it did; the runner prints the copy's object where it fetched one.
 A server that does not build stops the client with exit 2 before it uploads the run's inputs, or the Job before the first step.
-`--patch <file>` applies a patch to the selected commit before the tests.
+`--patch <file>` applies a patch to the selected commit's working tree and index before the tests.
+`git ls-files` then omits the files the patch deletes.
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
