@@ -10027,10 +10027,10 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(restart).toHaveLength(1);
     expect(restart[0]).toMatchObject({ content: expect.stringContaining(stuckCall.toolCallId) });
     expect(pane.exits).toEqual([STALL_EXIT_CODE]);
+    const session = classifySession(process.env);
+    if (session.kind !== "phase-worker") throw new Error("expected a phase worker");
     expect(
-      JSON.parse(
-        await readFile(stallExitsFile(pane.stateDir, classifySession(process.env)), "utf8")
-      )
+      JSON.parse(await readFile(stallExitsFile(pane.stateDir, session), "utf8"))
       // The file is named and stamped for this claim alone, so one worker's exits never spend
       // another's budget in a state directory several panes share.
     ).toMatchObject({ exits: 1, who: "repo-43-implementer" });
@@ -10054,23 +10054,23 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
   });
 
-  test("the controller's session arms a sweep of its own, which it has none of to report activity on", async () => {
+  test("the controller stops escalating at abort even if the host has not ended the call", async () => {
     shortLimits();
     const ended: StallCall[] = [];
     setLegionStallProcessesForTests(() => fakeProcesses(ended));
     const controller = await launchedController({ sessionId: "ses_stall_controller" });
     const intervals: (() => void)[] = [];
+    let aborts = 0;
     const context: SessionContext = {
       ...controller.context("ses_stall_controller"),
+      abort: () => {
+        aborts += 1;
+      },
       setInterval: (callback) => {
         intervals.push(callback);
       },
     };
     await hook(controller.handlers, "session_start")({}, context);
-    // Its `session_start` had no interval of its own before this change — the one the activity
-    // report rides is armed in the non-controller branch — so a sweep here is this entry's, and
-    // the records below are the proof that it runs.
-    expect(intervals.length).toBeGreaterThan(0);
 
     await hook(controller.handlers, "tool_call")(stuckCall, context);
     await hook(controller.handlers, "tool_execution_start")(stuckCall, context);
@@ -10082,6 +10082,29 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(written.map((record) => record.kind)).toEqual(["evidence", "step"]);
     expect((written[0] as StallEvidenceRecord).session).toBe("controller");
     expect(ended.map((call) => call.toolCallId)).toEqual([stuckCall.toolCallId]);
+
+    await sweeps(intervals, controller.entries, 3);
+    expect(aborts).toBe(1);
+    const restartIndex = controller.sentMessages.findIndex(
+      (message) => "customType" in message && message.customType === STALL_RESTART_MESSAGE
+    );
+    expect(restartIndex).toBeGreaterThanOrEqual(0);
+    expect(controller.sentMessageOptions[restartIndex]).toMatchObject({ triggerTurn: true });
+
+    // A second overdue call proves the sweep got past the first call's exit opportunity.
+    const otherCall = { ...stuckCall, toolCallId: "toolu_other" };
+    await hook(controller.handlers, "tool_execution_start")(otherCall, context);
+    anHourPasses();
+    for (const tick of intervals) tick();
+    await until("the sweep to reach the next call", () =>
+      records(controller.entries).find((record) => record.toolCallId === otherCall.toolCallId)
+    );
+    expect(controller.exits).toEqual([]);
+    expect(
+      records(controller.entries)
+        .filter((record) => record.kind === "step" && record.toolCallId === stuckCall.toolCallId)
+        .map((record) => (record as StallStepTranscript).step)
+    ).toEqual(["end-processes", "abort-turn"]);
   });
 
   test("a `task` subagent's session arms no sweep and records nothing: its last step would end the worker with it", async () => {
