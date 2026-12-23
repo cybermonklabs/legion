@@ -30,5 +30,8 @@ Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point i
 - `after-intent`, `after-grant-commit`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup. Restart without the setting to test recovery.
 - `skip-release-drain`: the case suppresses the release drain.
 - `refuse-lost-role-at-apply`: the case exercises the negative control that rejects a missing role when the plan is applied, rather than when that role is due.
+- `skip-snapshot-after-gap`: the daemon applies the next event without reconciling its missing predecessors.
+
+To simulate a lost event, set `LEGION_ENGINEFAULT_DROP_EVENTS` to a type and count, such as `issue.status_changed:1`. That daemon acknowledges the specified number of matching deliveries without applying them. Pair this with `skip-snapshot-after-gap` to test that the replay check detects stale state.
 
 Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process. Other kinds and later answers are not held.

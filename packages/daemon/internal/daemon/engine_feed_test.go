@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -16,24 +20,46 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+type engineTestJournal []json.RawMessage
+
+func (j *engineTestJournal) EngineEventsAfter(_ context.Context, _ string, after int64) (engineevent.EngineEventsPage, error) {
+	page := engineevent.EngineEventsPage{NextAfter: after}
+	for _, wire := range *j {
+		var fact engineFeedPosition
+		if err := json.Unmarshal(wire, &fact); err != nil {
+			return page, err
+		}
+		if fact.EventSeq > after {
+			page.Events = append(page.Events, wire)
+			page.NextAfter = fact.EventSeq
+		}
+	}
+	return page, nil
+}
+
 func TestEngineFeedProjectsTheCurrentStatus(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
 	const project = "TEST"
+	const subject = "notifications.dispatch.engine.TEST.TEST-215.issue.status_changed"
+	var journal engineTestJournal
+	w := &workflowRuntime{pool: pool, dispatchProject: project, engineEvents: &journal}
+	var watermark int64
 	status := func(event, revision, epoch int, mode, status string) []byte {
 		return fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":"issue.status_changed","issue_key":"TEST-215","project":"TEST","revision":%d,"run_epoch":%d,"mode":%q,"mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"old_status":"backlog","new_status":%q,"writer_kind":"person","reason":"direct","request_id":null,"previous_run_epoch":1}}`, event, event, revision, epoch, mode, status)
 	}
 	apply := func(ctx context.Context, wire []byte) {
 		t.Helper()
-		if _, err := applyEngineFeedEvent(ctx, pool, project, wire); err != nil {
+		journal = append(journal, wire)
+		if err := w.consumeEngineDelivery(ctx, &watermark, subject, wire); err != nil {
 			t.Fatal(err)
 		}
 	}
-	apply(ctx, status(4, 6, 2, "a2", "todo"))
-	apply(ctx, status(5, 5, 1, "a1", "backlog"))
+	apply(ctx, status(1, 6, 2, "a2", "todo"))
+	apply(ctx, status(2, 5, 1, "a1", "backlog"))
 	got, found, err := record.ReadEngineIssue(ctx, pool, "TEST-215")
-	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 4 {
+	if err != nil || !found || got.Mode != "a2" || got.Status != "todo" || got.RunEpoch != 2 || got.AppliedEventSeq != 1 || watermark != 2 {
 		t.Fatalf("typed status projection = %+v, found %t, error %v", got, found, err)
 	}
 }
@@ -55,8 +81,9 @@ func TestEngineFeedOrdersEqualRevisionFactsBeforeProjecting(t *testing.T) {
 	}))
 	defer journal.Close()
 	w := &workflowRuntime{pool: pool, dispatchProject: "TEST", engineEvents: dispatch.New(journal.URL, 1, nil)}
+	var watermark int64
 	for _, notify := range []string{labels, status} {
-		if err := w.applyEngineDelivery(ctx, []byte(notify)); err != nil {
+		if err := w.consumeEngineDelivery(ctx, &watermark, "", []byte(notify)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -90,7 +117,7 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, engineEvents: reader, log: quietLogger()}
+		w := &workflowRuntime{pool: pool, dispatchProject: project, engineFeed: consumer, engineEvents: reader, dispatch: reader, log: quietLogger()}
 		running, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- w.runEngineFeed(pg.Worker(running, pg.ClassFacts)) }()
@@ -134,13 +161,13 @@ func TestEngineFeedReadsDispatchStatusAcrossRestart(t *testing.T) {
 	}
 	stop()
 	changeStatus("backlog")
-	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || row != original {
+	if row, found, err := record.ReadEngineIssue(ctx, pool, key); err != nil || !found || !reflect.DeepEqual(row, original) {
 		t.Fatalf("the stopped feed projected a later fact: %+v, found %v, error %v", row, found, err)
 	}
 
 	start()
 	recovered := awaitStatus("backlog")
-	if recovered.RunEpoch != original.RunEpoch || recovered.Mode != original.Mode ||
+	if recovered.RunEpoch != original.RunEpoch+1 || recovered.Mode != original.Mode ||
 		recovered.AppliedEventSeq <= original.AppliedEventSeq || recovered.Revision <= original.Revision {
 		t.Fatalf("recovered Dispatch status did not move forward: before %+v, after %+v", original, recovered)
 	}
