@@ -197,13 +197,11 @@ select count(distinct ws.source_ask_id)
 
 var relatedSourceKinds = map[string]bool{"issue": true, "ask": true, "decision_block": true}
 
-// RelatedCheckOutcomes and RelatedCheckSearchModes are the words recordRelatedChecks stores.
 var (
 	RelatedCheckOutcomes    = []string{relatedFound, relatedNone, relatedNotMade}
 	RelatedCheckSearchModes = []string{relatedMeaningAndKeywords, relatedKeywordsOnly}
 )
 
-// RelatedCheckReasons are the reasons a related check did not run or used only keywords.
 var RelatedCheckReasons = []string{
 	relatedReasonBlankText, relatedReasonTimeout, relatedReasonCancelled, relatedReasonSearchFailed,
 	relatedReasonAlreadyExists, relatedReasonProjectUnresolved, relatedReasonNoEmbedder, relatedReasonMeaningTimeout,

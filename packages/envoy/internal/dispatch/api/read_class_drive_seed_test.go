@@ -2,11 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -90,11 +86,7 @@ func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
 	world := &driveWorld{raw: raw, tracer: &poolStatements{}, github: &driveGitHub{}, values: map[string]string{}, entries: clocktest.New(time.Now())}
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate the GitHub App's key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	githubBase := world.github.serve(t)
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
 		store:                 raw,

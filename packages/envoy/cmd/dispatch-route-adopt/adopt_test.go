@@ -198,11 +198,6 @@ func (r *scratchRepo) adoptBranch(branch string) (*adoptReport, string) {
 	return report, strings.TrimSpace(r.git("rev-parse", "HEAD"))
 }
 
-// Two branches that each add a route beside one row conflict in the old layout. Each takes main's
-// move with the adopt step: it writes the route the branch added, leaves nothing for the person,
-// and leaves no conflict; and then the two adopted branches merge with each other cleanly, which
-// is what the move is for. The control is the merge of the two branches before adoption, which
-// must conflict for the clean merge after it to mean anything.
 func TestTheAdoptStepCarriesARouteAcrossTheMoveAndTwoAddedRoutesMerge(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -274,8 +269,6 @@ func cutLine(t *testing.T, text, marker string) string {
 	return text[:start] + text[at+strings.Index(text[at:], "\n")+1:]
 }
 
-// A route the branch removes is a file main's side added, which git's index holds as a staged
-// addition; the step removes it, so the merge commit does not hold it.
 func TestTheAdoptStepRemovesARouteTheBranchRemoved(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -304,10 +297,6 @@ func TestTheAdoptStepRemovesARouteTheBranchRemoved(t *testing.T) {
 	}
 }
 
-// When the move's own branch, which holds the route files, merges a main that still holds the old
-// table, main is the side that added or changed each route the step writes, and the report says
-// so. It once named the branch whichever side held the old layout, so here it said the branch
-// added the route main added. Main adds one route and changes another after the move branched.
 func TestTheReportNamesTheRevisionThatAddedARouteWhenTheBranchHoldsTheRouteFiles(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -340,13 +329,6 @@ func TestTheReportNamesTheRevisionThatAddedARouteWhenTheBranchHoldsTheRouteFiles
 	}
 }
 
-// The step makes the merge itself and refuses a tree it did not start, so a second run over its
-// own output cannot happen: the tree is mid-merge, and the refusal names `git merge --abort` and
-// what that costs. The conflict it left is git's, so git refuses the commit until the person
-// resolves it, and its three index stages are the merge's own sides in git's order: stage 2 holds
-// HEAD's side, the branch's route as the branch wrote it, and stage 3 MERGE_HEAD's, main's, never
-// the conflict-marked text, so `git checkout --ours` answers the branch's route. The markers in
-// the working tree are in the same order: HEAD's side first.
 func TestASecondRunIsRefusedBecauseTheStepOwnsTheMerge(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -428,11 +410,6 @@ func TestASecondRunIsRefusedBecauseTheStepOwnsTheMerge(t *testing.T) {
 	}
 }
 
-// Three states the step leaves alone: a route main removed and the branch changes, a route the
-// branch adds exactly as main did, and a route the branch removes that main has changed. Each is
-// reported and nothing is written for it, and a run after the step is refused because the step
-// owns the merge. Four readings of file content tried to answer "has this run already?" and each
-// missed one of these or another state; the step no longer asks.
 func TestARouteTheStepLeavesAloneIsNotPendingForEver(t *testing.T) {
 	t.Parallel()
 	limitsFile, _ := routeFileName("GET", "/api/v1/limits")
@@ -526,11 +503,6 @@ func (r *scratchRepo) refusesASecondRun(t *testing.T, file string, expect func(*
 	}
 }
 
-// A person resolves the conflict this step left in a route file by hand, writing text that is
-// neither side's, and then carries an edit into routes_table.go. A second run must be refused:
-// the route is nobody's to write again, and the run would take routes_table.go from the new side
-// and throw the carried edit away. A route file holding conflict markers and one a person has
-// resolved are the same case, and only the markers were covered before.
 func TestASecondRunIsRefusedAfterAConflictIsResolvedByHand(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -585,11 +557,6 @@ func TestASecondRunIsRefusedAfterAConflictIsResolvedByHand(t *testing.T) {
 	}
 }
 
-// The step begins from a tree nobody has touched, so it refuses one that is mid-merge or holds a
-// change, and names what the person must do and what it costs. These are the refusals that make a
-// second run impossible, rather than a reading of file content that judges one. Each names
-// commands that act on the adopted tree, since the person runs the step with -C from wherever they
-// are, and running them as written returns a tree the step runs in.
 func TestTheStepRefusesATreeItDidNotStart(t *testing.T) {
 	t.Parallel()
 	t.Run("a merge is in progress", func(t *testing.T) {
@@ -658,9 +625,6 @@ func TestTheStepRefusesATreeItDidNotStart(t *testing.T) {
 	})
 }
 
-// A row under any condition but the hooks' own is refused, not split as always mounted: a branch
-// that narrowed the hooks' `if` would otherwise have its 15 hooks written ungated, and they mount
-// in production. The control is the same table unchanged, which splits.
 func TestARowUnderAnotherConditionIsRefused(t *testing.T) {
 	t.Parallel()
 	table := fixture(t, oldTableFixture)
@@ -704,9 +668,6 @@ func (t oneFileTree) filesNaming(word string) ([]string, error) {
 	return names, nil
 }
 
-// A statement the branch writes in the test hooks' block, beside their rows, is shared code the
-// person must carry: the hooks' routeRow operands alone are cut before the comparison, so a
-// planted statement and an edit to another append's operands both show, and the rows do not.
 func TestAStatementInTheHooksBlockIsSharedCode(t *testing.T) {
 	t.Parallel()
 	table := fixture(t, oldTableFixture)
@@ -740,11 +701,6 @@ func TestAStatementInTheHooksBlockIsSharedCode(t *testing.T) {
 	}
 }
 
-// The same step under jj, where a merge is the working-copy commit `jj new <branch> main` makes
-// and jj reads no git index: the route the branch added is written, routes_table.go and
-// routes_shapes.go are main's, and jj holds no conflict afterwards. No merge is made before the
-// step: it makes it, as it does with git, from the fresh empty commit over the branch that
-// `jj new` sits a person on.
 func TestTheAdoptStepResolvesAJJMerge(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -834,12 +790,6 @@ func (run *readClassesRun) carriesTheHelperAlone() string {
 	return carry[0]
 }
 
-// A branch made after #4557 changes readClasses in read_classes.go: it adds a route with its read
-// class, removes another route's, and writes a helper beside the map. read_classes.go is taken
-// whole from main, as routes_table.go and routes_shapes.go are, so under git and under jj the
-// merge holds it in conflict nowhere: the branch's read classes are in the route files the step
-// wrote, and its helper is the one edit printed for the person to carry by hand. The step once
-// took the table and the shapes alone, and left read_classes.go in conflict.
 func TestReadClassesIsTakenWholeFromTheNewSide(t *testing.T) {
 	t.Parallel()
 	for _, vcs := range []string{"git", "jj"} {
@@ -890,14 +840,6 @@ func tookLine(report string) string {
 	return ""
 }
 
-// read_classes.go is #4557's, so a side can hold none. Each row is one such merge, and none leaves
-// the file in conflict:
-//   - a branch made before #4557 merges a main that holds one: main's is taken whole, and nothing
-//     is carried from a file the branch never had;
-//   - main removed it and the branch changed it: it is removed, as main removed it, which settles
-//     git's conflict between the two, and the branch's edit outside the map is printed to carry;
-//   - the branch added it with #4557 and main, made before #4557, holds none: the merge adds it as
-//     the branch wrote it, nothing is taken for it, and its readClasses is named as stale.
 func TestReadClassesWhereASideHoldsNone(t *testing.T) {
 	t.Parallel()
 	t.Run("the branch was made before #4557", func(t *testing.T) {
@@ -961,12 +903,6 @@ func TestReadClassesWhereASideHoldsNone(t *testing.T) {
 	})
 }
 
-// A branch adds read_classes.go, with a helper beside the map, over a merge base that holds none,
-// and main's new layout holds one. read_classes.go is taken whole from main, so the branch's code
-// outside readClasses is printed for the person to carry by hand: a diff from nothing to the
-// branch's shared code, with readClasses' entries cut out as from every carry. The step once read
-// a file the merge base lacks as no change, and dropped the helper in silence. Under git and
-// under jj the merge holds nothing in conflict.
 func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	t.Parallel()
 	for _, vcs := range []string{"git", "jj"} {
@@ -995,8 +931,6 @@ func TestReadClassesTheMergeBaseLacksIsCarriedFromNothing(t *testing.T) {
 	}
 }
 
-// Splitting the frozen old layout writes one route file per row, each named by routeFileName and
-// no two alike, and splitting it again writes the same bytes.
 // If this test fails because it is brittle, delete it.
 func TestTheSplitterIsDeterministic(t *testing.T) {
 	t.Parallel()
@@ -1029,10 +963,6 @@ func TestTheSplitterIsDeterministic(t *testing.T) {
 	}
 }
 
-// A commit the checkout does not hold is answered as a missing commit, before the split reads any
-// file. git show answers a full-length id it does not hold as it answers a file the commit lacks
-// ("does not exist in"), so the split said routes_table.go did not exist at a commit it had never
-// found. The rows are a commit another checkout holds and forty zeros, which name no object.
 func TestTheSplitOfACommitTheCheckoutDoesNotHoldSaysTheCommitIsMissing(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1065,11 +995,6 @@ func TestTheSplitOfACommitTheCheckoutDoesNotHoldSaysTheCommitIsMissing(t *testin
 	}
 }
 
-// The read moved between the two layouts #4557 made: a branch made before it states the read as a
-// name in readScopeRoutes, and one made after states it as an entry of readClasses in a file of
-// its own. The splitter reads whichever the branch has, and writes the same declaration field,
-// so an old-layout branch adopts either way. The controls are a tree holding neither, which is
-// refused, and the pre-#4557 fixture, which still splits.
 // If this test fails because it is brittle, delete it.
 func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	t.Parallel()
@@ -1117,12 +1042,6 @@ func TestTheSplitterReadsTheReadFromEitherLayout(t *testing.T) {
 	}
 }
 
-// The approve list, #5239's approveScopeRoutes, is the second fact the old layout wrote as a list
-// of keys rather than as a map entry: every route an approve-only token may call, which is the
-// declaration's ApproveOnly field. A branch that holds the list adopts with that field set on its
-// routes and on no others. The control is the same tree without the list, where no route states
-// the field: that is what this splitter wrote for every branch before this test, and it is why
-// main's own route files were written without it.
 // If this test fails because it is brittle, delete it.
 func TestTheSplitterReadsTheApproveList(t *testing.T) {
 	t.Parallel()
@@ -1302,13 +1221,6 @@ func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
 	}
 }
 
-// The one package renderRoute can find no import for is http, which it adds to every route: a
-// route's own packages are only names the imports map holds, since qualifiers keeps no other. So
-// an old layout whose files import no net/http is refused, and the refusal names http and every
-// file of oldLayoutFiles, since the imports map is read from each of them: read_classes.go too,
-// not the table and the shapes alone. The route is as qualifiers leaves it there, naming no
-// package of its own: no file imports the http of its method. The control is the same route with
-// net/http imported, which renders.
 func TestAnOldLayoutImportingNoNetHTTPIsRefusedNamingEveryFile(t *testing.T) {
 	t.Parallel()
 	route := &oldRoute{
@@ -1337,11 +1249,6 @@ func (r *scratchRepo) mainMovesOn(branch string) {
 	r.git("checkout", "-q", branch)
 }
 
-// Nothing is merged until both sides are read: a branch the step cannot adopt is refused with the
-// tree as it was, not left mid-merge. The rows are the two layout refusals, each with main moved
-// past the merge base so that a merge made before the refusal would leave MERGE_HEAD behind; the
-// merge base's refusal; and a merge git makes nothing of, which leaves no MERGE_HEAD for the step
-// to write into.
 func TestTheStepRefusesBeforeItMerges(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1423,15 +1330,6 @@ func TestTheStepRefusesBeforeItMerges(t *testing.T) {
 	}
 }
 
-// A merge git cannot read back leaves the step unable to say whether a merge is in progress, so
-// its failure names the command that tells and the one that ends it, each acting on the adopted
-// tree by its root, as every command the step prints does: the person ran the step with -C, and
-// a bare `git status` pasted where they are reads that directory's repository. The failure is
-// real git's: git takes every MERGE_HEAD it cannot open - a directory, a dangling or looping
-// link, bytes that name no commit - for no merge, exit 1, so a git first on PATH runs the real
-// one and, once `git merge` has written MERGE_HEAD, writes a packed-refs file git cannot parse.
-// MERGE_HEAD is left as the merge wrote it, and git dies (exit 128) reading the refs the name
-// could also mean, refs/tags/MERGE_HEAD among them.
 func TestAMergeGitCannotReadBackNamesCommandsOnTheAdoptedTree(t *testing.T) {
 	t.Setenv("GIT_DEFAULT_REF_FORMAT", "files")
 	repo := newScratchRepo(t)
@@ -1553,9 +1451,6 @@ func TestUnderJJTheStepMergesMainAtOriginByDefault(t *testing.T) {
 	}
 }
 
-// Under jj a second run is refused because @ is a merge, and the refusal's own commands return the
-// tree to the branch side, so the run after them merges again. `jj abandon @` alone would put a
-// new working copy on the merge's two parents, and every later run would be refused.
 func TestUnderJJTheRefusalReturnsToTheBranchSide(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1584,8 +1479,6 @@ func TestUnderJJTheRefusalReturnsToTheBranchSide(t *testing.T) {
 	}
 }
 
-// Under jj the merge joins the commit the step read as its own, not whatever @ is when the merge
-// is made: a merge on another commit would join a tree whose layout nobody read.
 func TestUnderJJTheMergeJoinsTheCommitTheStepRead(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1608,10 +1501,6 @@ func TestUnderJJTheMergeJoinsTheCommitTheStepRead(t *testing.T) {
 	}
 }
 
-// A failure after the merge is made names the commands that return the tree to the branch, and
-// running them does, leaving no file of the step's behind, ignored or not. The failure is a local
-// exclude naming the route file the step writes, so its `git add` fails: nothing the step reads
-// from the commits before the merge can foresee it, and the file it leaves is one git ignores.
 func TestAFailureAfterTheMergeNamesHowToReturnTheTree(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1649,10 +1538,6 @@ func TestAFailureAfterTheMergeNamesHowToReturnTheTree(t *testing.T) {
 	}
 }
 
-// A route file the merge added that the step wrote over and had not added yet makes `git merge
-// --abort` refuse ("not uptodate. Cannot merge"), so the way back after a failure among the
-// writes cannot be that command: this is the state, made by hand, and the commands the step's
-// failure names for it, run as written.
 func TestTheWayBackHoldsForAWriteNotYetAdded(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1689,11 +1574,6 @@ func TestTheWayBackHoldsForAWriteNotYetAdded(t *testing.T) {
 	}
 }
 
-// The report's reads come after the route layer is written and staged whole, so a failure of one
-// of them leaves a complete merge, and its error names no way back: the advice to reset the tree
-// and run the step again would throw a finished merge away. The failure is a link in package api
-// that points at itself, which the report's read of package api's files cannot open and which no
-// read before the merge touches.
 func TestAFailedReportReadAfterACompleteWriteNamesNoWayBack(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)
@@ -1718,9 +1598,6 @@ func TestAFailedReportReadAfterACompleteWriteNamesNoWayBack(t *testing.T) {
 	}
 }
 
-// Under jj, as under git, a revision the branch holds already makes no merge: jj would make a
-// merge commit with a redundant parent, and the step would write into it. The branch holds the
-// route files and main@origin is its ancestor in the old layout, so every layout check passes.
 func TestUnderJJAnAncestorRevisionMakesNoMerge(t *testing.T) {
 	t.Parallel()
 	repo := newScratchRepo(t)

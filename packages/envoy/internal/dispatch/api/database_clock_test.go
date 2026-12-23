@@ -75,8 +75,6 @@ func databaseClockAhead(t *testing.T, database *store.Store, ahead time.Duration
 	return shadowed
 }
 
-// A claim's time is the transaction's that writes it: the answer's claim.at is its updated_at,
-// which the same update stamps, and the issue.claimed event's created_at.
 func TestAClaimTakesItsTimeFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -105,8 +103,6 @@ func TestAClaimTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// An answer's time is the transaction's that writes it, a first answer and a changed one alike:
-// each answer's `at` is its ask.answered event's created_at.
 func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -132,10 +128,6 @@ func TestAnAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// The carry answers an open approval request in the transaction that writes the version
-// (docs.answerApprovalAsk): the request's answer `at` is that transaction's time, its
-// ask.answered event's created_at. The carry here is the restore's, of the version undoing the
-// agent's edit.
 func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	t.Parallel()
 	handler := approvalCarryHandler(t)
@@ -156,11 +148,6 @@ func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 	}
 }
 
-// "In the future" is the database's future: with the database's clock a day ahead of this host's,
-// a snooze an hour out by this host is already past and refused 400, one two days out is stored,
-// and an ask that does not exist is still 404 rather than either. This host's clock is the
-// database's true one, read where now() is not shadowed, which stands for this host's in the row's
-// story, so every moment of the row comes from the clock the product reads.
 func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

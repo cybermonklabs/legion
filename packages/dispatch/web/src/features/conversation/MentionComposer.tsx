@@ -30,6 +30,7 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -545,8 +546,8 @@ interface MentionComposerProps {
   readonly mutationKey?: MutationKey;
   readonly notice?: ReactNode;
   readonly onCancelReply?: (draft: SentDraft) => void;
-  readonly onClose: () => void;
-  readonly onSent: (answer: unknown) => void;
+  readonly onClose: (byReader: boolean) => void;
+  readonly onSent: (answer: unknown) => unknown;
   readonly outline?: OutlineLook;
   readonly owner: ComposerOwner;
   readonly ownMoves?: number;
@@ -621,7 +622,7 @@ export function MentionComposer({
   );
   const outgoing = useComposerSend(mutationKey, {
     composeAddress,
-    landed: (sent, answer) => landed(sent, answer),
+    landed: (sent, answer, press) => landed(sent, answer, press),
     refused: (held) =>
       edit !== undefined &&
       held.status === "refused" &&
@@ -661,6 +662,7 @@ export function MentionComposer({
   const field = useRef<MentionFieldHandle | null>(null);
   const replacementField = useRef<MentionFieldHandle | null>(null);
   const [formRef, trackForm] = useSendFormRef();
+  const finishingRetry = useRef<WritePress>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const lastFocusedField = useRef<HTMLElement | null>(null);
   const optionLabelFields = useRef<Array<MentionFieldHandle | null>>([]);
@@ -1023,6 +1025,8 @@ export function MentionComposer({
   );
   const { heldFieldset, landed } = createHeldSend({
     clearDraft,
+    finishingRetry,
+    formRef,
     inline,
     onClose,
     onSent,
@@ -1192,7 +1196,10 @@ export function MentionComposer({
       changedSave={changedSave}
       readFailure={readFailure}
       deletedReply={deletedReply}
-      discard={discard}
+      discard={() => {
+        if (formRef.current?.contains(document.activeElement)) field.current?.textarea()?.focus();
+        discard();
+      }}
       elsewhere={elsewhere}
       footId={footId}
       held={held}
@@ -1209,7 +1216,10 @@ export function MentionComposer({
       refusal={refusal}
       refusedKind={refusedKind}
       rereadComment={editRead.retry}
-      send={() => send(undefined)}
+      send={() => {
+        finishingRetry.current = finishing ? pressOfWrite() : null;
+        send(undefined);
+      }}
       sending={sending}
     />
   );
@@ -1909,6 +1919,7 @@ function ComposerControls({
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
+        field={controls.field}
         footTone={tones.foot}
         replyQuote={replyQuote}
         sending={controls.sending}

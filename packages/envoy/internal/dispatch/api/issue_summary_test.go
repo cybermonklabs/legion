@@ -44,10 +44,6 @@ func uploadDocument(t *testing.T, handler http.Handler, owner, name, content str
 	return decodeBody[uploadedArtifact](t, response)
 }
 
-// The issue summary is what a reference to an issue or to one of its documents shows: the issue's
-// key, project, title and status, and every artifact it has, in the order the full read lists them,
-// each with its greatest version - a picture's and a document's with several versions too - and
-// whether it is the issue's spec, which a reference to a block of the spec names.
 func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -127,8 +123,6 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 	}
 }
 
-// A project document's summary resolves its reference as the project document read does - by
-// slug, else by unambiguous filename - and answers its project, name, kind and latest version.
 func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

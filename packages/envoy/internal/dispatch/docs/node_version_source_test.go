@@ -70,16 +70,6 @@ func buildLegacySource(t *testing.T, version LegacyVersion) LegacySourceView {
 	return view
 }
 
-// A block whose version names no id for it takes a version-scoped identity: its node id is the
-// rule, the document, the version and the block's path in the version's whole parse, and its block
-// id the path's candidate, or the candidate with the first counter that no saved id and no earlier
-// candidate holds. The identities are the same on every read of one version, and differ for two
-// blocks of the same words. The same bytes stored as the next version keep every block id and the
-// saved id's store address, and change the projection-only node ids alone; in another document
-// every node id differs. No candidate takes an id the version saves, which keeps its store address.
-// A saved id that names two blocks keeps its raw block id on both and gives neither the store
-// address; an id recovered from the version's own records counts as saved before any candidate is
-// chosen.
 func TestHistoricalMissingIDsAreVersionScopedAndCollisionSafe(t *testing.T) {
 	t.Parallel()
 	const projected = "history:v1:" + historyA1 + ":1:p"
@@ -257,19 +247,6 @@ func historyTookTransactionID(t *testing.T, tx pgx.Tx) bool {
 	return assigned
 }
 
-// Reading the source of stored versions writes nothing: the transaction holding every read is
-// given no transaction id, the rows its backend counts as written do not grow across the reads
-// (historyRowWrites), and every audited table, read through that transaction before it ends, holds
-// the same rows as before the reads. A control transaction that changes one row's value is seen by
-// all three measures, so none passes for want of seeing. Each read answers what the stored row
-// holds, by its type: the exact bytes of a version storing markdown, CR LF and the empty document
-// included, at the ranges and with the identities the pure builder gives the same bytes; a byte
-// version and a row storing nothing at all are each their own refusal, never an empty document; a
-// version the document does not have is pgx.ErrNoRows. A document named by its UUID in upper case
-// reads as in lower case, and a name that is no UUID is refused before any statement, which would
-// fail the transaction the reads after it run in. The same bytes stored as version 2 take version
-// 2's projection-only node ids, and a read after later writes to the document answers what the
-// first read did.
 // If this test fails because it is brittle, delete it.
 func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -431,11 +408,6 @@ func TestHistoricalSourceListingWritesNothing(t *testing.T) {
 	}
 }
 
-// A version whose form row declares a schema version after the one this build reads has no source
-// view: it is refused before its markdown is parsed, as every other read of a stored version
-// refuses it, as newer content (documentSchemaError), though its markdown holds only elements this
-// build knows. The same markdown declaring this build's schema version reads as the builder gives
-// its bytes.
 func TestASourceViewOfAVersionDeclaringANewerSchemaVersionIsNewerContent(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

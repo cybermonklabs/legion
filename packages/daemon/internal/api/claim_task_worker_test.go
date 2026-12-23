@@ -69,17 +69,6 @@ func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 		Title: key, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"})
 }
 
-// A request that names a claim by its issue and role reaches the agent of one task's step: on
-// the child, whose plan's tasks a and b each run a step of the implementer under agents of their
-// own (implementersOfTwoTasks), the operator's spawn of the implementer that names no task, and
-// the controller's retry of the implementer that names neither a task nor a claim, are refused
-// 409, naming tasks a and b, and launch nothing; the spawn that names task b launches b's agent
-// impl-b. Where b alone runs a step of the implementer, the spawn that names no task launches
-// impl-b, the agent of that one step.
-//
-// The fault it catches is resolving the role without its selected task or run. The control is
-// workerToken returning claim.NewToken(s.project, issue, role) before its run selection:
-// each request reaches the implementer's own claim, which works no step of the plan.
 func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testing.T) {
 	t.Parallel()
 	implB, err := claim.AgentToken(testProject, "LEGION-209", "impl-b")
@@ -130,12 +119,6 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 	}
 }
 
-// A planned step reads its own run even when a sibling or an earlier step of its role has a
-// higher entry. With no own run yet, its worker is the claim its start will record, not that
-// other run's claim. This covers running-step and before-entry lookups, with one task and several.
-// The control is workerToken replacing its LatestRun place lookup with EntryRuns followed by
-// record.RoleEntryRun for the role. That selects the stale entry 50 instead of task a's own run
-// or its pre-run claim.
 func TestAWorkerLookupReadsTheSelectedStepsOwnRow(t *testing.T) {
 	t.Parallel()
 	for _, several := range []bool{false, true} {

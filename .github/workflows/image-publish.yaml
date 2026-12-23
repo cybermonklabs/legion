@@ -13,9 +13,9 @@ name: Image Publish
 #                              .github/ci-tools.yaml that the package does not hold yet
 #                              (.github/scripts/mirror-ci-images.sh, .github/scripts/mirror-ci-tools.sh).
 #   browser-image,             build and push the browser image (linux/amd64), the
-#   pgvector-textsearch-image, pgvector-textsearch image (an index of linux/amd64 and linux/arm64)
-#   tar-build-image            and the tar-build image (linux/amd64), in which the worker image's
-#                              tar stage builds GNU tar,
+#   pgvector-textsearch-image, the pgvector-textsearch and Legion runner images (both
+#   runner-image,              linux/amd64 and linux/arm64), and the tar-build image
+#   tar-build-image            (linux/amd64), in which the worker image's tar stage builds GNU tar,
 #                              through .github/workflows/ci-image-build.yaml, which pushes only
 #                              where the image the row pins was built from another recipe than
 #                              this tree's: its prepare job compares the published image's recipe
@@ -24,7 +24,7 @@ name: Image Publish
 #                              reads the computed input that script lists beside it. Each run
 #                              prints the digest it pushed, and its attest job attests that digest
 #                              as signed by ci-image-build.yaml. A pull request that changes the
-#                              browser or pgvector-textsearch recipe dispatches this file on its
+#                              browser, pgvector-textsearch, or runner recipe dispatches this file on its
 #                              branch, then runs
 #                              `.github/scripts/mirror-ci-images.sh pin-built <dockerfile> <digest>`
 #                              and pushes what it wrote: pin-built moves the row and every tracked
@@ -32,10 +32,10 @@ name: Image Publish
 #                              platform carries the tree's recipe and `gh attestation verify`
 #                              accepts the digest as attested by this repository's
 #                              ci-image-build.yaml on a GitHub-hosted runner, at any ref of this
-#                              repository for those two rows and at main for the tar-build row
-#                              (ci_images.BUILT_IMAGES' source_ref). So a browser or
-#                              pgvector-textsearch pin's provenance names the ref and commit that
-#                              built it, which need not be on main. Rule 10 refuses the pull
+#                              repository for those three rows and at main for the tar-build row
+#                              (ci_images.BUILT_IMAGES' source_ref). The provenance of each of
+#                              those three pins names the ref and commit that built it, which
+#                              need not be on main. Rule 10 refuses the pull
 #                              request until then, and this repository has no workflow that pushes
 #                              the row for it. tar-build is built on main alone: a change that
 #                              moves its recipe keeps the row's digest, which rule 10 admits at
@@ -53,7 +53,7 @@ name: Image Publish
 # On every push to main, with no path filter: an unchanged recipe pushes nothing (the recipe hash
 # says so) and a package that holds every row copies nothing, so a run that has nothing to publish
 # ends in its reads, and no input of any image can be left out of a filter. A dispatch of any
-# branch publishes that branch's browser and pgvector-textsearch recipes and copies its rows: the
+# branch publishes that branch's browser, pgvector-textsearch, and runner recipes and copies its rows: the
 # way a pull request that changes one of those recipes, or adds a row, gets the digest it pins
 # before it merges (`gh workflow run image-publish.yaml --ref <branch>`). A dispatch of main
 # (`gh workflow run image-publish.yaml --ref main`) also publishes the tar-build image whatever
@@ -129,9 +129,16 @@ jobs:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
 
+  runner-image:
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/runner-image/runner.Dockerfile
+      context: .github/runner-image
+
   # tar-build is built on main alone (ci_images.BUILT_IMAGES' source_ref), and ci_images.py
   # refuses it in the build's prepare job on any other ref. This `if:` skips the call on such a
-  # ref, so a branch dispatch that builds the other two images ends green.
+  # ref, so a branch dispatch that builds the other images ends green.
   tar-build-image:
     name: tar-build-image (main only)
     if: github.ref == 'refs/heads/main'

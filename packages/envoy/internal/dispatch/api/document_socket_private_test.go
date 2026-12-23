@@ -64,25 +64,6 @@ func awaitRoomDropped(t *testing.T, what string, peer *docstest.Peer) {
 	}
 }
 
-// TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser (c-ds-private): the listed person,
-// whom the private project's access list names, holds three broker-issued tokens of one key: one
-// that lists no project, one that lists the public project alone and one that lists the private
-// project. GET /api/v1/artifacts/{id} of the private project's document answers the first two 404
-// and the third 200: the API reads, of the private projects, only those a token lists and its
-// person reads (access.Resolve). The document socket answers each token alike. The first two are
-// refused the private project's room at the upgrade exactly as the same token is refused a room no
-// document has - the same status, process header, content type and body (seenDocumentSocket,
-// docs.Service.RefuseHiddenDocument) - and the third opens it. The token that lists no project
-// opens the public project's room, so its refusal is the private room's and not the token's, and
-// the listed person's own sign-in opens the private room, so the refusal is the token's list and
-// not the person's access.
-//
-// Controls: a project check that reads a token socket's room as the browser of the token's person
-// (model.BrowserActor of the token's owner, as a sign-in's room is read), or that reads no token's
-// room at all, opens the first two tokens' sockets, and the row fails at their 404. A hidden room
-// refused otherwise than a missing one - another status, body or content type, or no process
-// header - fails at the comparison. A project check that refuses every token of a private project,
-// or every reader of the room, fails at the third token's 101 or the sign-in's.
 func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true})
@@ -134,34 +115,6 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 	}
 }
 
-// TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList (c-ds-private): four
-// sockets of the rig's person (brokerTestPerson) are open on the public project's document: three
-// broker-issued tokens of one key - one listing no project, one listing the private project alone
-// and one listing the public project - and her sign-in. Each reads its room at its upgrade, and
-// its socket stays open through the checks the row moves through before the first that reads the
-// project again, a roomReadInterval after the upgrade (roomReadDue). Then the public project is
-// made private, with her as its owner, through the access package's write. By that check, the
-// first after, the sockets of the two tokens whose list does not name the project have closed as
-// a socket whose credential no longer reads its room closes: with no close frame
-// (documentSocketStillReadsRoom, whileCallerResolves). The token listing the project and the
-// sign-in still read it, and their sockets stay open through that check and the next. GET
-// /api/v1/artifacts/{id} of the document then answers the token listing no project 404 and the one
-// listing the project 200: the project read holds each token to the API's reading of it. The
-// checks are on the server's clock, a fake the row moves one check at a time, each once every
-// socket's check of the one before and every project read it started have returned
-// (checkedThrough), as TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a
-// sign-in's. They are AffirmativeCacheTTL apart, and the verifier reads the same fake, so each
-// check falls where the verifier's kept answer ends and no token's socket wakes between the row's
-// steps. Each of the four sockets starts a project read at the check after the change
-// (server.roomReadsStarted).
-//
-// Controls: a project read that asks a token only whether the broker still holds it live
-// (brokerTokenCheck alone, as the live socket's callerStillResolves asks), or that reads a token's
-// room as the browser of the token's person, who owns the project, leaves the first two sockets
-// open, and the row fails waiting for their close. A project read that closes the socket with a
-// close frame (errCredentialExpired's) fails at the frame. A project read that closes the socket of
-// every token of a private project, its list unread, closes the third token's socket, and one that
-// reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
 	const check = ciphertoken.AffirmativeCacheTTL
@@ -234,35 +187,6 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	}
 }
 
-// TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves (c-ds-private): the listed
-// person's broker-issued token that lists the private project, and the owner's that lists it too,
-// open the socket of the private project's document, and GET /api/v1/artifacts/{id} of it answers
-// the listed person's token 200. After the first check, the owner takes the listed person off the
-// project's access list through the access package's write. The checks before the first that
-// reads the project again, a roomReadInterval after the upgrade (roomReadDue), start no project
-// read (server.roomReadsStarted), and both sockets stay open through them. By that check the
-// listed person's token's socket has closed with no close frame, while the owner's token's socket
-// stays open through that check and the next. The same GET with the listed person's token then
-// answers 404. The checks are moved as
-// TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList moves them.
-//
-// That is the access rule for a token that lists a private project: its list decides which
-// private projects it may reach, and its person's sight bounds that reach. access.Resolve reads a
-// project as seen where the person sees it (accessrule.PersonSeesProjectSQL in VisibleProjectsSQL) and the
-// credential's list covers it (access.CredentialCovers; access.Credential.Sees is the rule in Go),
-// so a token that lists a private project stops reading it once its person no longer may, and the
-// socket's project read (documentSocketStillReadsRoom, roomReadBy) holds it to that.
-//
-// Controls: a project read that reads a token's room by its list alone (CredentialCovers, its
-// person's sight unread), or a check that asks a token only whether the broker still holds it live
-// (brokerTokenCheck alone), keeps the listed person's socket open after the removal, and the row
-// fails waiting for its close. A project read under a caller other than the one the upgrade
-// decided - the browser of the session the token names, or the token's caller without its list -
-// closes both sockets at the first read, and the row fails requiring the owner's open; an
-// admission that reads the room so refuses the upgrade 404, and the row fails opening the socket.
-// A project read that closes every token socket of a project whose list changed closes the
-// owner's, and the row fails requiring it open. A token's socket that reads its project at every
-// check starts a read before roomReadInterval, and the row fails at its count of reads started.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
 	const check = ciphertoken.AffirmativeCacheTTL
@@ -326,20 +250,6 @@ func lockArtifacts(t *testing.T, database *store.Store) {
 	}
 }
 
-// A broker-issued token's document socket closes at the first check at its kept answer's end once
-// the broker has revoked the token, though the socket's project read is held: the read runs beside
-// the checks (whileCallerResolves), so it holds back neither the check each second nor the wake at
-// the kept answer's end. The table the read reads is locked (lockArtifacts) from the check before
-// the first that reads the project again, a roomReadInterval after the upgrade (roomReadDue), with
-// the server's bound on a read long, so the read waits through the row. That check starts the read
-// (server.roomReadsStarted) and returns, the broker then revokes the token, and the row moves the
-// checks on, one at a time, to the end of the answer the verifier kept from that check: the check
-// there asks the broker and closes the socket with no close frame, while the read still waits
-// (server.roomReadsAnswered unmoved). The checks and the kept answers run on one fake the row
-// moves.
-//
-// Control: the project read run on the check loop, as each check once ran it, holds the loop at
-// the read, and the row fails at its wait for the check that started the read to return.
 func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -384,18 +294,6 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	}
 }
 
-// A document socket's project read that has not answered within the server's bound closes the
-// socket for a reopen, as a check past the bound does (boundedCheck): a broker-issued token's
-// socket has the table its project read reads locked (lockArtifacts) from the check before the
-// first that reads the project again, a roomReadInterval after the upgrade (roomReadDue), under
-// the server's own bound (defaultSocketCheckBound). That check starts the read, which waits on the
-// lock past the bound, and the socket closes with contracts.DocumentAdmissionRevokedCloseCode, on
-// which the provider reconnects and the reconnect's upgrade reads the project afresh.
-//
-// Controls: the project read run with no bound (readsRoom called on its goroutine itself) waits on
-// the lock, the socket stays open, and the row fails at its wait for the close. A read past its
-// bound closing the socket as a refusal (closeFor passing over errCheckPastBound) closes it with
-// no close frame, and the row fails at the frame.
 func TestADocumentSocketsProjectReadPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	t.Parallel()
 	const check = time.Second

@@ -49,7 +49,6 @@ func seedTestExec(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
 	}
 }
 
-// shadowSeedTestDB puts the login's schema before public in every new connection to this database.
 func shadowSeedTestDB(t *testing.T, pool *pgxpool.Pool, dsn string) (*pgxpool.Pool, string) {
 	t.Helper()
 	var login, database string
@@ -68,8 +67,6 @@ const (
 	loopSeedTestFile = "fixture.plan.json"
 )
 
-// A fixture plan, not a planner result: alpha has four threads with one reply each and three
-// review pages, beta has two resolved threads without replies, and gamma has only a part document.
 func loopSeedDBPlan() *loopPlan {
 	return &loopPlan{
 		Source: "fixture.tsv", SourceSHA256: loopSeedTestSHA, Seed: 11,
@@ -103,8 +100,6 @@ type seedDispatchWrite struct {
 	body          seedDispatchBody
 }
 
-// seedDispatch answers only the write routes used here. It records the identities it issued and
-// the actual request bodies, independently of the PostgreSQL map the writer is meant to persist.
 type seedDispatch struct {
 	url string
 	mu  sync.Mutex

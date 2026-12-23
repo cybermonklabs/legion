@@ -107,16 +107,6 @@ func decideIdleRows(t *testing.T, rows []idleRuleRow) {
 	}
 }
 
-// Every condition of the idle rule is one row here: it holds the pod and names the hold the
-// daemon records, and the pod with every condition met is released with its live roles named.
-// The rule is pure, so each row is the view, the clock, the idle period, the read of the pod's
-// image and the repository verdict, and nothing else. The reminder hold's rows that ask whether
-// the claim owes its phase, with that hold's own row, are
-// TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder's.
-//
-// The condition this branch left out until sjawhar/legion#2538 landed — "no INFRA-484 update
-// round open on the pod" — is the two rows below the image's: #2538 is on main now, and the rule
-// reads supervise.Claim.UpdateRound with supervise.IsPodRound.
 func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	t.Parallel()
 	decideIdleRows(t, []idleRuleRow{
@@ -548,21 +538,6 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 	})
 }
 
-// dispatch://INFRA-2746 R1 (check c-idle-keeps-nothing-for-a-claim-that-owes-nothing, its
-// workflow row): the idle release holds a pod for a phase reminder that is due only of a claim
-// that owes its phase, by the rule the owed answer reads (record.PhaseOwed). A live implementer
-// whose reported reminder wake is a minute past due is held reminder_due while it owes its
-// phase, which is the control; its pod is released, with that past-due wake, when its row
-// records its completion of the entry, when a merge forward holds it, and when it is behind its
-// entry, since no reminder comes to a claim that owes nothing and the silence sweep does not
-// nudge a role whose completion stands, so such a hold would never end. The same holds of a
-// merger in merging whose pull request is merged (record.MergedInMerging), whose merging that
-// merge finished before it moves the issue on to verifying (closeMerged); its
-// control, the same merger with its pull request not merged, owes the merge and is held. A fresh
-// claim, which has retired no run, holding the first task of the issue's run and phase with its
-// send failed before any turn, serves that task's run and entry as the owed answer reads them
-// (supervise.Claim.ServingAt, which the store fills the view's claim with through
-// pods.IdleClaim.ReadServing, as this row does), so it owes its phase and is held too.
 func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 	t.Parallel()
 	decideIdleRows(t, []idleRuleRow{
@@ -649,14 +624,6 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 	})
 }
 
-// The idle rule decides a pod from the view the release's own transaction reads
-// (store.Store.ReleaseIdleIssue), and that view counts an issue's record only where its project
-// is the daemon's. The operator's spawn makes a claim of another project's issue under the
-// daemon's token, and a database the daemon shares with that project's daemon holds that
-// daemon's record of the issue. Read as this pod's issue, it would let the rule release the pod
-// with rows keyed by the other project's issue, which this daemon's outbox never runs, under a
-// mark that never clears. It is no record of this daemon's, so the rule holds the pod as one of
-// an issue the record does not hold (IdleHoldNoPod), and nothing is marked or queued.
 func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

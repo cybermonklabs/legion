@@ -1,7 +1,3 @@
-# The buckets image's build (buckets.Dockerfile) reads the two Go modules of packages/envoy - their
-# module files and every Go source but tests - and nothing else of the repository root it takes as
-# its context. This file replaces the root .dockerignore for that build, which leaves out
-# packages/envoy/infra and packages/envoy/deploy.
 *
 !packages/envoy/go.mod
 !packages/envoy/go.sum

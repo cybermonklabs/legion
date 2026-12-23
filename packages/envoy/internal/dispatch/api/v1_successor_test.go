@@ -22,14 +22,6 @@ func unfilledLinkOf(route string) string {
 	return `</api/v2>; rel="successor-version"; title="` + route + `"`
 }
 
-// A /api/v1 answer links the /api/v2 route that answers for it (R3.1), or GET /api/v2 for a
-// post-freeze route on the awaiting list (TestARouteAwaitingItsV2RouteLinksV2): its path filled
-// from the request's own path values, the successor's query where the v1 route became a filter of
-// it (row 87), a binding's literal and the v1 value it names, a both-version row's own /api/v2
-// path, and the index's /api/v2; whether the answer is a success or a refusal, a route whose link
-// needs nothing its handler resolves links its route, but where the request leaves out a query
-// value its link reads, which links /api/v2 and names the route in its title (successorLink's
-// unfilled).
 func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -66,13 +58,6 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 	}
 }
 
-// A route a merge on main added after /api/v2's freeze, which awaits its /api/v2 route and names
-// no Successor (testdata/v1-awaiting-v2-routes.txt), links GET /api/v2 on every answer: both of
-// a project's results routes (GET and POST /api/v1/projects/{key}/results), the read's 200 and
-// its 400, and the write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results
-// token, which the late part of the route's caller rule writes inside the Link's wrapper
-// (gateCallerRuleLate, linkSuccessor). The router adds Deprecation to each
-// (routes/api_v1_end_test.go).
 // If this test fails because it is brittle, delete it.
 func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	t.Parallel()
@@ -100,10 +85,6 @@ func TestARouteAwaitingItsV2RouteLinksV2(t *testing.T) {
 	}
 }
 
-// A slug row's successor is under the artifact the slug names, or the issue the document belongs
-// to, which the v1 request does not carry: its handler records the value it resolved and the
-// answer links that route, a keyed write's included. A request refused before the handler
-// resolves one links /api/v2 and names the route in its title.
 func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -130,10 +111,6 @@ func TestASlugRowLinksTheValueItsHandlerResolved(t *testing.T) {
 	}
 }
 
-// A keyed write whose successor its handler resolves keeps that value with its stored answer, so
-// a replay under its key, which runs no handler, links what the first answer linked rather than
-// /api/v2 with the route in its title, and carries none of the values its stored answer keeps
-// (storedSuccessorValue) as a header.
 func TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -159,9 +136,6 @@ func TestAKeyedReplayOfASlugWriteLinksWhatItsFirstAnswerLinked(t *testing.T) {
 	}
 }
 
-// Row 178, every project's architecture sources, answers what /api/v2 splits by project: one
-// Link value per project its list holds, /api/v2/projects when it holds none, and a refusal names
-// the route in its title, as any refusal that resolved nothing does.
 func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -198,8 +172,6 @@ func TestEveryProjectsSourcesLinkEachProjectTheyHold(t *testing.T) {
 	}
 }
 
-// The successor's writer forwards Flush: the v1 event stream flushes its head and every frame to
-// the connection through it, and its Link is on the head it flushed.
 func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)

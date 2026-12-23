@@ -20,14 +20,6 @@ import (
 
 const priorityPageRows = 200
 
-// TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
-// reading only its own rows. On the corpus of production's counts (seedListCorpus), after a vacuum
-// of priority_members, the largest priority's open issues are read 200 at a time, the first page
-// at offset 0 and the page after it from the first page's next_after, each on a server whose one
-// connection runs every statement under the plan made for its arguments and then under the
-// generic plan (newForcedPlan). Its plan, read under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE) on that
-// connection, must read at most the page's 200 rows and the one past it that says more follow of
-// priority_members in all (`CTE priority_page`), the rows a filter threw away counted.
 func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,38 +104,6 @@ func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) d
 	return decodeBody[displaymodel.IssueSummaryPage](t, response)
 }
 
-// TestAPriorityPageAnswersAsTheGeneralListing holds the page of one priority's issues to the answer
-// of the listing's text of the same request, row for row: on the corpus of production's counts
-// (seedListCorpus), for each of its three largest priorities, open issues alone and all of them,
-// 50 and 200 at a time, every page by offset, the one past the end included, and every page by
-// cursor from the first page's next_after until a page answers none, against a server that sends
-// the listing's text for every request (server.priorityPageOff). Each page must carry the same
-// issues, in the same order and bytes, and the same total and limit as the general text's page at
-// the same place, and next_after exactly where more rows follow it (holdPage); the walk by cursor
-// must reach every page. holdPage compares no offset, since a page read by cursor answers offset
-// 0 where the general text's page at its place answers that place; the boundary pages below check
-// their offsets themselves. The statement each server sent is held to its own: the page's
-// (priorityPageQuery) and the listing's paged text.
-//
-// Then the largest priority's open issues are read at math.MaxInt, the largest offset the listing
-// takes, and at the least offset whose sum with the limit passes math.MaxInt. Each page must hold
-// no issue and carry the same total and limit as the general text's page, a total above 0, an
-// offset equal to the one requested from both servers, and no next_after.
-//
-// Then a transaction writes the largest priority's members as the board does, a rank moved, a
-// member closed into done and another reopened, and commits, and the pages of that priority are
-// compared again. Last, three members of the third priority are given a status the lifecycle does
-// not hold, as only a direct write of the database leaves one, which sorts after every status of
-// it; the pages from four rows before the end, one at a time, are compared, so the walk crosses a
-// cursor of a row in the lifecycle and two of rows outside it, whose status's place is
-// issueStatusOutsidePlace on the page and null in the listing's text.
-//
-// The complete listing is compared with that same general statement before and after the writes,
-// for the three priorities with and without open, so the shared builder must not truncate it.
-//
-// Negative control: priorityPageQuery ordering the page by `m.created_at` before the rank, which no
-// row of the corpus ties, answers its pages in another order than the listing's, and the test fails
-// naming the first page whose bytes part.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	t.Parallel()
@@ -355,13 +315,6 @@ func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail 
 	t.Logf("%s: the last %d issues, standing in %v after the first, answer as the listing's text one at a time by cursor", base, tail, statuses)
 }
 
-// TestAPriorityPageRefusesAnAfterItCannotAnswer holds `after` to the pages that take it: a page of
-// one priority's issues and nothing else, on a server that sends that page's own statement. Each
-// other is 400 INVALID_QUERY, with a message that says which: after beside an offset other than 0,
-// after beside a second `advances` id or a key the page does not take (a `q` search), after on a
-// listing read at a past time (as_of), a value that is no cursor such a page answered, and a page
-// of one priority's issues on a server that still sends the listing's text for it, whose fills
-// have not recorded themselves done. cursor is refused as it always was.
 func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

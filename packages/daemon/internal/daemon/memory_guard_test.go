@@ -26,17 +26,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// memoryGuardIssue is the issue whose pod's guard reports the kills below.
 const memoryGuardIssue = "LEGION-209"
 
-// memoryGuardKill is one kill of memoryGuardIssue's pod, as its launcher reports it.
 func memoryGuardKill() shimwire.LauncherMemoryKill {
 	return shimwire.LauncherMemoryKill{Guard: "guard-7f3a", Sequence: 3, PID: 4242, Executable: "python3",
 		SizeBytes: 851862979, ReadingBytes: 3360811909, CounterBytes: 3500000000, LimitBytes: 4 << 30,
 		At: time.Date(2026, 11, 14, 6, 0, 0, 0, time.UTC)}
 }
 
-// roleMessageRows is every role message the outbox holds for issue, oldest first.
 func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.OutboxRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -59,8 +56,6 @@ func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.Outb
 	return held
 }
 
-// boundMemoryGuardKills is a holder bound to a workflow over an isolated outbox pool that records
-// memoryGuardIssue in testing, and the claim token of that issue's tester.
 func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.Token) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -77,7 +72,6 @@ func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.
 	return pool, kills, token
 }
 
-// appliedMemoryGuardKills is how many facts the launcher source applied under eventID.
 func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int {
 	t.Helper()
 	var applied int
@@ -134,7 +128,6 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 		}
 	}
 
-	// The guard's next kill is another fact, and another note.
 	next := report
 	next.Sequence = 4
 	if err := kills.killed(ctx, memoryGuardIssue, token, "pod-209", next); err != nil {
@@ -320,8 +313,6 @@ func TestMemoryGuardEachPodKindsSettingsReachTheSandboxRuntime(t *testing.T) {
 	}
 }
 
-// memoryKillShutdownRuntime exposes only the runtime's report-worker join. No observation has
-// started when the early-boot stop below reaches it.
 type memoryKillShutdownRuntime struct {
 	*fake.Runtime
 	ctx       context.Context

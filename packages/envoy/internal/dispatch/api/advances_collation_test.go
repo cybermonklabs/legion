@@ -1,9 +1,3 @@
-// advances_collation_test.go reads the `advances` relation on a database whose collation does not
-// order the priority ids as Go does. advancesScan.resolve merges an issue's own ids and the ids it
-// inherits in one pass with Go's comparison of the bytes, and drops an id the issue holds both
-// ways only where the two lists meet it in the same step. So the two lists must come back in that
-// same byte order, which issueAdvancesTerms names as `collate "C"` rather than leaving to the
-// database's default collation.
 package api
 
 import (
@@ -49,13 +43,6 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	}
 }
 
-// Every read of an issue's `advances` lists each priority once, own before inherited where it is
-// both, in the byte order of the id, however the database collates the ids. The issue states
-// `ci-fixes` and `docs`, and its parent states `ci-fixes` and `cicd`, so the issue holds `ci-fixes`
-// both ways: under a collation weighing punctuation last its inherited list comes back
-// `cicd, ci-fixes`, and a merge that trusted that order met `ci-fixes` twice and listed it twice.
-// The issue stands in backlog and is the origin of `docs`, which no issue above it carries, so the
-// second fault of GET /api/v1/priorities, priority work in backlog or icebox, reads it as well.
 func TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

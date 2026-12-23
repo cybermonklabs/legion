@@ -11,6 +11,7 @@ bun_script_test(
         "//packages/test-fixtures/sleep-rule:list.ts",
         "//packages/test-fixtures/sleep-rule:listed.ts",
     ],
+    tools = ["node"],
 )
 
 filegroup(

@@ -1,13 +1,3 @@
-// broker_token_approve_test.go holds that a broker token without approve cannot use approve
-// routes, whatever its project scope, while the browser session of the person it names is
-// answered as before. A confirmed box sign-in holds approve, but Dispatch refuses its token on
-// the routes and states that create or approve credentials. The broker proxy's approve-only
-// token is covered by approve_only_token_test.go.
-// The answer to an approval request checks approve inside its handler, and its tests are the broker
-// rows of TestAnsweringAnApprovalAskNeedsTheApproveScope, on /api/v1 and on /api/v2, and of
-// TestTheV2NoOpAnswerOfAnApprovalAskNeedsTheApproveScope, for the same approval sent again. A
-// job's token does not hold person either, since it names no person, so every route that needs
-// person refuses it at the same gate.
 package api
 
 import (
@@ -101,14 +91,6 @@ func newCredentialRelayRig(t *testing.T) (*fakeBrokerRig, *brokerTokenRig) {
 	return credentials, newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL, admins: []string{brokerTestPerson}})
 }
 
-// TestNoBrokerTokenGetsApprove: each row of the route table that needs approve, by its own scopes
-// or, on /api/v2, by the one value of its body that needs it, refuses each test token that lacks
-// approve with 403 before its handler runs. A token that acts for its person is refused for
-// missing approve itself. Nothing reaches the secrets broker's decision routes. The same person's browser session is not
-// refused for its credential on any row. The rows are the table's own; a walk that found none, or
-// missed a row a stolen machine file would use (a credential approve, a machine login's revoke, a
-// personal token's mint, a decision's Keep, each at /api/v1 and at the /api/v2 route that answers
-// it), fails rather than passes.
 func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	t.Parallel()
 	credentials, rig := newCredentialRelayRig(t)
@@ -364,12 +346,6 @@ func assertPastBoxApproveGate(t *testing.T, route apiRoute, response *httptest.R
 	}
 }
 
-// TestNoJobTokenReachesARowThatNeedsAPerson: a job's token names its identity and no person, so it
-// holds no OAuth scope, and each route whose caller rule implies person (callerPerson,
-// callerPersonApprove) refuses both of a job's tokens 403 OAUTH_SCOPE_REQUIRED naming person
-// before its handler runs; a route that needs approve as well names person, the first scope of its
-// set. The walk is over every route the server mounts, on a server that mounts the test hooks, so
-// every declaration is probed.
 func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})

@@ -61,14 +61,6 @@ func storeBeforeTheReviewedHead(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	return st, pool
 }
 
-// The release before this one stores the reviewer's task with neither sentence of the review round,
-// and this release sends a stored task as it was stored (record.SuperviseRequest.RoundNamed), so
-// the migration that adds the reviewed commit appends the round's two sentences of that release to
-// each task a reviewer's row stores: the commit `none`, since the new column is empty on every row,
-// and the row's entry. A reviewer's row that stores no task and a row of another role are left as
-// they were. The owed entry sent after the upgrade (SendOwedEntry) delivers the stored task word
-// for word, ending with those two sentences, from the run the step runs' upgrade fills from that
-// row.
 func TestTheReviewedHeadMigrationGivesEachStoredReviewerTaskTheRoundsSentences(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

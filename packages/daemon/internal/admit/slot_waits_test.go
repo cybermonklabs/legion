@@ -12,13 +12,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// The admission pass writes when a slot holder began to wait on another issue while it keeps its
-// slot (record.Slot.WaitsSince), the time the slots reading dates the holder state `issue` by: the
-// pass's clock at the pass whose judgement first finds the holder waiting, kept by every later
-// pass while the wait stands, and cleared by the pass that finds it ended. The rule here keeps the
-// slot through a link wait, which is what makes a holder that waits on a link a holder; under the
-// daemon's own rule that wait gives the slot back. A holder that waits on nothing is marked
-// nothing.
 func TestAHolderThatKeepsItsSlotThroughAWaitIsMarkedWhenTheWaitBegan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

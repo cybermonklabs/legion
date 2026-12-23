@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// ForwardMergeWorker is the conflict-worker client shared by the API and the merge window.
-// The route assembler passes this API dependency through without importing its implementation.
 type ForwardMergeWorker = conflicts.Client
 
 type forwardMergesQuery struct {

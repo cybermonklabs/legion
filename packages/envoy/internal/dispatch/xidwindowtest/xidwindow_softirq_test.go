@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// xidJudgedWindow is a window of len(gaps)+1 statements with gaps between them and statements
-// that took statementTime, its rules' readings worked out as xidWindowOf works them out.
 func xidJudgedWindow(statementTime time.Duration, gaps ...XidGap) XidWindow {
 	window := XidWindow{StatementTime: statementTime, Gaps: gaps}
 	for i := range len(gaps) + 1 {
@@ -27,7 +25,6 @@ func xidJudgedWindow(statementTime time.Duration, gaps ...XidGap) XidWindow {
 	return window
 }
 
-// xidSoftirqsOf is a count of each vector named, as XidSoftirqs.String names them.
 func xidSoftirqsOf(counts map[string]int64) XidSoftirqs {
 	var softirqs XidSoftirqs
 	for i, vector := range xidSoftirqVectors {
@@ -36,17 +33,6 @@ func xidSoftirqsOf(counts map[string]int64) XidSoftirqs {
 	return softirqs
 }
 
-// A gap whose CPU ran a device softirq, on a kernel that charges interrupt time to the thread it
-// lands on, is held to D6 widened by the time those softirqs may have put on its thread: 0.5 ms
-// for each counted run, 2.4 ms at most for the gap, and never more than the CPU time its thread
-// ran (XidGap.SoftirqHold). So one network receive never covers more than half a millisecond of
-// a gap, a gap of the code's own network sends - hundreds counted - is still held to 7.4 ms, and a
-// gap the code slept past the bound breaks it whatever its CPU ran. A gap uncounted, one whose CPU
-// ran only the tick's softirqs, and one on a kernel that accounts interrupt time apart keep the
-// 5 ms bound. Rule 2 holds the gaps to the statements and the time all the window's gaps' softirqs
-// may hold, which is at most 2.4 ms for the window, however many of its gaps counted one: with
-// that cap planted out two gaps of the code's own sends hold 4.8 ms, and with each gap's hold
-// counted twice a 0.6 ms excess passes on a 0.5 ms hold.
 func TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime(t *testing.T) {
 	RequireXidGapJudgment(t)
 	charged := true

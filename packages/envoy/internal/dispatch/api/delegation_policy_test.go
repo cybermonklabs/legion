@@ -199,9 +199,6 @@ func TestDelegationPolicyInventory(t *testing.T) {
 	requireDelegationRefusal(t, "mounted document socket", rig.serve(caller.presenting(t, http.MethodGet, "/ws/doc/"+scene.document, token, nil)))
 }
 
-// A row may state a computation read only for a POST computation that no route file answers for:
-// a route file's declaration grants it there, so both versions admit alike. The table refuses to
-// start on any other row's read.
 func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	t.Parallel()
 	marked := func(row routeRow) []apiRoute {

@@ -65,11 +65,6 @@ func cascadeChanged(t *testing.T, response string) []string {
 	return keys
 }
 
-// TestAScopedIncludeChildrenStopsAtAPrivateChild: an issue of the token's own project has a child in
-// the private project, which has a public child of its own. A scoped status change of the own issue
-// to todo with include_children, and its dry run, move neither the private child nor the public
-// grandchild, and their answers name neither: the cascade does not walk through the private child.
-// The token that names the private project moves both and lists both.
 func TestAScopedIncludeChildrenStopsAtAPrivateChild(t *testing.T) {
 	t.Parallel()
 	rig := newCascadeRig(t)
@@ -111,13 +106,6 @@ func TestAScopedIncludeChildrenStopsAtAPrivateChild(t *testing.T) {
 	}
 }
 
-// TestAScopedIncludeChildrenStopsAtAPrivateChildThatIsNoStep: the private child is already in the
-// group of the status the call sets (in work, as todo is), so the call moves it nowhere and it is
-// no step of the plan; its public child is not started, so a call without the leave-out would move
-// it to todo. The call still walks through the private child: a scoped status change of the own
-// issue to todo with include_children, and its dry run, move neither the private child nor the
-// public grandchild, and their answers name neither. The token that names the private project
-// moves the public grandchild and lists it, and leaves the private child as it was.
 func TestAScopedIncludeChildrenStopsAtAPrivateChildThatIsNoStep(t *testing.T) {
 	t.Parallel()
 	rig := newCascadeRig(t)
@@ -168,14 +156,7 @@ func TestAScopedIncludeChildrenStopsAtAPrivateChildThatIsNoStep(t *testing.T) {
 	}
 }
 
-// TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne: the pre-handler project check
 // (withinProjectScope) runs before planStatusChangeUnderLocks takes its locks, so the named
-// issue's project can turn private between the two. Calling the route's handler past that
-// pre-handler check with the project already private exercises the check under the locks alone:
-// a plain call, one with a stale expected_sequence, and a close of an already closed issue — each
-// as a call and as a dry run — write nothing, name neither the issue's key nor its title, and
-// answer the 403 PROJECT_SCOPE that a target that does not exist answers through the route. The
-// token that names the private project reaches the dry run's plan and names the issue.
 func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

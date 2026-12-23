@@ -160,10 +160,6 @@ func seedGoingProject(t *testing.T, handler http.Handler, project string) (strin
 	}](t, issue).Key, title
 }
 
-// The POST records the question and answers its run, and the answer that runs behind it reaches
-// the record: the words, the hits of the project's own search and each hit's text are what the
-// answerer is given, and every frame it emits is stored in order, the last of them ending the
-// stream.
 func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{
@@ -229,9 +225,6 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	}
 }
 
-// The question itself is held to its bounds: blank words are no question, and a question past
-// contracts.GoingWordsMax is refused as search refuses a query past its own cap. Neither records
-// a run.
 func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, &fakeAnswerer{frames: []going.Event{going.End(0, 0)}})
@@ -263,9 +256,6 @@ func TestGoingRequestRefusesAQuestionItCannotAsk(t *testing.T) {
 	}
 }
 
-// A credential scoped to one project asks of any project, as a credential that names no project
-// does (INFRA-4799): of another project, of every project, and of its own, each question recorded
-// with the project its body names.
 func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -294,10 +284,6 @@ func TestAProjectScopedCallerAsksAnotherProjectAndEveryProject(t *testing.T) {
 	}
 }
 
-// The stream is the stored frames, in order: each one its sequence as the frame's id, its name
-// as the event and the stored JSON as the data, and the stream ends on the terminal frame.
-// Last-Event-ID answers the frames past the one a reader holds, which is what a reader that
-// dropped asks for.
 func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -362,8 +348,6 @@ func (s *goingStreamSink) Write(p []byte) (int, error) {
 	return s.body.Write(p)
 }
 
-// Flush says one flush happened and never blocks: the handler flushes its headers before it
-// reads anything and then every frame it writes, and a test waits for the first of those.
 func (s *goingStreamSink) Flush() {
 	select {
 	case s.flushed <- struct{}{}:
@@ -377,46 +361,6 @@ func (s *goingStreamSink) text() string {
 	return s.body.String()
 }
 
-// A stream ends on the frame that ends it and never on the run merely holding one. One poll
-// reads the frames and the run's state at two moments, so an ending committed between them is in
-// the state's answer and in no frame the reader was handed: a reader that stopped there would
-// close a stream that never carried its ending, which is the one way a stream may not end. The
-// lock asks for that order rather than waiting for it to happen: the ending is written and held
-// uncommitted, under a lock on going_requests that the state read (goingRunStateOf) needs and the
-// frames read (goingEventsAfter) does not, so every frames read answers nothing, and committed
-// only once the state read is waiting on that lock, so the state it answers holds an ending no
-// frames read could have seen.
-//
-// The lock meets the state read after the frames read only on a connection that has prepared
-// both. A poll sends the two in one pipelined batch (readGoingStream), and pgx, in its default
-// mode (QueryExecModeCacheStatement), prepares every statement of a batch its connection has not
-// prepared before it binds and runs any of them. Preparing the state read takes its lock on
-// going_requests, so on a connection new to it the whole batch waits on the lock before the
-// frames read runs, and that read then answers the committed ending itself. On a connection that
-// prepared both, the batch runs the frames read and only then binds the state read, and
-// PostgreSQL takes a prepared statement's locks at its bind. So the server's store is one
-// connection (storetest.SingleConnection), which every poll of the stream takes, and the row
-// reads from it, between the stream's first poll and its second, that both statements are
-// prepared there. The row's own statements - the staged ends_at, the ending's transaction and its
-// reads of pg_locks and pg_stat_activity - run on base, a second pool on the same database that
-// the server never uses, so none of them takes the stream's connection or waits behind it;
-// recordGoingRequest and appendGoingEvent run on the server's store before the stream opens.
-//
-// The stream's wait between two reads runs on a fake (Deps.GoingStreamPollClock), so the row
-// picks the poll the lock meets: the stream's first poll, which found nothing past frame 2, has
-// armed its wait before the lock is taken, and the row moves the fake to that wait only once the
-// ending is held, so the second poll's state read is the one that waits on the lock, and the row
-// reads in pg_locks and pg_stat_activity that the backend waiting there is the stream's, at that
-// statement. A state that holds an ending the reader has not reached sends the stream to read
-// again at once, arming no wait, so a wait armed after the commit says the state read missed the
-// ending, and the row would prove nothing; the frames reads goingFramesReads counts, three, say
-// the ending fell between the second poll's two reads. The stream's own deadline is armed on a
-// held clock (clocktest.Held), as newGoingRoutesRig arms it, and ends inside no step of the row,
-// but each poll also asks the database whether the run is past its ends_at, by the database's
-// now() (goingRunStateOf), which no fake holds: a poll that read it so would end the run itself
-// with the deadline's error in the place of the row's ending. So the run's ends_at is staged
-// pastTheRun ahead of the database's now() before the stream opens, and no poll reads the run
-// past it however long the row's steps take.
 // If this test fails because it is brittle, delete it.
 func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
@@ -547,8 +491,6 @@ func (r *goingFramesReads) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data 
 
 func (r *goingFramesReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A run nobody asked for, an id that could be nobody's, and a run that is somebody else's are
-// one answer, word for word: an id tells a caller nothing it did not already know.
 func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -580,9 +522,6 @@ func TestGoingStreamAnswersEveryRunItWillNotServeAlike(t *testing.T) {
 	}
 }
 
-// The case no live run can fake: the pod that took the POST is gone, so the run is past its
-// ends_at with no ending stored and nothing is writing it. The reader ends it itself, with the
-// deadline's error, and stores it, so the next reader of that run is answered the same ending.
 func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -616,11 +555,6 @@ func TestGoingStreamEndsARunWhosePodIsGone(t *testing.T) {
 	}
 }
 
-// TestTheCapabilityRouteNamesTheGroupsModel: the v1 capability route says whether the card has a
-// model and names the model the command bar's group asks, so an operator compares deployments;
-// the v2 text-model route says whether a model is configured and nothing else. Neither names an
-// endpoint or a credential, and any caller Dispatch admits reads them, a pod holding nothing but an
-// agent token included.
 func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	t.Parallel()
 	none, _, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -646,9 +580,6 @@ func TestTheCapabilityRouteNamesTheGroupsModel(t *testing.T) {
 	}
 }
 
-// With no model configured the question is recorded all the same and its stream carries the
-// error that says so, which is how a reader learns it: the POST answers exactly as it does with
-// a model, since nothing of this route's own status says what the deployment configured.
 func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -670,10 +601,6 @@ func TestGoingRequestWithNoModelConfiguredStreamsThatFault(t *testing.T) {
 	}
 }
 
-// A run is served to the credential that asked it and to no other, whole identity against whole
-// identity: two personal tokens of different owners each resolve as {Kind: "session", ID: "",
-// Owner: &owner} (agent_tokens.go), so a comparison of kind and id alone - model.Actor.SameAs -
-// would hand Bob every run Alice asked under her own token.
 func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -700,12 +627,6 @@ func TestGoingStreamRefusesAnotherOwnersPersonalToken(t *testing.T) {
 	}
 }
 
-// A run an earlier build stored keeps its asker's owner in the case that build wrote it, and no
-// backfill rewrites it, while the token that asked it now resolves with its owner canonical. The
-// stream compares the two through model.Actor.SameCredential, which reads an owner in its
-// canonical form on both sides, so the run is served to the token that asked it. The run is
-// asked through the route and its author's owner then restated under "Dana@Example.COM", in case
-// only, as such a build stored it.
 func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *testing.T) {
 	t.Parallel()
 	const owner, stored = "dana@example.com", "Dana@Example.COM"
@@ -742,10 +663,6 @@ func TestAGoingRunAskedUnderAnEarlierBuildsOwnerAnswersItsCanonicalOwner(t *test
 	}
 }
 
-// The POST refuses a credential that names nobody and records nothing. The deployment's shared
-// token resolves as {} (server.go), so the run it asked for would name no session, no person
-// and no workload, and the stream serves such a run to nobody: the model would be called and
-// the deployment's paced quota spent on frames every reader of them is answered 404.
 func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}
@@ -770,13 +687,6 @@ func TestGoingRequestRefusesAnAskerThatNamesNobody(t *testing.T) {
 	}
 }
 
-// A run whose recorded author names nobody is nobody's to read: model.Actor.SameCredential
-// calls two credentials that name nobody the one credential, so that comparison alone would
-// serve a row authored by {} to the deployment's shared token, which resolves as {} too. The
-// POST refuses an asker that names nobody and records nothing, so the row is written straight
-// to the record here. The pod's run that follows is what the rest of the same comparison
-// rests on: {Service: &subject} carries the same empty kind and id as {}, so comparing kind
-// and id alone - SameAs - would serve the pod's run to the shared token.
 func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -804,10 +714,6 @@ func TestGoingStreamRefusesARunWhoseAuthorNamesNobody(t *testing.T) {
 	}
 }
 
-// A Last-Event-ID past what going_events.sequence can hold is no resumption point, as a
-// negative one is not: the whole stream is answered. Bound as a sequence it could never be, the
-// read that carries the stream would fail against the integer column and the reader would be
-// answered 200 with no frame at all.
 func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRoutesRig(t, nil)
@@ -854,14 +760,6 @@ func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(goi
 	return emit(going.Fault(contracts.GoingErrorAnswerFailed))
 }
 
-// The run the POST detaches reads the store on a connection mark of its own and never on the
-// request's. The request's mark is still in use when the run begins: keyedWrites settles the
-// Idempotency-Key with an Exec on it the moment this handler returns, and the pool refuses a
-// second connection under a mark that already holds one (poolguard.ErrNestedAcquire), so a run
-// sharing it would take that settle's connection away for the length of its first search and
-// the key would store no answer - a repeat would then be recorded as a second question instead
-// of being answered this run's id. Here the run's cursor is held open while the settle's own
-// statement runs, which is the collision itself rather than a window it might fall into.
 func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	t.Parallel()
 	answerer := &cursorAnswerer{opened: make(chan struct{}), release: make(chan struct{})}
@@ -893,18 +791,6 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	rig.awaitTerminal(t, run.ID)
 }
 
-// A POST whose run cannot be given a connection mark of its own answers that failure and
-// records nothing. The mark is taken before the question is recorded, as every other caller of
-// poolguard.ForConcurrentRead answers its refusal (comment_create.go): a run nothing will answer
-// must not leave a caller a 201 and a stream that only runs out its deadline. Here the
-// request's own context already holds one of the pool's connections, which is the one thing
-// ForConcurrentRead refuses (poolguard.ErrNestedAcquire). Its caller is resolved before the hold, as
-// the route's caller gate resolves the caller before the handler and carries it on the request
-// (gateCallerScopes, admittedCallerKey): resolving alice reads the people table, which the held mark
-// would refuse first, and the row would then prove only the identity lookup's refusal. The same
-// mark refuses the record too, so this row cannot tell which of the two comes first: it proves
-// that the refusal is answered as the failure it is, never a 201, and that nothing is recorded or
-// asked of the model.
 func TestGoingRequestAnswersTheFailureWhenItsRunCannotBeDetached(t *testing.T) {
 	t.Parallel()
 	answerer := &fakeAnswerer{frames: []going.Event{going.End(1, 0)}}

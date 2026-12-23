@@ -31,6 +31,11 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_autovacuum": struct(
+        label = "//bazel/postgres:server_autovacuum",
+        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        data = [],
+    ),
     "postgres_bun": struct(
         label = "//bazel/postgres:server_bun",
         env = {

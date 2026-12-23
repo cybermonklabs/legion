@@ -145,11 +145,6 @@ func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) 
 	return nil, false
 }
 
-// A comment.created in an ask's thread names the sessions that own the ask once the comment is in
-// (ask_sessions): the ask's author when a session wrote it, then its followers in the order they
-// joined, each once, a session that replies among them. An author that left its ask still owns it,
-// since it wrote it. An ask a person wrote that no session follows names [], and a comment outside
-// an ask's thread carries no ask_sessions at all.
 func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -520,11 +515,6 @@ func TestAHumanAddsAndRemovesAnyFollower(t *testing.T) {
 	}
 }
 
-// PUT /api/v2/asks/{id}/followers/{session_id} reads the follower it answers on the follow's own
-// transaction, before the commit, as a /api/v2 ask write reads its answer (askReadBack):
-// a read that fails rolls the follow back and answers 500 with nothing stored and its
-// Idempotency-Key unclaimed, so the retry under that key follows afresh, and the follower answered
-// is the one a fresh read of the followers holds.
 func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

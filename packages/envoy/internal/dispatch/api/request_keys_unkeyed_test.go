@@ -63,21 +63,6 @@ func (rig *lookupRig) write(_ int32, w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusCreated, map[string]int32{"stored": rig.stored.Add(1)})
 }
 
-// Once a write carries an Idempotency-Key, no path of the keyed layer runs its handler without the
-// key. The census of the paths that ran a handler with a key present and unused, each closed and
-// each a row below:
-//
-//   - the caller lookup failed (optionalActor's error): the handler ran with no key, and one that
-//     resolved the caller again with a lookup that now succeeded made the write, so its resend
-//     under the key made it a second time. The route's caller gate answers that refusal before the
-//     keyed layer (gateCallerRule), and the layer reads the caller the gate admitted
-//     (admittedCaller).
-//   - the declared body was past the route's limit (ContentLength): the layer answers the route's
-//     413 itself.
-//   - a body that declared no length ran past the limit as it was spooled (body.size): the same.
-//
-// A write with no key runs unkeyed by design and is no path of this census. Each row's control is
-// a subtest of its own, so a row that fails still runs it.
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("the caller lookup fails for a passing reason", func(t *testing.T) {

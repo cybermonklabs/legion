@@ -130,8 +130,6 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 	return decodeBody[model.Ask](t, response).ID
 }
 
-// An issue holding one of everything reads every part of it: its links, its documents and file,
-// its open asks with their replies, its children, what it blocks and its backlink counts.
 func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -200,10 +198,6 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	}
 }
 
-// An issue's read says how many comments the issue holds - a reply to an ask among them, each
-// comment its comment list answers - so a reader of the issue alone knows it has comments to
-// read, where before the read said nothing of them and a reader that read only the issue missed
-// what its comments held. An issue with none leaves the count out.
 func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -242,11 +236,6 @@ func TestAnIssueReadSaysHowManyCommentsItHolds(t *testing.T) {
 	}
 }
 
-// An issue's read names the issues it blocks: those whose blocked_by names it, the same
-// issue_links rows read by their target. Before, a reader asked what an issue blocks found
-// nothing in its read and could answer only by scanning a whole project's listing. A link removed
-// leaves blocks empty, never absent. blocks comes before the read's lists, so a reader that keeps
-// only the start of a long read still has it, and the listing's rows carry none.
 func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -363,8 +352,6 @@ func (r *roundTrips) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.
 	return ctx
 }
 
-// TraceBatchQuery keeps the SQL of one statement of a counted batch: pgx calls it with the
-// context TraceBatchStart returned, the request's own.
 func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if ctx.Value(countedRead{}) == nil {
 		return
@@ -417,9 +404,6 @@ func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps D
 	return bareKey
 }
 
-// The issue read costs two round trips, and one for an issue with nothing the second batch is
-// for, where the sequential loaders spent a statement on each part of the answer. Neither counts
-// the sight gate's resolve of the caller's viewer (withoutViewerResolve).
 // If this test fails because it is brittle, delete it.
 func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	t.Parallel()
@@ -501,11 +485,6 @@ func withoutViewerResolve(t *testing.T, statements []string) []string {
 	return slices.DeleteFunc(slices.Clone(statements), isViewerResolve)
 }
 
-// The read of an issue's row alone answers the issue's own fields, each as the row PATCH answers
-// is read (loadIssue) and as the detail answers it, and nothing of the issue's documents, asks,
-// comments or children.
-// Each reader the detail takes reads it alike - a person, an agent's bearer, and a broker-issued
-// token, the Legion daemon's - and a key no issue carries answers 404 ISSUE_NOT_FOUND.
 func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -574,9 +553,6 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 }
 
-// The issue read with no exclude answers what it always has, as every other read of Dispatch
-// does: the issue's artifacts, each as GET /api/v2/issues/{key}/artifacts lists it, and [] for an
-// issue that holds none, never an absent member.
 func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -616,8 +592,6 @@ func TestTheIssueReadWithoutExcludeKeepsItsArtifacts(t *testing.T) {
 	}
 }
 
-// A key no issue carries answers what it always has: the issue row's callback records the missing
-// row, and the read answers that row's pgx.ErrNoRows once its batch has closed.
 func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -630,16 +604,6 @@ func TestBatchedIssueReadStillAnswersAMissingKey(t *testing.T) {
 	}
 }
 
-// A missing key costs the connection nothing. pgx invalidates every statement of a batch whose
-// results Close answers an error, in that connection's statement and description caches
-// (invalidateCachesOnBatchResultsError, pgx's batch.go), and the next read on it deallocates those
-// statements and prepares them again; the issue read closes a missing key's batch without an error,
-// so the statements the read prepared are still prepared after it.
-//
-// The read runs on a pool of one connection, read by this test alone, so the read after the
-// missing key is on the connection that read it and pg_prepared_statements - a session's own
-// prepared statements - is that connection's. Every read on it runs through the same statement
-// cache a request's does: the pool is opened from the server's own configuration.
 // If this test fails because it is brittle, delete it.
 func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	t.Parallel()
@@ -687,9 +651,6 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	return names
 }
 
-// TestIssueDetailWritesThePullRequestBeforeTheArtifacts holds the order a reader of the start of
-// GET /api/v1/issues/{key} relies on: merge-bot-check's verdict-time stops at artifacts, so a pull
-// request written after them would read as none.
 // If this test fails because it is brittle, delete it.
 func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
 	t.Parallel()

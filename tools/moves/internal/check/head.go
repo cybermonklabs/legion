@@ -13,20 +13,12 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// Report describes one registry check. Head and Base name its checked endpoint and starting
-// point; in Head mode Base is the merge base, and in MergedRange mode it is the supplied range
-// base. Moves are the maps it found and Problems are mismatches or read and transform failures.
 type Report struct {
 	Head, Base string
 	Moves      []string
 	Problems   []error
 }
 
-// Head holds the head of the checkout that holds dir to its moves: each registry directory the
-// head adds over its merge base with main must be its map applied to that merge base, and the
-// head may edit no map main has merged. The head is the checkout's own, as the carry reads it:
-// git's HEAD, or jj's @-. An error is something Head could not read, so it checked nothing. Every
-// map it applies shares one bridge to TypeScript.
 func Head(ctx context.Context, dir, main string) (_ Report, err error) {
 	ctx, stopBridge := tsbridge.With(ctx)
 	defer func() {
@@ -45,9 +37,6 @@ func Head(ctx context.Context, dir, main string) (_ Report, err error) {
 	return holdTo(ctx, co.Repo(), head, main)
 }
 
-// MergedRange checks each registry-changing commit on head's first-parent line after base.
-// An unrelated commit after a move does not become part of that move's write set. Every map it
-// applies shares one bridge to TypeScript.
 func MergedRange(ctx context.Context, r *gitx.Repo, headRef, baseRef string) (_ Report, err error) {
 	ctx, stopBridge := tsbridge.With(ctx)
 	defer func() {

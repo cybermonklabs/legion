@@ -1,8 +1,3 @@
-// legion_observations.go serves GET /api/v1/projects/{key}/legion/observations and GET
-// /api/v2/projects/{key}/legion/observations, one both-version Legion row (OfINFRA979):
-// the recorded changes of one project's Legion fields within one or two time
-// windows, paged by SQL. The common /api/v2 decoder reads neither mount, so the handler validates
-// its own query.
 package api
 
 import (
@@ -48,11 +43,8 @@ const legionObservationsFrom = `
    and ($4::text is null or issue_key = $4)
    and ($5::text is null or field = $5)`
 
-// LegionObservationsCountQuery counts every row the page query selects before its paging.
-// The handler and the real-process scenario's plan evidence share both texts.
 const LegionObservationsCountQuery = `select count(*)` + legionObservationsFrom
 
-// LegionObservationsPageQuery reads one page in time order, equal times in insertion order.
 const LegionObservationsPageQuery = `select issue_key, field, value, observed_at` + legionObservationsFrom + `
  order by observed_at, id
  limit $8 offset $9`

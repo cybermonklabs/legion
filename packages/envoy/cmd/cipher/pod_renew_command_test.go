@@ -1,14 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_renew_command_test.go
-//
-// The renewal command `enroll --pod` prints, run exactly as printed. A pod enrolled into a
-// directory named by --out alone holds its key nowhere AGENT_SECRETS_KEY_DIR points, and `renew`
-// chooses its identity from that variable or from the $XDG_RUNTIME_DIR default and never from
-// --out, so a command naming only the token file exited 2 with no session identity. This drives
-// the line through a real shell and the built binary, from a directory whose name needs quoting,
-// so both the variable and the quoting are proved by the renewal reaching the broker; the same
-// command stripped of the variable is the control, and still finds nothing.
 package main
 
 import (

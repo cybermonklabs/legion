@@ -1,9 +1,3 @@
-// person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
-// through the compiled broker and the compiled agent-secrets. Such a pod asks for secrets as its
-// person asks from the person's dev box, so the person's own agent-tier secret is granted to it
-// with no approval. A pod of an account the setting does not map gets that secret only when the
-// person approves it. It also pins that the login service of a mapped account is no service at
-// the policy: a secret that names that service as its owner is refused at load.
 package main
 
 import (

@@ -28,12 +28,6 @@ func sentPush(before, after, sender string) intake.Fact {
 	return push
 }
 
-// A synchronize older than the newest applied (classify.LateLifecycle) moves no head and opens and
-// reopens no head run. With no head run open, or with one none of whose arrivals it can be a
-// skipped move of (classify.NameMove), it changes nothing at all: every table reads as before it.
-// With an arrival that waits for it - a synchronize said the branch moved from a head the record
-// never held - it records the move's push by its sender on the head run and replays the run, which
-// can close it; the head stays where it was.
 func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -93,10 +87,6 @@ func TestALateSynchronizeOnlyNamesTheMoveAWaitingArrivalTook(t *testing.T) {
 	}
 }
 
-// The push handler records each push's sender, and the synchronize's sender picks its move's push
-// by it: two pushes of head..h1 on their way, the review App's first and the implementer's
-// second, and h1's synchronize naming the implementer. The implementer's push is the one the move
-// takes, so the head run closes on it, and neither push is left recorded without its sender.
 func TestASynchronizesSenderPicksItsPushInTheWorkflow(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -130,13 +120,6 @@ func probePullRequest(t *testing.T, pool *pgxpool.Pool) record.PullRequest {
 	return *pr
 }
 
-// A synchronize carries the base GitHub named when it was sent, so one older than the newest
-// applied (classify.LateLifecycle) - late, or replayed from a message the intake gave up on, however
-// late - names a base the pull request may have left since. Here the newest synchronize, the
-// arrival of head-d, came after the pull request was retargeted onto release; the late synchronize
-// of the move to head-x, sent while it was still on main, is the move that arrival waits for, so it
-// records its push on the head run (classify.NameMove) and writes the pull request. It writes no
-// base: the record keeps release, and the head the arrival left.
 func TestALateSynchronizeKeepsTheNewerBase(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"

@@ -40,11 +40,6 @@ func lastStartOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) 
 	return starts[len(starts)-1]
 }
 
-// The steps of a task in another order than today's move on, each step told the report of the
-// step that comes before it in the task. The step after the owner's acceptance is told the report
-// of the step the owner accepted, which is the reviewer's only in today's order; and a planner after
-// the implementer moves the task on into Legion's own retro. The twin of each: the default steps,
-// the plan an issue that ran with no plan rows takes at the upgrade (seedAt), stay as today.
 func TestTheStepsOfAnyOrderMoveOn(t *testing.T) {
 	t.Parallel()
 	t.Run("a: the reviewer after the owner's acceptance is told the implementer's report", func(t *testing.T) {
