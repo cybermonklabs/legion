@@ -399,7 +399,7 @@ func (s *server) routes() []apiRoute {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}
 		if route.OAuthAlternative == controllerRule {
-			routes[index].Description += controllerRuleText
+			routes[index].Description += controllerRuleText(keyedMethod(route))
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {
