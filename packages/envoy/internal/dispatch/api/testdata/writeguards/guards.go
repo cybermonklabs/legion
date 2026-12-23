@@ -3,11 +3,14 @@ package writeguards
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	aisdk "github.com/grafana/ai-sdk"
 	"github.com/grafana/ai-sdk/provider"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -46,6 +49,173 @@ func writeThroughInterface(ctx context.Context, db beginner) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `delete from artifacts`)
 		return err
+	})
+}
+
+// batchSender and execer are satisfied by a raw pool or connection as well as by the store.
+type batchSender interface {
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
+type execer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func WriteTransactionThroughAnInterface(ctx context.Context, conn batchSender) error {
+	batch := &pgx.Batch{}
+	batch.Queue(`begin`)
+	batch.Queue(`insert into artifacts (id) values ('planted')`)
+	batch.Queue(`commit`)
+	return conn.SendBatch(ctx, batch).Close()
+}
+
+func WriteThroughAnInterface(ctx context.Context, db execer) error {
+	_, err := db.Exec(ctx, `delete from artifacts`)
+	return err
+}
+
+func WriteTransactionThroughATypeParameter[C batchSender](ctx context.Context, conn C) error {
+	batch := &pgx.Batch{}
+	batch.Queue(`begin`)
+	batch.Queue(`update artifacts set title = 'planted'`)
+	batch.Queue(`commit`)
+	return conn.SendBatch(ctx, batch).Close()
+}
+
+func SelfContainedReadThroughAnInterface(ctx context.Context, conn batchSender) error {
+	batch := &pgx.Batch{}
+	batch.Queue(`begin`)
+	batch.Queue(`set local synchronous_commit = off`)
+	batch.Queue(`select pg_current_xact_id()::text`)
+	batch.Queue(`commit`)
+	return conn.SendBatch(ctx, batch).Close()
+}
+
+// compactionConn hands out the compaction pool behind an interface, so the trace finds the raw
+// value that reaches the statements above only through its result.
+func compactionConn(db *store.Pool) (interface {
+	batchSender
+	execer
+}, error) {
+	pool, err := db.Compaction()
+	if err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+func PlantedThroughInterfaces(ctx context.Context, db *store.Pool) error {
+	conn, err := compactionConn(db)
+	if err != nil {
+		return err
+	}
+	return errors.Join(
+		WriteTransactionThroughAnInterface(ctx, conn),
+		WriteThroughAnInterface(ctx, conn),
+		WriteTransactionThroughATypeParameter(ctx, conn),
+		SelfContainedReadThroughAnInterface(ctx, conn),
+	)
+}
+
+func RawPoolIntoAFunctionValue(ctx context.Context, db *store.Pool, use func(any) error) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return use(pool)
+}
+
+// ExceptedSourceIntoHelpers makes a raw pool under the self-check's exception and hands it on: to
+// helpers that write on it and on a transaction begun on it, and into a function value. The
+// exception covers each.
+func ExceptedSourceIntoHelpers(ctx context.Context, db *store.Pool, use func(any) error) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	return errors.Join(writeForAnExceptedSource(ctx, pool), writeForAnExceptedSource(ctx, tx), writeOnAnExceptedPool(ctx, pool), use(pool))
+}
+
+func writeForAnExceptedSource(ctx context.Context, db execer) error {
+	_, err := db.Exec(ctx, `delete from artifacts where id = 'excepted'`)
+	return err
+}
+
+func writeOnAnExceptedPool(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `update artifacts set title = 'excepted'`)
+	return err
+}
+
+// fieldWriter holds writes in function-typed fields: NewFieldWriter assigns assigned, and no code
+// assigns unassigned, so a raw value passed to unassigned reaches no code.
+type fieldWriter struct {
+	assigned, unassigned func(context.Context, execer) error
+}
+
+func NewFieldWriter() *fieldWriter {
+	return &fieldWriter{assigned: writeThroughAnAssignedField}
+}
+
+func (w *fieldWriter) RawPoolIntoAnAssignedField(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.assigned(ctx, pool)
+}
+
+func (w *fieldWriter) RawPoolIntoAnUnassignedField(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.unassigned(ctx, pool)
+}
+
+func writeThroughAnAssignedField(ctx context.Context, db execer) error {
+	_, err := db.Exec(ctx, `delete from artifacts where id = 'field'`)
+	return err
+}
+
+// WriteOnAParameterNoServerCodePasses writes on a raw pool only its callers can make, and no code
+// calls it.
+func WriteOnAParameterNoServerCodePasses(ctx context.Context, pool *pgxpool.Pool) error {
+	_, err := pool.Exec(ctx, `delete from artifacts where id = 'parameter'`)
+	return err
+}
+
+// withConnection hands a connection of the compaction pool to fn, as a lock helper does.
+func withConnection(ctx context.Context, db *store.Pool, fn func(*pgxpool.Conn) error) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Release()
+	return fn(conn)
+}
+
+// WriteInACallbackThroughAFunctionParameter opens a raw write transaction in a literal that
+// withConnection runs through its function-typed parameter.
+func WriteInACallbackThroughAFunctionParameter(ctx context.Context, db *store.Pool) error {
+	return withConnection(ctx, db, func(conn *pgxpool.Conn) error {
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, `delete from artifacts where id = 'callback'`); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	})
 }
 
