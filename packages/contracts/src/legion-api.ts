@@ -3847,7 +3847,8 @@ export function legionReviewBodyMissing(event: string, body: string | undefined)
  * `path`, on `side` (`RIGHT`, the head, where none is named; `LEFT`, the base); and `pullRequest`
  * names the pull request the review is of where it is not the grant's task's own: one the issue
  * links that the task works, or the side pull request a review assignment records for the issue
- * (any other is `REVIEW_PULL_REQUEST_NOT_ASSIGNED`). The daemon also refuses a role that submits
+ * (any other is `REVIEW_PULL_REQUEST_NOT_ASSIGNED`). When both name the same pull request, the
+ * built-in reviewer's active assignment supplies the head. The daemon also refuses a role that submits
  * no review this way (`REVIEW_ROLE_FORBIDDEN`), an event that is none of the three
  * (`REVIEW_EVENT_INVALID`), a task with no pull request (`REVIEW_NO_PULL_REQUEST`), a changed head
  * (`REVIEW_HEAD_MOVED`), ambiguous recovery of a lost create (`REVIEW_SUBMISSION_AMBIGUOUS`) and

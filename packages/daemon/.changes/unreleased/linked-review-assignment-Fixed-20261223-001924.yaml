@@ -2,6 +2,7 @@ kind: Fixed
 body: >-
   An architect can assign review of a pull request that an issue already records or links.
   The reviewer can launch at the assigned head after the issue links or relinks that pull request.
+  A review submission uses the active assignment's head even if the link records a newer head.
   Daemon API contract entry 20261223001920.
 time: 2026-12-23T00:19:24Z
 custom:

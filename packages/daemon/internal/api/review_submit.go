@@ -111,7 +111,8 @@ type githubReviewCreate struct {
 // recovery is refused. GitHub's review ID is written in the transaction that applies the review
 // to the workflow (submissionRecorder). Submissions on one pull request share a lock, so another
 // request cannot mistake an in-flight create for its own. A supplied Head must still match the
-// record, so a push during a reviewer's turn cannot credit its approval to unread code.
+// chosen head. A built-in reviewer uses its active assignment's head over a linked record of the
+// same pull request, so a push during its turn cannot credit its review to unread code.
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -155,7 +156,7 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 			"the %s of %s submits no review through the daemon: only the reviewer and a role whose step is of the type review do; nothing was posted", role, grant.Issue))
 		return
 	}
-	target, refusal, err := s.reviewTarget(ctx, position, req.PullRequest)
+	target, refusal, err := s.reviewTarget(ctx, position, role, req.PullRequest)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the pull request a review is of", "issue", grant.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the pull request the review is of")
@@ -271,13 +272,11 @@ func reviewRequestKey(submitted record.SubmittedReview, req ReviewSubmitRequest)
 	return hex.EncodeToString(sum[:])
 }
 
-// reviewTarget is the pull request a review submitted from position is of, at the head the record
-// holds for it: the task's own where named is nil or names it; else one the issue links, open,
-// where the task works the issue's links (the task that merges, or the one task of a run with no
-// plan rows); else the side pull request a review assignment of the issue records, at the assigned
-// head (assignedReview). Any other is refused REVIEW_PULL_REQUEST_NOT_ASSIGNED, and a task's own
-// that is missing, not open or at no full head REVIEW_NO_PULL_REQUEST.
-func (s *server) reviewTarget(ctx context.Context, position completionPosition, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
+// reviewTarget selects the task's own pull request if named is nil or names it. Otherwise it
+// selects an open linked pull request the task works, or the assigned pull request. Where both
+// name the same pull request, the built-in reviewer's active assignment supplies the head so a
+// push reflected only in the linked record cannot credit the review to unread code.
+func (s *server) reviewTarget(ctx context.Context, position completionPosition, role claim.Role, named *ReviewPullRequest) (record.PullRequest, *intake.Refusal, error) {
 	issue := position.issue
 	own := position.pullRequest
 	if position.noStep {
@@ -296,7 +295,7 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 		return *own, nil, nil
 	}
 	var target *record.PullRequest
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		if worksLinks(position) {
 			link, err := s.records.PullRequestLinkOf(ctx, tx, named.Repo, named.Number)
 			if err != nil {
@@ -309,15 +308,22 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 				}
 				if row != nil && row.Issue == issue.Key && row.State == record.PullRequestOpen && reviewround.IsHead(row.HeadSHA) {
 					target = row
-					return nil
 				}
 			}
 		}
-		assigned, err := s.assignedReview(ctx, tx, issue.Key, named.Repo, named.Number)
-		if err != nil || assigned == nil {
+		var assigned *record.ReviewAssignment
+		var err error
+		switch {
+		case target == nil:
+			assigned, err = s.records.ReviewAssignmentOf(ctx, tx, issue.Key)
+		case role == claim.RoleReviewer && (own == nil || own.State != record.PullRequestOpen):
+			assigned, err = record.ActiveReviewAssignment(ctx, s.records, tx, issue.Key)
+		}
+		if err != nil || assigned == nil || assigned.Number != named.Number || !strings.EqualFold(assigned.Repo, named.Repo) {
 			return err
 		}
-		target = assigned
+		pr := assigned.PullRequest()
+		target = &pr
 		return nil
 	})
 	if err != nil {
@@ -340,19 +346,6 @@ func worksLinks(position completionPosition) bool {
 	}
 	merging, _ := position.plan.MergingTask()
 	return position.task == merging
-}
-
-// assignedReview is the pull request a review assignment of issue records, at the assigned head,
-// where it is pull request number of repo, its repository compared without case as GitHub compares
-// names (record.ReviewAssignmentOf); nil for any other. It names the repository as the assignment
-// does, which is the spelling the route reads the pull request's reviews under.
-func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (*record.PullRequest, error) {
-	assigned, err := s.records.ReviewAssignmentOf(ctx, tx, issue)
-	if err != nil || assigned == nil || !strings.EqualFold(assigned.Repo, repo) || assigned.Number != number {
-		return nil, err
-	}
-	target := assigned.PullRequest()
-	return &target, nil
 }
 
 // reviewClient is the review App's client and bot identity for the submitted repository.

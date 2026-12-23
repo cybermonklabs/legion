@@ -100,3 +100,25 @@ func (s *Postgres) ReviewAssignmentOf(ctx context.Context, tx pgx.Tx, issue stri
 	assigned.Generation, assigned.TreeGeneration, assigned.AssignedAt = uint64(generation), uint64(treeGeneration), assigned.AssignedAt.UTC()
 	return &assigned, nil
 }
+
+// ActiveReviewAssignment reads the assignment that can supply the built-in reviewer's head
+// when its run has no open pull request. An assignment beside an earlier issue pull request
+// must not take precedence over work in a later round.
+func ActiveReviewAssignment(ctx context.Context, records Store, tx pgx.Tx, issue string) (*ReviewAssignment, error) {
+	own, err := records.MergePullRequestRow(ctx, tx, issue)
+	if err != nil || (own != nil && own.State == PullRequestOpen) {
+		return nil, err
+	}
+	assigned, err := records.ReviewAssignmentOf(ctx, tx, issue)
+	if err != nil || assigned == nil {
+		return nil, err
+	}
+	ownNumber := 0
+	if own != nil {
+		ownNumber = own.Number
+	}
+	if assigned.OwnPullRequest != ownNumber {
+		return nil, nil
+	}
+	return assigned, nil
+}

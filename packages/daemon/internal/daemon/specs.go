@@ -593,29 +593,12 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, issue stri
 	return pr, reviews, err
 }
 
-// assignedReviewPR is the pull request the built-in reviewer of issue reviews where the one its
-// run selects, selected, is not open: the pull request its tree's architect assigned it
-// (record.ReviewAssignment) while issue's merge pull request is not open and is still the one that
-// assignment was written beside (its OwnPullRequest, 0 for none), else selected. assigned says
-// whether it is the assignment. The assignment comes before a merged or closed row because an
-// issue keeps that row until a clear of its generation, while the assignment route refuses an
-// issue whose merge pull request is open (api's reviewAssign); an assignment written while issue
-// had none is not read once that pull request opens and merges.
+// assignedReviewPR prefers the built-in reviewer's active assignment to a merged or closed
+// pull request. The caller handles an open pull request of the run first.
 func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	own, err := w.records.MergePullRequestRow(ctx, tx, issue)
-	if err != nil || (own != nil && own.State == record.PullRequestOpen) {
-		return selected, false, err
-	}
-	assignment, err := w.records.ReviewAssignmentOf(ctx, tx, issue)
+	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
 	if err != nil || assignment == nil {
 		return selected, false, err
-	}
-	ownNumber := 0
-	if own != nil {
-		ownNumber = own.Number
-	}
-	if assignment.OwnPullRequest != ownNumber {
-		return selected, false, nil
 	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil

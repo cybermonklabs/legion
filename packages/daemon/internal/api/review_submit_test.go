@@ -384,8 +384,7 @@ const assignedSideHead = "7777777777777777777777777777777777777777"
 // reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
 // review on that pull request at the assigned head, its repository matched without case. A pull
 // request the assignment does not record, nor the task's own nor a link of the issue, is refused
-// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is assignedReview answering
-// no assignment, under which the assigned pull request is refused too.
+// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted.
 func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
@@ -417,6 +416,59 @@ func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t
 	}
 	if creates := github.creates(); len(creates) != 1 {
 		t.Fatalf("GitHub was asked for %d reviews, want the one of #77: a refused review posts nothing", len(creates))
+	}
+}
+
+func TestASubmittedReviewOfALinkedAssignmentUsesTheAssignedHead(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		assign   bool
+		own      int
+		openOwn  bool
+		wantHead string
+	}{
+		{name: "active assignment", assign: true, wantHead: assignedSideHead},
+		{name: "no assignment", wantHead: pushedSHA},
+		{name: "different own pull request", assign: true, own: 42, wantHead: pushedSHA},
+		{name: "own pull request is open", assign: true, own: 42, openOwn: true, wantHead: pushedSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, github := newReviewHarness(t)
+			const issue, repo, number = "LEGION-208", "acme/widgets", 77
+			seedTree(t, h, issue)
+			reviewer := newLiveClaim(t, h, issue, claim.RoleReviewer)
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				if err := records.ReplacePullRequestLinks(ctx, tx, issue, []record.PullRequestLink{{Repo: repo, Number: number}}); err != nil {
+					return err
+				}
+				if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: number,
+					State: record.PullRequestOpen, Branch: "fix/side", Base: "main", HeadSHA: pushedSHA, Failing: []string{}}); err != nil {
+					return err
+				}
+				if tc.openOwn {
+					if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo, Number: tc.own,
+						State: record.PullRequestOpen, Branch: "legion/LEGION-208", Base: "main", HeadSHA: headSHA, Failing: []string{}}); err != nil {
+						return err
+					}
+				}
+				if !tc.assign {
+					return nil
+				}
+				return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: treeGeneration,
+					TreeGeneration: treeGeneration, OwnPullRequest: tc.own, Repo: repo, Number: number, Head: assignedSideHead,
+					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+			})
+
+			answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "A side review.",
+				"pullRequest": map[string]any{"repo": repo, "number": number}}))
+			creates := github.creates()
+			if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != tc.wantHead {
+				t.Fatalf("GitHub review creates = %+v, want one for #77 at %s", creates, tc.wantHead)
+			}
+			if answer.Head != tc.wantHead || answer.ReviewID == 0 {
+				t.Fatalf("answer = %+v, want a review id and head %s", answer, tc.wantHead)
+			}
+		})
 	}
 }
 
