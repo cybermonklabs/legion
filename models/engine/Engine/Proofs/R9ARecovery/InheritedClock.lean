@@ -1,0 +1,106 @@
+import Engine.Proofs.R9A.DutyClockFrame
+
+namespace Engine.V7.Contracts.Proofs.R9ARecovery
+
+open Engine.V6 TimedFleet
+
+private theorem afterDutyDrainKeepsInheritance (rules : Rules) (s : RuleRunner.State)
+    (issue : Nat) (phase : OpaqueModeDrain.Phase) (epoch : Nat)
+    (action : Option (Option OpaqueModeDrain.Mode)) :
+    (rules.afterDutyDrain s issue phase epoch action).inherited = s.native.dutyDrain.inherited := by
+  unfold RuleRunner.Rules.afterDutyDrain
+  split
+  · rfl
+  · cases phase with
+    | active old =>
+      cases action with
+      | none => rfl
+      | some target => cases target <;> cases old <;> rfl
+    | draining old target =>
+      cases action with
+      | none => rfl
+      | some action => cases action <;> rfl
+
+private theorem afterAttachedDutyDrainKeepsInheritance (rules : Rules) (s : RuleRunner.State)
+    (issue : Nat) (event : OpaqueModeDrain.Event) :
+    (rules.afterAttachedDutyDrain s issue event).inherited = s.native.dutyDrain.inherited := by
+  cases event <;> first | rfl | exact afterDutyDrainKeepsInheritance _ _ _ _ _ _
+
+private theorem inheritDifferent (s : NativeDutyDrain.State) (f : TimedFleet.State)
+    (issue epoch allocated : Nat) (address : NativeDrain.Addr) (cut : NativeDutyDrain.Address)
+    (different : cut.2.2 ≠ .work allocated) :
+    (s.inherit f issue epoch allocated address).inherited cut = s.inherited cut := by
+  have notAddress : cut ≠ (issue, epoch, .work allocated) :=
+    fun equal => different (congrArg (fun a : NativeDutyDrain.Address => a.2.2) equal)
+  simp [NativeDutyDrain.State.inherit, put, notAddress]
+
+private theorem afterNativeDutyDrainKeepsExistingInheritance {rules : Rules} {s : RuleRunner.State}
+    {i : IssueId} {f g : TimedFleet.State} {p e next}
+    (move : NativeDrain.Step s.native.drain f p e next g) (issue epoch id : Nat)
+    (present : (NativeDuties.world f).dispatch.obligations id ≠ none) :
+    (rules.afterNativeDutyDrain s i g e).inherited (issue, epoch, .work id) =
+      s.native.dutyDrain.inherited (issue, epoch, .work id) := by
+  cases move <;> first | rfl | exact congrFun (afterDutyDrainKeepsInheritance _ _ _ _ _ _) _
+  case transfer =>
+    expose_names
+    have different : id ≠ id_1 := fun equal => present (by simpa only [equal] using fresh)
+    unfold RuleRunner.Rules.afterNativeDutyDrain
+    split
+    · rfl
+    · exact inheritDifferent _ _ _ _ _ _ _ (fun equal => different (NativeDuties.Duty.work.inj equal))
+  case cancelWorkerReservation =>
+    expose_names
+    cases successor with
+    | none => rfl
+    | some allocated =>
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, fresh, _, _⟩ := allowed
+      have different : id ≠ allocated := fun equal => present (by simpa only [equal] using fresh)
+      unfold RuleRunner.Rules.afterNativeDutyDrain
+      split
+      · rfl
+      · unfold NativeDutyDrain.State.seedWorkerNudge
+        split <;> exact inheritDifferent _ _ _ _ _ _ _ (fun equal => different (NativeDuties.Duty.work.inj equal))
+
+private theorem stepKeepsExistingInheritance {s t : RuleRunner.State} {p e}
+    (move : RuleRunner.Step Original s p e t) (issue epoch id : Nat)
+    (present : (world s).dispatch.obligations id ≠ none) :
+    t.native.dutyDrain.inherited (issue, epoch, .work id) =
+      s.native.dutyDrain.inherited (issue, epoch, .work id) := by
+  cases move <;> first
+  | rfl
+  | exact congrFun (afterAttachedDutyDrainKeepsInheritance _ _ _ _) _
+  | exact afterNativeDutyDrainKeepsExistingInheritance (by assumption) _ _ _ present
+  | cases ‹RuleRunner.Ingress› <;> rfl
+  | unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl
+  | unfold RuleRunner.NativeState.captureFleet; split <;> rfl
+  | unfold RuleRunner.NativeState.captureGap; split <;> first | rfl | (split <;> rfl)
+  | unfold NativeDutyDrain.State.record; split <;> rfl
+
+/-- A transfer's successor cannot acquire a different lineage: every new
+inheritance write must allocate a fresh obligation ID. -/
+theorem inheritedWorkClockPersists (r : Runner Original) (n m issue epoch id : Nat)
+    (later : n ≤ m) (owed : OwedRecord) (stored : (world (r.state n)).dispatch.obligations id = some owed) :
+    (world (r.state m)).dispatch.obligations id = some owed ∧
+    (r.state m).native.dutyDrain.inherited (issue, epoch, .work id) =
+      (r.state n).native.dutyDrain.inherited (issue, epoch, .work id) := by
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction k with
+  | zero => exact ⟨stored, rfl⟩
+  | succ k previous =>
+    have keepsOwed := R9A.workDeadlineStable r (n+k) id owed previous.1
+    refine ⟨keepsOwed, ?_⟩
+    cases sender : r.senderEvent (n+k) with
+    | some action =>
+      rw [show n + (k+1) = (n+k)+1 by omega, ((r.senderMoveAt (n+k) action).mp sender).2.1]
+      exact previous.2
+    | none =>
+      have valid := r.valid (n+k)
+      rw [sender] at valid
+      have move : RuleRunner.Step Original (r.state (n+k)) (r.owner (n+k)) (r.event (n+k))
+          (r.state ((n+k)+1)) := by simpa only [Runner.policy] using valid.1
+      exact (stepKeepsExistingInheritance move issue epoch id (by simp [previous.1])).trans previous.2
+
+#print axioms inheritedWorkClockPersists
+
+end Engine.V7.Contracts.Proofs.R9ARecovery
