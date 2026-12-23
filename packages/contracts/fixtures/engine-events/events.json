@@ -398,6 +398,25 @@
         "work_record_revision": 2,
         "verification_version": 1
       }
+    },
+    {
+      "event_id": "dispatch-11",
+      "event_seq": 11,
+      "type": "issue.close_basis",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 17,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "holds": false,
+        "basis_revision": 4,
+        "unmet": [{ "condition": "delivery_set", "ref": "DEMO-1" }],
+        "work_record_revision": 2,
+        "verification_version": null
+      }
     }
   ],
   "issue.close_basis.engine": [
@@ -412,7 +431,20 @@
       "mode": "a2",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
-      "payload": { "holds": false, "basis_revision": 3 }
+      "payload": { "holds": false, "basis_revision": 3, "verification_version": 1 }
+    },
+    {
+      "event_id": "dispatch-11",
+      "event_seq": 11,
+      "type": "issue.close_basis",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 17,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "holds": false, "basis_revision": 4, "verification_version": null }
     }
   ],
   "issue.eligibility_changed.architect": [

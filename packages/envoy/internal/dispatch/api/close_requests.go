@@ -39,7 +39,7 @@ func (s *server) saveEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engi
 	return s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventIssueCloseBasis, payload)
 }
 
-func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, request, result string, revision int64) (engineevent.EngineHTTPAnswer, error) {
+func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor, request, result string, revision int64, canCommit bool) (engineevent.EngineHTTPAnswer, error) {
 	var zero engineevent.EngineHTTPAnswer
 	if result == "verified" {
 		basis, err := s.currentEngineCloseBasis(ctx, tx, issue, revision)
@@ -54,6 +54,9 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 			answer.Result, err = encodeJSON(engineevent.EngineRequestCloseBasisUnmetResult{Unmet: basis.Unmet})
 			return answer, err
 		}
+		if !canCommit {
+			return engineAnswerRefused("writer_not_permitted"), nil
+		}
 		if err := s.saveEngineCloseBasis(ctx, tx, issue, actor, basis); err != nil {
 			return zero, err
 		}
@@ -64,6 +67,19 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	}
 	if before.Status == "done" {
 		return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(before.LastSeq)})
+	}
+	if s.deps.ParentStatusRule.On() && s.deps.ParentStatusRule.holds(issue.Project) {
+		plan := issueWritePlan{steps: []issueWriteStep{{
+			key: issue.Key, title: before.Title, project: issue.Project,
+			statusBefore: before.Status, statusAfter: new("done"), parentBefore: before.Parent,
+		}}}
+		conflict, err := parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, projectOfWorkActor(actor))
+		if err != nil {
+			return zero, err
+		}
+		if conflict != nil {
+			return zero, conflict
+		}
 	}
 	if _, err := tx.Exec(ctx, `update issues set status='done', closed_at=clock_timestamp(),
 		claimed_by=null, claimed_at=null where key=$1`, issue.Key); err != nil {
@@ -113,9 +129,6 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 	if err := json.Unmarshal(raw, &action); err != nil || action.TargetIssue == "" || (action.Result != "verified" && action.Result != "cancelled") {
 		return engineevent.EngineHTTPAnswer{}, errorf(apicode.StatusWriteInput, "close needs target_issue and result")
 	}
-	if origin.Mode != "a2" && action.TargetIssue == origin.Key {
-		return engineAnswerRefused("writer_not_permitted"), nil
-	}
 	target, revision := origin, decision.RecordRevision-1
 	if action.TargetIssue != origin.Key {
 		if err := store.LockOwner(ctx, tx, store.IssueOwner(action.TargetIssue)); err != nil {
@@ -137,12 +150,12 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 	if action.Result == "cancelled" && (target.Key == origin.Key || action.Reason == nil || strings.TrimSpace(*action.Reason) == "") {
 		return engineAnswerRefused("writer_not_permitted"), nil
 	}
-	return s.tryEngineClose(ctx, tx, target, actor, decision.DecisionID, action.Result, revision)
+	return s.tryEngineClose(ctx, tx, target, actor, decision.DecisionID, action.Result, revision, origin.Mode == "a2" || target.Key != origin.Key)
 }
 
 func (s *server) postEngineCloseRequest(w http.ResponseWriter, r *http.Request) {
 	body := v2Body[engineevent.EngineCloseRequest](r)
-	req := engineRequest{ID: body.RequestID, Kind: "close_request", RunEpoch: body.RunEpoch, ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision}
+	req := engineRequest{ID: body.RequestID, Kind: "close_request", RunEpoch: body.RunEpoch, ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: true}
 	if !s.requireWorkFactDaemon(w, r, req) {
 		return
 	}
@@ -159,6 +172,6 @@ func (s *server) postEngineCloseRequest(w http.ResponseWriter, r *http.Request) 
 		if revision != body.WorkRecordRevision {
 			return engineAnswerRefused("record_revision_moved"), nil
 		}
-		return s.tryEngineClose(ctx, tx, issue, actor, body.RequestID, body.Kind, revision)
+		return s.tryEngineClose(ctx, tx, issue, actor, body.RequestID, body.Kind, revision, true)
 	})
 }

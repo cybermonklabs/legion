@@ -19,6 +19,7 @@ import (
 type engineRequest struct {
 	ID, Kind                              string
 	RunEpoch, ModeEpoch, ExpectedRevision int64
+	MayClose                              bool
 }
 
 type engineIssue struct {
@@ -114,6 +115,11 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
+	if req.MayClose && s.deps.ParentStatusRule.On() {
+		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
+			return answer, false, err
+		}
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return answer, false, err
 	}
@@ -130,8 +136,8 @@ func (s *server) storeEngineRequest(
 		principal = actor.Credential.Principal
 	}
 	requester, err := encodeJSON(struct {
-		Actor model.Actor `json:"actor"`
-		Principal string `json:"principal"`
+		Actor     model.Actor `json:"actor"`
+		Principal string      `json:"principal"`
 	}{actor.Recorded(), principal})
 	if err != nil {
 		return answer, false, err
@@ -204,10 +210,9 @@ func (s *server) storeEngineRequest(
 		}
 	}
 	answer.RequestID, answer.RequestKind = req.ID, req.Kind
-	if answer.CurrentRevision == 0 {
-		if err := tx.QueryRow(ctx, `select last_seq from issues where key = $1`, key).Scan(&answer.CurrentRevision); err != nil {
-			return answer, false, err
-		}
+	// request.answered is the last event this transaction appends to the locked issue.
+	if err := tx.QueryRow(ctx, `select last_seq + 1 from issues where key = $1`, key).Scan(&answer.CurrentRevision); err != nil {
+		return answer, false, err
 	}
 	if len(answer.Result) == 0 {
 		answer.Result = json.RawMessage("null")

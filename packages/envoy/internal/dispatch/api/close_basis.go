@@ -14,8 +14,9 @@ import (
 )
 
 type engineCloseBasis struct {
-	RecordRevision, VerificationVersion int64
-	Unmet                               []engineevent.EngineCloseCondition
+	RecordRevision      int64
+	VerificationVersion *int64
+	Unmet               []engineevent.EngineCloseCondition
 }
 
 func (b *engineCloseBasis) miss(condition, ref string) {
@@ -41,7 +42,7 @@ func (s *server) currentEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue e
 				return basis, err
 			}
 			if review.Version == latest {
-				basis.VerificationVersion = int64(latest)
+				basis.VerificationVersion = new(int64(latest))
 			}
 		}
 	}
@@ -51,8 +52,8 @@ func (s *server) currentEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue e
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return basis, err
 	}
-	if errors.Is(err, pgx.ErrNoRows) || basis.VerificationVersion == 0 || set.RecordRevision != recordRevision ||
-		set.VerificationVersion != basis.VerificationVersion || (set.Delivers == "repository" && len(set.PullRequests) == 0) {
+	if errors.Is(err, pgx.ErrNoRows) || basis.VerificationVersion == nil || set.RecordRevision != recordRevision ||
+		set.VerificationVersion != *basis.VerificationVersion || (set.Delivers == "repository" && len(set.PullRequests) == 0) {
 		basis.miss("delivery_set", issue.Key)
 	}
 	var merges []closeMerge
@@ -70,18 +71,20 @@ func (s *server) currentEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue e
 			merges = append(merges, closeMerge{member.Repo, commit})
 		}
 	}
-	rows, err := tx.Query(ctx, `select request_id::text from work_session_requests where issue_key=$1
-		and state not in ('reported','ended','cancelled','exhausted') order by request_id`, issue.Key)
+	rows, err := tx.Query(ctx, `select request_id::text, state from work_session_requests
+		where issue_key=$1 and run_epoch=$2 and mode_epoch=$3 order by request_id`, issue.Key, issue.RunEpoch, issue.ModeEpoch)
 	if err != nil {
 		return basis, err
 	}
 	for rows.Next() {
-		var request string
-		if err := rows.Scan(&request); err != nil {
+		var request, state string
+		if err := rows.Scan(&request, &state); err != nil {
 			rows.Close()
 			return basis, err
 		}
-		basis.miss("request", request)
+		if workRequestState(state, true) == "open" {
+			basis.miss("request", request)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

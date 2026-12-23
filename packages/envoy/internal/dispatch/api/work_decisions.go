@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,7 +25,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	for i, action := range body.Actions {
 		var head struct {
 			ActionID string `json:"action_id"`
-			Kind string `json:"kind"`
+			Kind     string `json:"kind"`
 		}
 		if err := json.Unmarshal(action, &head); err != nil || !workUUID(head.ActionID) || head.Kind == "" {
 			writeError(w, r, apicode.StatusWriteInput, "each action must name its kind and action_id")
@@ -34,7 +35,7 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 	}
 	s.commitEngineRequest(w, r, r.PathValue("key"), engineRequest{
 		ID: body.RequestID, Kind: "work_decision", RunEpoch: body.RunEpoch,
-		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision,
+		ModeEpoch: body.ModeEpoch, ExpectedRevision: body.ExpectedRevision, MayClose: slices.Contains(kinds, "close"),
 	}, func(_ context.Context, _ pgx.Tx, issue engineIssue, actor model.Actor) (string, error) {
 		if actor.Credential.Holds(model.ScopeLegionStatus) {
 			writer := issueWriter{actor: actor, credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
@@ -47,6 +48,9 @@ func (s *server) postWorkDecision(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			return "", nil
+		}
+		if slices.Contains(kinds, "close") && issue.Custodian != actor.ID {
+			return "writer_not_permitted", nil
 		}
 		return workCustodianReason(issue, actor), nil
 	}, func(ctx context.Context, tx pgx.Tx, issue engineIssue, actor model.Actor) (engineevent.EngineHTTPAnswer, error) {
@@ -128,7 +132,7 @@ func (s *server) applyWorkDecision(ctx context.Context, tx pgx.Tx, issue engineI
 	}
 	result := engineevent.EngineRequestWorkDecisionResult{
 		DecisionID: decision.DecisionID, RecordRevision: revision,
-		Actions: make([]engineevent.EngineDecisionActionResult, 0, len(ids)),
+		Actions:      make([]engineevent.EngineDecisionActionResult, 0, len(ids)),
 		StepRequests: []engineevent.EngineDecisionStepRequest{},
 	}
 	bindingStillCurrent := true

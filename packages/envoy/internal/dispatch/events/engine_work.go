@@ -12,6 +12,7 @@ import (
 // reach the daemon unless they are added to the engine contract here as well.
 func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int64) (model.Event, error) {
 	var fields []string
+	architectOnly := false
 	switch row.Type {
 	case engineevent.EngineEventWorkSessionRequested:
 		fields = []string{"request_id", "role", "runtime_handle", "agent_key", "record_revision", "authority_epoch"}
@@ -22,8 +23,19 @@ func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int
 	case engineevent.EngineEventWorkReportRecorded:
 		fields = []string{"obligation_id", "request_id", "session_attempt", "outcome", "work_round", "late"}
 	case engineevent.EngineEventIssueCloseBasis:
-		fields = []string{"holds", "basis_revision"}
+		fields = []string{"holds", "basis_revision", "verification_version"}
 	case engineevent.EngineEventRequestAnswered:
+		answer, ok := row.Payload.(engineevent.EngineRequestAnswerPayload)
+		if !ok {
+			return row, fmt.Errorf("request.answered needs an engine request answer")
+		}
+		switch answer.RequestKind {
+		case "architect_authority", "admission_grant", "obligation", "session_fact", "close_request", "mode_disposition", "mode_drained":
+		case "work_decision":
+			architectOnly = answer.Reason != nil && *answer.Reason == "close_basis_unmet"
+		default:
+			architectOnly = true
+		}
 		fields = []string{"request_id", "request_kind", "answer", "reason", "current_revision", "result"}
 	case engineevent.EngineEventPullRequestFinalized, engineevent.EngineEventSessionFactRecorded:
 	default:
@@ -43,6 +55,16 @@ func EngineWorkEvent(row model.Event, runEpoch int64, mode string, modeEpoch int
 			return row, err
 		}
 		ordinary = nested
+	}
+	if architectOnly {
+		row.Payload = struct {
+			ArchitectOnly bool            `json:"_engine_architect_only"`
+			RunEpoch      int64           `json:"run_epoch"`
+			Mode          string          `json:"mode"`
+			ModeEpoch     int64           `json:"mode_epoch"`
+			Payload       json.RawMessage `json:"payload"`
+		}{true, runEpoch, mode, modeEpoch, ordinary}
+		return row, nil
 	}
 	filtered := make(map[string]json.RawMessage, len(fields))
 	for _, field := range fields {
