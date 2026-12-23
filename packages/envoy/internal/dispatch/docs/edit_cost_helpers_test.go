@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // The edit-cost helpers share the expected-failure marker, block-work JSON contract and
@@ -225,6 +226,43 @@ func stampLatestVersionRenderer(t *testing.T, service *Service, artifactID strin
 		t.Fatalf("stamp the stored versions with renderer version %d: %v", renderer, err)
 	}
 }
+
+// serviceTree is the tree service holds of artifactID.
+func serviceTree(service *Service, artifactID string) (tree *pmdoc.Node, err error) {
+	err = joinedWrite(service, func(ctx context.Context) (err error) {
+		tree, err = service.docTree(ctx, artifactID)
+		return err
+	})
+	return tree, err
+}
+
+// seedVersionTotals stores the totals of the rendering service holds of artifactID, as the index
+// pass of the version an edit starts from records them (recordVersionTotals), so the edit a test
+// measures next starts from a rendering whose totals are stored rather than owing its block index,
+// which TestAnEditOfAVersionWithNoTotalsIndexesAsTheOwedIndex holds on its own. A rendering the
+// measure refuses - a guarded document, whose blocks do not read as their own bytes - stores
+// nothing, as the index pass stores nothing for it, and the edit takes its whole path for the
+// guard's cause. A tree whose versions store no totals seeds none (seedTreeTotals).
+func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
+	tb.Helper()
+	if seedTreeTotals == nil {
+		return
+	}
+	tree, err := serviceTree(service, artifactID)
+	if err != nil {
+		tb.Logf("seed no totals of document %s: %v", artifactID, err)
+		return
+	}
+	if err := seedTreeTotals(tb, service.store.Pool, artifactID, tree); err != nil {
+		tb.Logf("seed no totals of document %s: %v", artifactID, err)
+	}
+}
+
+// seedTreeTotals stores the totals of tree's rendering as artifactID's, under its newest version,
+// and answers the refusal of a rendering the measure refuses, for which it stores nothing.
+// version_totals_test.go installs it. job.sh lists that file in copySkipped, so in the base tree,
+// whose versions store no totals, it stays nil.
+var seedTreeTotals func(tb testing.TB, pool *store.Pool, artifactID string, tree *pmdoc.Node) error
 
 // indexSeededVersion versions and indexes the document a helper seeded over createDocument's
 // placeholder version 1 (seedServiceText: SeedText, which writes no version), before a row

@@ -16,11 +16,11 @@
 #               command, and the verdict's two allocation bounds are mandatory at the head.
 #
 # Both trees are fetched from the public repository by SHA, with no credential. Every file the head
-# ADDED that is a _test.go file or sits under a testdata/ directory, in the four packages
-# copyAdded names, is copied onto the base tree, less the files copySkipped names by hand, which
-# are the unit tests of production code the head adds and are written to out/skipped.txt; a
-# production file and a file the head only modified are not copied either, so a test helper the
-# head changed in place stays the base's at the base.
+# ADDED since its merge base with the base that is a _test.go file or sits under a testdata/
+# directory, in the four packages copyAdded names, is copied onto the base tree, less the files
+# copySkipped names by hand, which are the unit tests of production code the head adds and are
+# written to out/skipped.txt; a production file and a file the head only modified are not copied
+# either, so a test helper the head changed in place stays the base's at the base.
 #
 # Environment: TAGS supplies complete build-tag flags; OMP_SESSION_ID labels the submitted Job.
 # OUT_BUCKET is required by render; run uploads only when OUT_BUCKET and POD are nonempty, under
@@ -251,6 +251,43 @@ readonly -a copySkipped=(
   # Leading-mark regressions use the head's block reads, carry records and derived mention scan.
   packages/envoy/internal/dispatch/pmdoc/leading_mark_blocks_test.go
   packages/envoy/internal/dispatch/docs/index_mentions_bom_test.go
+  # The version's stored states and totals, through storedVersionState, markdownSum and pmdoc.DocumentTotals.
+  packages/envoy/internal/dispatch/docs/version_states_test.go
+  packages/envoy/internal/dispatch/docs/version_totals_test.go
+  # The layout's measured block records, carry census, carry stream, totals, ask wordings and version blocks, through MeasureBlocks, CarryStream and DocumentTotals.
+  packages/envoy/internal/dispatch/pmdoc/layout_records_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_reader_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_reader_states_test.go
+  packages/envoy/internal/dispatch/pmdoc/layout_transaction_reader_test.go
+  packages/envoy/internal/dispatch/pmdoc/carry_records_test.go
+  packages/envoy/internal/dispatch/pmdoc/carry_census_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_totals_test.go
+  packages/envoy/internal/dispatch/pmdoc/block_totals_delta_test.go
+  packages/envoy/internal/dispatch/pmdoc/ask_wording_test.go
+  packages/envoy/internal/dispatch/pmdoc/version_blocks_test.go
+  # The narrowed verbatim rule's soundness, through the layout's MeasureBlocks and the measured layouts' sameLayout.
+  packages/envoy/internal/dispatch/pmdoc/verbatim_soundness_test.go
+  # The layout's added bytes per block; the base's layout_test.go holds its own TestIncrementalRenderLayoutRecordsBlocksAndSize and layoutSize.
+  packages/envoy/internal/dispatch/pmdoc/layout_size_test.go
+  # UpdateDocumentBlocks, the head's block writer, with the linear-walk rows only the head runs.
+  packages/envoy/internal/dispatch/pmdoc/scattered_replace_blocks_bench_test.go
+  packages/envoy/internal/dispatch/pmdoc/update_blocks_minutes_test.go
+  # The streamed passes over a sparse document's stand-ins, through StandIn and LiveFinder.
+  packages/envoy/internal/dispatch/pmdoc/stream_standin_test.go
+  # The live write's layout and the ledger's pending question blocks, which the base's liveWrite and Ledger do not hold.
+  packages/envoy/internal/dispatch/docs/pending_question_blocks_test.go
+  # The version state's write, through documentOfTree, versionStateIn and the layout's VersionBlocks.
+  packages/envoy/internal/dispatch/docs/version_states_bench_test.go
+  # The cold socket's room taking the document its admission decoded, through Service.treeDecoding and preloadedDocument.doc.
+  packages/envoy/internal/dispatch/docs/socket_admission_decode_test.go
+  # The agent edit's log line, through recordVersionTotals, wholeCauseNoVersionState and createdEditCostDocument.
+  packages/envoy/internal/dispatch/docs/agent_edit_log_test.go
+  # The marked benchmark block's check, through pmdoc.VerbatimTextCause.
+  packages/envoy/internal/dispatch/docs/agent_edit_bench_marked_test.go
+  # Corpus read helpers at the comparison base retain that tree's historical read counts.
+  packages/envoy/internal/dispatch/docs/write_corpus_test.go
+  packages/envoy/internal/dispatch/docs/write_corpus_compat_test.go
+  packages/envoy/internal/dispatch/docs/write_corpus_reads_test.go
 )
 
 # skipCopy answers whether copySkipped names this path.
@@ -262,14 +299,30 @@ skipCopy() {
   return 1
 }
 
-# copyAdded copies onto the base tree every file the head added that is a test file or a fixture of
-# the four packages its first case names, less the files copySkipped names: never a production
-# file, and never a file the head only modified. The head commit comes from the head tree already
-# fetched, so the base tree makes no second network fetch.
+# copyAdded copies onto the base tree every file the head added since its merge base with the base
+# that is a test file or a fixture of the four packages its first case names, less the files
+# copySkipped names: never a production file, and never a file the head only modified. The base
+# need not be an ancestor of the head, and a diff from the base itself would count each file the
+# base deleted or renamed after the merge base as one the head added. Both trees are fetched at
+# depth 1, so the merge base is found in a repository of the two commits' history without trees or
+# blobs, and the base tree then fetches the merge base's commit and trees without blobs; the blobs
+# the diff's rename detection reads are fetched as it reads them. The head commit comes from the
+# head tree already fetched.
 copyAdded() {
-  local path copied=0 skipped=0
+  local path copied=0 skipped=0 since history="$WORK/history.git"
+  rm -rf "$history"
+  git init -q --bare "$history"
+  git -C "$history" remote add origin "$repository"
+  git -C "$history" fetch -q --filter=tree:0 --no-tags origin "$base" "$head"
+  since=$(git -C "$history" merge-base "$base" "$head") || {
+    printf 'the base %s and the head %s have no merge base\n' "$base" "$head" >&2
+    exit 1
+  }
+  say "the head's added files are those it added since the merge base $since"
   git -C "$SRC/base" fetch -q --depth 1 "file://$SRC/head" "$head"
-  git -C "$SRC/base" diff --name-only --diff-filter=A "$base" "$head" > "$OUT/added.txt"
+  git -C "$SRC/base" fetch -q --depth 1 --filter=blob:none origin "$since"
+  restoreBaseEvidence
+  git -C "$SRC/base" diff --name-only --diff-filter=A "$since" "$head" > "$OUT/added.txt"
   while IFS= read -r path; do
     case "$path" in
       packages/envoy/internal/dispatch/docs/* | packages/envoy/internal/dispatch/pmdoc/* | packages/envoy/internal/dispatch/api/* | packages/envoy/cmd/dispatch/*) ;;
@@ -292,19 +345,79 @@ copyAdded() {
   say "copied $copied of the head's added test files onto the base tree (out/copied.txt), and left $skipped of them out (out/skipped.txt)"
 }
 
-# alternation is every `func Test` name of the files named, in the tree's own copy of them, joined
-# by | as a -run alternation takes them.
+# restoreBaseEvidence supplies the comparison's corpus read check when the base holds no copy.
+# Its expectations and helpers come from the last pre-deletion source, so the base keeps its
+# historical read counts rather than the head's narrower counts. No production file is replaced.
+restoreBaseEvidence() {
+  local dir="$SRC/base/packages/envoy/internal/dispatch/docs"
+  local source=410f53415b4891da5bf2889eb1c5c0f8f35a3017
+  local prefix=packages/envoy/internal/dispatch/docs
+  if ! grep -q '^func runWriteCorpus(' "$dir/"*_test.go ||
+    ! grep -q '^func TestWriteCorpusReadsOnce(' "$dir/"*_test.go; then
+    git -C "$SRC/base" fetch -q --depth 1 --filter=blob:none origin "$source"
+  fi
+  if ! grep -q '^func runWriteCorpus(' "$dir/"*_test.go; then
+    git -C "$SRC/base" show "$source:$prefix/write_corpus_test.go" |
+      awk '
+        /^func (writeCorpusSha256|TestWriteCorpus)\(/ { omit = 1 }
+        omit { if ($0 == "}") omit = 0; next }
+        /^[[:space:]]*"(bufio|crypto\/sha256|encoding\/hex|encoding\/json|os|path\/filepath)"$/ { next }
+        { print }
+      ' > "$dir/write_corpus_compat_test.go"
+    printf '%s:%s -> %s\n' "$source" "$prefix/write_corpus_test.go" \
+      "$prefix/write_corpus_compat_test.go" >> "$OUT/compatibility-at-base.txt"
+  fi
+  if ! grep -q '^func TestWriteCorpusReadsOnce(' "$dir/"*_test.go; then
+    git -C "$SRC/base" show "$source:$prefix/write_corpus_reads_test.go" \
+      > "$dir/write_corpus_reads_test.go"
+    printf '%s:%s -> %s\n' "$source" "$prefix/write_corpus_reads_test.go" \
+      "$prefix/write_corpus_reads_test.go" >> "$OUT/compatibility-at-base.txt"
+  fi
+  if [ -f "$OUT/compatibility-at-base.txt" ]; then
+    say "base: restored compatibility-only corpus evidence (out/compatibility-at-base.txt)"
+    put "$OUT/compatibility-at-base.txt"
+  fi
+}
+
+# alternation selects the existing tests each tree holds. A required base-side test must have
+# its own executable check, including the corpus adapter restoreBaseEvidence supplies. The two
+# logger-wording observations may be absent upstream; they are listed explicitly, not counted as
+# parity passes. A missing source file is recorded too, but cannot waive another required test.
+# Diagnostics go to standard error because standard output is the alternation.
 alternation() {
-  local dir=$1
+  local tree=$1
   shift
-  local file
+  local dir="$SRC/$tree/packages/envoy" file test
+  local -a held=()
   for file in "$@"; do
-    [ -f "$dir/$file" ] || {
+    if [ "$tree" = base ]; then
+      while IFS= read -r test; do
+        if grep -q "^func $test(" "$dir/$(dirname "$file")/"*_test.go; then continue; fi
+        case "$test" in
+          TestAStoreWritesToTheLoggerOfItsBuilder | TestEachLeasedLoopWritesItsLeaseLinesToTheServicesLogger)
+            printf '%s:%s\n' "$file" "$test" >> "$OUT/missing-at-base.txt"
+            say "base: $test is absent; its logger-wording observation is not a parity pass (out/missing-at-base.txt)" >&2
+            ;;
+          *)
+            printf 'the base holds no executable equivalent of required existing test %s (%s)\n' "$test" "$file" >&2
+            exit 1
+            ;;
+        esac
+      done < <(grep '^func Test' "$SRC/head/packages/envoy/$file" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/')
+    fi
+    if [ -f "$dir/$file" ]; then
+      held+=("$file")
+    elif [ "$tree" = base ]; then
+      printf '%s\n' "$file" >> "$OUT/missing-at-base.txt"
+      say "base: the tree holds no $file, so its tests run at the head alone (out/missing-at-base.txt)" >&2
+    else
       printf 'the tree at %s holds no %s\n' "$dir" "$file" >&2
       exit 1
-    }
+    fi
   done
-  (cd "$dir" && grep -h '^func Test' "$@" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' | paste -sd'|')
+  if ((${#held[@]} > 0)); then
+    (cd "$dir" && grep -h '^func Test' "${held[@]}" | sed 's/^func \(Test[A-Za-z0-9_]*\).*/\1/' | paste -sd'|')
+  fi
 }
 
 # writeCorpus copies the shapes the write corpus driver accepts into a directory of this run's own
@@ -380,9 +493,10 @@ runTree() {
   say "$tree: DISPATCH_RENDER_CORPUS=$DISPATCH_RENDER_CORPUS"
   say "$tree: DISPATCH_TOKEN_CORPUS=$DISPATCH_TOKEN_CORPUS (${#write_corpus_shapes[@]} shapes: ${write_corpus_shapes[*]})"
   local existingDocs existingAPI existingPmdoc
-  existingDocs=$(alternation "$dir" "${existing_docs_files[@]}")
-  existingAPI=$(alternation "$dir" "${existing_api_files[@]}")
-  existingPmdoc=$(alternation "$dir" "${existing_pmdoc_files[@]}")
+  existingDocs=$(alternation "$tree" "${existing_docs_files[@]}")
+  existingAPI=$(alternation "$tree" "${existing_api_files[@]}")
+  existingPmdoc=$(alternation "$tree" "${existing_pmdoc_files[@]}")
+  if [ -f "$OUT/missing-at-base.txt" ]; then put "$OUT/missing-at-base.txt"; fi
   say "$tree: \$EXISTING_DOCS=$existingDocs"
   say "$tree: \$EXISTING_API=$existingAPI"
   say "$tree: \$EXISTING_PMDOC=$existingPmdoc"
@@ -405,13 +519,20 @@ runTree() {
   runOne "$tree" docs-new ./internal/dispatch/docs/ "^($docs_new)\$" '' base,head both -timeout "$testTimeout"
   runEnv=("AGENT_EDIT_REPLAY_OUT=$OUT/replay-$tree.jsonl")
   runOne "$tree" docs-replay ./internal/dispatch/docs/ '^TestAgentEditsStoreTheBasesVersions$' '' base,head both -timeout "$testTimeout"
-  runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
+  # An existing command whose files the tree holds none of runs nothing, so it is not made.
+  if [ -n "$existingDocs" ]; then
+    runOne "$tree" docs-existing ./internal/dispatch/docs/ "^($existingDocs)\$" '' base,head both -timeout "$testTimeout"
+  fi
   # Child publish-rule rows, which the baseline's base need not hold yet.
   runOne "$tree" docs-publish ./internal/dispatch/docs/ "^($docs_publish)\$" '' base,head acceptance -timeout "$testTimeout"
   runOne "$tree" api-new ./internal/dispatch/api/ "^($api_new)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
+  if [ -n "$existingAPI" ]; then
+    runOne "$tree" api-existing ./internal/dispatch/api/ "^($existingAPI)\$" '' base,head both -timeout "$testTimeout"
+  fi
   runOne "$tree" pmdoc-new ./internal/dispatch/pmdoc/ "^($pmdoc_new)\$" '' base,head both -timeout "$testTimeout"
-  runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
+  if [ -n "$existingPmdoc" ]; then
+    runOne "$tree" pmdoc-existing ./internal/dispatch/pmdoc/ "^($existingPmdoc)\$" '' base,head both -timeout "$testTimeout"
+  fi
   runOne "$tree" docs-head-only ./internal/dispatch/docs/ "^($docs_head_only)\$" '' head acceptance -timeout "$testTimeout"
   # The commit-stamp row, in both trees: the base's named failure and the head's pass.
   runOne "$tree" docs-commit-stamp ./internal/dispatch/docs/ '^TestALiveWritesRowsAreStampedAtTheCommit$' '' base,head both -timeout "$testTimeout"

@@ -8,6 +8,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -194,5 +195,88 @@ func TestAColdConditionalTableEditLoadsOnce(t *testing.T) {
 	if got := counter.loads.Load() + counter.loadDocs.Load(); got != 1 {
 		t.Fatalf("cold conditional table edit loaded the stored document %d times (Load=%d, LoadDocument=%d), want 1",
 			got, counter.loads.Load(), counter.loadDocs.Load())
+	}
+}
+
+// TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain lands a browser's commit in the
+// room between a write's read of the document and its first operation. An unconditional write,
+// which has recorded nothing and whose state nothing has read, takes its read point again at the
+// room's present (retakeReadPoint): it decodes no stored state, and the document then holds both
+// the browser's words and the agent's edit. A conditional write keeps the point its precondition
+// names, so its precondition still holds against the state the caller read and the write runs on
+// its stored state as before.
+func TestAFirstOperationAfterABrowserCommitTakesItsReadPointAgain(t *testing.T) {
+	t.Parallel()
+	for _, conditional := range []bool{false, true} {
+		name := "an unconditional write"
+		if conditional {
+			name = "a conditional write"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			counter := &countingColdLoadStore{}
+			service, artifactID := readPointServiceOnStore(t, readPointProse, func(base VersionedStore) VersionedStore {
+				counter.VersionedStore = base
+				return counter
+			})
+			readPointLoadRoom(t, service, artifactID)
+			counter.room = artifactID
+			room := service.srv.GetDoc(artifactID)
+			var precondition *model.EditPrecondition
+			if conditional {
+				precondition = liveDocumentToken(t, service, artifactID)
+			}
+			browser := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(browser, crdt.EncodeStateAsUpdateV1(room, nil), nil); err != nil {
+				t.Fatalf("sync the browser from the room: %v", err)
+			}
+			synced := browser.StateVector()
+			readPointTypeInto(t, browser, service, artifactID, "Charlie paragraph holds", "Typed by the browser, ")
+			typed := crdt.EncodeStateAsUpdateV1(browser, synced)
+			service.afterForkRead = onFirst(artifactID, func() {
+				if err := crdt.ApplyUpdateV1(room, typed, "peer"); err != nil {
+					t.Errorf("send the room the browser's update: %v", err)
+				}
+			})
+
+			before, retaken := liveWritePathCounts(service), service.liveWrites.readPointsRetaken.Load()
+			loads := counter.loads.Load() + counter.loadDocs.Load()
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, artifactID, readPointReplaceOp("Alpha paragraph holds", "Alpha paragraph now holds"),
+					readPointAgent, precondition)
+				if err != nil {
+					return err
+				}
+				want := int64(0)
+				if conditional {
+					want = 1
+				}
+				if got := counter.loads.Load() + counter.loadDocs.Load() - loads; got != want {
+					t.Errorf("the operation loaded stored state %d times, want %d", got, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("the write beside the browser's commit: %v", err)
+			}
+			counts := liveWritePathCounts(service).minus(before)
+			took := service.liveWrites.readPointsRetaken.Load() - retaken
+			stored := counts.parked + counts.changedFragment + counts.marginOnly
+			if conditional {
+				if took != 0 || stored != 1 {
+					t.Errorf("the conditional write took its read point again %d times and its stored state %d times, want none and once (%+v)", took, stored, counts)
+				}
+			} else if took != 1 || stored != 0 {
+				t.Errorf("the write took its read point again %d times and its stored state %d times, want once and none (%+v)", took, stored, counts)
+			}
+			text, err := service.Text(context.Background(), artifactID)
+			if err != nil {
+				t.Fatalf("read the document: %v", err)
+			}
+			for _, want := range []string{"Alpha paragraph now holds", "Typed by the browser, Charlie paragraph holds"} {
+				if !strings.Contains(text, want) {
+					t.Errorf("the document holds no %q:\n%s", want, text)
+				}
+			}
+		})
 	}
 }

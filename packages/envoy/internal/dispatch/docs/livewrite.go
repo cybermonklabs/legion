@@ -26,6 +26,8 @@ type liveWrite struct {
 	prevalidated       *LoadedDocument
 	opened             bool
 	pointInside        bool
+	pointRead          bool
+	conditional        bool
 	point              roomPoint
 	forkSeq            uint64
 	forkHold           *roomHold
@@ -33,6 +35,7 @@ type liveWrite struct {
 	rebuilt            bool
 	rebuiltAt          int
 	updates            [][]byte
+	writesFragment     bool
 	renderings         []publishedRendering
 	versions           []persistence.Version
 	flushed            *RoomFlush
@@ -254,7 +257,7 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	if err := s.openWrite(ctx, write); err != nil {
 		return nil, err
 	}
-	doc, err := s.operationDocument(ctx, write)
+	doc, err := s.changeDocument(ctx, write)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +275,7 @@ func (s *Service) writeDocument(ctx context.Context, write *liveWrite) (*crdt.Do
 	if s.checkRendering != nil {
 		s.checkRendering("fork", write)
 	}
-	return s.operationDocument(ctx, write)
+	return s.changeDocument(ctx, write)
 }
 
 // openWrite takes write's read point where it has none: the one read of the room or the store
@@ -663,6 +666,7 @@ func (w *liveWrite) abandoned(panicked bool) {
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.pointRead = true
 		return s.writeDocument(ctx, write)
 	}
 	if tx, joined := txFromContext(ctx); joined {

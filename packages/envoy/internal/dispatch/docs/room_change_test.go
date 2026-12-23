@@ -215,6 +215,26 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 	joinedCtx, ledger := service.Join(ctx, tx)
 	testcleanup.Add(t, ledger.Discard)
 
+	if err := service.JoinWrite(joinedCtx, artifactID); err != nil {
+		t.Fatalf("join the document write: %v", err)
+	}
+	before, _, err := service.TextWithBlocks(joinedCtx, artifactID)
+	if err != nil {
+		t.Fatalf("read the document before the edit: %v", err)
+	}
+	if !strings.Contains(before, "DOOMED") {
+		t.Fatalf("the joined read answered %q, want the paragraph before the browser deleted it", before)
+	}
+	if !started {
+		t.Fatal("the joined read's fork read never called OnForkPointPositionForTest for the room, so the browser's delete never started")
+	}
+	if parkErr != nil {
+		t.Fatal(parkErr)
+	}
+	if err := testwait.Receive(t, "the browser's delete to land in the room", deleted); err != nil {
+		t.Fatalf("the browser's delete: %v", err)
+	}
+
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	if _, err := service.ApplyOps(joinedCtx, artifactID, []model.EditOp{{
 		Op:   "replace",
@@ -222,15 +242,6 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		With: "EDITED one of the specification body",
 	}}, alice, nil); err != nil {
 		t.Fatalf("the joined edit: %v", err)
-	}
-	if !started {
-		t.Fatal("the joined edit's fork read never called OnForkPointPositionForTest for the room, so the browser's delete never started")
-	}
-	if parkErr != nil {
-		t.Fatal(parkErr)
-	}
-	if err := testwait.Receive(t, "the browser's delete to land in the room", deleted); err != nil {
-		t.Fatalf("the browser's delete: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
 	if write == nil || write.tree == nil {

@@ -18,6 +18,9 @@
 // Job ran (runRecord), and the `go test -json` file each of them names. --base-dir and --head-dir
 // name each tree's packages/envoy directory, which the outcome mode reads to check that every name
 // of every anchored -run alternation is a test or a benchmark of the package the command runs.
+// Where --out also holds missing-at-base.txt, outcomes names each explicitly absent observation
+// without counting a parity pass. Required two-tree tests and corpus reads must remain executable;
+// the runner supplies compatibility-only corpus helpers when the base needs them.
 //
 // Each mode prints its table and exits 0 where it found nothing wrong, and exits 1 naming what it
 // found where it did. An argument it cannot read exits 2.

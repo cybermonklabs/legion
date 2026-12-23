@@ -85,6 +85,7 @@ type liveOperation struct {
 	recorded   bool
 	touched    operationTouch
 	panicked   bool
+	margin     bool
 	capRebuild capRebuildKind
 	// kept for one release: decisions-step
 	decisionsStep bool
@@ -108,10 +109,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
-	// writeDocument answered the document this operation runs on: the room's own while no
-	// commit has landed since the write's read point, and the write's stored state otherwise
-	// (operationDocument). A commit that lands after this answer and before the operation's
-	// speculation sends the operation to the stored state there (speculateWrite).
+	// The first operation may move its unread point to the room's current state under the
+	// speculation's lock. Once an operation or joined read has used that point, later room
+	// commits send the write to its stored state (speculateWrite).
 	// Each operation starts holding no result of its own: what the batch of the operation
 	// before it computed is that operation's and never this one's (keepBatchResult,
 	// operationRendering).
@@ -149,15 +149,9 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 	op.doc = doc
 	op.spec = read
 	op.state = state
-	// The mark the operation opened with was copied before the write's first speculation, which
-	// is where the read point's pending-delete flag is read (speculateOperation): a first
-	// operation's copy holds that flag unset, and the room's commit note leads its proof with
-	// it (roomRendering.publishedOn). The write's mark is taken again here, where that
-	// speculation has run, and only while it still names the room point this operation opened
-	// at: a read point that moved belongs to another operation's rendering.
-	if op.read.roomPoint == op.write.forkRead.roomPoint {
-		op.read = op.write.forkRead
-	}
+	// The speculation fills the point's pending-delete flag and may move an unread first
+	// operation to a newer point. Its publish must use the mark of the point it actually read.
+	op.read = op.write.forkRead
 	if update != nil {
 		op.updates = append(op.updates, update)
 	}
@@ -203,6 +197,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	op.write.versionState = op.state
 	op.write.noRenderingCause = ""
 	op.write.updates = append(op.write.updates, update)
+	op.write.writesFragment = op.write.writesFragment || !op.margin
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -702,6 +697,7 @@ func (s *Service) applyMargin(ctx context.Context, artifactID string, actor mode
 		return err
 	}
 	defer op.abandon()
+	op.margin = true
 	rendered, reused := s.reuseRendering(op.write, "margin")
 	var outsideSchema error
 	var margin *marginWatch
@@ -909,6 +905,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, err
 	}
 	by := dropperOf(ctx, actor)
+	if precondition != nil {
+		write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID)
+		if err != nil {
+			return Stored{}, err
+		}
+		write.conditional = true
+	}
 	var canonical string
 	var read pmdoc.WrittenReadBack
 	var unchanged bool
@@ -2091,9 +2094,13 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if precondition == nil {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
-	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
+	write, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID)
+	if err != nil {
 		return EditOutcome{}, err
 	}
+	// The precondition is judged against the state the write reads, so the write keeps the read
+	// point it takes for it (liveWrite.conditional).
+	write.conditional = true
 	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
 		return EditOutcome{}, err
 	}
@@ -2109,7 +2116,6 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		return EditOutcome{Token: token}, nil
 	}
 	var (
-		err       error
 		outcome   EditOutcome
 		snapshots []tableAnchorSnapshot
 	)

@@ -353,6 +353,7 @@ go_test(
         "valid_methods_equivalence_test.go",
         "valid_methods_test.go",
         "verbatim_contained_test.go",
+        "verbatim_soundness_test.go",
         "verbatim_writers_test.go",
         "version_blocks_test.go",
         "version_source_test.go",

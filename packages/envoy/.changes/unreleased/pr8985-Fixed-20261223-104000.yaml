@@ -5,6 +5,11 @@ body: |-
   parked edit is still in flight. Such a read answered the stored document merged with the room's
   unstored updates, which did not list parked bytes, so it answered without text the room already
   held and had sent to its browsers.
+
+  A first unconditional document operation can take the room's current state if a browser commits
+  before the operation reads anything. It no longer decodes the stored history for that race.
+  Conditional writes, joined reads, and later operations keep their original read point,
+  including after an operation that changed nothing.
 time: 2026-12-23T10:40:00Z
 custom:
   Issue: pr8985

@@ -25,12 +25,10 @@ import (
 // crdt.WithoutPendingRetry), matching a local operation's apply. Replay must neither add
 // formatting nor drain work that the local operation left parked (render_formatting_test.go).
 //
-// Why a commit since the read point takes the operation off the room. A commit of the room can
-// hold a change the read point lacks, inside the fragment or outside it, and can leave a browser
-// update parked that the apply of a prior would drain. Running there would change the state
-// the operation reads. operationDocument instead supplies writeStoredState: the read point
-// plus the write's own updates. releasedSinceReadPoint and refuseStoredStateConflict release
-// an operation whose state is unreachable or whose block a concurrent commit changed.
+// Once a read or operation has used the read point, later room commits cannot enter the write's
+// state: they may change its fragment or drain parked work. Such a write uses writeStoredState,
+// the read point plus its own updates. Before anything has used the point, an unconditional
+// first operation can take the room's present state instead, under the speculation's lock.
 
 // maxClientDraws is how many clients one operation draws before it gives up: a client the
 // document already holds is no author for a speculation, since its items would collide with the
@@ -118,17 +116,39 @@ func (s *Service) readPointRoom(write *liveWrite, doc *crdt.Doc) (room *roomRend
 	return room, room == nil
 }
 
-// operationDocument is the document this operation, or a read joined to the write's transaction,
-// runs on: the room's own document while no commit at all has landed since the write's read
-// point, and the write's stored state otherwise. Once an operation has taken the stored state every later one
-// takes it too: the write's state is there and nowhere else. A cold write stands on its private
-// document, which no room commits into, until an abandon sends it to its stored state too.
+// operationDocument is the document a read joined to the write's transaction runs on: the room's
+// own document while no commit at all has landed since the write's read point, and the write's
+// stored state otherwise (writeStateAt). The read takes the write's state at its read point, so
+// the write keeps that point from here on (liveWrite.pointRead).
+func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	write.pointRead = true
+	return s.writeStateAt(ctx, write)
+}
+
+// changeDocument leaves an unread first operation on the room even if a peer committed since
+// openWrite. Its speculation takes the current point under the document's write lock, so no
+// second peer commit can enter between that point and the operation's reads.
+func (s *Service) changeDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+	if write.mayRetakeReadPoint() {
+		if live, err := s.speculationDocument(write); err == nil && write.point.cursor != nil && write.point.cursor == s.cursorOf(live) {
+			return live, nil
+		}
+	}
+	return s.writeStateAt(ctx, write)
+}
+
+// writeStateAt is the document the write's state stands in: the room's own document while no
+// commit at all has landed since the write's read point, and the write's stored state otherwise.
+// Once an operation has taken the stored state every later one takes it too: the write's state is
+// there and nowhere else. A cold write stands on its private document, which no room commits into,
+// until an abandon sends it to its stored state too.
 //
 // A room that has committed since the read point, one that replaced the instance the write read,
 // and one that is gone - a failed room's eviction, whose reload waits on the document's advisory
 // lock the write holds - each leave the write's state in no document: it is built from the store
 // instead, the read point with the write's own updates, which its appends still follow
-// (writeStoredState).
+// (writeStoredState). An unread first operation may instead take the room's current point
+// inside its speculation (changeDocument, retakeReadPoint).
 //
 // A write whose operation abandoned after appending is released whenever a warm room has
 // committed since its read point, regardless of which blocks changed. Otherwise it uses its
@@ -139,7 +159,7 @@ func (s *Service) readPointRoom(write *liveWrite, doc *crdt.Doc) (room *roomRend
 // note, is released because nothing says what concurrent commits touched.
 // A write with no read point and no room, or a cold write whose private document is gone, is
 // also released (speculationDocument).
-func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
+func (s *Service) writeStateAt(ctx context.Context, write *liveWrite) (*crdt.Doc, error) {
 	if write.storedState != nil {
 		return write.storedState, nil
 	}
@@ -199,7 +219,27 @@ func (s *Service) operationDocument(ctx context.Context, write *liveWrite) (*crd
 	return doc, nil
 }
 
-// The causes that send a live write to its stored state (operationDocument), which its log line
+// A successful or refused read fixes the point even when it appends nothing. A conditional write
+// must also retain its original state, since moving it could change the precondition's verdict.
+func (w *liveWrite) mayRetakeReadPoint() bool {
+	return !w.cold && w.opened && w.storedState == nil && w.replayed == 0 && !w.rebuilt &&
+		len(w.updates) == 0 && !w.pointRead && !w.conditional
+}
+
+// retakeReadPoint runs under the room document's write lock before the first operation reads
+// anything. Registration and the rendering must move with the point; its log is drained after
+// the speculation releases the lock, before any append can flush through the new point.
+func (s *Service) retakeReadPoint(write *liveWrite, room *roomRendering) {
+	write.point.seq = room.seq
+	write.forkSeq = write.state.creditSeq.Load()
+	write.forkRead = forkReadMark{roomPoint: write.point}
+	write.pointRendering = room.rendering
+	write.parked, write.pointInside = nil, false
+	room.registerLiveWrite(write.registration, write.point.seq)
+	s.liveWrites.readPointsRetaken.Add(1)
+}
+
+// The causes that send a live write to its stored state (writeStateAt), which its log line
 // reports as stored_state_cause: an operation after an abandoned one, and otherwise each kind of
 // commit the room made since the read point, joined by commas, or, where it made none of those,
 // a room replaced since the read point or gone.
@@ -381,6 +421,9 @@ type liveWriteCounts struct {
 	storedStateParked          atomic.Uint64
 	storedStateChangedFragment atomic.Uint64
 	storedStateMarginOnly      atomic.Uint64
+	// readPointsRetaken counts the read points a write's first operation took again in place of
+	// its stored state (retakeReadPoint).
+	readPointsRetaken atomic.Uint64
 	// One counter for each cause a later operation was released for
 	// (liveWriteReleaseCauses): releasedTouchedBlock for a commit of a block the write's
 	// version holds its own text of, releasedFragmentChildren for a structural commit beside a
@@ -563,11 +606,8 @@ type speculation struct {
 // test's hook runs (SetAfterFirstSpeculationForTest): it is where a commit is landed between the
 // read point and everything the write does after it.
 //
-// A speculation on the room's own document runs only on the room as the write's read point found
-// it: it reads the room's commit position under the write lock it holds, before anything else,
-// and a room that committed since - after the check that chose it - ends the speculation with
-// errMovedPastReadPoint before the change runs (readPointRoom). Only speculateWrite's callers
-// meet it, and their operations take the write's stored state instead.
+// The room's position is checked under the speculation's write lock. An unread first operation
+// may move its point there; otherwise a moved room requires the write's stored state.
 func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change func(txn *crdt.Transaction) error) ([]byte, speculation, error) {
 	room, moved := s.readPointRoom(write, doc)
 	if moved {
@@ -580,10 +620,14 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 	first := unread && write.opened
 	for draw := 0; ; draw++ {
 		var read speculation
-		collided := false
+		collided, retaken := false, false
 		update, err := doc.Speculate(write.clientID, priors, func(txn *crdt.Transaction) error {
 			if room != nil && room.seq != write.point.seq {
-				return errMovedPastReadPoint
+				if !write.mayRetakeReadPoint() {
+					return errMovedPastReadPoint
+				}
+				s.retakeReadPoint(write, room)
+				retaken = true
 			}
 			if unread && txn.StateVector()[write.clientID] != 0 {
 				collided = true
@@ -594,6 +638,9 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 				write.parked = txn.EncodePendingAsUpdateV1()
 				write.pointInside = true
 			}
+			if write.opened {
+				write.pointRead = true
+			}
 			if err := change(txn); err != nil {
 				return err
 			}
@@ -603,6 +650,13 @@ func (s *Service) speculateOperation(write *liveWrite, doc *crdt.Doc, change fun
 			}
 			return nil
 		}, crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry(), crdt.WithEncodeStructCount(func(structs int) { read.structs = structs }))
+		if retaken {
+			_, before, after := room.drain(write.point.seq)
+			s.armDrainedSettle(write.artifactID, after)
+			if before.settles {
+				s.scheduleSettle(write.artifactID)
+			}
+		}
 		if collided {
 			if draw+1 >= maxClientDraws {
 				return nil, speculation{}, fmt.Errorf("%w: the write's client collided with the document's %d times",
@@ -719,6 +773,7 @@ func sharedAnyUpdates(answers []roomAnswer) bool {
 // uncontended write never pays for it. The copy is the judgement's alone: nothing of the room's
 // own document is changed, and the copy is dropped with the check.
 func (s *Service) writeStateDocument(write *liveWrite) (*crdt.Doc, error) {
+	write.pointRead = true
 	doc, err := s.speculationDocument(write)
 	if err != nil {
 		return nil, err
