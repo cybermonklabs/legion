@@ -86,14 +86,16 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
         | exact noRow (quiet.asks _) (by assumption)
         | exact noRow (quiet.waits _) (by assumption)
         | exact noRow (quiet.attempts _) (by assumption)
+    case enqueue key =>
+      cases move
+      cases ‹V7.Step _ _ _ _› <;>
+        exact noRow (quiet.parents key.child.issue) (‹key.current (fleet s).engine.world›.1)
     all_goals try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
     all_goals cases move; cases ‹V7.Step _ _ _ _›
     all_goals first
       | exact noRow (quiet.parentPending _) (by assumption)
       | exact noRow (quiet.parentChoice _) (by assumption)
       | exact noRow (quiet.parentDecision _) (by assumption)
-      | have current : ParentDutyKey.current _ (world s) := by assumption
-        exact noRow (quiet.parents _) current.1
       | have received : ((fleet s).engine.owed _).isSome := by assumption
         rw [quiet.parentOwed] at received
         cases received
