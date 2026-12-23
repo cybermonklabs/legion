@@ -133,7 +133,7 @@ private theorem fork (merge : OpaqueMerge.State) :
     .eligibility s verdict approved (.restartsDeadlineOnActivity _ _ 9 owed rfl rfl (Nat.le_refl 1) publish)
       rfl (Or.inl ⟨id, rfl⟩) (by intro i h; cases h) faultDrain⟩
 
-/-- A real native check opens the oid; a later typed eligibility verdict for
+/-- A real native check opens the obligation; a later typed eligibility verdict for
 that issue is not progress and cannot move that deadline. -/
 theorem bootedDeadlineActivityFork (merge : OpaqueMerge.State) :
     ∃ before good bad : RuleRunner.State,

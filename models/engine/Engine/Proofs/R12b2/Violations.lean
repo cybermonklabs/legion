@@ -46,21 +46,27 @@ theorem unendingSilenceRefutesDeadlines {rules : Rules} {r : Runner rules} {b : 
       ¬ RetainedOn r b m id owed attempt ∧ ¬ PermittedSilentWait r b m owed.key id owed) : ¬ Deadlines r b := by
   intro safe
   have silence : SilentReplacement r b := safe.2.1.2.2.2.2.1
-  obtain previous | ⟨m, later, decided | replaced | waiting | ⟨_, _, _, k, after, resolved⟩⟩ :=
+  have staysLive (m : Nat) (late : n ≤ m) :
+      (world (r.state m)).daemon.attempts attempt ≠ some ⟨owed.key, .architect, .ended⟩ := by
+    intro ended
+    have live := (stuck m late).1.2
+    rw [ended] at live
+    cases live
+  obtain previous | ⟨m, later, decided | replaced | waiting | departed | ⟨_, _, _, k, after, resolved⟩⟩ :=
     silence n owed.key id owed attempt found rfl (stuck n (Nat.le_refl _)).2.1
       (stuck n (Nat.le_refl _)).1 due
   · exact notRetained previous
   · exact decided (stuck (m + 1) (by omega)).2.1
   · exact (stuck m later).2.2.1 replaced
   · exact (stuck m later).2.2.2.2 waiting
-  · rcases resolved with decided | replaced | retained | waiting | ⟨_, ended, _⟩
+  · exact staysLive (m + 1) (by omega) departed.2.2.1
+  · rcases resolved with decided | replaced | retained | waiting | departed | ⟨_, ended, _⟩
     · exact decided (stuck (k + 1) (by omega)).2.1
     · exact (stuck k (by omega)).2.2.1 replaced
     · exact (stuck k (by omega)).2.2.2.1 retained
     · exact (stuck k (by omega)).2.2.2.2 waiting
-    · have live := (stuck (k + 1) (by omega)).1.2
-      rw [ended] at live
-      cases live
+    · exact staysLive (k + 1) (by omega) departed.2.2.1
+    · exact staysLive (k + 1) (by omega) ended
 
 theorem doubleReceiptRefutesWorkRecord {rules : Rules} {r : Runner rules} {b : Boundary}
     {n m issue action} (distinct : n < m) (first : b.actionReceipt n issue action)

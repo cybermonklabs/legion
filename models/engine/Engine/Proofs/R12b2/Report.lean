@@ -96,6 +96,10 @@ private theorem stepRecords {s t : RuleRunner.State} {p e}
     have frame := worldRecords (‹Move _ _ _ _›)
     unfold world NativeTiming.acceptReady
     split <;> exact frame
+  case recoverReady =>
+    have frame := worldRecords (‹Move _ _ _ _›)
+    unfold world NativeTiming.acceptReady
+    split <;> exact frame
   case workerClock =>
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchanged rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl

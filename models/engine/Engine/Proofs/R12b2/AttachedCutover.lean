@@ -1,5 +1,7 @@
 import Engine.Proofs.R12b2.Violations
 
+noncomputable section
+
 namespace Engine.V7.Proofs.R12b2.AttachedCutover
 
 open Engine.V6 Contracts OpaqueModeDrain
@@ -43,7 +45,7 @@ private def attach (s : RuleRunner.State) (event : OpaqueModeDrain.Event) (mode 
   { s with
     fleet := RuleRunner.reflectMode s.fleet 0 mode
     mode
-    native := s.native.afterAttachedMode 0 mode event }
+    native := s.native.afterAttachedMode s.fleet 0 mode event }
 
 private def queued (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := created merge
