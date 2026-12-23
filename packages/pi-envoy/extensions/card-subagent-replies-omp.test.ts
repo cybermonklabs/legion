@@ -24,9 +24,9 @@ let workerHost: CardSession | undefined;
 let peerHost: CardSession | undefined;
 
 async function parentSession(workerThread: boolean, supported: boolean): Promise<CardSession> {
-  const host = workerThread ? workerHost : mainHost;
+  const host = !supported ? undefined : workerThread ? workerHost : mainHost;
   if (host !== undefined) {
-    await host.newSession(supported);
+    await host.newSession();
     return host;
   }
   const started = await startSession({
@@ -42,8 +42,10 @@ async function parentSession(workerThread: boolean, supported: boolean): Promise
         : []),
     ],
   });
-  if (workerThread) workerHost = started;
-  else mainHost = started;
+  if (supported) {
+    if (workerThread) workerHost = started;
+    else mainHost = started;
+  }
   return started;
 }
 

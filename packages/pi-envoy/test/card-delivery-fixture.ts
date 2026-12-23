@@ -201,7 +201,7 @@ export interface CardSession {
   settled(): Promise<void>;
   cardEntries(): Promise<string[]>;
   journal(): Promise<JournalEntry[]>;
-  newSession(subagentDirect?: boolean): Promise<void>;
+  newSession(): Promise<void>;
   restart(plugin?: Plugin): Promise<void>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
   releaseStartup(): void;
@@ -269,7 +269,7 @@ async function startSession(
   let lastServed: Served | undefined;
   const sends = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
   const agentSends: Envelope[] = [];
-  let subagentDirect = options.subagentDirect;
+  const subagentDirect = options.subagentDirect;
   const registrationsByTopic = new Map<string, Set<string>>();
   const answerStandin: Parameters<typeof serveStandin>[1] = async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
@@ -762,11 +762,10 @@ export default function (pi) {
       if (file === undefined) throw new Error("get_state named no session file");
       return readJournal(file, writer);
     },
-    async newSession(direct = subagentDirect) {
+    async newSession() {
       await session.settled();
       const prior = currentSid();
       const seen = requests.length;
-      subagentDirect = direct;
       sends.clear();
       answering = undefined;
       lastServed = undefined;
