@@ -1,7 +1,8 @@
 import type { ColumnDef } from "@tanstack/react-table";
 import type { IssueWait, OpenDependencies } from "../../../../server/views/dependencies";
 import type { Tree } from "../../../../shared/types";
-import { ActivityTable, dispatchHref, sourceLink } from "../status-since/presentation";
+import { RecordLink } from "../../lib/view-ui";
+import { ActivityTable, dispatchHref } from "../status-since/presentation";
 
 interface WaitRow extends IssueWait {
   title: string;
@@ -14,19 +15,15 @@ const columns: ColumnDef<WaitRow>[] = [
     accessorFn: (row) => `${row.issue} ${row.title} ${row.parent ?? ""}`,
     cell: ({ row: { original } }) => (
       <>
-        <a
-          className={`${sourceLink} font-medium`}
-          href={dispatchHref(original.issue)}
-          title={original.title}
-        >
+        <RecordLink issue={original.issue} external={dispatchHref(original.issue)} ask>
           {original.issue}
-        </a>
+        </RecordLink>
         {original.parent && (
           <div className="mt-1 text-xs text-text-muted">
             Child of{" "}
-            <a className={sourceLink} href={dispatchHref(original.parent)}>
+            <RecordLink issue={original.parent} external={dispatchHref(original.parent)}>
               {original.parent}
-            </a>
+            </RecordLink>
           </div>
         )}
       </>
@@ -40,9 +37,9 @@ const columns: ColumnDef<WaitRow>[] = [
       <ul className="flex max-w-xl flex-wrap gap-x-2 gap-y-1">
         {original.waitsFor.map((target) => (
           <li key={target.issue}>
-            <a className={sourceLink} href={dispatchHref(target.issue)}>
+            <RecordLink issue={target.issue} external={dispatchHref(target.issue)}>
               {target.issue}
-            </a>
+            </RecordLink>
             {target.status === null ? (
               <span className="text-xs text-text-muted"> (state unknown)</span>
             ) : (
@@ -79,9 +76,9 @@ export function DependencyPanel({ result, tree }: { result: OpenDependencies; tr
                     →
                   </span>
                 )}
-                <a className={sourceLink} href={dispatchHref(key)} title={titles.get(key)}>
-                  {key}
-                </a>
+                <span title={titles.get(key)}>
+                  <RecordLink issue={key}>{key}</RecordLink>
+                </span>
               </li>
             ))}
           </ol>

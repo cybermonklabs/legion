@@ -275,7 +275,13 @@ export function App() {
           <TimeWindowContext.Provider value={windowRange}>
             <DiscoveryScopeContext.Provider value={address.discoveryScope}>
               {StandaloneView && <StandaloneView />}
-              {tree.data && ScopedView && <ScopedView tree={tree.data} rootKey={address.rootKey} />}
+              {tree.data && ScopedView && (
+                <ScopedView
+                  tree={tree.data}
+                  rootKey={address.rootKey}
+                  scopeReadAt={tree.dataUpdatedAt}
+                />
+              )}
             </DiscoveryScopeContext.Provider>
           </TimeWindowContext.Provider>
         </Suspense>

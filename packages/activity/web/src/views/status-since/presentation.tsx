@@ -12,6 +12,7 @@ import {
 } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
 import { api, scopeParams } from "../../lib/api";
+import { Metric, recordLinkStyle } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 
 export const dateTime = new Intl.DateTimeFormat("en", {
@@ -28,8 +29,7 @@ export const displayDate = new Intl.DateTimeFormat("en", {
   timeZone: "UTC",
 });
 const dispatchOrigin = import.meta.env.VITE_DISPATCH_URL?.replace(/\/$/, "");
-export const sourceLink =
-  "text-text underline decoration-border-strong underline-offset-4 hover:decoration-current";
+export const sourceLink = recordLinkStyle;
 
 export function dispatchHref(issue: string, kind?: "comment" | "ask", id?: string) {
   const root = dispatchOrigin ? `${dispatchOrigin}/issues/` : "dispatch://";
@@ -100,14 +100,17 @@ export function useActivityView<T>(
 
 export function Figures({ items }: { items: { value: number | "—"; label: string }[] }) {
   return (
-    <dl className="flex flex-wrap gap-x-6 gap-y-2 sm:gap-x-12">
-      {items.map(({ value, label }) => (
-        <div key={label} className="flex min-w-0 flex-col-reverse">
-          <dt className="text-xs font-medium text-text-muted sm:text-sm">{label}</dt>
-          <dd className="text-3xl leading-tight font-semibold tabular-nums">{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <div className="flex flex-wrap gap-x-5 gap-y-2">
+      {items.map(({ value, label }) =>
+        value === "—" ? (
+          <span key={label} className="text-sm text-text-muted">
+            — {label}
+          </span>
+        ) : (
+          <Metric key={label} value={value} label={label} />
+        )
+      )}
+    </div>
   );
 }
 

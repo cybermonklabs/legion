@@ -59,7 +59,12 @@ interface RecordTarget {
 }
 
 function scope(issue?: string) {
-  if (issue) return new URLSearchParams({ root: issue, related: "" });
+  if (issue) {
+    const hours = new URLSearchParams(globalThis.location?.search).get("hours");
+    const params = new URLSearchParams({ root: issue, related: "" });
+    if (hours) params.set("hours", hours);
+    return params;
+  }
   const current = new URLSearchParams(globalThis.location?.search);
   const params = new URLSearchParams();
   for (const field of ["root", "related", "hours"]) {
@@ -70,7 +75,7 @@ function scope(issue?: string) {
 }
 
 export function recordHref({ issue, session, pull }: RecordTarget) {
-  const params = scope(pull ? undefined : (issue ?? session?.issue));
+  const params = scope(issue ?? session?.issue);
   if (pull) {
     params.set("pull", `${pull.repo}/${pull.number}`);
     params.set("allTime", "1");
@@ -117,14 +122,16 @@ export function ExternalRecordLink({ href }: { href: string }) {
 export function RecordLink({
   children,
   external,
+  ask,
   ...target
-}: RecordTarget & { children: ReactNode; external?: string }) {
+}: RecordTarget & { children: ReactNode; external?: string; ask?: boolean }) {
   return (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1">
       <a className={recordLinkStyle} href={recordHref(target)}>
         {children}
       </a>
       {external && <ExternalRecordLink href={external} />}
+      {ask && <AskAbout {...target} />}
     </span>
   );
 }

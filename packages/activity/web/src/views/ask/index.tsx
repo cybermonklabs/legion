@@ -302,7 +302,7 @@ function Composer() {
   );
 }
 
-export function AskView({ tree, rootKey }: ViewProps) {
+export function AskView({ tree, rootKey, scopeReadAt }: ViewProps) {
   const time = useTimeWindow();
   const [readAt, setReadAt] = useState<number>();
   const scope = scopeParams(rootKey, tree.relatedRoots).toString();
@@ -371,7 +371,7 @@ export function AskView({ tree, rootKey }: ViewProps) {
       <ViewHeading
         id="ask-title"
         question="What can the activity records tell me?"
-        readAt={readAt}
+        readAt={readAt ?? scopeReadAt}
       />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <Metric value={tree.nodes.length} label="issues in scope" />

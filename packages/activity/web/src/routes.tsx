@@ -4,6 +4,7 @@ import type { Tree } from "../../shared/types";
 export interface ViewProps {
   tree: Tree;
   rootKey: string;
+  scopeReadAt?: number;
 }
 
 export type View = { id: string; label: string } & (

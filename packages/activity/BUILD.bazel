@@ -11,7 +11,7 @@ _APP = glob(["server/**", "shared/**", "web/src/**", "web/index.html"]) + [
 
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    srcs = glob(["**/*.test.ts", "**/*.test.tsx"]),
     data = _APP,
 )
 

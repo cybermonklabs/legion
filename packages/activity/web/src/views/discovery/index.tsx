@@ -169,17 +169,13 @@ export function DiscoveryView({ tree, rootKey }: ViewProps) {
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm text-text-muted">
-              {checked ? (
-                <>
-                  {scope === "tree" && checkedIssues < tree.nodes.length
-                    ? `${checkedIssues} of ${tree.nodes.length} selected issues checked`
-                    : ""}
-                </>
-              ) : scope === "tree" ? (
-                "No recent run covers this selection. The hourly tree check uses the default trees."
-              ) : (
-                "The first run has not finished."
-              )}
+              {checked
+                ? scope === "tree" && checkedIssues < tree.nodes.length
+                  ? `${checkedIssues} of ${tree.nodes.length} selected issues checked`
+                  : ""
+                : scope === "tree"
+                  ? "No recent run covers this selection. The hourly tree check uses the default trees."
+                  : "The first run has not finished."}
             </p>
             <Metric
               value={
