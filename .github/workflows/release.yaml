@@ -183,6 +183,11 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   infra:
     needs: tree_tested
@@ -197,6 +202,9 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
 
   legion_build:

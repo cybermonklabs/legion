@@ -15,10 +15,19 @@ import type {
 import { compareTimestamps } from "../../lib/timestamps";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 
-/** The badge an agent's unread count wears on its own row: the rail's pinned agents and the
- *  Agents page. The Inbox number counts every agent's unread replies with the rest. */
+/** The badge an unread count wears wherever it shows: the navigation, the compact header, and
+ *  the agent's row. */
 export function unreadRepliesLabel(count: number): string {
   return count === 1 ? "New reply 1" : `New replies ${count}`;
+}
+
+/** Every session's unread replies to the viewer's direct messages, summed. An API older than the
+ *  count answers a state without it, which counts as none. */
+export function totalUnreadReplies(states: UserAgentStates | undefined): number {
+  return Object.values(states ?? {}).reduce(
+    (total, state) => total + (state.unread_replies ?? 0),
+    0
+  );
 }
 
 /** The newest reply `sessionId` wrote anywhere in `exchanges`, by its own (the server's)

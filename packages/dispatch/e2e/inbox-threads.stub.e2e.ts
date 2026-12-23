@@ -14,9 +14,12 @@
  */
 import { expect } from "@playwright/test";
 
+import { CONTROL } from "../web/src/components/control-names";
+
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, deleteComment } from "./api";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
+import { control } from "./filters";
 import {
   agentRowId,
   asSession,
@@ -86,22 +89,21 @@ repliesList(
     await holdReadMarks(page);
     await page.goto("/replies");
 
-    // The address is the Inbox narrowed to Comment and Message, with both Type choices selected.
-    // It is read parameter by parameter rather than whole: the reading pane writes its own
+    // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token
+    // for each. It is read parameter by parameter rather than whole: the reading pane writes its own
     // selection into the same address the moment it picks a row (`?item=reply:<thread id>`, which
     // A7 requires it to hold), so an assertion anchored at the end of the query string is a race
     // between the redirect and the pane.
     await expect(page).toHaveURL(
       (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
     );
-    const types = await openField(page, "type");
     for (const type of ["Comment", "Message"]) {
       await expect(
-        types.getByRole("option", { name: new RegExp(`^${type},`), selected: true })
-      ).toBeVisible();
+        control(page, CONTROL.chip).and(
+          page.getByRole("button", { name: `Remove Type: ${type} filter` })
+        )
+      ).toHaveCount(1);
     }
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
     await expect(page.locator(`[data-inbox-row="${replyRowId(scene.comment)}"]`)).toBeVisible();
@@ -195,9 +197,8 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
   await expect(page).toHaveURL(/type=approval%2Ccomment/);
   await page.reload();
   await expect(rows).toHaveCount(4);
-  const restored = await openField(page, "type");
-  await expect(restored.getByRole("option", { name: /^Approval, /, selected: true })).toBeVisible();
-  await expect(restored.getByRole("option", { name: /^Comment, /, selected: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove Type: Approval filter" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Remove Type: Comment filter" })).toHaveCount(1);
 });
 
 // ---------------------------------------------------------------------------

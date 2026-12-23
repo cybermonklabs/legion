@@ -139,6 +139,11 @@ Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
+The client polls Kubernetes for the Job's state and downloads `verdict.tsv` only when the state is `Complete`.
+Each client `gcloud` call has a 120-second limit, or 20 minutes for uploads of the run pack, tools, snapshot and Go module cache and for the artifact archive download.
+The client sends `TERM` at the limit and sends `KILL` 10 seconds later if the call has not stopped.
+`LEGION_DAEMON_GO_JOB_GCLOUD_TIMEOUT` can lower the 120-second limit to a whole number of seconds from 1 to 120.
+The client does not forward this setting to the Job.
 `--cpu`, `--memory` and `--disk` set the test container's requests and limits.
 The defaults are `8`, `32Gi` and `20Gi`.
 `--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.

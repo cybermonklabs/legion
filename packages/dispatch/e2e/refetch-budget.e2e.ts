@@ -49,10 +49,6 @@ const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
  *  query per chunk of the sessions and roles the page draws. */
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
 
-/** The Inbox number's read off the Inbox page: the one Inbox read's counts alone. */
-const isCountRead = (url: URL): boolean =>
-  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
-
 /**
  * Tags each read `page` starts on a poll's own timer, so a counted window can leave those reads
  * out and still count the same paths whenever anything else sends them. A poll's read starts
@@ -421,11 +417,10 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
 }
 
 /** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
+ *  (`tagTimedPolls`): the 50 summaries and the 20 reads the page and its shell send whatever the
  *  message cites, among them the Conversation's first page of comment threads
- *  (`?order=activity`) beside the review margin's list of the comments, and the Inbox number's
- *  one count read (`GET /api/v2/me/inbox?shape=counts`). */
-const FIRST_LOAD_GETS = 69;
+ *  (`?order=activity`) beside the review margin's list of the comments. */
+const FIRST_LOAD_GETS = 70;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
 // summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
@@ -651,7 +646,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
-      waitingCount: isCountRead,
+      waitingCount: (url: URL) => url.pathname === "/api/v1/me/asks/waiting-count",
     };
     type Read = keyof typeof reads;
     const sent: Record<Read, number> = { pinned: 0, projects: 0, waitingCount: 0 };
@@ -769,15 +764,9 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
-    // Every read of alice's threads: the one Inbox read (its counts, on this page) and an owner's
-    // unread set (`GET /api/v1/me/replies?issue=`).
     let repliesReads = 0;
     page.on("request", (request) => {
-      const { pathname } = new URL(request.url());
-      if (
-        request.method() === "GET" &&
-        (pathname === "/api/v1/me/replies" || pathname === "/api/v2/me/inbox")
-      ) {
+      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/me/replies") {
         repliesReads += 1;
       }
     });
@@ -815,8 +804,8 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
 
 // The two writes that move which person a question reaches without touching the question: an
 // assignee write and a project-default write. A reader's issue page holds no Inbox list - only the
-// Inbox page and its drawer read one - but the count of the asks waiting on her (the one Inbox
-// read's counts, `GET /api/v2/me/inbox?shape=counts`, her Inbox number), which holds no row
+// Inbox page and its drawer read one - but the count of the asks waiting on her
+// (`GET /api/v1/me/asks/waiting-count`, the asks part of her Inbox number), which holds no row
 // for a refresh rule to test. Either write moves only the counts of the people it names
 // (`thread_logins`: the old and the new assignee, the previous and the new default), so her page
 // reads her count again when the write names her or she wrote it, and never otherwise
@@ -852,7 +841,10 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
+      if (
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
+      ) {
         countReads += 1;
       }
     });
@@ -919,7 +911,10 @@ test("project default: a project's default moved to this reader reads her Inbox 
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
+      if (
+        request.method() === "GET" &&
+        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
+      ) {
         countReads += 1;
       }
     });

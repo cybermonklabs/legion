@@ -1,20 +1,9 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
-import {
-  hashKey,
-  type NotifyOnChangeProps,
-  useIsFetching,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useCallback, useContext, useSyncExternalStore } from "react";
-import { UNSAFE_LocationContext } from "react-router-dom";
+import { type NotifyOnChangeProps, useQuery } from "@tanstack/react-query";
 
 import {
-  inboxKey,
-  inboxQuery,
-  inboxThreadsQuery,
-  myInboxCountQuery,
+  asksWaitingCountQuery,
+  myRepliesCountQuery,
   sessionAskCountsQuery,
   whoAmIQuery,
 } from "../../api/queries";
@@ -25,8 +14,6 @@ import {
   credentialPendingQuery,
   credentialRequestsOf,
 } from "../credentials/pending";
-import { routeIsInbox } from "../refs/page-routes";
-import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 /** The options of a read that starts no fetch on mount while its query holds data, and sets no
  *  poll of its own. */
@@ -43,102 +30,45 @@ export function useSessionAskCounts(notifyOnChangeProps?: NotifyOnChangeProps) {
   return useQuery({ ...sessionAskCountsQuery(), enabled: useIsHuman(), notifyOnChangeProps });
 }
 
-/** The one number the Inbox entry carries: the one read's `needs_you` - the open asks waiting on
- *  the reader, by `waitingOnYou`'s rule, and the threads they have not read, agent conversations
- *  among them - and the credential requests they may still decide (`awaitsDecision`: an expired
- *  one is listed until somebody dismisses it, but waits on nobody). `inbox-counts.test.ts` holds
- *  it over the table of cases the server's counts are held to. */
+/** The one number the Inbox entry carries: the open asks waiting on the reader (`waiting`, the
+ *  count read's answer, by `waitingOnYou`'s rule), the credential requests they may still decide
+ *  (`awaitsDecision`: an expired one is listed until somebody dismisses it, but waits on nobody),
+ *  and the threads they have not read (`unread`). It is `needsYou(…).count` over the same Inbox
+ *  plus the unread threads, which `inbox-counts.test.ts` holds over the table of cases the
+ *  server's count read is held to. */
 export function inboxNumber(
-  needsYou: number,
-  credentialRequests: readonly Pick<CredentialPendingRow, "state">[]
+  waiting: number,
+  credentialRequests: readonly Pick<CredentialPendingRow, "state">[],
+  unread: number
 ): number {
-  return needsYou + credentialRequests.filter(awaitsDecision).length;
+  return waiting + credentialRequests.filter(awaitsDecision).length + unread;
 }
 
-/** The Inbox number from its two reads' answers (`inboxNumber`): undefined while either is not
- *  there, so a sum that counted an unread list as empty is never drawn. */
+/** The Inbox number from its three reads' answers (`inboxNumber`): undefined while any of them is
+ *  not there, so a sum that counted an unread list as empty is never drawn. */
 function inboxCountOf(
-  counts: MeInboxCounts | undefined,
-  credentials: CredentialRequests
+  waiting: number | undefined,
+  credentials: CredentialRequests,
+  unread: number | undefined
 ): number | undefined {
-  if (counts === undefined || credentials.status !== "listed") return undefined;
-  return inboxNumber(counts.needs_you, credentials.requests);
+  if (waiting === undefined || credentials.status !== "listed" || unread === undefined) {
+    return undefined;
+  }
+  return inboxNumber(waiting, credentials.requests, unread);
 }
 
-/**
- * Whether the Inbox's list is drawn by the reads that every event moving the number reads again:
- * the threads half (`inboxThreadsQuery`) and the reader's own asks or every open ask
- * (`inboxQuery()`, `inboxQuery(INBOX_WAITING_ON_ANYONE)`), each with an observer that fetches.
- * While they are, each of their reads writes the counts it answered (`readMyInbox`) and the count
- * read is not made. Anywhere else - another page, the drawer closed, and on the Inbox in Done,
- * Blocked on you or an agent narrowing (which read no threads) or on one other person's asks
- * (which hold none of the reader's) - the count read is made. It holds the counts the list wrote
- * and goes stale by no clock, so it sends nothing until an event marks it stale. On the Inbox's
- * own route before the count holds any answer the list is about to draw, so a cold load of the
- * Inbox sends one request. The route is read from the router where there is one; a caller drawn
- * outside any router (a unit test's lone rail) has only the reads' rule.
- */
-function useInboxListDrawn(): boolean {
-  const client = useQueryClient();
-  const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      // The four reads the snapshot below reads, and no other: an inline option of any read
-      // (`refetchOnWindowFocus` here, a `select` elsewhere) sends `observerOptionsUpdated` on
-      // each render of the read that holds it, across the whole app.
-      const watched = new Set([
-        hashKey(inboxThreadsQuery().queryKey),
-        hashKey(inboxQuery().queryKey),
-        hashKey(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey),
-        hashKey(myInboxCountQuery().queryKey),
-      ]);
-      return client.getQueryCache().subscribe((event) => {
-        // A switch to Done or Blocked on you turns the threads half off by its options alone.
-        if (
-          watched.has(event.query.queryHash) &&
-          (event.type === "observerAdded" ||
-            event.type === "observerRemoved" ||
-            event.type === "observerOptionsUpdated" ||
-            event.type === "added" ||
-            event.type === "removed" ||
-            event.type === "updated")
-        ) {
-          onChange();
-        }
-      });
-    },
-    [client]
-  );
-  return useSyncExternalStore(subscribe, () => {
-    const cache = client.getQueryCache();
-    const fetching = (queryKey: readonly unknown[]) =>
-      cache.find({ exact: true, queryKey })?.isActive() === true;
-    if (
-      fetching(inboxThreadsQuery().queryKey) &&
-      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
-    ) {
-      return true;
-    }
-    return (
-      pathname !== undefined &&
-      routeIsInbox(pathname) &&
-      client.getQueryData(myInboxCountQuery().queryKey) === undefined
-    );
-  });
-}
-
-/** The Inbox number's three reads. The sign-in read gates the count read, exactly as `useIsHuman`
- *  does, and the count read is made only while the Inbox's list is not drawn
- *  (`useInboxListDrawn`). With no overrides, these reads fetch and the credential list keeps its
- *  query's poll; `READER_ONLY` leaves that work to the shell (`useInboxCountReads`). Return the
- *  reads without reading fetch state, so only a caller drawing a pending mark subscribes to it. */
+/** The Inbox number's four reads. The sign-in read gates the waiting count and unread total,
+ *  exactly as `useIsHuman` does. With no overrides, these reads fetch and the credential list
+ *  keeps its query's poll; `READER_ONLY` leaves that work to the shell (`useInboxCountReads`).
+ *  Return the reads without reading fetch state, so only a caller drawing a pending mark
+ *  subscribes to it. */
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   const viewer = useQuery({ ...whoAmIQuery(), ...reader });
   const human = isHuman(viewer.data);
-  const listDrawn = useInboxListDrawn();
-  const counts = useQuery({ ...myInboxCountQuery(), enabled: human && !listDrawn, ...reader });
+  const waiting = useQuery({ ...asksWaitingCountQuery(), enabled: human, ...reader });
   const credentials = useQuery({ ...credentialPendingQuery(), ...reader });
-  return { counts, credentials, viewer };
+  const unread = useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
+  return { viewer, waiting, credentials, unread };
 }
 
 /** Holds the Inbox number's reads on every page: fetches them and keeps the credential list's
@@ -150,21 +80,23 @@ export function useInboxCountReads(): void {
 }
 
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
- *  compact header's link (`inboxNumber`). Its two parts come from two reads: the one Inbox read's
- *  counts (`myInboxCountQuery`, asked only for a person, whose sign-in holds the scope it needs,
- *  and written by the Inbox's list reads while the list is drawn) and the credential list
- *  (`credentialPendingQuery`, with `credentialRequestsOf`'s reading). `useInboxReads` opens these
- *  and their sign-in gate once. Each site draws its own badge; the number is this one. A site
- *  that draws it reads it with its mark (`useDrawnInboxCount`); this hook is for a reader of the
- *  number alone, as the issue frame's icon rail is, whose Inbox name carries no mark. Its reads
- *  are readers only (`READER_ONLY`): the shell holds them (`useInboxCountReads`). It is undefined
- *  while either has not answered or its first read failed, and a site then draws the entry
- *  without a number. A read that answered once keeps its answer through a later refresh that
- *  fails. A snooze that ends moves the number at the next read, not at its moment: the server
- *  applies its own clock when it is read. */
+ *  compact header's link (`inboxNumber`). Its three parts come from three reads, none of them the
+ *  Inbox's own: the count of asks waiting on the reader (`asksWaitingCountQuery`, asked only for a
+ *  person, whose sign-in holds the scope it needs), the credential list (`credentialPendingQuery`,
+ *  with `credentialRequestsOf`'s reading), and the unread total (`myRepliesCountQuery`).
+ *  `useInboxReads` opens these and their sign-in gate once. Each site draws its own badge; the
+ *  number is this one. A site that draws it reads it with its mark
+ *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the issue frame's
+ *  icon rail is, whose Inbox name carries no mark. Its reads are readers only (`READER_ONLY`): the
+ *  shell holds them (`useInboxCountReads`). It is undefined while any of the three has not
+ *  answered or its first read failed, and a site then draws the entry without a number: a sum
+ *  that counted an unread list as empty would be a number that is not the reader's. A read that
+ *  answered once keeps its answer through a later refresh that fails. A snooze that ends moves
+ *  the number at the next count read, not at its moment: the server applies its own clock when it
+ *  is read. */
 export function useInboxCount(): number | undefined {
-  const { counts, credentials } = useInboxReads(READER_ONLY);
-  return inboxCountOf(counts.data, credentialRequestsOf(credentials));
+  const { waiting, credentials, unread } = useInboxReads(READER_ONLY);
+  return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
 }
 
 /** The Inbox number for an element that draws it: `count`, the number `useInboxCount` answers,
@@ -178,10 +110,9 @@ export function useInboxCount(): number | undefined {
  *  settle wait, `e2e/review-routes.ts`). Only those elements read the fetch state: TanStack
  *  Query draws a caller again for every property of a read it has read, so the reads' fetches
  *  draw again only what marks the number, never a caller of `useInboxCount`. Its reads are
- *  readers only (`READER_ONLY`); `useInboxReads` opens the same reads and takes the count read's
- *  gate from the sign-in read for both hooks. While the Inbox's list is drawn, the list's own
- *  reads are what move the number, so their fetches mark it too. The shell holds the reads on
- *  every page (`useInboxCountReads`), fetches them and polls the credential list.
+ *  readers only (`READER_ONLY`); `useInboxReads` opens the same four reads and takes the waiting
+ *  count's and unread total's gate from their sign-in read for both hooks. The shell holds them
+ *  on every page (`useInboxCountReads`), fetches them and polls the credential list.
  *
  *  The mark is each read's own fetch state, with no timer. A read's first fetch, which a mount
  *  starts, marks the number from that render; any other fetch - an invalidation, the credential
@@ -190,9 +121,9 @@ export function useInboxCount(): number | undefined {
  *  commit that draws the number the reads answered. A read that failed is not fetching, so it
  *  leaves no mark behind. */
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
-  const { viewer, counts, credentials } = useInboxReads(READER_ONLY);
-  const listFetching = useIsFetching({ queryKey: inboxKey }) > 0;
-  const count = inboxCountOf(counts.data, credentialRequestsOf(credentials));
-  const pending = viewer.isFetching || counts.isFetching || credentials.isFetching || listFetching;
+  const { viewer, waiting, credentials, unread } = useInboxReads(READER_ONLY);
+  const count = inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
+  const pending =
+    viewer.isFetching || waiting.isFetching || credentials.isFetching || unread.isFetching;
   return { count, pending };
 }

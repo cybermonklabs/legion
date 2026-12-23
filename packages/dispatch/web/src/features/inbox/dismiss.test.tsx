@@ -29,7 +29,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myInboxCountQuery,
+  myRepliesCountQuery,
   myRepliesKey,
   whoAmIQuery,
 } from "../../api/queries";
@@ -428,7 +428,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myInboxCountQuery()).data?.threads_unread,
+      count: useQuery(myRepliesCountQuery()).data,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -581,7 +581,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const { result } = renderHook(
     () => ({
-      count: useQuery(myInboxCountQuery()).data?.threads_unread,
+      count: useQuery(myRepliesCountQuery()).data,
       dismiss: useInboxDismiss(),
       dismissedThreads: useInfiniteQuery(dismissedThreadsQuery()).data?.pages.flatMap(
         (page) => page.rows?.map((row) => row.thread_id) ?? []
@@ -696,9 +696,10 @@ test("the bulk bar offers Snooze for the asks among the selection and Dismiss fo
   expect(screen.queryByLabelText("Snooze selected asks")).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Dismiss selected threads" })).toBeTruthy();
 
-  const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
-  if (askRow === null) throw new Error("Missing ask row");
-  await user.click(within(askRow).getByRole("checkbox"));
+  const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')].find(
+    (box) => box.getAttribute("aria-label")?.startsWith("Select Root") !== true
+  );
+  await user.click(asksMark as HTMLElement);
   await screen.findByText("2 selected");
   expect(screen.getByLabelText("Snooze selected asks")).toBeTruthy();
 
@@ -1100,9 +1101,8 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   try {
     await screen.findByText("Which approach?");
     const user = userEvent.setup();
-    const askRow = document.querySelector<HTMLElement>('[data-inbox-row="ask-1"]');
-    if (askRow === null) throw new Error("Missing ask row");
-    await user.click(within(askRow).getByRole("checkbox"));
+    const asksMark = [...document.querySelectorAll<HTMLElement>('input[type="checkbox"]')][0];
+    await user.click(asksMark as HTMLElement);
     await screen.findByText("1 selected");
     jest.useFakeTimers();
     const picker = screen.getByLabelText("Snooze selected asks");

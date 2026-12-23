@@ -2,8 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "realhub_test",
-    # The timed admission cases need more than the medium timeout's five minutes in a slow run.
-    timeout = "long",  # keep
+    size = "medium",  # keep
     srcs = [
         "commands_test.go",
         "fixture_test.go",
@@ -14,6 +13,7 @@ go_test(
         "-envoy-infra=$(rootpath //packages/envoy/infra/cmd/envoy-infra)",
         "-envoy-intake-receiver=$(rootpath //packages/envoy/cmd/intake-receiver)",
         "-calloutd=$(rootpath //packages/envoy/internal/testnats/cmd/calloutd)",
+        "-test.parallel=4",
         "-test.v",
     ],  # keep
     data = [
@@ -22,9 +22,9 @@ go_test(
         "//packages/envoy/infra/cmd/envoy-infra",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
-    deadline = 600,  # keep
+    deadline = 300,  # keep
     # Three servers and calloutd listen on the sandbox's own loopback (testport.LoopbackPorts).
-    # Admission timing is measured alone (exclusive-if-local), with no other test target running beside it.
+    # Run these clusters without other local test targets competing for the same machine.
     tags = [
         "cpu:16",
         "exclusive-if-local",
@@ -32,6 +32,7 @@ go_test(
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
+        "//packages/envoy/infra/topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",

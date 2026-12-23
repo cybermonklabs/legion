@@ -1,11 +1,12 @@
-import type { AriaAttributes } from "react";
+import type { AriaAttributes, ComponentPropsWithRef } from "react";
 import { Kind } from "../forms/Kind";
 import { Link } from "../forms/Link";
-import { Person } from "../forms/Person";
+import { Person, PersonAvatar } from "../forms/Person";
+import { Priority, Urgency } from "../forms/Priority";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
-import type { KindValue, PersonValue, StatusValue, TimeValue } from "../forms/types";
-import { CompactRow, type CompactRowProps, type RowFrameProps, type RowKind } from "./CompactRow";
+import type { KindValue, PersonValue, PriorityValue, StatusValue, TimeValue } from "../forms/types";
+import { Checkbox, type CheckboxProps } from "../ui/Checkbox";
 import {
   type ActionValue,
   PlaceActions,
@@ -13,14 +14,6 @@ import {
   type StatusMessageValue,
   type StatusTone,
 } from "./places";
-
-export type {
-  CompactRowProps,
-  RowApproval,
-  RowKind,
-  RowReference,
-  RowSelection,
-} from "./CompactRow";
 
 export const ROW_MAX_DEPTH = 6;
 
@@ -51,6 +44,19 @@ export interface RowStatus {
 
 export type RowMark = StatusValue | KindValue | { readonly bullet: true };
 
+export type RowKind = KindValue & {
+  readonly kind:
+    | "question"
+    | "decision"
+    | "approval"
+    | "thread"
+    | "message"
+    | "requirement"
+    | "check"
+    | "document"
+    | "file";
+};
+
 export interface RowFold {
   readonly expanded: boolean;
   readonly label: string;
@@ -69,6 +75,11 @@ export interface RowContextLine {
   readonly text: string;
 }
 
+type RowFrameProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "title" | "dangerouslySetInnerHTML" | "aria-level" | "aria-expanded" | "aria-current"
+>;
+
 export interface GeneralRowProps extends RowFrameProps {
   readonly layout?: "general";
   readonly title?: string;
@@ -85,6 +96,55 @@ export interface GeneralRowProps extends RowFrameProps {
   readonly selected?: boolean;
   readonly sizing?: "fill" | "content";
   readonly treeItem?: RowTreeItem;
+}
+
+/** The host owns the current value, ranges, and marking mode. */
+export interface RowSelection {
+  readonly label: string;
+  readonly checked: boolean;
+  readonly reveal?: boolean;
+  readonly disabled?: boolean;
+  readonly onCheckedChange: NonNullable<CheckboxProps["onCheckedChange"]>;
+}
+
+/** An issue key never shortens. A document can instead have a longer name and an accessible label. */
+export type RowReference =
+  | {
+      readonly kind?: "issue";
+      readonly key: string;
+      readonly href?: string;
+      readonly status?: StatusValue;
+    }
+  | {
+      readonly kind: "document";
+      readonly name: string;
+      readonly label?: string;
+      readonly href?: string;
+    };
+
+export interface RowApproval {
+  readonly words: string;
+  readonly tone: "attention" | "muted" | "success";
+  /** An approved version can carry a separate, muted qualification. */
+  readonly qualification?: string;
+}
+
+export interface CompactRowProps extends RowFrameProps {
+  readonly layout: "compact";
+  readonly writer: PersonValue;
+  readonly kind?: RowKind;
+  readonly unread?: boolean;
+  readonly reference?: RowReference;
+  readonly title?: string;
+  readonly titleHref?: string;
+  readonly priority?: PriorityValue;
+  readonly approval?: RowApproval;
+  readonly time: TimeValue;
+  readonly selection: RowSelection;
+  /** The full preview, including any rich text supplied as ordinary children. */
+  readonly previewText: string;
+  /** A reply includes the writer before its preview in the split arrangement. */
+  readonly prefixWriter?: boolean;
 }
 
 export type RowProps = GeneralRowProps | CompactRowProps;
@@ -120,9 +180,183 @@ const BULLET_MARK = { bullet: true } as const;
 
 const GENERAL_LINE = "flex min-h-9 items-center md:min-h-7 md:any-pointer-coarse:min-h-9";
 
+const APPROVAL_TONE: Readonly<Record<RowApproval["tone"], string>> = {
+  attention: "text-text",
+  muted: "text-text-muted",
+  success: "text-success",
+};
+const CLIP = "@container/row-clip min-w-0 flex-1";
+// The query reads the actual room left after the fixed facts, not the width of the list.
+const CLIP_WORDS = "block truncate lg:@max-[40px]/row-clip:invisible";
+const REVEAL_CHECK =
+  "lg:group-hover/compact:opacity-100 lg:group-focus-within/compact:opacity-100 lg:group-data-[reveal-selection]/compact:opacity-100 lg:any-pointer-coarse:opacity-100";
+const REACH_CHECK =
+  "lg:group-hover/compact:pointer-events-auto lg:group-focus-within/compact:pointer-events-auto lg:group-data-[reveal-selection]/compact:pointer-events-auto lg:any-pointer-coarse:pointer-events-auto";
+const HIDE_FACE =
+  "lg:group-hover/compact:invisible lg:group-focus-within/compact:invisible lg:group-data-[reveal-selection]/compact:invisible lg:any-pointer-coarse:visible!";
+
+function CompactContent({
+  layout,
+  writer,
+  kind,
+  unread,
+  reference,
+  title,
+  titleHref,
+  priority,
+  approval,
+  time,
+  selection,
+  previewText,
+  prefixWriter,
+  children,
+  className,
+  ...host
+}: CompactRowProps) {
+  const issue = reference?.kind !== "document" ? reference : undefined;
+  const referenceWords = reference?.kind === "document" ? reference.name : reference?.key;
+  const referenceLabel =
+    reference?.kind === "document" ? (reference.label ?? reference.name) : undefined;
+  return (
+    <div
+      {...host}
+      className={`group/compact grid h-14 min-w-0 grid-rows-[20px_16px] content-center gap-y-1 lg:px-2 ${className ?? ""}`}
+      data-reveal-selection={selection.reveal || selection.checked ? "" : undefined}
+      data-row-layout={layout}
+    >
+      <div className="flex min-w-0 items-center gap-1 text-sm" data-row-part="line-one">
+        <span className="relative flex w-5 shrink-0 items-center lg:w-9 lg:translate-y-2.5 lg:any-pointer-coarse:w-15 lg:any-pointer-coarse:gap-2">
+          <span
+            className={`relative flex size-4 shrink-0 items-center [&>label]:gap-0 [&>label]:text-[0px] max-lg:[&>label]:before:left-auto! max-lg:[&>label]:before:-end-2 max-lg:[&>label]:before:translate-x-0! lg:pointer-events-none lg:absolute lg:start-2.5 lg:opacity-0 lg:any-pointer-coarse:static ${REVEAL_CHECK} ${REACH_CHECK}`}
+            data-row-part="selection"
+          >
+            <Checkbox
+              aria-label={selection.label}
+              checked={selection.checked}
+              disabled={selection.disabled ?? false}
+              label={selection.label}
+              onCheckedChange={selection.onCheckedChange}
+            />
+          </span>
+          <span
+            aria-hidden="true"
+            className={`relative hidden size-9 shrink-0 items-center justify-center lg:flex ${HIDE_FACE}`}
+            data-row-part="avatar"
+          >
+            {writer.kind !== "unknown" && <PersonAvatar value={writer} />}
+            {kind !== undefined && (
+              <span
+                className="absolute end-0 bottom-0 grid size-5 place-items-center rounded-sm bg-surface-hover text-text-muted"
+                data-row-part="kind-badge"
+              >
+                <Kind markOnly value={kind} />
+              </span>
+            )}
+          </span>
+        </span>
+        {kind !== undefined && <span aria-label={kind.word} className="sr-only" role="img" />}
+        <span className="min-w-0 flex-1 truncate font-semibold lg:hidden" data-row-part="writer">
+          <Person avatar={false} className="text-sm! text-text!" truncate value={writer} />
+        </span>
+        {unread && (
+          <span
+            aria-label="Unread"
+            className="sr-only shrink-0 rounded-full bg-accent lg:not-sr-only lg:size-2"
+            data-row-part="unread"
+            role="img"
+          />
+        )}
+        {issue?.status !== undefined && (
+          <span className="flex size-4 shrink-0" data-row-part="issue-status">
+            <Status value={issue.status} />
+          </span>
+        )}
+        {referenceWords !== undefined && (
+          <span
+            className={
+              reference?.kind === "document"
+                ? "min-w-0 max-w-1/3 truncate text-text-muted"
+                : "shrink-0 whitespace-nowrap text-text-muted"
+            }
+            data-row-part="key"
+            title={referenceLabel}
+          >
+            {reference?.href === undefined ? (
+              referenceWords
+            ) : (
+              <Link aria-label={referenceLabel} className="text-inherit!" href={reference.href}>
+                {referenceWords}
+              </Link>
+            )}
+          </span>
+        )}
+        {title === undefined ? (
+          <span className="hidden flex-1 lg:block" />
+        ) : (
+          <span
+            className={`hidden font-medium lg:block ${CLIP}`}
+            data-row-part="title"
+            title={title}
+          >
+            <span className={CLIP_WORDS} data-row-clip-words="">
+              {titleHref === undefined ? (
+                title
+              ) : (
+                <Link className="text-inherit!" href={titleHref}>
+                  {title}
+                </Link>
+              )}
+            </span>
+          </span>
+        )}
+        <span
+          className="flex w-9 shrink-0 items-center self-stretch text-xs"
+          data-row-part="priority"
+        >
+          {priority !== undefined && priority.level !== null && (
+            <Priority compact value={priority} />
+          )}
+        </span>
+        <span
+          className="flex w-14 shrink-0 items-center self-stretch text-xs"
+          data-row-part="urgency"
+        >
+          {priority?.urgency !== undefined && (
+            <Urgency dataAttributes={priority.urgencyDataAttributes} value={priority.urgency} />
+          )}
+        </span>
+      </div>
+      <div
+        className="flex min-w-0 items-center gap-2 ps-6 text-xs leading-4 text-text-muted lg:ps-10 lg:any-pointer-coarse:ps-16"
+        data-row-part="line-two"
+      >
+        {approval !== undefined && (
+          <span className="shrink-0 font-medium whitespace-nowrap" data-row-part="approval">
+            <span className={APPROVAL_TONE[approval.tone]}>{approval.words}</span>
+            {approval.qualification !== undefined && <span> · {approval.qualification}</span>}
+          </span>
+        )}
+        <span className={CLIP} data-row-part="preview" title={previewText}>
+          <span className={CLIP_WORDS} data-row-clip-words="">
+            {prefixWriter && (
+              <span className="hidden font-medium lg:inline">
+                {writer.name ?? "Unknown writer"}:{" "}
+              </span>
+            )}
+            {children ?? previewText}
+          </span>
+        </span>
+        <span className="shrink-0 whitespace-nowrap" data-row-part="age">
+          <Time compact value={time} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /** Draws the typed places inside the host's list or outline. No navigation or writes live here. */
 export function Row(props: RowProps) {
-  if (props.layout === "compact") return <CompactRow {...props} />;
+  if (props.layout === "compact") return <CompactContent {...props} />;
   const {
     layout = "general",
     title,

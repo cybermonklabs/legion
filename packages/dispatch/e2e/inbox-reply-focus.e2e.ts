@@ -27,7 +27,6 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
-import { inboxRead } from "./pick-writes";
 import { type APIResponse, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -74,9 +73,15 @@ async function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<void
   void after.then(() => {
     answered = true;
   });
-  const request = await page.waitForRequest(
-    (request) => answered && request.method() === "GET" && inboxRead(new URL(request.url()))
-  );
+  const request = await page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return (
+      answered &&
+      request.method() === "GET" &&
+      url.pathname === "/api/v1/me/replies" &&
+      url.searchParams.get("state") === "inbox"
+    );
+  });
   const response = await request.response();
   expect(response?.ok(), "the page read its Inbox back after the Reply's response").toBe(true);
   await response?.finished();

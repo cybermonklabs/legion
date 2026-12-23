@@ -498,6 +498,14 @@ theorem Lw.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
   ok_unfold [Workflow.returnInputs]
   repeat' lw_step
 
+theorem Lw.shareFailedInput {st : Stepping} {t : Task} {row : Row} {c : Handoff} {id : String}
+    (h : Lw W st) : Lw W (Workflow.shareFailedInput st t row c id) :=
+  shareFailedInput_preserves (P := Lw W) h fun _ _ => lw_emit' h
+
+theorem Lw.shareFailedInputs {st : Stepping} {t : Task} {row : Row} {c : Handoff} {ids : List String}
+    (h : Lw W st) : Lw W (Workflow.shareFailedInputs st t row c ids) :=
+  shareFailedInputs_preserves (P := Lw W) (fun _ _ hp _ => lw_emit' hp) ids st h
+
 theorem Lw.holdInputs {st : Stepping} {ids : List String} (h : Lw W st) : Lw W (Workflow.holdInputs st ids) := by
   induction ids generalizing st with
   | nil => exact h
@@ -508,7 +516,7 @@ theorem Lw.holdInputs {st : Stepping} {ids : List String} (h : Lw W st) : Lw W (
 theorem Lw.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Lw W st) :
     Lw W (returnAttested st ti c).2 := by
   show LwP W _
-  ok_unfold [Workflow.returnAttested]
+  ok_unfold [Workflow.returnAttested, Workflow.returnInputs]
   repeat' lw_step
 
 theorem Lw.returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}

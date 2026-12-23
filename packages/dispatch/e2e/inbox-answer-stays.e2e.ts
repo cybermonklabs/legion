@@ -23,7 +23,6 @@ import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 
 // The rewrite fixtures contain an image; keep its load independent of external DNS.
@@ -309,12 +308,12 @@ test("a reply preserves Answer after the question-changed warning appears", asyn
   await card.getByRole("radio", { name: "Ship" }).check();
   let holding = true;
   const held: (() => void)[] = [];
-  await page.route("**/api/**", async (route) => {
+  await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     if (
       holding &&
       route.request().method() === "GET" &&
-      (inboxRead(url) || url.pathname.includes(ask.id))
+      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
     ) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);

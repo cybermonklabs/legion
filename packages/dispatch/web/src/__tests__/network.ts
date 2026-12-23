@@ -34,8 +34,6 @@
  */
 
 import type { WhoamiUser } from "@legion/contracts";
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -46,7 +44,7 @@ import { defineNetwork, InterceptorSource } from "msw/experimental";
 // file that imports this module (`answerRequests`) loads after the preloads. Bound at the top,
 // `api` is reached with no `await`, so `sendReads` calls each member's method in the very task
 // that sends the read.
-import { ApiError, api, type MyInboxRead } from "../api/client";
+import { ApiError, api } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -117,11 +115,6 @@ const shellHandlers: RequestHandler[] = [
   // on a daemon spies `api.getLegionDaemon` above MSW and never reaches this.
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
-  // The one Inbox read is answered from the asks read and the threads read in this suite
-  // (`answerMyInbox` below), so a test that reads the Inbox's threads alone - a write's hook,
-  // with no Inbox page - makes the asks read too, without being about asks. The answer is the
-  // server's own for a reader with no open ask; a test about asks spies `api.getInbox`.
-  http.get("/api/v1/inbox", () => Response.json([])),
   // Done reads the reader's answers beside their dismissed threads wherever it is drawn
   // (`useInboxThreadRows`), and the Agree marks of each page of answers it holds, so every test
   // that opens Done makes the first read without being about answers. The answer is the server's
@@ -360,67 +353,6 @@ function sendReads(reads: readonly string[]) {
 // reaches it, one with an implementation of its own sends no request and starts no member, and
 // its `mockRestore` puts `sendReads` back.
 api.getReferenceReads = sendReads;
-
-/**
- * The one Inbox read (`api.getMyInbox`, `GET /api/v2/me/inbox`), answered from the reads it
- * stands for as a test answers them: its asks from `api.getInbox`, its threads from
- * `api.listMyReplies` with `state: "inbox"`, and its counts from `api.getAsksWaitingCount` and the
- * unread total `api.listMyReplies` answers for one row. So a test written against those reads -
- * a spy on any of them, or the shell's answers below - answers the page's one read, field for
- * field, which is the read's own contract (`TestMeInboxAskEntriesEqualTheInboxRead`,
- * `TestMeInboxThreadEntriesEqualTheThreadsRead`). Every member is asked for before the first
- * `await`, by the mocks that stand as the page reads. `waiting_on` narrows nothing here: the asks
- * are every ask the test answers, which the page narrows by its Assignee choice. A test
- * about the one read itself spies `api.getMyInbox`, which goes over this.
- */
-async function answerMyInbox(
-  query: Parameters<typeof api.getMyInbox>[0] = {}
-): Promise<MyInboxRead> {
-  // Each member is asked for here, in this task - the list's before the counts', as the page
-  // asked for its list before its count - and all are awaited at once, so a refusal of one is the
-  // read's refusal and none is left unhandled.
-  const [list, waiting, unread] = await Promise.all([
-    query.shape === "counts"
-      ? undefined
-      : Promise.all([
-          api.getInbox(),
-          api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
-        ]),
-    api.getAsksWaitingCount(),
-    api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
-  ]);
-  const counts = {
-    asks_waiting: waiting.count,
-    by_type: {},
-    needs_you: waiting.count + unread.total,
-    threads_unread: unread.total,
-  };
-  // The counts alone carry the time the unread page was read at, as the server's answer carries
-  // the time it read at in its `Dispatch-As-Of` header.
-  if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
-  const [asks, threads] = list;
-  const items: MeInboxEntry[] = [
-    ...asks.map(
-      (ask): MeInboxEntry => ({
-        ask: ask as unknown as MeInboxEntry["ask"],
-        at: ask.created_at,
-        kind: "ask",
-        type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
-      })
-    ),
-    ...(threads.rows ?? []).map(
-      (thread): MeInboxEntry => ({
-        at: threads.as_of,
-        kind: "thread",
-        thread: thread as unknown as MeInboxEntry["thread"],
-        type: "thread",
-      })
-    ),
-  ];
-  return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
-}
-
-api.getMyInbox = answerMyInbox;
 
 const network = defineNetwork({
   sources: [

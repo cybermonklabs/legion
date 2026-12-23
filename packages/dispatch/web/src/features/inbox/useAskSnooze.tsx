@@ -7,7 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
+import { inboxQuery, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -221,11 +221,12 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  */
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
+  const inboxKey = inboxQuery().queryKey;
   // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
   // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
   // before the press.
   const writes = useAskWrites(snoozeAsk, {
-    holds: () => ({ endsOn: snoozeWritten, keys: inboxAsksKeys(queryClient) }),
+    holds: () => ({ endsOn: snoozeWritten, keys: [inboxKey] }),
     // The row says why its snooze was refused, not the shell's pending-writes notice.
     inline: true,
     label: ({ until }: AskSnoozePress) => (until === null ? "Ask brought back now" : "Ask snoozed"),
@@ -246,7 +247,6 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
-      void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
     // A snooze is a `PUT`, and bringing the row back a `DELETE` (`snoozeMethod`).
     request: (press): WriteRequest =>
@@ -327,6 +327,7 @@ export interface AskSnoozeManyWrite {
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
+  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,
@@ -340,7 +341,7 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       const release = holdBackReads(queryClient, {
         endsOn: snoozeWritten,
         events: ids.length,
-        keys: inboxAsksKeys(queryClient),
+        keys: [inboxKey],
       });
       let failed: AskSnoozeFailure[];
       // How many of the asks Dispatch refused with no earlier attempt of their snooze that may
@@ -393,7 +394,6 @@ export function useAskSnoozeMany(): AskSnoozeManyWrite {
       }
       void queryClient.invalidateQueries({ queryKey: inboxKey });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
-      void queryClient.invalidateQueries({ queryKey: myInboxKey });
       setPending((count) => count - 1);
       return { failed };
     },
