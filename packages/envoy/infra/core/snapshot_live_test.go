@@ -69,16 +69,14 @@ func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []ap
 	return nil
 }
 
-// staticRequestsOfKind are kind's reviewed requests (reviewedRequestsOfKind) but those a call of
-// the private-projects bucket covers, which the auth service alone adds to an answer
-// (natsgrant.PrivateProjectsWrite, which holds natsgrant.PrivateProjectsRead) and no static grant
-// holds.
+// staticRequestsOfKind are kind's reviewed requests (reviewedRequestsOfKind) but those on the
+// private-projects bucket's stream, KV_envoy_private_projects: the auth service alone adds the
+// bucket's calls to an answer, and no static grant holds them. The stream is named here, not read
+// from natsgrant's calls, so a call there that reaches past the bucket takes no request out of
+// what a static user is held to.
 func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
-	calls := natsgrant.PrivateProjectsWrite()
-	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool {
-		return slices.ContainsFunc(calls, func(call string) bool { return natsserver.SubjectMatchesFilter(r.subject, call) })
-	})
+	return slices.DeleteFunc(reviewedRequestsOfKind(t, kind), func(r apiRequest) bool { return r.stream == "KV_envoy_private_projects" })
 }
 
 // reviewedRequestsOfKind are kind's reviewed request operations that apply with no layout step, in

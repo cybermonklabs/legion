@@ -1312,12 +1312,7 @@ func subjectsOverlap(a, b string) bool {
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package: natsgrant's overlap rule (natsgrant.SubjectsOverlap), which its
-// grants, the layout's checks and the hub's reads take; the listener's reduction test, which checks
-// that each of its rows overlaps as the case says (cmd/listener's
-// TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut); and the CI load rig's
-// keeper check (loadtest/cmd/ci-webhook-replay's keeper), which weighs each filter of the stream's
-// retention keeper against the CI copies' pattern.
+// a caller outside this package.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }

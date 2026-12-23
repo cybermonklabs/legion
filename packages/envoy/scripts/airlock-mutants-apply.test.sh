@@ -33,28 +33,39 @@ NATS_MUTANT_PACKAGES=(
 	infra/barrierread
 )
 
+# The packages, each a directory of packages/envoy, whose testdata/mutants hold the mutants of the
+# airlock's model, proxy, policy and requests: every *.patch there is one, whatever its prefix.
+CIPHER_MUTANT_DIRS=(
+	internal/cipher/proxyrules
+	internal/cipher/proxy
+	internal/cipher/policy
+	internal/cipher/requests
+)
+
 # check_patches <tree> <package>... checks every mutant patch under <tree>: each patch of the
-# testdata/mutants of proxyrules, proxy, policy and requests, and each file of the testdata/mutants
-# of each <package>, a directory of packages/envoy. A testdata/mutants of those that <tree> does not
-# hold is refused, since its glob would find no patch and pass: under Bazel, a package whose
-# all_files the target's data leaves out. It prints a FAIL: line for each such directory and each
-# patch that does not apply or is refused, and a summary line, and exits as this test does.
+# testdata/mutants of CIPHER_MUTANT_DIRS, and each file of the testdata/mutants of each <package>, a
+# directory of packages/envoy. A testdata/mutants of those that <tree> does not hold is refused,
+# since its glob would find no patch and pass: under Bazel, a package whose all_files the target's
+# data leaves out. It prints a FAIL: line for each such directory and each patch that does not
+# apply or is refused, and a summary line, and exits as this test does.
 check_patches() (
 	shopt -s nullglob dotglob
 	local tree="$1" patch dir found=0 failed=0 absent=0 out
 	shift
-	for dir in internal/cipher/proxyrules internal/cipher/proxy internal/cipher/policy internal/cipher/requests "$@"; do
+	for dir in "${CIPHER_MUTANT_DIRS[@]}" "$@"; do
 		if [ ! -d "$tree/packages/envoy/$dir/testdata/mutants" ]; then
 			printf 'FAIL: packages/envoy/%s/testdata/mutants is not in the tree, so none of its patches is checked\n' "$dir"
 			absent=$((absent + 1))
 		fi
 	done
-	for patch in "$tree"/packages/envoy/internal/cipher/{proxyrules,proxy,policy,requests}/testdata/mutants/*.patch; do
-		found=$((found + 1))
-		if ! out="$(git -C "$tree" apply --check -p1 "$patch" 2>&1)"; then
-			printf 'FAIL: %s does not apply: %s\n' "${patch#"$tree"/}" "$(printf '%s' "$out" | head -n 2 | tr '\n' ' ')"
-			failed=$((failed + 1))
-		fi
+	for dir in "${CIPHER_MUTANT_DIRS[@]}"; do
+		for patch in "$tree/packages/envoy/$dir/testdata/mutants"/*.patch; do
+			found=$((found + 1))
+			if ! out="$(git -C "$tree" apply --check -p1 "$patch" 2>&1)"; then
+				printf 'FAIL: %s does not apply: %s\n' "${patch#"$tree"/}" "$(printf '%s' "$out" | head -n 2 | tr '\n' ' ')"
+				failed=$((failed + 1))
+			fi
+		done
 	done
 	for dir in "$@"; do
 		for patch in "$tree/packages/envoy/$dir/testdata/mutants"/*; do
@@ -97,8 +108,9 @@ row() { # <label> <want exit> <want text> <output> <exit>
 
 fx="$(mktemp -d)"
 trap 'rm -rf "$fx"' EXIT
-mkdir -p "$fx"/packages/envoy/internal/cipher/{proxyrules,proxy,policy,requests}/testdata/mutants \
-	"$fx/packages/envoy/natsgrant/testdata/mutants" "$fx/packages/envoy/infra/core/testdata/mutants"
+for dir in "${CIPHER_MUTANT_DIRS[@]}" natsgrant infra/core; do
+	mkdir -p "$fx/packages/envoy/$dir/testdata/mutants"
+done
 printf 'package natsgrant\n\n// GRANT=narrow\n' >"$fx/packages/envoy/natsgrant/grant.go"
 : >"$fx/packages/envoy/infra/core/testdata/mutants/.keep"
 printf '%s\n' '# nats-fixture-wide: a fixture mutant.' '# package: ./natsgrant/' '# must fail: TestFixture' '' \

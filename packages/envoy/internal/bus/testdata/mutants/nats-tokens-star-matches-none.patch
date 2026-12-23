@@ -3,7 +3,7 @@
 # must fail: TestSubjectsOverlapIsTheServersRelation/overlap
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -1246,7 +1246,7 @@
+@@ -1351,7 +1351,7 @@
  		if aToken == ">" || bToken == ">" {
  			return true
  		}
