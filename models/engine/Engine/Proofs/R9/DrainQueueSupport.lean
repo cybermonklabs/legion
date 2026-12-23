@@ -125,8 +125,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case reportAuthored id =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.reports id = none) &&
-          ((NativeDrain.world t).agents.reports id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.reports number = none) &&
+          ((NativeDrain.world t).agents.reports number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number
@@ -134,8 +134,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case workDecided id =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.decisions id = none) &&
-          ((NativeDrain.world t).agents.decisions id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.decisions number = none) &&
+          ((NativeDrain.world t).agents.decisions number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number
@@ -143,8 +143,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case authorAsk id attempt =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.personAskIntents id = none) &&
-          ((NativeDrain.world t).agents.personAskIntents id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.personAskIntents number = none) &&
+          ((NativeDrain.world t).agents.personAskIntents number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number

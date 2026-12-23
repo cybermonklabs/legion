@@ -242,6 +242,50 @@ theorem disconnectedOrDrainingRejectsWake (s : RuleRunner.State) (limits : Limit
 
 #print axioms disconnectedOrDrainingRejectsWake
 
+private theorem startRouting {event : RuleRunner.Event} {key : EscalationKey} {id : SessionId}
+    (capture : timedEvent event = some (.start key id)) :
+    event = .fleet (.start key id) ∨ event = .gap (.fleet (.start key id)) := by
+  cases event <;> try contradiction
+  case fleet e => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj capture))
+  case gap e =>
+    cases e <;> try contradiction
+    exact Or.inr (congrArg (fun a => RuleRunner.Event.gap (.fleet a)) (Option.some.inj capture))
+  case duties e =>
+    cases e with
+    | delivery duty id => cases duty <;> cases capture
+    | _ => cases capture
+  case dutyInput duty _ => cases duty <;> cases capture
+  all_goals cases capture
+
+/-- The same phase split prevents a fresh architect start. Blocking wake
+alone is not enough to account for the daemon's independent start service. -/
+theorem disconnectedOrDrainingRejectsStart (s : RuleRunner.State) (limits : Limits)
+    (configured : s.native.limits = some limits) (key : EscalationKey) (cursor : GapControls.Cursor)
+    (trackedBefore : s.gap = some cursor)
+    (phase : cursor.connected = false ∨ ∃ epoch, DutyDrainAt s key.issue epoch) :
+    ∀ e t id, timedEvent e = some (.start key id) → ¬ RuleRunner.Step Original s .daemon e t := by
+  intro e t id label step
+  rcases startRouting label with rfl | rfl
+  · have absent : s.gap = none := by cases step <;> assumption
+    rw [absent] at trackedBefore
+    cases trackedBefore
+  · cases step
+    expose_names
+    have same := Option.some.inj (trackedBefore.symm.trans tracked)
+    subst_vars
+    rcases phase with offline | ⟨epoch, _, target, drained⟩
+    · cases move
+      exact Bool.noConfusion (offline.symm.trans
+        ((show Part.daemon ≠ .daemon ∨ _ from by assumption).resolve_left (fun h => h rfl)))
+    · unfold RuleRunner.Rules.permitsNativeGap at native
+      rw [configured] at native
+      unfold RuleRunner.Rules.permitsNativeFleet at native
+      rw [configured] at native
+      obtain ⟨_, _, _, _, active, _⟩ := native.2.2.2.resolve_right (by decide)
+      cases active.symm.trans drained
+
+#print axioms disconnectedOrDrainingRejectsStart
+
 #print axioms actualDrainReplayLeg
 
 end Engine.V7.Contracts.Proofs.R9
