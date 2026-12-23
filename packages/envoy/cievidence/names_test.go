@@ -53,8 +53,19 @@ func TestASegmentIsLosslessForEachGitHubName(t *testing.T) {
 // TestTheNamesAreTheSpecs holds the store's name to its value, and internal/bus's name of the
 // store to taking its value from the contract's.
 func TestTheNamesAreTheSpecs(t *testing.T) {
-	if cievidence.BucketName != "envoy_ci_state" {
-		t.Errorf("the store is %q, want %q", cievidence.BucketName, "envoy_ci_state")
+	for _, tc := range []struct{ got, want string }{
+		{cievidence.BucketName, "envoy_ci_state"},
+		{cievidence.EvidenceBucketName, "envoy_ci_evidence"},
+		{cievidence.RevisionsStream, "ENVOY_CI_REVISIONS"},
+		{cievidence.RevisionsSubjectPrefix, "envoy.ci.revisions."},
+		{cievidence.RevisionsSubjects, "envoy.ci.revisions.>"},
+		{cievidence.DispatchDurable, "dispatch-ci-revisions"},
+		{cievidence.HeadSubject(testHead), "envoy.ci.revisions.cybermonklabs.legion." + testHead.SHA},
+		{cievidence.AskKey(testHead), "ci.ask.cybermonklabs.legion." + testHead.SHA},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("contract name %q, want %q", tc.got, tc.want)
+		}
 	}
 
 	value := constValue(parseFile(t, filepath.Join(moduleRoot, "internal/bus/stream.go")), "CIStateBucket")

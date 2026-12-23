@@ -8,9 +8,9 @@ import "time"
 type Order int
 
 const (
-	// Equal is no change: for an ordinary observation the record commits no version and takes no
-	// sequence. A read answer still commits a version of its own, which records its read point,
-	// where it moves the run nowhere (CompareRun).
+	// Equal is no change: for an ordinary observation the record commits no version, takes no
+	// sequence and publishes no revision. A read answer still commits a version of its own, which
+	// records its read point, where it moves the run nowhere (CompareRun).
 	Equal Order = iota
 	// Older leaves the record as it is.
 	Older
@@ -169,6 +169,13 @@ func CompareStatus(held, incoming Status) Order {
 	default:
 		return Older
 	}
+}
+
+// RevisionNewer reports whether incoming is newer than held, the revision of the same head a
+// consumer holds: of a higher sequence. A revision of another head is never newer, since a
+// sequence orders the revisions of one head alone.
+func RevisionNewer(held, incoming Revision) bool {
+	return held.Head() == incoming.Head() && incoming.Seq > held.Seq
 }
 
 // byNumber is incoming's order against held by number: the higher is the newer.
