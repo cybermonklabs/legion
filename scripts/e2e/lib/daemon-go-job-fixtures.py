@@ -130,7 +130,6 @@ def build_outputs(bazel, config, targets):
             outputs = subprocess.run([*cquery, "--output=files", label], stdout=subprocess.PIPE,
                                      text=True, check=True).stdout.splitlines()
         candidates = (execroot / name for name in outputs)
-        # A later configured build replaces the execution root's external repository links.
         matches = [path.resolve(strict=True) for path in candidates if path.exists()]
         if len(matches) == 1:
             paths[label] = matches[0]
@@ -217,8 +216,6 @@ def step_bindings(groups, catalogs, errors_by_package):
 
 
 def fixture_batches(bindings):
-    # Batch targets with identical dependent steps so one failed build cannot stop a step
-    # whose fixtures belong to another batch. Build each requested target at most once.
     dependents = defaultdict(list)
     for n, binding in enumerate(bindings, start=1):
         if not binding.errors:

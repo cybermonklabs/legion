@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Exercise setup-bazel's downloader config with the repository's pinned Bazel: home-rc.sh writes a
 # fixture home's ~/.bazelrc and config, and Bazel fetches a fixture registry's modules through a
-# stand-in proxy for mirror.bazel.build, github.com and ziglang.org. It checks a fixture
-# repository's checkout and a detached worktree of its older commit. Each case has its own
-# repository cache. The proxy can serve the pinned archives, refuse them, or serve wrong bytes.
-# URLs outside the mirror rules use only their original source.
+# stand-in proxy for mirror.bazel.build and github.com, in a fixture repository's checkout and in a
+# detached worktree of its older commit, each case with a repository cache of its own: the mirror
+# serving the rules_jvm_external 6.3 archive, its fallback to the GitHub URL, neither serving it,
+# other bytes under its name, and other URLs fetched from their own source alone.
 # The Bazel target supplies the pinned bazelisk, Bazel and Go and a pinned local registry. bazelisk
 # runs as `bazel`, as setup-bazel installs it, and finds the pinned Bazel in a cache laid out as
 # setup-bazel lays it out, so it chooses each workspace's Bazel from .bazelversion and downloads

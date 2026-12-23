@@ -4,7 +4,7 @@
 # installed; downloader-config.test.sh runs it into a fixture home and drives the pinned Bazel with
 # what it wrote.
 #
-# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash home-rc.sh
+# Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh
 set -euo pipefail
 
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
@@ -18,10 +18,10 @@ case "$config" in
     ;;
 esac
 
-# Bazel tries mirror.bazel.build before the original URL for rules_jvm_external 6.3 and Zig
-# 0.15.2. Each dependency pins the bytes from either URL. A replacement names no scheme, so Bazel
-# gives it the original URL's scheme (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): HTTPS in CI
-# and HTTP for the proxy in downloader-config.test.sh.
+# The rules_jvm_external 6.3 archive from mirror.bazel.build first and from its GitHub release URL
+# second; the module's integrity holds the bytes of either. A replacement names no scheme, so Bazel
+# gives it the URL's own (UrlRewriter.prefixWithProtocol, Bazel 8.9.0): https for the registry's
+# URL, and plain http for the stand-in proxy of downloader-config.test.sh.
 # why: .github/ci-notes/ci-caches.md#the-downloader-config
 cat > "$config" << 'CFG'
 rewrite (github\.com/bazelbuild/rules_jvm_external/releases/download/6\.3/rules_jvm_external-6\.3\.tar\.gz) mirror.bazel.build/$1
