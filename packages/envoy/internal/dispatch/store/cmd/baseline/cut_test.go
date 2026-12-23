@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const cutVersion = 20261210000000
@@ -40,53 +41,6 @@ func cutSet(t *testing.T) crafted {
 			"insert into seeded (id) values (2), (1);\n" +
 			"update plain_t set label = 'c' where id = 1;\n",
 	})
-}
-
-// afterTheIndexes puts the statements after the run of index entries, whatever stands before
-// the run, and refuses a text in which they could come before an index or after a trigger.
-func TestTheRecomputeStatementsFollowTheRunOfIndexes(t *testing.T) {
-	t.Parallel()
-	entry := func(name, kind, sql string) string {
-		return "--\n-- Name: " + name + "; Type: " + kind + "; Schema: public; Owner: -\n--\n\n" + sql + "\n\n\n"
-	}
-	open, end := "--\n-- PostgreSQL database dump\n--\n\n", "--\n-- PostgreSQL database dump complete\n--\n\n"
-	check := entry("t t_n_check", "CHECK CONSTRAINT", "ALTER TABLE public.t ADD CONSTRAINT t_n_check CHECK ((n > 0)) NOT VALID;")
-	key := entry("t t_pkey", "CONSTRAINT", "ALTER TABLE ONLY public.t ADD CONSTRAINT t_pkey PRIMARY KEY (id);")
-	index := entry("t_n", "INDEX", "CREATE INDEX t_n ON public.t USING btree (n);")
-	trigger := entry("t t_touch", "TRIGGER", "CREATE TRIGGER t_touch BEFORE UPDATE ON public.t FOR EACH ROW EXECUTE FUNCTION public.touch();")
-	foreign := entry("u u_t_fkey", "FK CONSTRAINT", "ALTER TABLE ONLY public.u ADD CONSTRAINT u_t_fkey FOREIGN KEY (t) REFERENCES public.t(id);")
-	update := "UPDATE public.t SET at = now() WHERE id IN ('1'::integer);"
-	for _, row := range []struct {
-		name    string
-		entries []string
-		indexes int
-		want    []string // the entries with the update placed, or none where the text is refused
-	}{
-		{"before the trigger that follows the indexes", []string{key, index, trigger, foreign}, 2, []string{key, index, update + "\n", trigger, foreign}},
-		{"after a check that stands before the indexes", []string{check, key, index, trigger}, 2, []string{check, key, index, update + "\n", trigger}},
-		{"before the closing comment where no entry follows", []string{key, index}, 2, []string{key, index, update + "\n"}},
-		{"before the first entry where no index stands", []string{trigger}, 0, []string{update + "\n", trigger}},
-		{"a trigger before the indexes", []string{trigger, key, index}, 2, nil},
-		{"an index apart from the others", []string{key, trigger, index}, 2, nil},
-		{"more index entries than the list moved", []string{key, index}, 1, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			post := open + strings.Join(row.entries, "") + end
-			got, err := afterTheIndexes(post, row.indexes, []string{update})
-			switch {
-			case row.want == nil && err == nil:
-				t.Errorf("afterTheIndexes placed the statement in a text it should refuse:\n%s", got)
-			case row.want != nil && err != nil:
-				t.Errorf("afterTheIndexes refuses: %v", err)
-			case row.want != nil && got != open+strings.Join(row.want, "")+end:
-				t.Errorf("afterTheIndexes wrote:\n%s\nwant:\n%s", got, open+strings.Join(row.want, "")+end)
-			}
-			if unchanged, err := afterTheIndexes(post, row.indexes, nil); err != nil || unchanged != post {
-				t.Errorf("afterTheIndexes with no statement changed the text or refused it: %v", err)
-			}
-		})
-	}
 }
 
 func cutArgs(server, repo, from, release string, cut, version int, out string) []string {
@@ -185,10 +139,10 @@ func TestTheCutWritesTheSameBytesTwice(t *testing.T) {
 				t.Errorf("the baseline writes an entry of type %s before its last UPDATE", kind)
 			}
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).url); len(held) > 0 {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: text})).URL()); len(held) > 0 {
 			t.Errorf("a database the baseline built holds indexes with indcheckxmin: %v", held)
 		}
-		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).url); !slices.Contains(held, "seeded_pkey") {
+		if held := indexesWithCheckXmin(t, migrated(t, server, set.with(crafted{name: updatesBeforeThePostData(t, text)})).URL()); !slices.Contains(held, "seeded_pkey") {
 			t.Errorf("a database the baseline built with its UPDATE statements before its indexes holds indexes with indcheckxmin %v; want seeded_pkey among them", held)
 		}
 	})
@@ -282,7 +236,7 @@ func refusalSet(t *testing.T) crafted {
 func loginOf(t *testing.T, server string) string {
 	t.Helper()
 	database := testDatabase(t, server)
-	conn, err := connect(context.Background(), database.url)
+	conn, err := testdb.Connect(context.Background(), urlFlag, database.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,6 +246,29 @@ func loginOf(t *testing.T, server string) string {
 		t.Fatal(err)
 	}
 	return login
+}
+
+// A copy of template0 holds no object, and a copy of a database that holds an extension or a
+// table refuses, naming each.
+func TestTheCutRefusesADatabaseThatHoldsAnObject(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	if err := refuseHeldObjects(ctx, copyOf(t, server, "template0").URL()); err != nil {
+		t.Errorf("refuseHeldObjects refuses a copy of template0: %v", err)
+	}
+	held := copyOf(t, server, "template0")
+	execOn(t, held.URL(), "create extension btree_gin")
+	execOn(t, held.URL(), "create table public.stray (x int)")
+	err := refuseHeldObjects(ctx, held.URL())
+	if err == nil {
+		t.Fatal("refuseHeldObjects passes a database that holds btree_gin and the table stray")
+	}
+	for _, name := range []string{"extension btree_gin", "table stray"} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the refusal names no %s: %v", name, err)
+		}
+	}
 }
 
 func equalCovers(a, b []pgmigrate.Covered) bool {

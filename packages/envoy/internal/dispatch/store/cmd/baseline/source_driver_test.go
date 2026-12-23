@@ -38,10 +38,10 @@ func TestTheCutReadsThePinnedSourcesAppliedTexts(t *testing.T) {
 			t.Fatalf("source %s reports %v; want only version 1's applied text %s", commit, texts, want[i])
 		}
 		database := testDatabase(t, server)
-		if err := runDriver(ctx, driver, database.url); err != nil {
+		if err := runDriver(ctx, driver, database.URL()); err != nil {
 			t.Fatal(err)
 		}
-		rows, err := readVersionRows(ctx, database.url, nil)
+		rows, err := readVersionRows(ctx, database.URL(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

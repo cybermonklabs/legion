@@ -143,12 +143,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
-	// The baseline cut's writes of a replay-varying cell (internal/dispatch/store/cmd/baseline),
-	// over a table a migration seeds such a cell into, which it names from the catalog: its
-	// freeze of the cell to its kind's literal in a scratch database of its own, and the text of
-	// the baseline's statement that computes it again. No such table is projected.
-	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.freezeVarying"}, Verb: "update", Table: "table.sql"},
-	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.recomputeVarying"}, Verb: "update", Table: "table.sql"},
+	// The baseline cut's write of a replay-varying cell (internal/dispatch/store/cmd/baseline's
+	// varyingUpdates), over a table a migration seeds such a cell into, which it names from the
+	// catalog: its freeze of the cell to its kind's literal in a scratch database of its own, and
+	// the text of the baseline's statement that computes it again. No such table is projected.
+	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.varyingUpdates"}, Verb: "update", Table: "table.sql"},
 	// A consumer-name family's selection records and sentinel (consumernames/pgstore's put, the
 	// store of Dispatch's and the daemons' families): intake_consumers
 	// (consumernames.IntakeConsumersTable), which is not projected.

@@ -42,10 +42,10 @@ func TestTheSourceDriverReadsAppliedTextsAtACommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	database := testDatabase(t, testServer(t))
-	if err := runDriver(ctx, driver, database.url); err != nil {
+	if err := runDriver(ctx, driver, database.URL()); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := readVersionRows(ctx, database.url, nil)
+	rows, err := readVersionRows(ctx, database.URL(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

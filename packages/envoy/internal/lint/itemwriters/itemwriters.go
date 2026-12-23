@@ -122,17 +122,16 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-four entries take no owner lock - nine exceptions, since cmd/dispatch-seed's five loaders
-// share one, going/eval's three writers share another, the migration runners' five writers of
-// their version tables share a third, the broker's hold store's five writers share a fourth and
-// the baseline cut's two writers share a fifth - and each says why. Everything else on the list
-// holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
-// those that take it in a transaction they open are rows of the lock table, which proves it by
-// holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
-// opened rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow, item_writer_census_test.go) names each with why, and
-// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any of
-// them still takes or holds it is read off no entry here.
+// Twenty-three entries take no owner lock - nine exceptions, since cmd/dispatch-seed's five
+// loaders share one, going/eval's three writers share another, the migration runners' five writers
+// of their version tables share a third and the broker's hold store's five writers share a
+// fourth - and each says why. Everything else on the list holds the item's owner, which is what
+// makes the advisory lock at refs.LockItemOwner enough: those that take it in a transaction they
+// open are rows of the lock table, which proves it by holding it (item_row_owner_lock_test.go),
+// and those that write inside a transaction their caller opened rest on the lock that caller took,
+// which no test here or there drives; the gap map (itemRowLockNoRow, item_writer_census_test.go)
+// names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in
+// one of the two. That any of them still takes or holds it is read off no entry here.
 //
 // One entry admits a writer on more than its name: store's CursorFill.batch writes the progress
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
@@ -288,8 +287,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/cmd/baseline/cut.go": {
-		"freezeVarying":    baselineCutException,
-		"recomputeVarying": baselineCutException,
+		"varyingUpdates": baselineCutException,
 	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
@@ -382,11 +380,11 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
-// baselineCutException is why the baseline cut's writers are on the census with no lock. Each
-// writes a replay-varying cell of a table a migration seeds, which it names at run time from the
-// catalog, so the rule cannot read it: freezeVarying in a scratch database the cut made and drops,
-// and recomputeVarying in the text of the baseline's statement that computes the cell again, which
-// a runner runs on an empty database. Neither is an item row, and no server runs either.
+// baselineCutException is why the baseline cut's writer is on the census with no lock.
+// varyingUpdates writes the statement that sets a replay-varying cell of a table a migration
+// seeds, which it names at run time from the catalog, so the rule cannot read it: the cut runs it
+// in a scratch database it made and drops, and writes it into the baseline, whose statement
+// computes the cell again on an empty database. Neither is an item row, and no server runs either.
 const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
 	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
 	"never an item row, and no server runs it"
