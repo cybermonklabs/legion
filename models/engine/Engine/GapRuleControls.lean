@@ -239,13 +239,23 @@ theorem committedStopFixture :
         row.stopped = some receipt) ∧
       after.fleet.engine.world.daemon.attempts 5 = some attempt ∧
       attempt.key.issue = receipt.stopped.issue ∧ attempt.key.epoch < receipt.newEpoch ∧
-      attempt.phase = .running := by
+      attempt.phase = .running ∧
+      (∀ i x, before.fleet.engine.world.dispatch.issues i = some x →
+        ∃ y, after.fleet.engine.world.dispatch.issues i = some y ∧
+          y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) := by
   have commit : TerminalCommit stopReq submittedFleet.fleet.engine.world stoppedWorld :=
     .stop _ root (.person 0) 0 0 issue rfl rfl (Or.inl rfl) rfl rfl (by intro _ h; cases h)
-  exact ⟨submittedFleet, stoppedFleet, ⟨root, .person 0, 1⟩, running,
+  refine ⟨submittedFleet, stoppedFleet, ⟨root, .person 0, 1⟩, running,
     .base submittedFleet .dispatch (.terminal (.answer 2)) _
       (.terminal _ _ _ _ (.accept _ 2 stopReq stoppedWorld rfl rfl commit) trivial) trivial trivial,
-    ⟨_, rfl, rfl⟩, rfl, rfl, by decide, rfl⟩
+    ⟨_, rfl, rfl⟩, rfl, rfl, by decide, rfl, ?_⟩
+  intro i x existsBefore
+  by_cases same : i = 0
+  · subst i
+    change some issue = some x at existsBefore
+    cases existsBefore
+    exact ⟨_, rfl, rfl, rfl⟩
+  · simp [submittedFleet, originalFleet, put, same] at existsBefore
 
 structure Run (v : Variant) where
   state : Nat → State

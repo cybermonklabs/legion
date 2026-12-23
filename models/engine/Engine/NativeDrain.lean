@@ -1,0 +1,605 @@
+import Engine.TimedFleet
+import Engine.OpaqueModeDrain
+
+namespace Engine.V7.NativeDrain
+
+open Engine.V6
+open OpaqueModeDrain (Mode Phase Kind Effect Disposition Process)
+
+abbrev Addr := Kind × Nat
+
+def address (e : Effect) : Addr := (e.kind, e.id)
+
+def world (s : TimedFleet.State) : World := s.fleet.engine.world
+
+def issueMode (x : Issue) : Mode := if x.stepless then .a2 else .a1
+
+structure Control where
+  phase : Phase := .active .a2
+  epoch : Nat := 0
+  process : Process := .running
+
+structure Rows where
+  effects : Table Addr Effect := fun _ => none
+  receipts : Table Addr Nat := fun _ => none
+  dispositions : Table Addr Disposition := fun _ => none
+  transfers : Table Addr Nat := fun _ => none
+  startCancellation : Table SessionId Unit := fun _ => none
+
+structure Ledger extends Control, Rows where
+
+structure State where
+  control : Table IssueId Control := fun _ => none
+  rows : IssueId → Rows := fun _ => {}
+
+def State.ledger (s : State) (f : TimedFleet.State) (i : IssueId) : Ledger where
+  toControl := (s.control i).getD
+    ((((world f).dispatch.issues i).map fun x =>
+      ({ phase := .active (issueMode x), epoch := x.modeEpoch } : Control)).getD {})
+  toRows := s.rows i
+
+def State.setControl (s : State) (i : IssueId) (c : Control) : State :=
+  { s with control := put s.control i (some c) }
+
+def State.setRows (s : State) (i : IssueId) (r : Rows) : State :=
+  { s with rows := fun j => if j = i then r else s.rows j }
+
+def Rows.dispose (r : Rows) (addr : Addr) (d : Disposition) : Rows :=
+  { r with dispositions := put r.dispositions addr (some d) }
+
+def Ledger.covered (l : Ledger) : Prop :=
+  ∀ a e, l.effects a = some e → ∃ d, l.dispositions a = some d
+
+def Ledger.activeAt (l : Ledger) (x : Issue) (e : Effect) : Prop :=
+  l.process ≠ .crashed ∧ l.phase = .active e.mode ∧ l.epoch = e.epoch ∧
+    x.modeEpoch = e.epoch ∧ issueMode x = e.mode
+
+def InDrain (s : State) (f : TimedFleet.State) (i : IssueId) : Prop :=
+  let l := s.ledger f i
+  l.process ≠ .crashed ∧ ∃ old target, l.phase = .draining old target
+
+-- Read only the row addressed by the event. The work-answer case uses the
+-- durable request to identify the affected work, and the keyed before/after
+-- decision rows to distinguish a commit from a replay of its answer.
+private def authors (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (i : IssueId) (a : Addr) : Bool :=
+  let b := world f
+  let c := world t
+  let (kind, id) := a
+  match e, kind with
+  | .start k sid, .start | .worker k sid, .start =>
+      decide (sid = id ∧ k.issue = i ∧ f.starts id = none) &&
+        ((t.starts id).any fun ticket => decide (ticket.key = k))
+  | .base (.admission (.reserve rid)), .executionGrant =>
+      decide (rid = id ∧ f.fleet.grants id = none) &&
+        ((t.fleet.grants id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.reportAuthored rid))), .reportAcceptance =>
+      decide (rid = id ∧ b.agents.reports id = none) &&
+        ((c.agents.reports id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.workDecided did))), .request =>
+      decide (did = id ∧ b.agents.decisions id = none) &&
+        ((c.agents.decisions id).any fun d => decide (d.key.issue = i))
+  | .base (.terminal (.submit rid)), .request =>
+      decide (rid = id ∧ f.fleet.finalRequests id = none) &&
+        ((t.fleet.finalRequests id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.authorAsk rid))), .request =>
+      decide (rid = id ∧ b.agents.personAskIntents id = none) &&
+        ((c.agents.personAskIntents id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.waitDeclared wi))), .wait dl =>
+      decide (wi = i ∧ b.agents.waitRequests i ≠ c.agents.waitRequests i) &&
+        ((c.agents.waitRequests i).any fun w => decide (w.id = id ∧ w.key.issue = i ∧ w.deadline = dl))
+  | _, _ => false
+
+private def authoredEpoch (t : TimedFleet.State) (e : TimedFleet.Event) (x : Issue)
+    (id : Nat) : Nat :=
+  match e with
+  | .base (.engine (.engine (.reportAuthored _))) =>
+      ((world t).agents.reports id).map AuthoredReport.modeEpoch |>.getD x.modeEpoch
+  | .base (.engine (.engine (.workDecided _))) =>
+      ((world t).agents.decisions id).map AuthoredDecision.modeEpoch |>.getD x.modeEpoch
+  | .base (.terminal (.submit _)) =>
+      (t.fleet.finalRequests id).map (fun
+        | .close _ _ epoch _ | .stop _ _ epoch _ => epoch) |>.getD x.modeEpoch
+  | _ => x.modeEpoch
+
+/-- A send queues the execution grant for the connection using the durable
+intent's stamp, not the epoch at connection time. -/
+def captureQueue (s : State) (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (i : IssueId) (a : Addr) : Option Effect :=
+  match e, a.1 with
+  | .send id, .executionGrant =>
+    if a.2 = id then
+      match (world f).daemon.attempts id, (s.rows i).effects (.start, id) with
+      | some attempt, some intent =>
+        if attempt.key.issue = i ∧ t.sent id = some () then
+          some { intent with kind := .executionGrant } else none
+      | _, _ => none
+    else none
+  | _, _ =>
+    if authors f t e i a then
+      ((world f).dispatch.issues i).map fun x => ⟨a.2, a.1, issueMode x, authoredEpoch t e x a.2⟩
+    else none
+
+/-- A receipt describes an actual consumer edge, not an authored input or a
+transport reply. Merge train events do not enter this classifier. -/
+def captureCommit (f t : TimedFleet.State) (e : TimedFleet.Event)
+    (i : IssueId) (a : Addr) : Bool :=
+  let b := world f
+  let c := world t
+  let (kind, id) := a
+  match e, kind with
+  | .send sid, .start =>
+      decide (sid = id ∧ t.sent id = some ()) &&
+        ((b.daemon.attempts id).any fun attempt =>
+          decide (attempt.key.issue = i ∧ c.daemon.runtimeOutbox id = some attempt.key))
+  | .connected sid, .executionGrant =>
+      decide (sid = id ∧ t.results id = some (.running f.now)) &&
+        ((b.daemon.attempts id).any fun attempt =>
+          decide (attempt.key.issue = i ∧
+            c.daemon.attempts id = some { attempt with phase := .running }))
+  | .base (.admission (.reply rid)), .executionGrant =>
+      decide (rid = id ∧ f.fleet.grantReplies id = none) &&
+        (match t.fleet.grantReplies id with | some (.committed _) => true | _ => false) &&
+        ((f.fleet.grants id).any fun r => decide (r.key.issue = i))
+  | .base (.work (.answer rid)), .reportAcceptance =>
+      (match f.fleet.workRequests rid with | some (.deliver report) => decide (report = id) | _ => false) &&
+        decide (b.dispatch.recordedReports id = none) &&
+        ((c.dispatch.recordedReports id).any fun r => decide (r.key.issue = i))
+  | .base (.work (.answer rid)), .request =>
+      match f.fleet.workRequests rid, b.agents.decisions id with
+      | some (.commit issue key), some d =>
+        decide (issue = i ∧ d.key.issue = i ∧ d.request = key ∧
+          b.dispatch.decided id = none ∧ c.dispatch.decided id = some d.work)
+      | _, _ => false
+  | .base (.terminal (.answer rid)), .request =>
+      decide (rid = id ∧ f.fleet.finalReplies id = none ∧ t.fleet.finalReplies id = some .committed) &&
+        ((f.fleet.finalRequests id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.commitAsk rid))), .request =>
+      decide (rid = id ∧ b.dispatch.personAsks id = none) &&
+        ((c.dispatch.personAsks id).any fun r => decide (r.key.issue = i))
+  | .base (.engine (.engine (.waitAccepted wi))), .wait dl =>
+      decide (wi = i ∧ b.daemon.acceptedWaits i ≠ c.daemon.acceptedWaits i) &&
+        ((c.daemon.acceptedWaits i).any fun w => decide (w.id = id ∧ w.key.issue = i ∧ w.deadline = dl))
+  | _, _ => false
+
+/-- Bind this check to the runner's evidence for the underlying fleet step.
+Authorization reads the pre-state; a same-edge queue write is not commit evidence. -/
+structure FleetCapture (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
+    (t : TimedFleet.State) : Prop where
+  queue : ∀ i a effect, captureQueue s f t e i a = some effect →
+    address effect = a ∧ (s.rows i).effects a = none ∧
+      ∃ x, (world f).dispatch.issues i = some x ∧ (s.ledger f i).activeAt x effect
+  commit : ∀ i a, captureCommit f t e i a = true →
+    ∃ effect x, (s.rows i).effects a = some effect ∧ address effect = a ∧
+      (world f).dispatch.issues i = some x ∧ (s.ledger f i).activeAt x effect ∧
+      (s.rows i).receipts a = none ∧ (s.rows i).dispositions a = none ∧
+      (match e with | .send _ | .connected _ => x.stepless = true | _ => True)
+  modes : ∀ i x, (world f).dispatch.issues i = some x →
+    ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
+
+def State.afterFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
+    (t : TimedFleet.State) : State :=
+  { s with rows := fun i =>
+    let r := s.rows i
+    { r with
+      effects := fun a => (captureQueue s f t e i a).orElse fun _ => r.effects a
+      receipts := fun a =>
+        if captureCommit f t e i a then (r.effects a).map Effect.epoch else r.receipts a } }
+
+/-- On a composed edge, the concrete fleet record determines the addressed
+effect. An old fixture may start midway through a fleet trace, without its
+authoring edge; the configured boot has no such seeded fleet records. -/
+def State.permitsFleet (s : State) (f : TimedFleet.State) (e : TimedFleet.Event)
+    (t : TimedFleet.State) (variant : OpaqueModeDrain.Variant) : Prop :=
+  (∀ i x, (world f).dispatch.issues i = some x →
+    ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) ∧
+  (∀ i a effect, captureQueue s f t e i a = some effect →
+    address effect = a ∧ (s.rows i).effects a = none ∧
+      ∃ x, (world f).dispatch.issues i = some x ∧ (s.ledger f i).activeAt x effect) ∧
+  (∀ i a, captureCommit f t e i a = true →
+    (∀ effect, (s.rows i).effects a = some effect →
+      ∃ x, (world f).dispatch.issues i = some x ∧
+        ((s.ledger f i).activeAt x effect ∨ variant = .uncheckedEpoch) ∧
+        (s.rows i).receipts a = none ∧ (s.rows i).dispositions a = none ∧
+        match e with | .send _ | .connected _ => x.stepless = true | _ => True) ∧
+    ((s.rows i).effects a = none → s.control i = none))
+
+theorem State.permitsUntracked {s : State} {f t : TimedFleet.State} {event : TimedFleet.Event}
+    {variant : OpaqueModeDrain.Variant}
+    (noControl : ∀ i, s.control i = none)
+    (noRows : ∀ i a, (s.rows i).effects a = none)
+    (noQueue : ∀ i a, captureQueue s f t event i a = none)
+    (same : ∀ i x, (world f).dispatch.issues i = some x →
+      ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    s.permitsFleet f event t variant := by
+  refine ⟨same, ?_, ?_⟩
+  · intro i a effect captured
+    rw [noQueue i a] at captured
+    cases captured
+  · intro i a _
+    refine ⟨?_, fun _ => noControl i⟩
+    intro effect found
+    rw [noRows i a] at found
+    cases found
+
+inductive NoAuthoring : TimedFleet.Event → Prop where
+  | tick : NoAuthoring .tick
+  | send (id : SessionId) : NoAuthoring (.send id)
+  | connected (id : SessionId) : NoAuthoring (.connected id)
+  | terminalAnswer (id : Nat) : NoAuthoring (.base (.terminal (.answer id)))
+  | timeout (id : SessionId) : NoAuthoring (.timeout id)
+
+theorem blankCaptureQueue {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e)
+    (i : IssueId) (addr : Addr) : captureQueue {} f t e i addr = none := by
+  obtain ⟨kind, id⟩ := addr
+  cases quiet <;> cases kind <;> simp [captureQueue, authors]
+  all_goals split <;> simp_all
+
+theorem permitsBlank {f t : TimedFleet.State} {e : TimedFleet.Event} {v : OpaqueModeDrain.Variant}
+    (quiet : NoAuthoring e)
+    (modes : ∀ i x, (world f).dispatch.issues i = some x →
+      ∃ y, (world t).dispatch.issues i = some y ∧ y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    ({} : State).permitsFleet f e t v :=
+  State.permitsUntracked (fun _ => rfl) (fun _ _ => rfl) (blankCaptureQueue quiet) modes
+
+theorem captureBlank {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e) :
+    ({} : State).afterFleet f e t = {} := by
+  unfold State.afterFleet
+  apply congrArg (fun rows => ({ rows := rows } : State))
+  funext i
+  have effects : (fun addr => (captureQueue {} f t e i addr).orElse fun _ => none) = fun _ => none := by
+    funext addr
+    rw [blankCaptureQueue quiet]
+    rfl
+  have receipts : (fun addr => if captureCommit f t e i addr then
+      ((({} : State).rows i).effects addr).map Effect.epoch else none) = fun _ => none := by
+    funext addr
+    change (if captureCommit f t e i addr then (none : Option Effect).map Effect.epoch else none) = none
+    simp
+  change ({ effects := _, receipts := _ } : Rows) = {}
+  rw [effects, receipts]
+
+/-- The older attached mode event is still used by row 26 controls. It must
+check the same native drain before switching the tracked issue. -/
+def State.permitsAttached (s : State) (f : TimedFleet.State) (i : IssueId)
+    (variant : OpaqueModeDrain.Variant) : OpaqueModeDrain.Event → Prop
+  | .fence _ => ∃ m, (s.ledger f i).phase = .active m
+  | .finishSwitch _ _ => (s.ledger f i).covered ∨
+      (variant = .uncheckedRecoveryDrain ∧ (s.ledger f i).process = .recovered)
+  | .abortSwitch _ => (s.ledger f i).covered
+  | .commit effect => effect.kind = .mergeAuthorization ∨
+      (s.ledger f i).phase = .active effect.mode ∧ (s.ledger f i).epoch = effect.epoch ∨
+      variant = .uncheckedEpoch
+  | _ => True
+
+def State.followAttached (s : State) (i : IssueId) (next : OpaqueModeDrain.State) :
+    OpaqueModeDrain.Event → State
+  | .fence _ | .finishSwitch .. | .abortSwitch _ | .crash | .boot =>
+      s.setControl i ⟨next.phase, next.epoch, next.process⟩
+  | _ => s
+
+/-- Reflection changes only Dispatch's issue-mode fields. During drain the
+old mode remains recorded but the new epoch and native phase fence its effects. -/
+def reflect (f : TimedFleet.State) (i : IssueId) (x : Issue) (m : Mode) (epoch : Nat) : TimedFleet.State :=
+  let w := world f
+  let dispatch := { w.dispatch with
+    issues := put w.dispatch.issues i (some { x with stepless := decide (m = .a2), modeEpoch := epoch }) }
+  { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { w with dispatch } } } }
+
+def retireStart (f : TimedFleet.State) (id : SessionId) (ticket : TimedFleet.StartClock) : TimedFleet.State :=
+  let w := world f
+  let daemon := { w.daemon with
+    attempts := put w.daemon.attempts id (some ⟨ticket.key, ticket.role, .ended⟩) }
+  { f with
+    results := put f.results id (some (.obsolete f.now))
+    fleet := { f.fleet with engine := { f.fleet.engine with world := { w with daemon } } } }
+
+def writeObligation (f : TimedFleet.State) (id : Nat) (owed : OwedRecord) : TimedFleet.State :=
+  let w := world f
+  { f with fleet := { f.fleet with engine := { f.fleet.engine with world := { w with dispatch := {
+    w.dispatch with obligations := put w.dispatch.obligations id (some owed) } } } } }
+
+inductive Event where
+  | fleet (event : TimedFleet.Event)
+  | fence (issue : IssueId) (target : Mode)
+  | authorizeStartCancellation (issue : IssueId) (id : SessionId)
+  | cancelStart (issue : IssueId) (id : SessionId)
+  | cancel (issue : IssueId) (addr : Addr)
+  | complete (issue : IssueId) (addr : Addr)
+  | transfer (issue : IssueId) (addr : Addr) (obligation : Nat)
+  | finishSwitch (issue : IssueId) (epoch : Nat) (target : Mode)
+  | abortSwitch (issue : IssueId) (epoch : Nat)
+  | crash (issue : IssueId) | boot (issue : IssueId)
+  deriving DecidableEq, Repr
+
+def Event.cutoverIssue : Event → Option IssueId
+  | .fleet _ => none
+  | .fence i _ | .authorizeStartCancellation i _ | .cancelStart i _ | .cancel i _
+  | .complete i _ | .transfer i _ _ | .finishSwitch i _ _ | .abortSwitch i _
+  | .crash i | .boot i => some i
+
+def Event.fleetEvent : Event → Option TimedFleet.Event
+  | .fleet e => some e
+  | _ => none
+
+/-- An open row is the exact historical effect and has no final drain disposition. -/
+def Open (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
+  (s.rows i).effects a = some e ∧ address e = a ∧
+    (s.rows i).dispositions a = none ∧ e.kind ≠ .mergeAuthorization
+
+def Uncommitted (s : State) (i : IssueId) (a : Addr) (e : Effect) : Prop :=
+  Open s i a e ∧ (s.rows i).receipts a = none
+
+/-- These are the owned mode changes and the lift of a real timed fleet edge.
+An external train outcome takes neither path and leaves this ledger alone. -/
+inductive Step : State → TimedFleet.State → Part → Event → State → TimedFleet.State → Prop where
+  | fleet (s : State) {f t p e} (move : TimedFleet.Step f p e t)
+      (capture : FleetCapture s f e t) :
+      Step s f p (.fleet e) (s.afterFleet f e t) t
+  | fence (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode)
+      (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
+      (active : (s.ledger f i).phase = .active old) (mode : issueMode x = old)
+      (epoch : (s.ledger f i).epoch = x.modeEpoch) (different : target ≠ old) :
+      Step s f .dispatch (.fence i target)
+        (s.setControl i { phase := .draining old target, epoch := x.modeEpoch + 1 })
+        (reflect f i x old (x.modeEpoch + 1))
+  | authorizeStartCancellation (s : State) (f : TimedFleet.State) (i : IssueId) (id : SessionId)
+      (effect : Effect) (ticket : TimedFleet.StartClock)
+      (draining : InDrain s f i) (openRow : Uncommitted s i (.start, id) effect)
+      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i)
+      (fresh : (s.rows i).startCancellation id = none) :
+      Step s f .dispatch (.authorizeStartCancellation i id)
+        (s.setRows i { s.rows i with startCancellation := put (s.rows i).startCancellation id (some ()) }) f
+  | cancelStart (s : State) (f : TimedFleet.State) (i : IssueId) (id : SessionId)
+      (effect : Effect) (ticket : TimedFleet.StartClock)
+      (draining : InDrain s f i) (openRow : Uncommitted s i (.start, id) effect)
+      (authorized : (s.rows i).startCancellation id = some ())
+      (pending : f.pending id ticket) (sameIssue : ticket.key.issue = i) :
+      Step s f .daemon (.cancelStart i id)
+        (s.setRows i ((s.rows i).dispose (.start, id) .cancelled)) (retireStart f id ticket)
+  | cancel (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
+      (draining : InDrain s f i) (openRow : Uncommitted s i a effect)
+      (noLiveStart : a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i) :
+      Step s f .dispatch (.cancel i a) (s.setRows i ((s.rows i).dispose a .cancelled)) f
+  | complete (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect) (stamp : Nat)
+      (draining : InDrain s f i) (openRow : Open s i a effect)
+      (receipt : (s.rows i).receipts a = some stamp) (beforeFence : stamp < (s.ledger f i).epoch) :
+      Step s f .dispatch (.complete i a) (s.setRows i ((s.rows i).dispose a .completed)) f
+  | transfer (s : State) (f : TimedFleet.State) (i : IssueId) (a : Addr) (effect : Effect)
+      (id : Nat) (x : Issue) (due : Nat)
+      (draining : InDrain s f i) (openRow : Uncommitted s i a effect)
+      (found : (world f).dispatch.issues i = some x)
+      (distinct : id ≠ effect.id) (fresh : (world f).dispatch.obligations id = none)
+      (undecided : (world f).dispatch.decided id = none)
+      (deadline : ∀ d, effect.kind.deadline = some d → due = d) :
+      Step s f .dispatch (.transfer i a id)
+        (s.setRows i { (s.rows i).dispose a (.transferred effect.kind.deadline) with
+          transfers := put (s.rows i).transfers a (some id) })
+        (writeObligation f id ⟨x.key i, f.now, due⟩)
+  | finishSwitch (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode) (epoch : Nat)
+      (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
+      (draining : (s.ledger f i).phase = .draining old target)
+      (current : (s.ledger f i).epoch = epoch) (sameEpoch : x.modeEpoch = epoch)
+      (covered : (s.ledger f i).covered) :
+      Step s f .dispatch (.finishSwitch i epoch target)
+        (s.setControl i { phase := .active target, epoch := epoch }) (reflect f i x target epoch)
+  | abortSwitch (s : State) (f : TimedFleet.State) (i : IssueId) (x : Issue) (old target : Mode) (epoch : Nat)
+      (found : (world f).dispatch.issues i = some x) (live : (s.ledger f i).process ≠ .crashed)
+      (draining : (s.ledger f i).phase = .draining old target)
+      (current : (s.ledger f i).epoch = epoch) (sameEpoch : x.modeEpoch = epoch)
+      (covered : (s.ledger f i).covered) :
+      Step s f .dispatch (.abortSwitch i epoch)
+        (s.setControl i { phase := .active old, epoch := epoch + 1 }) (reflect f i x old (epoch + 1))
+  | crash (s : State) (f : TimedFleet.State) (i : IssueId)
+      (live : (s.ledger f i).process ≠ .crashed) :
+      Step s f .dispatch (.crash i)
+        (s.setControl i { (s.ledger f i).toControl with process := .crashed }) f
+  | boot (s : State) (f : TimedFleet.State) (i : IssueId)
+      (down : (s.ledger f i).process = .crashed) :
+      Step s f .dispatch (.boot i)
+        (s.setControl i { (s.ledger f i).toControl with process := .recovered }) f
+
+theorem FleetCapture.queueWritten {s f e t i a effect} (capture : FleetCapture s f e t)
+    (edge : captureQueue s f t e i a = some effect) :
+    (s.rows i).effects a = none ∧ ((s.afterFleet f e t).rows i).effects a = some effect :=
+  ⟨(capture.queue i a effect edge).2.1, by simp [State.afterFleet, edge]⟩
+
+theorem FleetCapture.commitWritten {s f e t i a} (capture : FleetCapture s f e t)
+    (edge : captureCommit f t e i a = true) :
+    ∃ effect x, (s.rows i).effects a = some effect ∧ address effect = a ∧
+      (world f).dispatch.issues i = some x ∧ (s.ledger f i).activeAt x effect ∧
+      ((s.afterFleet f e t).rows i).receipts a = some effect.epoch := by
+  obtain ⟨eff, x, old, addr, found, active, _⟩ := capture.commit i a edge
+  exact ⟨eff, x, old, addr, found, active, by simp [State.afterFleet, edge, old]⟩
+
+theorem FleetCapture.noCommitDuringDrain {s f e t i a}
+    (capture : FleetCapture s f e t) (draining : InDrain s f i) :
+    captureCommit f t e i a = false := by
+  cases h : captureCommit f t e i a
+  · rfl
+  · obtain ⟨eff, x, _, _, _, active, _⟩ := capture.commit i a h
+    obtain ⟨_, old, target, phase⟩ := draining
+    have impossible := phase.symm.trans active.2.1
+    cases impossible
+
+theorem afterFleet_other {s : State} {f t : TimedFleet.State} {e i}
+    (quiet : ∀ a, captureQueue s f t e i a = none ∧ captureCommit f t e i a = false) :
+    (s.afterFleet f e t).rows i = s.rows i := by
+  have q : (fun a => (captureQueue s f t e i a).orElse fun _ => (s.rows i).effects a) =
+      (s.rows i).effects := by
+    funext a
+    simp [(quiet a).1]
+  have c : (fun a => if captureCommit f t e i a then ((s.rows i).effects a).map Effect.epoch
+      else (s.rows i).receipts a) = (s.rows i).receipts := by
+    funext a
+    simp [(quiet a).2]
+  simp only [State.afterFleet, q, c] <;> cases s.rows i <;> rfl
+
+theorem Step.fleetCapture {s f t p e next} (step : Step s f p (.fleet e) next t) :
+    TimedFleet.Step f p e t ∧ FleetCapture s f e t ∧ next = s.afterFleet f e t := by
+  cases step
+  exact ⟨by assumption, by assumption, rfl⟩
+
+theorem Step.otherCutoverIssue {s f p e next t i j}
+    (step : Step s f p e next t) (cutover : e.cutoverIssue = some i) (different : j ≠ i) :
+    next.control j = s.control j ∧ next.rows j = s.rows j ∧
+      (world t).dispatch.issues j = (world f).dispatch.issues j := by
+  cases step <;> simp [Event.cutoverIssue] at cutover
+  all_goals subst i
+  all_goals simp [State.setControl, State.setRows, reflect, writeObligation, retireStart, world, put, different]
+
+theorem Step.finishCovered {s f t next p i epoch target}
+    (step : Step s f p (.finishSwitch i epoch target) next t) :
+    p = .dispatch ∧ (s.ledger f i).covered ∧ next.rows = s.rows ∧
+      (next.ledger t i).phase = .active target ∧ (next.ledger t i).epoch = epoch := by
+  cases step
+  exact ⟨rfl, by assumption, rfl, by simp [State.ledger, State.setControl, put],
+    by simp [State.ledger, State.setControl, put]⟩
+
+theorem Step.completedExactly {s f p i a next t}
+    (step : Step s f p (.complete i a) next t) :
+    p = .dispatch ∧ t = f ∧
+      (∃ effect stamp, Open s i a effect ∧ (s.rows i).receipts a = some stamp ∧
+        stamp < (s.ledger f i).epoch) ∧ (next.rows i).dispositions a = some .completed := by
+  cases step
+  exact ⟨rfl, rfl, ⟨_, _, by assumption, by assumption, by assumption⟩,
+    by simp [State.setRows, Rows.dispose, put]⟩
+
+theorem Step.cancelWithoutPending {s f p i a next t}
+    (step : Step s f p (.cancel i a) next t) :
+    p = .dispatch ∧ t = f ∧ (∃ e, Uncommitted s i a e) ∧
+      (a.1 = .start → ∀ ticket, f.pending a.2 ticket → ticket.key.issue ≠ i) ∧
+      (next.rows i).dispositions a = some .cancelled := by
+  cases step
+  exact ⟨rfl, rfl, ⟨_, by assumption⟩, by assumption, by simp [State.setRows, Rows.dispose, put]⟩
+
+/-- The daemon ends the authorized pending attempt; Dispatch's issue,
+obligation and other attempt rows are untouched. -/
+theorem Step.cancelledStartExactly {s f p i id next t}
+    (step : Step s f p (.cancelStart i id) next t) :
+    p = .daemon ∧ InDrain s f i ∧ (s.rows i).startCancellation id = some () ∧
+      (∃ e, Uncommitted s i (.start, id) e) ∧
+      (∃ ticket, f.pending id ticket ∧ ticket.key.issue = i ∧ t = retireStart f id ticket ∧
+        (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩) ∧
+      t.results id = some (.obsolete f.now) ∧ (next.rows i).dispositions (.start, id) = some .cancelled := by
+  cases step
+  exact ⟨rfl, by assumption, by assumption, ⟨_, by assumption⟩,
+    ⟨_, by assumption, by assumption, rfl, by simp [retireStart, world, put]⟩,
+    by simp [retireStart, put], by simp [State.setRows, Rows.dispose, put]⟩
+
+theorem retireStart_other {f : TimedFleet.State} {i j : SessionId} (different : j ≠ i)
+    (ticket : TimedFleet.StartClock) :
+    (world (retireStart f i ticket)).daemon.attempts j = (world f).daemon.attempts j ∧
+      (retireStart f i ticket).results j = f.results j ∧
+      (world (retireStart f i ticket)).dispatch = (world f).dispatch := by
+  simp [retireStart, world, put, different]
+
+theorem Step.transferredExactly {s f p i a id next t}
+    (step : Step s f p (.transfer i a id) next t) :
+    p = .dispatch ∧ (world f).dispatch.obligations id = none ∧
+      (next.rows i).transfers a = some id ∧ (world t).daemon = (world f).daemon ∧
+      ∃ effect owed, Uncommitted s i a effect ∧ id ≠ effect.id ∧
+        (next.rows i).dispositions a = some (.transferred effect.kind.deadline) ∧
+        (world t).dispatch.obligations id = some owed ∧ owed.key.issue = i ∧
+        ∀ d, effect.kind.deadline = some d → owed.deadline = d := by
+  cases step
+  expose_names
+  exact ⟨rfl, by assumption, by simp [State.setRows, put], rfl, effect, ⟨x.key i, f.now, due⟩,
+    by assumption, by assumption, by simp [State.setRows, Rows.dispose, put],
+    by simp [writeObligation, world, put], rfl, by assumption⟩
+
+private def fixtureIssue : Issue := { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }
+private def fixtureFleet : TimedFleet.State := { fleet := { engine := { world := { dispatch := {
+  issues := fun i => if i = 0 ∨ i = 1 then some fixtureIssue else none } } } } }
+private def waitAddr : Addr := (.wait 42, 7)
+private def waitEffect : Effect := ⟨7, .wait 42, .a2, 0⟩
+private def fixture : State := { rows := fun i => {
+  effects := fun a => if (i = 0 ∨ i = 1) ∧ a = waitAddr then some waitEffect else none } }
+private def fenced0 := fixture.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+private def fleet0 := reflect fixtureFleet 0 fixtureIssue .a2 1
+private def fenced1 := fenced0.setControl 1 { phase := .draining .a2 .a1, epoch := 1 }
+private def fleet1 := reflect fleet0 1 fixtureIssue .a2 1
+private def moved1 := fenced1.setRows 1 {
+  (fenced1.rows 1).dispose waitAddr (.transferred (some 42)) with
+  transfers := put (fenced1.rows 1).transfers waitAddr (some 8) }
+private def fleetMoved1 := writeObligation fleet1 8 ⟨fixtureIssue.key 1, 0, 42⟩
+private def switched1 := moved1.setControl 1 { phase := .active .a1, epoch := 1 }
+private def fleetSwitched1 :=
+  reflect fleetMoved1 1 { fixtureIssue with modeEpoch := 1 } .a1 1
+
+/-- Two issues use the same wait address. Transferring it and switching the
+second issue leaves the first issue draining with its wait still uncovered. -/
+theorem twoIssueInterleave :
+    Step fixture fixtureFleet .dispatch (.fence 0 .a1) fenced0 fleet0 ∧
+    Step fenced0 fleet0 .dispatch (.fence 1 .a1) fenced1 fleet1 ∧
+    Step fenced1 fleet1 .dispatch (.transfer 1 waitAddr 8) moved1 fleetMoved1 ∧
+    Step moved1 fleetMoved1 .dispatch (.finishSwitch 1 1 .a1) switched1 fleetSwitched1 ∧
+    (switched1.ledger fleetSwitched1 0).phase = .draining .a2 .a1 ∧
+    (switched1.rows 0).effects waitAddr = some waitEffect ∧
+    (switched1.rows 0).dispositions waitAddr = none ∧
+    (switched1.rows 1).dispositions waitAddr = some (.transferred (some 42)) ∧
+    (world fleetSwitched1).dispatch.obligations 8 = some ⟨fixtureIssue.key 1, 0, 42⟩ := by
+  have open1 : Uncommitted fenced1 1 waitAddr waitEffect :=
+    ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+  have live1 : InDrain fenced1 fleet1 1 := ⟨by decide, .a2, .a1, rfl⟩
+  have preserveDue : ∀ d, waitEffect.kind.deadline = some d → 42 = d :=
+    fun _ same => Option.some.inj same
+  have covered1 : (moved1.ledger fleetMoved1 1).covered := by
+    intro a effect found
+    by_cases same : a = waitAddr
+    · subst a
+      exact ⟨.transferred (some 42), rfl⟩
+    · simp [State.ledger, moved1, fenced1, fenced0, State.setRows, State.setControl,
+        Rows.dispose, fixture, same] at found
+  exact ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
+    .fence _ _ 1 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
+    .transfer _ _ 1 waitAddr waitEffect 8 { fixtureIssue with modeEpoch := 1 } 42
+      live1 open1 rfl (by decide) rfl rfl preserveDue,
+    .finishSwitch _ _ 1 { fixtureIssue with modeEpoch := 1 } .a2 .a1 1
+      rfl (by decide) rfl rfl rfl covered1,
+    rfl, rfl, rfl, rfl, rfl⟩
+
+private def startKey : EscalationKey := ⟨0, 0⟩
+private def startTicket : TimedFleet.StartClock := ⟨startKey, .architect, 13⟩
+private def startEffect : Effect := ⟨7, .start, .a2, 0⟩
+private def startFleet : TimedFleet.State := { fixtureFleet with
+  now := 10
+  starts := put fixtureFleet.starts 7 (some startTicket)
+  fleet := { fixtureFleet.fleet with engine := { fixtureFleet.fleet.engine with world := {
+    (world fixtureFleet) with daemon := { attempts := fun
+      | 7 => some ⟨startKey, .architect, .pending⟩
+      | 8 => some ⟨⟨1, 0⟩, .architect, .running⟩
+      | _ => none } } } } }
+private def startLedger : State := { rows := fun i => {
+  effects := fun a => if i = 0 ∧ a = (.start, 7) then some startEffect else none } }
+private def fencedStart := startLedger.setControl 0 { phase := .draining .a2 .a1, epoch := 1 }
+private def fencedStartFleet := reflect startFleet 0 fixtureIssue .a2 1
+private def authorizedStart := fencedStart.setRows 0 {
+  fencedStart.rows 0 with startCancellation := put (fencedStart.rows 0).startCancellation 7 (some ()) }
+private def cancelledStart := authorizedStart.setRows 0 ((authorizedStart.rows 0).dispose (.start, 7) .cancelled)
+private def cancelledStartFleet := retireStart fencedStartFleet 7 startTicket
+
+/-- Cancellation ends attempt 7 with an obsolete result, without ending the
+other issue's running attempt 8 or removing the cancelled attempt's ticket. -/
+theorem pendingStartCancellationWitness :
+    Step startLedger startFleet .dispatch (.fence 0 .a1) fencedStart fencedStartFleet ∧
+    Step fencedStart fencedStartFleet .dispatch (.authorizeStartCancellation 0 7)
+      authorizedStart fencedStartFleet ∧
+    Step authorizedStart fencedStartFleet .daemon (.cancelStart 0 7) cancelledStart cancelledStartFleet ∧
+    (world cancelledStartFleet).daemon.attempts 7 = some ⟨startKey, .architect, .ended⟩ ∧
+    cancelledStartFleet.results 7 = some (.obsolete 10) ∧
+    cancelledStartFleet.starts 7 = some startTicket ∧
+    (world cancelledStartFleet).daemon.attempts 8 = some ⟨⟨1, 0⟩, .architect, .running⟩ := by
+  have openRow : Uncommitted fencedStart 0 (.start, 7) startEffect :=
+    ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+  have stillOpen : Uncommitted authorizedStart 0 (.start, 7) startEffect :=
+    ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩
+  have pending : fencedStartFleet.pending 7 startTicket := ⟨rfl, rfl, rfl⟩
+  exact ⟨.fence _ _ 0 fixtureIssue .a2 .a1 rfl (by decide) rfl rfl rfl (by decide),
+    .authorizeStartCancellation _ _ 0 7 startEffect startTicket
+      ⟨by decide, .a2, .a1, rfl⟩ openRow pending rfl rfl,
+    .cancelStart _ _ 0 7 startEffect startTicket
+      ⟨by decide, .a2, .a1, rfl⟩ stillOpen rfl pending rfl,
+    rfl, rfl, rfl, rfl⟩
+
+end Engine.V7.NativeDrain

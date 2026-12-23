@@ -155,10 +155,7 @@ def Boots {rules : Rules} (r : Runner rules) : Prop :=
   s.native = { limits := s.native.limits }
 
 -- Recognize both routings of a timed input; neither is a projected run.
-def timedEvent : RuleRunner.Event → Option TimedFleet.Event
-  | .fleet e | .gap (.fleet e) => some e
-  | .acceptReady id => some (.connected id)
-  | _ => none
+def timedEvent := RuleRunner.Event.capturedFleet
 
 def Seen {rules : Rules} (r : Runner rules) (n : Nat) (e : TimedFleet.Event) : Prop :=
   timedEvent (r.event n) = some e
@@ -1178,8 +1175,26 @@ private def configuredIdle (limits : Limits) (merge : OpaqueMerge.State) : Runne
   event _ := .fleet .tick
   sender _ := {}
   senderEvent _ := none
-  valid n := ⟨.fleet _ (.native (.tick _)) (by simp [RuleRunner.State.keepsMode])
-    rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩, rfl, Or.inr (Or.inl trivial)⟩
+  valid n := by
+    let s : RuleRunner.State := {
+      fleet := { fleet := { engine := { world := {} } }, now := n }
+      merge
+      mode := OpaqueModeDrain.initial .a2
+      native := { limits := some limits } }
+    let t := { s.fleet with now := s.fleet.now + 1 }
+    have move : RuleRunner.Step Original s .daemon (.fleet .tick) { s with
+        fleet := t
+        native := s.native.captureFleet s.fleet .tick t } :=
+      .fleet _ (.native (.tick _)) (by simp [s, RuleRunner.State.keepsMode])
+        rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
+        (NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩))
+    have idleMeter : NativeTiming.meters { fleet := { engine := { world := {} } }, now := n }
+        (fun _ => 0) (n + 1) = fun _ => 0 := by
+      funext id
+      rfl
+    refine ⟨?_, rfl, Or.inr (Or.inl trivial)⟩
+    simpa [s, t, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet,
+      NativeDrain.captureBlank (e := .tick) .tick, idleMeter] using move
 
 theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input, Boots r ∧ FitsInputs r input ∧ r.limits = limits := by
@@ -1187,7 +1202,7 @@ theorem everyConfigurationCanBoot (limits : Limits) (merge : OpaqueMerge.State) 
   · refine ⟨⟨_, _, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩
     · simp [configuredIdle]
     · simp [configuredIdle]
-  · simp [FitsInputs, configuredIdle, InputTrace.at, Seen, timedEvent]
+  · simp [FitsInputs, configuredIdle, InputTrace.at, Seen, timedEvent, RuleRunner.Event.capturedFleet]
 
 -- A script cannot attach a ready frame to an unrelated fleet event.
 example {rules : Rules} {r : Runner rules} {input : InputTrace} {n id}
@@ -1291,10 +1306,30 @@ def ModeCommitAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
       ∀ k later, m < k → k < n → ModeQueueAt r k issue later →
         later.id ≠ effect.id ∨ later.kind ≠ effect.kind)
 
+def CapturedModeCommit {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
+    (effect : OpaqueModeDrain.Effect) : Prop :=
+  let before := (r.state n).native.drain.rows issue
+  let after := (r.state (n + 1)).native.drain.rows issue
+  let addr := NativeDrain.address effect
+  (∃ e, Seen r n e ∧
+    NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e issue addr = true) ∧
+  before.effects addr = some effect ∧ before.receipts addr = none ∧ after.receipts addr = some effect.epoch
+
 noncomputable def ProjectedModeLedger {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : IssueModeLedger :=
   let s := r.state n
   let attached := s.modeIssue == some issue
   let row := (world s).dispatch.issues issue
+  let native := s.native.drain.ledger s.fleet issue
+  if s.native.limits.isSome then {
+    phase := native.phase
+    epoch := native.epoch
+    process := native.process
+    dispositions := if attached then s.mode.dispositions else fun _ => none
+    landed := if attached then s.mode.landed else fun _ => none
+    effects := native.effects
+    receipts := native.receipts
+    nativeDispositions := native.dispositions }
+  else
   { phase := if attached then s.mode.phase else .active ((row.map IssueMode).getD .a2)
     epoch := if attached then s.mode.epoch else (row.map Issue.modeEpoch).getD 0
     process := if attached then s.mode.process else .running
@@ -1387,7 +1422,7 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     actionIntent := ActionIntentAt r
     actionReceipt := ActualCommit r
     queueExpired := fun n id => r.event n = .queueExpired id
-    cancelledStart := CancelledStartAt r
+    cancelledStart := fun n id => ∃ issue, r.event n = .drain (.cancelStart issue id)
     attemptMode := fun id => (selectObserved fun epoch => ∃ n ticket x, StartWritten r n id ticket ∧
       (world (r.state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch).getD 0
     admissionLimit := r.limits.admission
@@ -1433,9 +1468,10 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     taskImplementer := author
     taskPass := fun n i pr rev task who => ∃ m ≤ n, input.at m = some (.pass i pr rev task who) ∧
       ∀ k, m < k → k ≤ n → input.at k ≠ some (.retract i pr rev task who)
-    drainTransfer := fun _ _ _ _ => False
+    drainTransfer := fun n i addr owed => r.event n = .drain (.transfer i addr owed)
     modeLedger := ProjectedModeLedger r
-    effectAt := ModeCommitAt r
+    effectAt := fun n i e => if (r.state n).native.limits.isSome then
+      CapturedModeCommit r n i e else ModeCommitAt r n i e
     trainOutcome := fun n issue pr rev => match input.at n with
       | some (.trainResult i p v result) => if i = issue ∧ p = pr ∧ v = rev then some result else none
       | _ => none
@@ -1479,6 +1515,65 @@ theorem Runner.nativeStepAt {rules : Rules} (r : Runner rules) (n : Nat) (e : Ru
     exact step.1
   | some action =>
     exact (different action (taken.symm.trans ((r.senderLabelAt n action).mp tag))).elim
+
+theorem projectedModeReceipt {rules : Rules} (r : Runner rules) (input : InputTrace) (n i : Nat)
+    (e : TimedFleet.Event) (effect : OpaqueModeDrain.Effect)
+    (configured : (r.state n).native.limits.isSome = true) (label : Seen r n e) :
+    (project r input).effectAt n i effect ↔
+      ((r.state n).native.drain.rows i).effects (NativeDrain.address effect) = some effect ∧
+      NativeDrain.captureCommit (timed (r.state n)) (timed (r.state (n + 1))) e i
+        (NativeDrain.address effect) = true := by
+  have step := r.nativeStepAt n _ rfl (by
+    intro action tag
+    rw [Seen, tag] at label
+    cases label)
+  obtain ⟨gate, snapshot⟩ := step.captureEdge configured label
+  change (if (r.state n).native.limits.isSome then CapturedModeCommit r n i effect
+    else ModeCommitAt r n i effect) ↔ _
+  rw [ite_eq_left configured]
+  constructor
+  · rintro ⟨⟨other, seen, wrote⟩, saved, _, _⟩
+    have exactLabel := Option.some.inj (seen.symm.trans label)
+    exact ⟨saved, exactLabel ▸ wrote⟩
+  · rintro ⟨saved, fired⟩
+    obtain ⟨_, _, _, fresh, _, _⟩ := (gate.2.2 i _ fired).1 effect saved
+    exact ⟨⟨e, label, fired⟩, saved, fresh, by
+      rw [snapshot]
+      simp [NativeDrain.State.afterFleet, fired, saved]⟩
+
+theorem projectedAppliedCancellation {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n id : Nat) :
+    (project r input).cancelledStart n id ↔ ∃ i, r.event n = .drain (.cancelStart i id) ∧
+      r.owner n = .daemon ∧ ∃ ticket, (timed (r.state n)).pending id ticket ∧
+        ticket.key.issue = i ∧ (world (r.state (n + 1))).daemon.attempts id =
+          some ⟨ticket.key, ticket.role, .ended⟩ := by
+  change (∃ i, r.event n = .drain (.cancelStart i id)) ↔ _
+  constructor
+  · rintro ⟨i, event⟩
+    have step := r.nativeStepAt n _ event (by intro a impossible; cases impossible)
+    obtain ⟨owner, _, _, _, ⟨ticket, pending, issue, _, ended⟩, _, _⟩ :=
+      step.drainEffect.cancelledStartExactly
+    exact ⟨i, event, owner, ticket, pending, issue, ended⟩
+  · rintro ⟨i, event, _⟩
+    exact ⟨i, event⟩
+
+theorem projectedDrainTransfer {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (n issue owed : Nat) (addr : NativeDrain.Addr) :
+    (project r input).drainTransfer n issue addr owed ↔
+      r.event n = .drain (.transfer issue addr owed) ∧
+      (world (r.state n)).dispatch.obligations owed = none ∧
+      ((r.state (n + 1)).native.drain.rows issue).transfers addr = some owed ∧
+      ∃ effect obligation, ((r.state n).native.drain.rows issue).effects addr = some effect ∧
+        (world (r.state (n + 1))).dispatch.obligations owed = some obligation ∧ obligation.key.issue = issue ∧
+        ∀ deadline, effect.kind.deadline = some deadline → obligation.deadline = deadline := by
+  change r.event n = .drain (.transfer issue addr owed) ↔ _
+  constructor
+  · intro event
+    have step := r.nativeStepAt n _ event (by intro a impossible; cases impossible)
+    obtain ⟨_, fresh, row, _, effect, obligation, opened, _, _, record, scope, deadline⟩ :=
+      step.drainEffect.transferredExactly
+    exact ⟨event, fresh, row, effect, obligation, opened.1.1, record, scope, deadline⟩
+  · exact And.left
 
 theorem projectedQueueExpiry {rules : Rules} (r : Runner rules) (input : InputTrace) (n id : Nat) :
     (project r input).queueExpired n id ↔ r.event n = .queueExpired id ∧

@@ -19,12 +19,66 @@ private def ticked (s : State) : State :=
   let fleet := { s.fleet with now := s.fleet.now + 1 }
   { s with fleet, native := s.native.afterFleet s.fleet fleet }
 
-private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none)
-    (unattached : s.modeIssue = none)
-    (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) :
+private theorem permitOnBlank {rules : Rules} {s : State} {e : TimedFleet.Event} {t : TimedFleet.State}
+    (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
+    (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
+        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    rules.permitsDrainFleet s e t := by
+  unfold Rules.permitsDrainFleet
+  split
+  · trivial
+  · rw [blank]
+    exact NativeDrain.permitsBlank quiet modes
+
+private theorem captureOnBlank {s : State} {e : TimedFleet.Event} {t : TimedFleet.State}
+    (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e) :
+    s.native.captureFleet s.fleet e t = s.native.afterFleet s.fleet t := by
+  unfold NativeState.captureFleet
+  rw [blank]
+  cases limits : s.native.limits <;>
+    simp [NativeState.afterFleet, limits, blank, NativeDrain.captureBlank quiet]
+
+private theorem daemonKeepsModes {s t : TimedFleet.State} {e : TimedFleet.Event}
+    (move : TimedFleet.Step s .daemon e t) (i : IssueId) (row : Issue)
+    (found : (NativeDrain.world s).dispatch.issues i = some row) :
+    ∃ after, (NativeDrain.world t).dispatch.issues i = some after ∧
+      after.modeEpoch = row.modeEpoch ∧ after.stepless = row.stepless := by
+  have reads := TimedFleet.writesOnlyOwnedFacts move (.core .issue) (by decide)
+  exact ⟨row, (congrFun reads i).trans found, rfl, rfl⟩
+
+private theorem readyKeepsModes {s : TimedFleet.State} {id : SessionId} {ticket : TimedFleet.StartClock}
+    {next : World} (move : Move s.fleet.engine.world .daemon (.receiveRunning id) next)
+    (i : IssueId) (row : Issue) (found : (NativeDrain.world s).dispatch.issues i = some row) :
+    ∃ after, (NativeDrain.world (NativeTiming.acceptReady s id ticket next)).dispatch.issues i = some after ∧
+      after.modeEpoch = row.modeEpoch ∧ after.stepless = row.stepless := by
+  have same : next.dispatch = s.fleet.engine.world.dispatch := by
+    generalize consistent : s.fleet.engine.world = before at move ⊢
+    cases move
+    rfl
+  refine ⟨row, ?_, rfl, rfl⟩
+  by_cases worker : ticket.role = .worker <;>
+    simpa [NativeDrain.world, NativeTiming.acceptReady, worker, same] using found
+
+private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : TimedFleet.Event}
+    {t : TimedFleet.State} (move : TimedFleet.Audit.MoveWith rules.fleet s.fleet p e t)
+    (mode : s.modeIssue = none) (gap : s.gap = none) (permits : rules.permitsFleetEvent s e)
+    (parent : rules.parent.keeps e) (schedule : rules.permitsNativeFleet s e t)
+    (blank : s.native.drain = {}) (quiet : NativeDrain.NoAuthoring e)
+    (modes : ∀ i x, (NativeDrain.world s.fleet).dispatch.issues i = some x →
+      ∃ y, (NativeDrain.world t).dispatch.issues i = some y ∧
+        y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless) :
+    Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
+  have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
+    .fleet _ move (by simp [State.keepsMode, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
+  simpa only [captureOnBlank blank quiet] using actual
+
+private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (allowed : rules.permitsNativeFleet s .tick (ticked s).fleet) (blank : s.native.drain = {}) :
     Step rules s .daemon (.fleet .tick) (ticked s) :=
-  .fleet _ (.native (.tick _)) (by simp [State.keepsMode, unattached]) gap trivial
-    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) allowed
+  quietFleetStep (.native (.tick _)) unattached gap trivial
+    (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule])) allowed blank .tick
+    (daemonKeepsModes (.tick _))
 
 private theorem noTickWhileReady {s t : State} {id : SessionId} {limits : NativeTiming.Limits}
     (configured : s.native.limits = some limits) (buffered : s.native.pendingInput = some (.ready id)) :
@@ -58,34 +112,36 @@ theorem readyBeforeDeadlineControl (merge : OpaqueMerge.State) :
   let live := { begin with fleet := after, native := begin.native.afterFleet before after }
   let ready := ingest live (.ready 8)
   have sendEdge : Step {} begin .daemon (.fleet (.send 8)) live :=
-    .fleet _ (.native send) (by simp [begin, wrap, State.keepsMode]) rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+      rfl (.send _) (daemonKeepsModes send)
   have onTime : ready.fleet.now < ticket.dueAt := by
     change after.now < ticket.dueAt
     omega
   let recorded := NativeTiming.acceptReady ready.fleet 8 ticket next
-  have connect : Step {} ready .daemon (.acceptReady 8)
-      { ready with fleet := recorded, native := { ready.native with pendingInput := none } } :=
-    .acceptReady _ _ _ _ rfl pending sent current onTime receive (by simp [ready, ingest, live, begin, wrap, State.keepsMode])
-  have received : recorded.results 8 = some (.running live.fleet.now) := by
+  have connect : Step {} ready .daemon (.acceptReady 8) { ready with
+    fleet := recorded
+    native := { ready.native.captureFleet ready.fleet (.connected 8) recorded with pendingInput := none } } :=
+    .acceptReady _ _ _ _ rfl pending sent current onTime receive
+      (by simp [ready, ingest, live, begin, wrap, State.keepsMode])
+      (permitOnBlank rfl (.connected _) (readyKeepsModes receive))
+  have received : recorded.results 8 = some (TimedFleet.StartResult.running after.now) := by
     change put ready.fleet.results 8 (some (TimedFleet.StartResult.running after.now)) 8 =
       some (TimedFleet.StartResult.running after.now)
     exact ite_eq_left (rfl : (8 : Nat) = 8)
   let bumped := ticked ready
   have later : Step { fleet := .ignoresReadyPriority } ready .daemon (.fleet .tick) bumped :=
-    tickStep _ rfl rfl ⟨rfl, trivial⟩
+    tickStep _ rfl rfl ⟨rfl, trivial⟩ rfl
   have expires : ticket.dueAt ≤ bumped.fleet.now := by
     change ticket.dueAt ≤ after.now + 1
     omega
   have timeout := TimedFleet.Step.timeout bumped.fleet 8 ticket pending expires
-  have failed : put bumped.fleet.results 8 (some (.timedOut bumped.fleet.now)) 8 =
-      some (.timedOut ticket.dueAt) := by
-    have atSample : put bumped.fleet.results 8 (some (TimedFleet.StartResult.timedOut bumped.fleet.now)) 8 =
-        some (TimedFleet.StartResult.timedOut bumped.fleet.now) := ite_eq_left (rfl : (8 : Nat) = 8)
-    exact atSample.trans (congrArg (fun now => some (TimedFleet.StartResult.timedOut now)) due)
+  have atSample : put bumped.fleet.results 8 (some (TimedFleet.StartResult.timedOut bumped.fleet.now)) 8 =
+      some (TimedFleet.StartResult.timedOut bumped.fleet.now) := ite_eq_left (rfl : (8 : Nat) = 8)
+  have failed := atSample.trans (congrArg (fun now => some (TimedFleet.StartResult.timedOut now)) due)
   exact ⟨begin, live, ready, _, bumped, _, ticket, sendEdge, .ingress _ _, .ingress _ _, due,
     fun _ => noTickWhileReady rfl rfl, connect, received, later,
-    .fleet _ (.native timeout) (by simp [bumped, ticked, ready, ingest, live, begin, wrap, State.keepsMode])
-      rfl trivial (Or.inl rfl) ⟨rfl, sent⟩, failed⟩
+    quietFleetStep (.native timeout) rfl rfl trivial (Or.inl rfl) ⟨rfl, sent⟩ rfl
+      (.timeout _) (daemonKeepsModes timeout), failed⟩
 
 /-- An expired ready frame still reaches intake. Discard does not manufacture
 an architect's running receipt. The clock then takes another normal tick. -/
@@ -107,10 +163,14 @@ theorem lateReadyIntake (merge : OpaqueMerge.State) :
     change ticket.dueAt ≤ after.now + 1
     omega
   exact ⟨begin, sent, late, buffered, discarded, _, ticket,
-    .fleet _ (.native send) (by simp [begin, wrap, State.keepsMode]) rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩,
-    tickStep _ rfl rfl ⟨trivial, trivial⟩, expired, .ingress _ _,
-    .discardReady _ _ rfl (NativeTiming.lateReadyIsNotActionable pending.1 expired),
-    pending.2.1, tickStep _ rfl rfl ⟨trivial, trivial⟩⟩
+    quietFleetStep (.native send) rfl rfl (Or.inl rfl) (Or.inl rfl) ⟨trivial, trivial⟩
+      rfl (.send _) (daemonKeepsModes send),
+    tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl, expired, .ingress _ _,
+    .discardReady _ _ rfl (by
+      rintro ⟨t, _, exactPending, exactSent, exactCurrent, onTime, _⟩
+      exact NativeTiming.lateReadyIsNotActionable (s := buffered.fleet) pending.1 expired
+        ⟨t, exactPending, exactSent, exactCurrent, onTime⟩),
+    pending.2.1, tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl⟩
 
 /-- Dispatch commits the exact stop. A zero-time local handler records the
 retirement at the arrival sample in both runs: inside the feed allowance
@@ -126,18 +186,19 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
         applied.fleet.now = arrival.fleet.now ∧
         ∃ old : Attempt, applied.fleet.fleet.engine.world.daemon.attempts 5 = some { old with phase := .ended } ∧
           old.key.issue = receipt.stopped.issue ∧ old.key.epoch < receipt.newEpoch := by
-  obtain ⟨before, after, receipt, attempt, commit, _, present, issue, older, _⟩ :=
+  obtain ⟨before, after, receipt, attempt, commit, _, present, issue, older, _, modes⟩ :=
     TimedFleet.GapControls.committedStopFixture
   let begin := wrap merge before
   let stopped := { begin with fleet := after, native := begin.native.afterFleet before after }
   let once := ticked stopped
   let twice := ticked once
   let thrice := ticked twice
-  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩
-  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩
-  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩
+  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
+  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
+  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
   refine ⟨begin, stopped, receipt,
-    .fleet _ (.native commit) (by simp [begin, wrap, State.keepsMode]) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩,
+    quietFleetStep (.native commit) rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
+      rfl (.terminalAnswer _) modes,
     fun extra => ?_⟩
   have finish (arrival : State)
       (unbuffered : arrival.native.pendingInput = none)

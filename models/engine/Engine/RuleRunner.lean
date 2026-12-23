@@ -8,6 +8,7 @@ import Engine.RequestTransport
 import Engine.ParentCapacityControls
 import Engine.NativeTiming
 import Engine.WorkerDueSource
+import Engine.NativeDrain
 
 namespace Engine.V7.RuleRunner
 
@@ -27,6 +28,7 @@ structure NativeState where
   spent : SessionId → Nat := fun _ => 0
   workers : NativeWorker.State := {}
   workerSources : WorkerDueSource.State := {}
+  drain : NativeDrain.State := {}
 
 def NativeState.ingest (s : NativeState) (now : Nat) (event : Ingress) : NativeState :=
   let buffered := { s with pendingInput := some event }
@@ -40,6 +42,32 @@ theorem NativeState.ingestKeepsLimits (s : NativeState) (now : Nat) (event : Ing
 
 def NativeState.afterFleet (s : NativeState) (before after : TimedFleet.State) : NativeState :=
   { s with spent := if s.limits.isSome then NativeTiming.meters before s.spent after.now else s.spent }
+
+def NativeState.captureFleet (s : NativeState) (before : TimedFleet.State) (event : TimedFleet.Event)
+    (after : TimedFleet.State) : NativeState :=
+  { s.afterFleet before after with
+    drain := if s.limits.isSome then s.drain.afterFleet before event after else s.drain }
+
+def NativeState.captureGap (s : NativeState) (before : TimedFleet.State) (event : GapControls.Event)
+    (after : TimedFleet.State) : NativeState :=
+  match s.limits with
+  | none => s
+  | some _ =>
+    match event with
+    | .fleet event => s.captureFleet before event after
+    | _ => s.afterFleet before after
+
+theorem NativeState.captureGapKeepsLimits (s : NativeState) (before after : TimedFleet.State)
+    (event : GapControls.Event) : (s.captureGap before event after).limits = s.limits := by
+  cases configured : s.limits <;> cases event <;>
+    simp [NativeState.captureGap, NativeState.captureFleet, NativeState.afterFleet, configured]
+
+def NativeState.afterAttachedMode (s : NativeState) (issue : IssueId) (next : OpaqueModeDrain.State)
+    (event : OpaqueModeDrain.Event) : NativeState :=
+  { s with drain := if s.limits.isSome then s.drain.followAttached issue next event else s.drain }
+
+theorem NativeState.afterAttachedModeDefault (issue : IssueId) (next : OpaqueModeDrain.State)
+    (event : OpaqueModeDrain.Event) : ({} : NativeState).afterAttachedMode issue next event = {} := rfl
 
 -- A cutover trace attaches the opaque ledger to one Dispatch issue. The
 -- fleet row and the ledger change in the same mode step.
@@ -92,6 +120,26 @@ def Rules.permitsNativeGap (rules : Rules) (s : State) (e : GapControls.Event) (
     match e with
     | .fleet actual => rules.permitsNativeFleet s actual t
     | _ => True
+
+def Rules.permitsDrainFleet (rules : Rules) (s : State) (event : TimedFleet.Event)
+    (after : TimedFleet.State) : Prop :=
+  match s.native.limits with
+  | none => True
+  | some _ => s.native.drain.permitsFleet s.fleet event after rules.mode
+
+def Rules.permitsDrainGap (rules : Rules) (s : State) (event : GapControls.Event)
+    (after : TimedFleet.State) : Prop :=
+  match s.native.limits with
+  | none => True
+  | some _ =>
+    match event with
+    | .fleet actual => rules.permitsDrainFleet s actual after
+    | _ => True
+
+def Rules.permitsAttachedMode (rules : Rules) (s : State) (issue : IssueId) (event : OpaqueModeDrain.Event) : Prop :=
+  match s.native.limits with
+  | none => True
+  | some _ => s.native.drain.permitsAttached s.fleet issue rules.mode event
 
 theorem originalPermitsFleetEvent {rules : Rules} (clean : rules.readsGitBeforeSend = false)
     (s : State) (e : TimedFleet.Event) : rules.permitsFleetEvent s e := by
@@ -273,6 +321,12 @@ inductive Event where
   | workerClock (event : NativeWorker.Event)
   | workerDueSource (event : WorkerDueSource.Event)
   | replaceSilent (obligation : Nat) (attempt : SessionId)
+  | drain (event : NativeDrain.Event)
+
+def Event.capturedFleet : Event → Option TimedFleet.Event
+  | .fleet event | .gap (.fleet event) => some event
+  | .acceptReady id => some (.connected id)
+  | _ => none
 
 def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
   match mode.phase with
@@ -323,45 +377,69 @@ def attachMode (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (issue : I
 def State.keepsMode (s : State) (next : TimedFleet.State) : Prop :=
   ∀ issue, s.modeIssue = some issue → observeMode next issue s.mode
 
+private theorem keepsReflectedMode (s : State) (i : IssueId) (next : OpaqueModeDrain.State)
+    (bound : s.modeIssue = some i) (before : observeMode s.fleet i s.mode) (j : IssueId)
+    (tracked : s.modeIssue = some j) : observeMode (reflectMode s.fleet i next) j next := by
+  have same := Option.some.inj (bound.symm.trans tracked)
+  subst j
+  obtain ⟨row, found, _, _⟩ := before
+  exact reflectModeObserves ⟨row, found⟩ _
+
+/-- A ready frame can be acknowledged only while its actual stamped
+execution grant is still consumable. Discard uses the complement of these
+same guards, so a drain cannot leave an obsolete ingress buffered forever. -/
+def Rules.readyPermitted (rules : Rules) (s : State) (id : SessionId) : Prop :=
+  ∃ ticket next, s.fleet.pending id ticket ∧ s.fleet.sent id = some () ∧
+    s.fleet.current ticket.key ∧ s.fleet.now < ticket.dueAt ∧
+    Move s.fleet.fleet.engine.world .daemon (.receiveRunning id) next ∧
+    s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next) ∧
+    rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id ticket next)
+
 inductive Step (rules : Rules) : State → Part → Event → State → Prop where
   | fleet (s : State) {p e t} (move : Audit.MoveWith rules.fleet s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
-      (native : rules.permitsNativeFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t }
+      (native : rules.permitsNativeFleet s e t := by trivial)
+      (drain : rules.permitsDrainFleet s e t := by trivial) :
+      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | merge (s : State) {p e t} (move : OpaqueMerge.Step rules.merge s.merge p e t) :
       Step rules s p (.merge e) { s with merge := t }
   | mode (s : State) {p e t issue} (move : OpaqueModeDrain.Step rules.mode s.mode p e t)
-      (bound : s.modeIssue = some issue) (observes : observeMode s.fleet issue s.mode) :
+      (bound : s.modeIssue = some issue) (observes : observeMode s.fleet issue s.mode)
+      (drain : rules.permitsAttachedMode s issue e := by trivial) :
       Step rules s p (.mode e) { s with
         fleet := reflectMode s.fleet issue t
         mode := t
         gap := s.gap.map fun cursor =>
-          { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
+          { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published }
+        native := s.native.afterAttachedMode issue t e }
   | admission (s : State) {p e t} (move : AdmissionControls.MoveWith rules.admission s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)
       (parent : rules.parent.keeps e := by exact Or.inl rfl)
-      (native : rules.permitsNativeFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t }
+      (native : rules.permitsNativeFleet s e t := by trivial)
+      (drain : rules.permitsDrainFleet s e t := by trivial) :
+      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | gap (s : State) {p e t cursor} (tracked : s.gap = some cursor)
       (move : GapControls.Step rules.gap (cursor.withFleet s.fleet) p e t)
       (keepsMode : s.keepsMode t.fleet)
       (parent : match e with | .fleet action => rules.parent.keeps action | _ => True)
-      (native : rules.permitsNativeGap s e t.fleet := by trivial) :
+      (native : rules.permitsNativeGap s e t.fleet := by trivial)
+      (drain : rules.permitsDrainGap s e t.fleet := by trivial) :
       Step rules s p (.gap e) { s with
         fleet := t.fleet
         gap := some t.cursor
-        native := s.native.afterFleet s.fleet t.fleet }
+        native := s.native.captureGap s.fleet e t.fleet }
   | request (s : State) {p e cursor next} (tracked : s.request = some cursor)
       (move : RequestTransport.Step rules.request s.fleet cursor p e next) :
       Step rules s p (.request e) { s with request := some next }
   | parent (s : State) {p e t} (move : ParentCapacityControls.MoveWith rules.parent s.fleet p e t)
       (keepsMode : s.keepsMode t) (untracked : s.gap = none)
       (permits : rules.permitsFleetEvent s e)
-      (native : rules.permitsNativeFleet s e t := by trivial) :
-      Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t }
+      (native : rules.permitsNativeFleet s e t := by trivial)
+      (drain : rules.permitsDrainFleet s e t := by trivial) :
+      Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t }
   | ingress (s : State) (event : Ingress) (unbuffered : s.native.pendingInput = none := by rfl) :
       Step rules s .daemon (.ingress event) { s with native := s.native.ingest s.fleet.now event }
   | acceptReady (s : State) (id : SessionId) (ticket : StartClock) (next : World)
@@ -369,13 +447,16 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (pending : s.fleet.pending id ticket) (sent : s.fleet.sent id = some ())
       (current : s.fleet.current ticket.key) (timely : s.fleet.now < ticket.dueAt)
       (receives : Move s.fleet.fleet.engine.world .daemon (.receiveRunning id) next)
-      (keepsMode : s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next)) :
+      (keepsMode : s.keepsMode (NativeTiming.acceptReady s.fleet id ticket next))
+      (drain : rules.permitsDrainFleet s (.connected id) (NativeTiming.acceptReady s.fleet id ticket next)
+        := by trivial) :
       Step rules s .daemon (.acceptReady id) { s with
         fleet := NativeTiming.acceptReady s.fleet id ticket next
-        native := { s.native with pendingInput := none } }
+        native := { s.native.captureFleet s.fleet (.connected id) (NativeTiming.acceptReady s.fleet id ticket next) with
+          pendingInput := none } }
   | discardReady (s : State) (id : SessionId)
       (buffered : s.native.pendingInput = some (.ready id))
-      (inactive : ¬ NativeTiming.timelyReady s.fleet id) :
+      (inactive : ¬ rules.readyPermitted s id) :
       Step rules s .daemon (.discardReady id) { s with native := { s.native with pendingInput := none } }
   | applyStop (s : State) (stop : StopReceipt)
       (buffered : s.native.pendingInput = some (.stopFeed stop)) :
@@ -411,6 +492,45 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       Step rules s .daemon (.replaceSilent id attempt) { s with
         fleet := { s.fleet with
           fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
+  | drain (s : State) {p e next fleet issue}
+      (identified : e.cutoverIssue = some issue)
+      (move : NativeDrain.Step s.native.drain s.fleet p e next fleet)
+      (keepsMode : s.keepsMode fleet) :
+      Step rules s p (.drain e) { s with
+        fleet
+        native := { s.native with drain := next }
+        gap := s.gap.map fun cursor =>
+          { cursor with published := if p = .dispatch then cursor.published + 1 else cursor.published } }
+
+theorem Step.drainEffect {rules : Rules} {s t : State} {p event}
+    (step : Step rules s p (.drain event) t) :
+    NativeDrain.Step s.native.drain s.fleet p event t.native.drain t.fleet := by
+  cases step
+  assumption
+
+theorem Step.captureEdge {rules : Rules} {s t : State} {p event e}
+    (step : Step rules s p event t) (configured : s.native.limits.isSome = true)
+    (captured : event.capturedFleet = some e) :
+    s.native.drain.permitsFleet s.fleet e t.fleet rules.mode ∧
+      t.native.drain = s.native.drain.afterFleet s.fleet e t.fleet := by
+  cases step <;> simp [Event.capturedFleet] at captured
+  case gap =>
+    cases ‹GapControls.Event› <;> simp at captured
+    subst e
+    cases chosen : s.native.limits with
+    | none => simp [chosen] at configured
+    | some limits =>
+      expose_names
+      exact ⟨by simpa [Rules.permitsDrainGap, Rules.permitsDrainFleet, chosen] using drain,
+        by simp [NativeState.captureGap, NativeState.captureFleet, chosen]⟩
+  all_goals
+    subst e
+    cases chosen : s.native.limits with
+    | none => simp [chosen] at configured
+    | some limits =>
+      expose_names
+      exact ⟨by simpa [Rules.permitsDrainFleet, chosen] using drain,
+        by simp [NativeState.captureFleet, chosen]⟩
 
 theorem Step.queueExpiry {rules : Rules} {s t : State} {p id}
     (move : Step rules s p (.queueExpired id) t) :
@@ -450,7 +570,10 @@ theorem Step.workerDueEffect {rules : Rules} {s t : State} {p e}
 
 theorem Step.keepsLimits {rules : Rules} {s t : State} {p e} (move : Step rules s p e t) :
     t.native.limits = s.native.limits := by
-  cases move <;> first | rfl | exact NativeState.ingestKeepsLimits _ _ _
+  cases move <;> first
+  | rfl
+  | exact NativeState.ingestKeepsLimits _ _ _
+  | exact NativeState.captureGapKeepsLimits _ _ _ _
 
 /-- Intake records the arrival at the wall-clock sample already in the runner.
 It does not claim that the connection or retirement has happened. -/
@@ -477,12 +600,12 @@ theorem daemonFleetDecisionIgnoresGit {s t : State} {e : TimedFleet.Event}
     (step : Step {} s .daemon (.fleet e) t) (other : OpaqueMerge.State) :
     Step {} { s with merge := other } .daemon (.fleet e) { t with merge := other } := by
   cases step with
-  | fleet move mode gap _ parent native =>
-    exact .fleet _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native
-  | admission move mode gap _ parent native =>
-    exact .admission _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native
-  | parent move mode gap _ native =>
-    exact .parent _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) native
+  | fleet move mode gap _ parent native drain =>
+    exact .fleet _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native drain
+  | admission move mode gap _ parent native drain =>
+    exact .admission _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) parent native drain
+  | parent move mode gap _ native drain =>
+    exact .parent _ move mode gap (originalPermitsFleetEvent (rules := {}) rfl _ _) native drain
 
 theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {event : Event}
     (step : Step rules s p event t) :
@@ -490,14 +613,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   cases step
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
-  · rename_i attached _ _ _
-    have bound : s.modeIssue = some attached := by assumption
-    have observed : observeMode s.fleet attached s.mode := by assumption
-    refine ⟨rfl, fun _ issue tracked => ?_⟩
-    have same : attached = issue := Option.some.inj (bound.symm.trans tracked)
-    subst issue
-    obtain ⟨row, found, _, _⟩ := observed
-    exact reflectModeObserves ⟨row, found⟩ _
+  · exact ⟨rfl, fun _ issue tracked => keepsReflectedMode s _ _ (by assumption) (by assumption) issue tracked⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
@@ -510,6 +626,7 @@ theorem Step.preservesModeAttachment {rules : Rules} {s t : State} {p : Part} {e
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, fun _ => by assumption⟩
   · exact ⟨rfl, id⟩
+  · exact ⟨rfl, fun _ => by assumption⟩
 
 abbrev Path (rules : Rules) := Fleet.Path (Step rules)
 
@@ -572,7 +689,7 @@ theorem modeTraceEmbeds {rules : Rules} {a b : OpaqueModeDrain.State}
   induction trace with
   | initial => exact .initial
   | next _ move ih =>
-    exact .next ih (by simpa only [attachMode, overwriteMode, Option.map_none] using
+    exact .next ih (by simpa only [attachMode, overwriteMode, Option.map_none, NativeState.afterAttachedModeDefault] using
       (Step.mode (attachMode fleet merge issue _) move rfl (reflectModeObserves available _)))
 
 theorem mergeTraceProjects {rules : Rules} {a b : State} (trace : Path rules a b) :
@@ -724,7 +841,7 @@ private theorem embedModeControl {mutation : OpaqueModeDrain.Variant} {before af
   ⟨_, _, _, owner, event, rfl, modeTraceEmbeds original merge issue available,
     modeTraceEmbeds mutant merge issue available, reflectModeObserves available before,
     reflectModeObserves available after, by
-      simpa only [attachMode, overwriteMode, Option.map_none] using
+      simpa only [attachMode, overwriteMode, Option.map_none, NativeState.afterAttachedModeDefault] using
         (Step.mode (rules := { mode := mutation }) (attachMode fleet merge issue before) step
           rfl (reflectModeObserves available before)), violation⟩
 
@@ -866,7 +983,7 @@ theorem daemonGitReadControl (mode : OpaqueModeDrain.State) :
     .next .initial (moved _ rfl), ?_⟩
   intro t blocked
   cases blocked with
-  | fleet _ _ _ permits _ _ | admission _ _ _ permits _ _ | parent _ _ _ permits _ =>
+  | fleet _ _ _ permits _ _ _ | admission _ _ _ permits _ _ _ | parent _ _ _ permits _ _ =>
     exact permits.elim (by decide) (fun mismatch => Nat.noConfusion (congrArg OpaqueMerge.BaseRevision.id mismatch))
 
 def attachRequest (fleet : TimedFleet.State) (merge : OpaqueMerge.State) (mode : OpaqueModeDrain.State)
