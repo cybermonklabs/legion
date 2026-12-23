@@ -70,6 +70,7 @@ tests=(TestA TestB TestC TestD TestE)
 total=${TEST_TOTAL_SHARDS:-0}
 if [ "${1:-}" = -test.list ]; then
   [ -z "${LIST_FAILS:-}" ] || exit 1
+  printf '%s\n' "${GORACE:-unset}" >> "$TEST_TMPDIR/list-race"
   for i in "${!tests[@]}"; do
     if [ "$total" -le 1 ] || [ $((i % total)) -eq "$TEST_SHARD_INDEX" ]; then echo "${tests[$i]}"; fi
   done
@@ -77,6 +78,7 @@ if [ "${1:-}" = -test.list ]; then
 fi
 touch "$TEST_SHARD_STATUS_FILE" && writable=yes || writable=no
 echo "shard: ${TEST_SHARD_INDEX:-unset} of ${TEST_TOTAL_SHARDS:-unset}, status file writable: $writable"
+echo "race: ${GORACE:-unset}"
 printf 'arg: %s\n' "$@"
 SH
 chmod +x "$work/inner" "$work/late-inner" "$work/check" "$work/sharded-inner"
@@ -139,7 +141,7 @@ check "with the deadline already past, the inner reads 1 s, never 0" "$(is "$(ti
 
 echo "shard"
 mkdir -p "$work/shard.tmp"
-run shard env TEST_TOTAL_SHARDS=0 TEST_SHARD_INDEX=0 "$wrapper" --shard 1 3 --check "$work/check" "$work/sharded-inner" -test.v
+run shard env TEST_TOTAL_SHARDS=0 TEST_SHARD_INDEX=0 'GORACE=halt_on_error=1 atexit_sleep_ms=40' "$wrapper" --shard 1 3 --check "$work/check" "$work/sharded-inner" -test.v
 check "it passes" "$(is "$(cat "$work/shard.status")" 0)"
 check "the inner runs as shard 1 of 3, and can write the status file rules_go touches" \
   "$(contains "$(cat "$work/shard.out")" '^shard: 1 of 3, status file writable: yes$')"
@@ -151,6 +153,10 @@ check "declared-tests.txt holds every test it declares" \
 check "the check reads both lists' paths" \
   "$(is "$(lines "$work/check.env")" "$work/shard.outputs/shard-tests.txt $work/shard.outputs/declared-tests.txt")"
 check "it says how many of the tests the shard runs" "$(contains "$(cat "$work/shard.err")" 'shard 1 of 3: 2 of the 5 tests')"
+check "both list-only invocations turn off only the race exit delay" \
+  "$(is "$(cat "$work/shard.tmp/list-race")" $'halt_on_error=1 atexit_sleep_ms=40 atexit_sleep_ms=0\nhalt_on_error=1 atexit_sleep_ms=40 atexit_sleep_ms=0')"
+check "the test itself keeps the original race options" \
+  "$(contains "$(cat "$work/shard.out")" '^race: halt_on_error=1 atexit_sleep_ms=40$')"
 
 echo "shard refusals"
 run past_count "$wrapper" --shard 3 3 "$work/sharded-inner"
