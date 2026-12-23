@@ -63,7 +63,7 @@ private def signal : Nat → Option SenderAction
   | 10 => some (.receive stopRef)
   | _ => none
 
-private structure Shutdown (rules : Rules) (s : RuleRunner.State) : Prop where
+structure Shutdown (rules : Rules) (s : RuleRunner.State) : Prop where
   context : RootShutdown.Context rules s
   held : RootShutdown.res ∈ (fleet (RootShutdown.retired s)).occupied
   grant : RuleRunner.DurableReply (RootShutdown.released s) grantRef = some grantReply
@@ -75,7 +75,7 @@ private structure Shutdown (rules : Rules) (s : RuleRunner.State) : Prop where
 
 /-- The root shutdown and both ordinary mail receipts leave the typed work
 cursor untouched. Both retry comparisons can use this same suffix. -/
-private def suffix {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s) : Prefix rules 11 where
+def suffix {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s) : Prefix rules 11 where
   state := state s
   sender := mail
   owner := owner
@@ -103,6 +103,16 @@ private def suffix {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s)
     · exact stop.2.1
     · exact stop.2.2
     · omega
+
+theorem suffixStarts {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s) :
+    (suffix w).state 0 = s ∧ (suffix w).sender 0 = {} := ⟨rfl, rfl⟩
+
+theorem suffixEnds {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s) :
+    (suffix w).state 11 = RootShutdown.released s := rfl
+
+#print axioms suffix
+#print axioms suffixStarts
+#print axioms suffixEnds
 
 private theorem ordinarySuffix (merge : OpaqueMerge.State) (variant : RequestTransport.Variant) :
     Shutdown { request := variant } (recovered merge) := by
