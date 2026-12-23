@@ -1,19 +1,19 @@
 """Single-attempt Anthropic Messages transport for the configured HDO route."""
 
+import json
+import os
+import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.client import HTTPException
-import json
-import os
 from pathlib import Path
-import re
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from reply_framing import FramingStatus, FramingValidator, parse_trailing_object
 from sources import NoRedirect, SourceError, credential, redact_credentials
-
 
 _MESSAGES = '/v1/messages'
 _BATCHES = _MESSAGES + '/batches'
@@ -38,11 +38,13 @@ class ReviewReply:
 
     A batch result stopped by the model or by a size limit has an empty body.
     Only a size stop ('context_limit' or 'max_tokens') may lack a model.
+    Only an opt-in batch read sets framing_status, and only if it parses text.
     """
 
     body: dict
     model: str | None
     reason: str | None = None
+    framing_status: FramingStatus | None = None
 
 
 class GatewayStop(RuntimeError):
@@ -208,7 +210,7 @@ def _size_output(model, reason):
     return ReviewReply({}, model, reason), {'model': model}
 
 
-def _message_output(reply, *, allow_size_stop=False):
+def _message_output(reply, *, allow_size_stop=False, framing_validator=None, expected_model=None):
     if not isinstance(reply, dict):
         raise GatewayStop('invalid_response')
     blocks = reply.get('content')
@@ -222,7 +224,8 @@ def _message_output(reply, *, allow_size_stop=False):
         if allow_size_stop and is_message and reason in ('context_limit', 'max_tokens'):
             return _size_output(reply.get('model'), reason)
         raise GatewayStop(reason, error_code=_error_code(reply))
-    if reply.get('type', 'message') != 'message' or 'error' in reply or stop != 'end_turn':
+    default_type = 'message' if framing_validator is None else None
+    if reply.get('type', default_type) != 'message' or 'error' in reply or stop != 'end_turn':
         raise GatewayStop('invalid_response', error_code=_error_code(reply))
     model = _checked(reply.get('model'), _MODEL, 'invalid_model')
     if not isinstance(blocks, list):
@@ -242,8 +245,18 @@ def _message_output(reply, *, allow_size_stop=False):
     counts = {} if not isinstance(usage, dict) else {
         name: count for name in _TOKEN_COUNTS if type(count := usage.get(name)) is int and count >= 0
     }
-    output = _json_object(''.join(text), wrong_type='invalid_output_schema')
-    return ReviewReply(output, model), {'model': model, **counts}
+    metadata = {'model': model, **counts}
+    if framing_validator is None:
+        output = _json_object(''.join(text), wrong_type='invalid_output_schema')
+        return ReviewReply(output, model), metadata
+    if model != expected_model:
+        return ReviewReply({}, model, 'model_mismatch'), metadata
+
+    output, status = parse_trailing_object(''.join(text), framing_validator)
+    metadata['framing_status'] = status
+    if output is None:
+        return ReviewReply({}, model, reason=status, framing_status=status), metadata
+    return ReviewReply(output, model, framing_status=status), metadata
 
 
 def _processing_status(reply):
@@ -436,8 +449,14 @@ class ReviewGateway:
             self._record({'status': status, **scope})
         return status
 
-    def batch_results(self, batch_id: str) -> dict[str, ReviewReply]:
+    def batch_results(self, batch_id: str, *, framing_validator: FramingValidator | None = None,
+                      expected_model: str | None = None) -> dict[str, ReviewReply]:
+        """Read results strictly, or normalize framing for one exact serving model."""
         ident = _checked(batch_id, _BATCH_ID, 'invalid_batch_id')
+        if framing_validator is not None:
+            _checked(expected_model, _MODEL, 'invalid_model')
+        elif expected_model is not None:
+            raise GatewayStop('invalid_request')
         scope = {'batch_id': ident}
         outputs, trace = {}, []
         with self._attempt('batch_results_started', scope):
@@ -465,7 +484,9 @@ class ReviewGateway:
                             raise GatewayStop('invalid_response', error_code=_error_code(result))
                         message = result.get('message')
                         try:
-                            output, metadata = _message_output(message, allow_size_stop=True)
+                            output, metadata = _message_output(message, allow_size_stop=True,
+                                                               framing_validator=framing_validator,
+                                                               expected_model=expected_model)
                         except GatewayStop as error:
                             if error.reason not in ('invalid_json', 'invalid_output_schema'):
                                 raise

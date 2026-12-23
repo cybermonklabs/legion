@@ -6,6 +6,47 @@ Each command has its own `--help`.
 Run `bazel test //tools/instruction-analysis:unittest_test` from the repository root to test the tool with synthetic data.
 Do not put live input or output in this checkout.
 
+## Score an action and replay a request
+
+Run `instruction_analysis.py scorer requirement --input <file> --out <file> --trace <file>` to build a rubric.
+The input is JSON with a kind `definition` and a list of development `corrections`.
+Use `scorer validate --requirement <file> --input <file> --seed <integer> --out <file> --trace <file>` on a separate set of 20 failing and 20 applicable clean actions.
+Its input is JSON Lines with `id`, `expected` (`violates` or `satisfies`), `context`, and `action`.
+Give the preceding task and tool evidence in `context`. Omit the correction and any later events.
+Use the same action format for validation and replay: the first visible text block or proposed tool call. Give text as written. Give a tool call as JSON with `name` and `arguments`. Do not label a later block as the first action.
+
+Run `instruction_analysis.py rerun --help` for the launch, collect, score, and report commands.
+Set the gateway inputs used by `diagnose`. Provide a Cloud Storage reader credential as `ANALYSIS_CAPTURE_TOKEN_FILE` or `ANALYSIS_CAPTURE_TOKEN` for the exact-capture lane.
+Run Opus and Fable with the pinned batch dependencies in `requirements-batch.txt`.
+If the batch endpoint rejects a current provider option that live requests accept, `launch --live-anthropic-reason <reason>` keeps the option and records the live route. Use the same transport for qualification and comparison.
+Keep study input, capture pointers, responses and scores in a private directory outside the checkout.
+
+A study JSON object names `kind`, `name` (the passage and its version), `discovery_sessions`, `requirement`, `validation`, and `episodes`.
+Each episode gives its `episode_id`, `session_id`, `journal` (JSON Lines path), decisive assistant `entry_id`, `context`, and `tier`.
+Use `verified`, `reconstructed`, or `current-settings`. For the latter two give the exact prompt `proof` and provider `provider_options` for the stated tier. For `current-settings`, give `settings_source` as well.
+For native Anthropic reconstruction, pass `--native-omp-root <path>` to `rerun launch`. Supply a trusted [Oh My Pi release checkout](https://github.com/cybermonklabs/oh-my-pi/tree/ecd0e6103bd76d2b817c9241a34673c9f2a6592b) with its dependencies installed. Use the same checkout for qualification and comparison.
+Provide `decisive_raw_line`, the last physical line of the decisive journal record, and proof with `prompt_sha256` and the exact `loaded_passages`. The native path requires Linux network namespace isolation and Bun. Use `--native-bun` if Bun is not on `PATH`.
+Compute `prompt_sha256` from the UTF-8 bytes of `JSON.stringify` on the exact array of recorded system prompt blocks, in order.
+The native reader keeps the recorded compaction summary and later messages, applies recorded patches and prunes, and uses Oh My Pi's tool schema conversion. It neither restores earlier history nor runs any tool. Do not treat its output as a verified capture.
+To test the native reader with synthetic journals, run `python3 -m unittest native_replay_test` from this directory. Set `NATIVE_REPLAY_OMP_ROOT` and `NATIVE_REPLAY_BUN` to the checkout and executable to exercise native parsing and schema conversion.
+Each case names its `lead` and `unrelated` passage as `{path, text}`, where `path` is a list of JSON keys and array indices into the provider's instruction or message text. Include one `rewording`, and for the first two tiers include the original `correction` for the positive control.
+
+Use `launch --phase fidelity` for reconstructed requests. Collect and score its 20 unchanged attempts, then give its `scores.jsonl` to `launch --phase comparison --fidelity <file>`. Use the same gateway, kept headers, scorer context, and seed for both phases. The comparison receives fresh attempts.
+Run `collect` on an existing run directory to read each pending batch once. Run `score` after all responses arrive. If launch stops partway, keep that directory and collect its known batch receipts. Do not resubmit an ambiguous batch.
+`report` writes sample counts, results, and intervals separately for each evidence tier. Pass repeated `--run-dir` options to report a declared family of comparison runs with the same samples per arm. The report identifies the passages included in the correction for multiple comparisons. A single directory cannot adjust for other studies.
+For a separate preservation panel, provide `preservation` cases, `preservation_requirement`, and a passing `preservation_validation` for that rubric. Use `launch --phase preservation`. The report needs evidence that the unchanged arm preserves the original behavior.
+The runner records proposed tool calls as actions. It does not execute them.
+
+## Validate clarity measures
+
+Run `clarity fit --input <tuning.jsonl> --terms <terms.json> --out <lock.json>` on twenty failing and twenty clean actions. The terms file is a JSON array of internal names. Each action row gives `id`, `expected`, `action_kind`, and `action`. For tool sends, it may also give exact `recorded_files` or a verified `delivered_text` receipt. The reader never opens a path from a tool call.
+Use `clarity validate --input <held-out.jsonl> --lock <lock.json> --out <report.json>` on a separate panel. Unread actions count as errors. The report gives both class accuracies and their intervals.
+
+Run `pairwise prepare --cases <cases.jsonl> --model <id> --seed <integer> --requests <requests.jsonl> --key <key.jsonl>` with independently verified original and repaired answers. Give each case an `id`, `context` rows with `role` and `text`, `original` and `fixed`. Use the actual delivered text for tool sends.
+Submit only the request rows with `ReviewGateway.create_batch(list(read_rows(requests_path)))`. Save the resulting batch ID privately. Do not submit again to check progress. Keep the key out of model input.
+After `gateway.batch_status(batch_id)` returns `ended`, save the bound replies with `write_rows(replies_path, collect(gateway, batch_id, read_rows(requests_path), read_rows(key_path)))`. Import `collect` from `pairwise_measure`, `read_rows` and `write_rows` from `sources`, and construct the gateway with `ReviewGateway.from_environment(trace_path)`.
+Run `pairwise report --requests <requests.jsonl> --key <key.jsonl> --replies <replies.jsonl>` to print the validation in JSON. The controls use identical answers. An incomplete or failing validation does not qualify a judge for causal scoring.
+
 ## Check claims against tool results
 
 Run `instruction_analysis.py claims --start <UTC time> --end <UTC time> --transcript-store <events.jsonl> --legion-postgres <events.jsonl> --words <words.jsonl> --out-dir <new directory>`.

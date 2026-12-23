@@ -1,8 +1,21 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-deadline_test(
+_UNITTEST_DATA = glob(
+    ["**"],
+    exclude = ["**/__pycache__/**"],
+) + ["//:bazel_pins"]
+
+test_suite(
     name = "unittest_test",
+    tests = [
+        ":diagnosis_unittest_test",
+        ":replay_unittest_test",
+    ],
+)
+
+deadline_test(
+    name = "diagnosis_unittest_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
@@ -23,10 +36,25 @@ deadline_test(
         "unseen_sessions_test",
         "unseen_windows_test",
     ],
-    data = glob(
-        ["**"],
-        exclude = ["**/__pycache__/**"],
-    ) + ["//:bazel_pins"],
+    data = _UNITTEST_DATA,
+)
+
+deadline_test(
+    name = "replay_unittest_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "tools/instruction-analysis",
+        "scorer_test",
+        "rerun_test",
+        "reconstruct_test",
+        "replay_gateway_test",
+        "clarity_measure_test",
+        "native_replay_test",
+        "reply_framing_test",
+        "pairwise_measure_test",
+    ],
+    data = _UNITTEST_DATA,
 )
 
 filegroup(
