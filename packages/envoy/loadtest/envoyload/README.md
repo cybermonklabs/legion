@@ -1070,7 +1070,7 @@ The view (`DriverView`) gives:
 
 An observer's finalizer gets the recorded workload cut and a copy of the load sections (`FinalizationInput.WorkloadCutAt` and `Load`), and may set the record's `comparison` (`FinalizerResult.Comparison`, "Other parts of the record").
 
-The focused control and operation-client checks start actual listener binaries through this driver, not a shell listener or a client opened by the test process:
+The focused checks of the listener's observation address and operation clients start actual listener binaries through this driver, not a shell listener:
 
 ```sh
 go test -count=1 -parallel=1 -timeout=5m \
@@ -1079,8 +1079,8 @@ go test -count=1 -parallel=1 -timeout=5m \
 ```
 
 Run them from `packages/envoy`; the fixture builds the child with its observation tag, while the outer test needs none.
-The checks read the child's logged loopback control address and open its operation client through `POST /test/jsapi`.
-They compare its real request inbox, authorized NATS user, native advisory and program-map identity, and keep normal-build, core-only and refused-check cases.
+This line omits INFRA-8500's listener ("The native run files"), so its listener has no observation build, and the checks keep the cases that start no control: a normal build in an observed run and the observation build in a run of `core` alone get no `ENVOY_OBSERVATION_ADDR` and log no control address.
+A run that declares no operation user names none in its authorization or its program map, and refuses `OperationClient`; a generation's inbox prefix inside `_OPERATION` is refused.
 
 ## Side B's makers, checks and comparator
 
