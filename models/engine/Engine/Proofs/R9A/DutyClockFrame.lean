@@ -113,6 +113,12 @@ private theorem nativeObligations {s t : RuleRunner.State} {p e} (move : RuleRun
     | exact timedObligations (by assumption)
     | exact fun _ _ old => old
     | exact freshPutPreserves (by assumption)
+    | (expose_names
+       cases successor with
+       | none => exact fun _ _ old => old
+       | some id =>
+         obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, fresh⟩ := allowed
+         exact freshPutPreserves fresh.2.2.1)
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
     | exact fun _ _ old => old

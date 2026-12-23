@@ -30,7 +30,8 @@ private theorem nativeKeepsForeignControl {s t : NativeDrain.State} {f g p e i}
   cases move <;> try rfl
   all_goals
     expose_names
-    simp [NativeDrain.State.setControl, put, foreign _ rfl rfl, NativeDrain.State.handoverGrantsKeepsControl]
+    simp [NativeDrain.State.setControl, put, foreign _ rfl rfl,
+      NativeDrain.State.handoverGrantsKeepsControl, NativeDrain.State.freezeWorkers]
 
 private theorem attachedNoPhaseWrite {s t : OpaqueModeDrain.State} {p e}
     (move : OpaqueModeDrain.Step .original s p e t) (quiet : NativeDrain.mirrorsControl e = false) :
