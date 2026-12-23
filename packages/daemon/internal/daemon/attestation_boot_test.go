@@ -16,24 +16,25 @@ import (
 // Dispatch (workflowRuntime.openUncountedRuns).
 const queuedOpenAttestationsLine = "queued the attestations of open runs onto Dispatch"
 
-// The boot sends Dispatch an attestation an earlier release wrote: that release wrote
-// task_attestations and queued no attestation_record row, and the boot's step that opens the runs
-// an earlier release began (openUncountedRuns) queues one row of that attestation's key and logs
-// the count, 1. A second boot, the first boot's row still queued, queues nothing more and logs no
-// count. With the boot's call to record.Store.QueueOpenAttestations removed, the first boot queues
-// no row and this test fails.
-func TestTheBootQueuesTheAttestationAnEarlierReleaseWrote(t *testing.T) {
+// The boot sends Dispatch again an attestation whose queued row has gone: the boot's step that
+// opens the runs an earlier release began (openUncountedRuns) queues one row of that attestation's
+// key and logs the count, 1. A row that names no step record, as an earlier release wrote it, stays
+// local, since Dispatch cannot take it. A second boot, the first boot's row still queued, queues
+// nothing more and logs no count. With the boot's call to record.Store.QueueOpenAttestations
+// removed, the first boot queues no row and this test fails.
+func TestTheBootQueuesAgainAnAttestationThatNamesItsRun(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, attestationIssue)
 	key, generation := attestationIssue.Key, attestationIssue.Generation
-	// What an earlier release wrote: an attestation on the issue's default plan, which
-	// putOutboxIssue stored, its task's step 3 attesting the task, and no outbox row of it.
-	if _, err := pool.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-		values ($1, $2, 'default', 'default', 3, 2, 1, 'implementation-a', 'joined-a', 'pass', '')`, key, int64(generation)); err != nil {
-		t.Fatalf("seed the attestation an earlier release wrote: %v", err)
+	// Two attestations on the issue's default plan, which putOutboxIssue stored, its task's steps 3
+	// and 4 attesting the task, and no outbox row of either: step 3's names its run, step 4's none.
+	if _, err := pool.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report, step_id)
+		values ($1, $2, 'default', 'default', 3, 2, 1, 'implementation-a', 'joined-a', 'pass', '', '0b5e5a3e-8a43-4d2c-9a4e-3f1d1d2a7b10'),
+			($1, $2, 'default', 'default', 4, 2, 1, 'implementation-a', 'joined-a', 'pass', '', '')`, key, int64(generation)); err != nil {
+		t.Fatalf("seed the attestations: %v", err)
 	}
 
 	logged := &syncBuffer{}
