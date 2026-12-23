@@ -3103,7 +3103,7 @@
             "action_id": { "$ref": "#/$defs/UUID" },
             "task_id": { "$ref": "#/$defs/TaskKey" },
             "work_label": { "type": "string" },
-            "model": { "type": "string" }
+            "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
           }
         }
       }

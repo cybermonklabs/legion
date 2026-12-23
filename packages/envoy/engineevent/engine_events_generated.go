@@ -1121,7 +1121,7 @@ type WorkSessionRequestedArchitect struct {
 		ActionID       UUID             `json:"action_id"`
 		TaskID         TaskKey          `json:"task_id"`
 		WorkLabel      string           `json:"work_label"`
-		Model          string           `json:"model"`
+		Model          *string          `json:"model"`
 	} `json:"payload"`
 }
 

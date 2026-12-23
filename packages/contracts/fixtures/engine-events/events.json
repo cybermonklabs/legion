@@ -1926,6 +1926,31 @@
         "work_label": "Reproduce the failure",
         "model": "test-model"
       }
+    },
+    {
+      "event_id": "dispatch-53",
+      "event_seq": 53,
+      "type": "work.session_requested",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 59,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000054",
+        "role": "tester",
+        "runtime_handle": "rh_00000000-0000-4000-8000-000000000055",
+        "agent_key": null,
+        "record_revision": 7,
+        "authority_epoch": 1,
+        "decision_id": "00000000-0000-4000-8000-000000000056",
+        "action_id": "00000000-0000-4000-8000-000000000057",
+        "task_id": "build",
+        "work_label": "Check the build",
+        "model": null
+      }
     }
   ],
   "work.session_requested.engine": [
