@@ -562,42 +562,65 @@ func TestARecoveryPointAnEarlierBuildWroteAnswersNeedsBesideBlockedBy(t *testing
 // beside a malformed duplicate.
 func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 	t.Parallel()
+	type createIssueInput struct {
+		BlockedBy []string `json:"blocked_by"`
+	}
+	type updateIssueInput struct {
+		BlockedBy *[]string `json:"blocked_by"`
+	}
+	type patchIssueV2Input struct {
+		updateIssueInput
+	}
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	keys := createListedIssues(t, handler, "DUPDEC", 3)
 	first, last := fmt.Sprintf(`[%q]`, keys[1]), fmt.Sprintf(`[%q]`, keys[2])
 	for _, route := range []struct {
 		method, path, owner string
+		input               func() any
 	}{
-		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
-		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
-		{http.MethodPost, "/api/v2/issues", "createIssueInput"},
-		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input"},
+		{http.MethodPost, "/api/v1/issues", "createIssueInput", func() any { return &createIssueInput{} }},
+		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput", func() any { return &updateIssueInput{} }},
+		{http.MethodPost, "/api/v2/issues", "createIssueInput", func() any { return &createIssueInput{} }},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], "patchIssueV2Input", func() any { return &patchIssueV2Input{} }},
 	} {
 		for _, raw := range []string{`"bad"`, `42`, `{}`, `true`, `["SPELL-2",7]`, `[["SPELL-2"]]`, `[null,{}]`} {
 			body := `{"blocked_by":` + raw + `}`
+			stringListErr := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
+			if stringListErr == nil {
+				t.Fatalf("%s accepted malformed blocked_by %s", route.owner, raw)
+			}
 			_, got := decodeIssueWaits(issueDependencyMembers{blockedBy: json.RawMessage(raw), owner: route.owner}, []byte(body))
-			if got == nil || !strings.Contains(got.Error(), "blocked_by") {
-				t.Fatalf("%s blocked_by %s: the route's refusal %v, want one naming blocked_by", route.owner, raw, got)
+			want := "invalid JSON body: " + stringListErr.Error()
+			if got == nil || got.Error() != want {
+				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
 			}
 		}
 		for _, row := range []struct {
-			name, members string
-			want          []string
+			name, members   string
+			want            []string
+			needsPrecedence bool
 		}{
-			{"malformed first, valid last", `"blocked_by":"bad","blocked_by":` + last, nil},
-			{"case-folded malformed first", `"Blocked_By":"bad","blocked_by":` + last, nil},
-			{"malformed element first", `"blocked_by":[7],"blocked_by":` + last, nil},
-			{"malformed first, null last", `"blocked_by":"bad","blocked_by":null`, nil},
-			{"malformed first, identical final pair", `"blocked_by":"bad","blocked_by":` + last + `,"needs":` + last, nil},
-			{"valid repeated arrays", `"blocked_by":` + first + `,"blocked_by":` + last, []string{keys[2]}},
-			{"case-folded valid repeated arrays", `"Blocked_By":` + first + `,"blocked_by":` + last, []string{keys[2]}},
-			{"valid repeated identical arrays", `"blocked_by":` + last + `,"blocked_by":` + last, []string{keys[2]}},
-			{"valid repeated array then empty", `"blocked_by":` + first + `,"blocked_by":[]`, []string{}},
-			{"different needs after malformed duplicate", `"blocked_by":"bad","blocked_by":` + first + `,"needs":` + last, []string{keys[2]}},
-			{"different needs before malformed duplicate", `"needs":` + last + `,"blocked_by":"bad","Blocked_By":` + first, []string{keys[2]}},
+			{"malformed first, valid last", `"blocked_by":"bad","blocked_by":` + last, nil, false},
+			{"case-folded malformed first", `"Blocked_By":"bad","blocked_by":` + last, nil, false},
+			{"malformed element first", `"blocked_by":[7],"blocked_by":` + last, nil, false},
+			{"malformed first, null last", `"blocked_by":"bad","blocked_by":null`, nil, false},
+			{"malformed first, identical final pair", `"blocked_by":"bad","blocked_by":` + last + `,"needs":` + last, nil, false},
+			{"valid repeated arrays", `"blocked_by":` + first + `,"blocked_by":` + last, []string{keys[2]}, false},
+			{"case-folded valid repeated arrays", `"Blocked_By":` + first + `,"blocked_by":` + last, []string{keys[2]}, false},
+			{"valid repeated identical arrays", `"blocked_by":` + last + `,"blocked_by":` + last, []string{keys[2]}, false},
+			{"valid repeated array then empty", `"blocked_by":` + first + `,"blocked_by":[]`, []string{}, false},
+			{"different needs after malformed duplicate", `"blocked_by":"bad","blocked_by":` + first + `,"needs":` + last, []string{keys[2]}, true},
+			{"different needs before malformed duplicate", `"needs":` + last + `,"blocked_by":"bad","Blocked_By":` + first, []string{keys[2]}, true},
 		} {
 			t.Run(route.method+" "+route.path+"/"+row.name, func(t *testing.T) {
 				body := `{"project":"DUPDEC","title":"Duplicate dependency members","force":true,` + row.members + `}`
+				stringListErr := json.NewDecoder(strings.NewReader(body)).Decode(route.input())
+				if (row.want == nil || row.needsPrecedence) && stringListErr == nil {
+					t.Fatal("the []string decoder accepted the malformed blocked_by control")
+				}
+				if row.want != nil && !row.needsPrecedence && stringListErr != nil {
+					t.Fatalf("the []string decoder refused valid repeated arrays: %v", stringListErr)
+				}
 				before := readTestIssue(t, handler, keys[0])
 				count := countRows(t, database, `select count(*) from issues where project_key = 'DUPDEC'`)
 				request := rawJSONRequest(route.method, route.path, body)
@@ -605,7 +628,11 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 				response := httptest.NewRecorder()
 				handler.ServeHTTP(response, request)
 				if row.want == nil {
-					requireRefusal(t, row.name, response, "INVALID_JSON", "blocked_by")
+					want := "invalid JSON body: " + stringListErr.Error()
+					requireRefusal(t, row.name, response, "INVALID_JSON", want)
+					if got := decodeBody[errorBody](t, response); got.Error != want {
+						t.Fatalf("refusal text = %q, want the []string decoder's %q", got.Error, want)
+					}
 					requireDependencyIssueUnchanged(t, handler, row.name, before)
 					if after := countRows(t, database, `select count(*) from issues where project_key = 'DUPDEC'`); after != count {
 						t.Fatalf("refused write changed the issue count from %d to %d", count, after)
