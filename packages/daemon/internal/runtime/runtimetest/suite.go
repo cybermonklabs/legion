@@ -5,6 +5,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -20,6 +21,9 @@ type Fixture struct {
 	// CheckFrozen reads whether the place is frozen independently of the
 	// Freeze and Thaw replies. It is required when Runtime implements Freezer.
 	CheckFrozen func(context.Context, runtime.Locator, bool) error
+	// StopGrace is how long an asynchronous stop can take to end a process.
+	// A runtime that waits for the stop itself can leave it zero.
+	StopGrace time.Duration
 }
 
 // Run checks the tmux and worker-launcher contract without interpreting a
@@ -44,6 +48,7 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 			awaitStopped(t, ctx, f.Runtime, first)
 			// A delayed stop for the old process must leave its replacement and the other role alive.
 			stop(t, ctx, f.Runtime, first)
+			holdAlive(t, ctx, f.Runtime, f.StopGrace, next, peer)
 			if freezer, ok := f.Runtime.(runtime.Freezer); ok {
 				freezeAndThaw(t, ctx, f, freezer, next)
 			}
@@ -131,20 +136,9 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, locators
 			if !ok {
 				t.Fatalf("observe closed before reporting live locators %v", pending)
 			}
-			loc, watching := want[obs.Locator.Claim]
-			if !watching {
-				t.Fatalf("observe reported an unknown claim %s", obs.Locator.Claim)
+			if checkLiveObservation(t, want, obs) {
+				delete(pending, obs.Locator.Claim)
 			}
-			if obs.Kind != runtime.Alive {
-				if obs.Locator.Incarnation == loc.Incarnation && (obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess) {
-					t.Fatalf("observe reported live %s/%s as %s: %s", loc.Claim, loc.Incarnation, obs.Kind, obs.Detail)
-				}
-				continue
-			}
-			if !reflect.DeepEqual(obs.Locator, loc) {
-				t.Fatalf("observe reported the wrong live incarnation for %s: got %s, want %s", loc.Claim, obs.Locator.Incarnation, loc.Incarnation)
-			}
-			delete(pending, loc.Claim)
 		}
 	}
 	cancel()
@@ -154,10 +148,66 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, locators
 		select {
 		case <-ctx.Done():
 			t.Fatalf("observe did not close after cancellation: %v", ctx.Err())
-		case _, ok := <-out:
+		case obs, ok := <-out:
 			if !ok {
 				return
 			}
+			checkLiveObservation(t, want, obs)
+		}
+	}
+}
+
+func checkLiveObservation(t *testing.T, want map[claim.Token]runtime.Locator, obs runtime.Observation) bool {
+	t.Helper()
+	loc, watching := want[obs.Locator.Claim]
+	if !watching {
+		t.Fatalf("observe reported an unknown claim %s", obs.Locator.Claim)
+	}
+	if obs.Kind != runtime.Alive {
+		if obs.Locator.Incarnation == loc.Incarnation && (obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess) {
+			t.Fatalf("observe reported live %s/%s as %s: %s", loc.Claim, loc.Incarnation, obs.Kind, obs.Detail)
+		}
+		return false
+	}
+	if !reflect.DeepEqual(obs.Locator, loc) {
+		t.Fatalf("observe reported the wrong live incarnation for %s: got %s, want %s", loc.Claim, obs.Locator.Incarnation, loc.Incarnation)
+	}
+	return true
+}
+
+func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time.Duration, locators ...runtime.Locator) {
+	t.Helper()
+	probe := func() {
+		for _, loc := range locators {
+			obs, err := rt.Probe(ctx, loc)
+			if err != nil {
+				t.Fatalf("probe %s/%s after the stale stop: %v", loc.Claim, loc.Incarnation, err)
+			}
+			if !reflect.DeepEqual(obs.Locator, loc) {
+				t.Fatalf("probe relabelled %s/%s as %s/%s", loc.Claim, loc.Incarnation, obs.Locator.Claim, obs.Locator.Incarnation)
+			}
+			if obs.Kind == runtime.Gone || obs.Kind == runtime.NotRecordedProcess {
+				t.Fatalf("a stop of the replaced incarnation ended %s/%s: %s: %s", loc.Claim, loc.Incarnation, obs.Kind, obs.Detail)
+			}
+		}
+	}
+	probe()
+	if grace <= 0 {
+		return
+	}
+	deadline := time.NewTimer(grace)
+	defer deadline.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatalf("waiting for the live locators to outlast the stop grace: %v", ctx.Err())
+		case <-tick.C:
+			probe()
+		case <-deadline.C:
+			probe()
+			return
 		}
 	}
 }

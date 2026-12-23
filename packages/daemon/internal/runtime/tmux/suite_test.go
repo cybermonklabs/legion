@@ -31,7 +31,8 @@ func TestRuntimeSuite(t *testing.T) {
 			}
 		})
 		return runtimetest.Fixture{
-			Runtime: r.rt,
+			Runtime:   r.rt,
+			StopGrace: r.rt.stopGrace,
 			Spec: func(role claim.Role, generation uint64) runtime.SpawnSpec {
 				spec := r.spec("LEGION-6", "LEGION-6", role)
 				spec.Generation = generation
