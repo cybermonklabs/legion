@@ -55,7 +55,7 @@ private theorem drainKeepsTransfer {s t : NativeDrain.State} {f g p e}
     intro i addr _
     simp only [NativeDrain.State.setRows]
     split <;> rename_i same
-    all_goals first | rfl | rw [same]
+    all_goals first | rfl | (rw [same] <;> rfl)
   case transfer =>
     expose_names
     intro issue addr unchanged
