@@ -100,8 +100,8 @@ recorded replacement, an unanswered wait, or the real cutover. -/
 theorem nativeArchitectDebtClassifies (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (service : Temporal r) {limits : Limits} (config : (r.state 0).native.limits = some limits)
     (n : Nat) (key : EscalationKey) (owed : ArchitectOwed (r.state n) key)
-    (drains : ∀ fence old, n ≤ fence → IssueFenceAt r key.issue old fence .a2 .a1 →
-      CutoverOwed r (fence + 1) key) :
+    (drains : ∀ j, (timed (r.state j)).current key → (fleet (r.state j)).hasAdmittedSlot key →
+      ∀ old target, IssueDrainPhase (r.state j) key.issue old target → CutoverOwed r j key) :
     ExecutableDuty r (project r input) n key := by
   apply Or.inr
   apply Or.inl
@@ -141,8 +141,20 @@ theorem nativeArchitectDebtClassifies (r : Runner Original) (input : InputTrace)
         cases target
         · exact ⟨phase, generation, event⟩
         · exact (different rfl).elim
+      have laterCut : n ≤ fence + 1 := by omega
+      have nextCurrent := current (fence + 1) laterCut
+      obtain ⟨_, res, held, belongs, _, _, _, _, paid⟩ := owed.1
+      have keeps := sameCurrentKeepsExactReservation r boot n (fence + 1) key res held belongs paid
+        (current n (Nat.le_refl _)) nextCurrent
+      obtain ⟨_, _, still, sameKey⟩ := keeps (fence + 1) laterCut (Nat.le_refl _)
+      have payment : res.route = .alreadyWorking ∨
+          ∃ reply, (fleet (r.state (fence + 1))).grantReplies res.id = some (.committed reply) :=
+        paid.imp (fun direct => direct) (fun ⟨reply, recorded⟩ =>
+          ⟨reply, Outbox.grantReplyPersists r n res.id (.committed reply) recorded (fence + 1) laterCut⟩)
+      have started := R9ADelivery.fenceStartsAndAdvances r ((r.configurationIsImmutable fence).trans config) exactFence
+      have drain := drains (fence + 1) nextCurrent ⟨res, still, sameKey, payment⟩ .a2 .a1 started.1
       have exit := actualDrainDischargesArchitectOwed r boot config n fence old key owed later exactFence
-        (drains fence old later exactFence) noReplacement idle noWait
+        drain noReplacement idle noWait
       exact ⟨fence, later, Or.inr (Or.inr (Or.inr (Or.inr exit)))⟩
   · exact ⟨n, Nat.le_refl _, Or.inr (Or.inr (Or.inl fun available => (joint available).elim))⟩
 

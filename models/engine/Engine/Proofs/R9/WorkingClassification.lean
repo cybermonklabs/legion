@@ -18,14 +18,12 @@ theorem workingCasesOfDrainAndReaderService (r : Runner Original) (input : Input
     (config : (r.state 0).native.limits = some input.limits) (outboxes : OutboxProgress r)
     (drains : ∀ n key, (timed (r.state n)).current key → (fleet (r.state n)).hasAdmittedSlot key →
       ∀ old target, IssueDrainPhase (r.state n) key.issue old target → CutoverOwed r n key)
-    (fenced : ∀ n key, ArchitectOwed (r.state n) key →
-      ∀ fence old, n ≤ fence → IssueFenceAt r key.issue old fence .a2 .a1 →
-        CutoverOwed r (fence + 1) key)
     (readerService : ∀ n key reader, (timed (r.state n)).current key →
       (fleet (r.state n)).hasAdmittedSlot key →
       RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key →
       (world (r.state n)).currentArchitect key reader →
-      ExecutableDuty r (project r input) n key ∨ LiveRelease r n key) :
+      ExecutableDuty r (project r input) n key ∨
+        ∃ ask, RegisteredWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) :
     ∀ n key row, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some row →
       row.key key.issue = key → row.row.status ≠ .done →
       (∀ stop, row.stopped = some stop → stop.stopped ≠ key) →
@@ -48,9 +46,11 @@ theorem workingCasesOfDrainAndReaderService (r : Runner Original) (input : Input
     · rcases nativeAdmittedArchitectCases r input boot causal service n key current admitted native with
         wait | owed | executable | ⟨reader, running⟩
       · exact Or.inr (Or.inr (Or.inl wait))
-      · exact Or.inl (nativeArchitectDebtClassifies r input boot service config n key owed (fenced n key owed))
+      · exact Or.inl (nativeArchitectDebtClassifies r input boot service config n key owed (fun j => drains j key))
       · exact Or.inl executable
-      · exact (readerService n key reader current admitted native running).imp id Or.inl
+      · rcases readerService n key reader current admitted native running with executable | wait
+        · exact Or.inl executable
+        · exact Or.inr (Or.inr (Or.inl wait))
     · exact Or.inr (Or.inr (Or.inr (Or.inr legacy)))
 
 #print axioms workingCasesOfDrainAndReaderService
