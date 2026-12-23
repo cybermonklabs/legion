@@ -102,8 +102,10 @@ structure Policy (rules : Rules) (Node Label : Type) where
     ∃ id, (∀ s, DutyOffer rules (view s) duty attempt → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = .daemon ∧ (choice a).event = .dutyInput duty attempt ∧
         DutyOffer rules (view s) duty attempt)
-  clock : ∃ id, (∀ s, scheduler.Enabled s id) ∧
-      ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
+  clock : ∃ id,
+    (∀ (states : Nat → Node) (actions : Nat → Label), (∀ n, scheduler.legal (states n) (actions n) (states (n + 1))) →
+      ∀ n, ∃ k ≥ n, scheduler.Enabled (states k) id) ∧
+    ∀ s a t, scheduler.serves id s a t → (timed (view s).state).now < (timed (view t).state).now
   clockFrame : ∀ s a t, scheduler.legal s a t → (timed (view s).state).now ≤ (timed (view t).state).now
   release : ∀ episode,
     ∃ id, (∀ s, (fleet (view s).state).release = .active episode →
@@ -115,7 +117,7 @@ structure Policy (rules : Rules) (Node Label : Type) where
     (choice a).event ≠ .releaseEndInput episode →
     (fleet (view t).state).release = .active episode ∧ (view t).state.native.releaseEnds episode = none
 
-private theorem assembleTemporal {rules : Rules} {r : Runner rules}
+theorem temporalOfServices {rules : Rules} {r : Runner rules}
     (native : ∀ {p selects}, NativeNeed p selects → Services r p selects)
     (stateService : ∀ {selects}, ScopedNeed selects → ServicesAt r .dispatch selects)
     (sender : ∀ {p action}, SenderNeed p action → SenderService r p action)
@@ -179,7 +181,7 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
           exact congrArg RuleRunner.State.modeIssue moved.2.1.1
       exact same.trans prior
   refine ⟨r, ⟨rfl, fun n => ⟨rfl, rfl, rfl, rfl, rfl, legal n⟩⟩,
-    assembleTemporal ?_ ?_ ?_ ?_ attachment ?_ ?_⟩
+    temporalOfServices ?_ ?_ ?_ ?_ attachment ?_ ?_⟩
   · intro part selects needed n recurrent
     obtain ⟨id, covers, selected⟩ := policy.native needed
     obtain ⟨m, later, served⟩ := recurrence n id fun k after => by
@@ -220,7 +222,7 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
     | zero => exact ⟨n, Nat.le_refl _, Nat.zero_le _⟩
     | succ deadline ih =>
       obtain ⟨m, past, elapsed⟩ := ih
-      obtain ⟨k, later, tick⟩ := recurrence m id (fun q _ => ⟨q, Nat.le_refl _, covers _⟩)
+      obtain ⟨k, later, tick⟩ := recurrence m id (fun q _ => covers states actions legal q)
       have prior := Nat.le_trans elapsed (clockMonotone m k later)
       have next : (timed (r.state k)).now < (timed (r.state (k + 1))).now :=
         selected _ _ _ tick
