@@ -180,7 +180,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
-	delivery := eventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
+	delivery := socketEventDelivery{server: s, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, epoch: epoch, ended: subscription.ended}
 	if !delivery.sendPage(ctx, replay.events) {
 		return
 	}
@@ -254,7 +254,7 @@ func (s *server) feedEvents(ctx context.Context, stream liveStreamer, sub string
 	}
 }
 
-type eventDelivery struct {
+type socketEventDelivery struct {
 	server *server
 	stream liveStreamer
 	sub    string
@@ -264,14 +264,14 @@ type eventDelivery struct {
 	ended  <-chan struct{}
 }
 
-func (d *eventDelivery) send(ctx context.Context, event relayedEvent) bool {
+func (d *socketEventDelivery) send(ctx context.Context, event relayedEvent) bool {
 	if !d.refresh(ctx) {
 		return false
 	}
 	return d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) == nil
 }
 
-func (d *eventDelivery) sendPage(ctx context.Context, events []relayedEvent) bool {
+func (d *socketEventDelivery) sendPage(ctx context.Context, events []relayedEvent) bool {
 	for _, event := range events {
 		if !d.send(ctx, event) {
 			return false
@@ -283,7 +283,7 @@ func (d *eventDelivery) sendPage(ctx context.Context, events []relayedEvent) boo
 // refresh repairs only the frames the writer discarded, not the still-queued
 // relay events or the unread part of a replay. Combining those ranges could
 // exceed the replay limit even though the original replay fit.
-func (d *eventDelivery) refresh(ctx context.Context) bool {
+func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 	for {
 		select {
 		case <-d.epoch:
@@ -323,7 +323,7 @@ func (d *eventDelivery) refresh(ctx context.Context) bool {
 	}
 }
 
-func (d *eventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
+func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
 	last := frames[len(frames)-1]
 	// Check the last row's identity in the read itself. A reset between the
 	// notification and this query must not match new events against old IDs.
