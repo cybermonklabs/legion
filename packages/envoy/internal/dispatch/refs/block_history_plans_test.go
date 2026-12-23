@@ -64,6 +64,13 @@ func blockHistoryReads(document, deleted refstest.SeededDocument) []blockHistory
 			}
 			return current, err
 		}},
+		{"RecordedBlockTextAt", func(ctx context.Context, q store.Queryer) (string, error) {
+			recorded, err := RecordedBlockTextAt(ctx, q, document.ID, seededKept, 3)
+			if err == nil && recorded == "" {
+				err = nothing
+			}
+			return recorded, err
+		}},
 		{"RemovedBlockNode (blockFirstVersion)", func(ctx context.Context, q store.Queryer) (string, error) {
 			removed, err := RemovedBlockNode(ctx, q, model.GraphNode{ID: document.ID}, node(seededDeleted), seededDeleted, refstest.SeededVersions)
 			if err != nil {

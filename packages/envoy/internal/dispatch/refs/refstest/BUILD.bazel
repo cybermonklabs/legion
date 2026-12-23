@@ -9,6 +9,7 @@ go_library(
         "block_texts.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
+        "main_410f5341_block_texts.go",
         "main_e4cb76f8_block_texts.go",
     ],
     # ContractFile reads store's contract SQL for every test that imports this helper.

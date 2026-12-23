@@ -25,7 +25,7 @@ import (
 //
 // A document hit that names a block is given its passage: the text of its document's latest
 // version that starts at most 150 characters before that block's start, cut to $4 characters. The
-// block's start is where its stored text (document_block_texts, its latest version) first stands
+// block's start is where its stored text (document_block_history, its latest version) first stands
 // in that markdown. A document no row holds, a block no row holds, or a block whose text the
 // latest version no longer holds answers no row, and the hit is given its snippet instead
 // (goingItemText).
@@ -53,7 +53,7 @@ select 'document', w.id, substr(v.markdown, greatest(1, strpos(v.markdown, t.tex
        null::text, null::text, null::int, null::text, null::text, null::text
   from wanted w
   join lateral (select ` + versions.TextOf("a") + ` as markdown from artifact_versions a where a.artifact_id = w.uuid order by a.number desc limit 1) v on true
-  join lateral (select b.text from document_block_texts b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
+  join lateral (select b.text from document_block_history b where b.artifact_id = w.uuid and b.block_id = w.block order by b.version desc limit 1) t on true
  where w.kind = 'document' and t.text <> '' and strpos(v.markdown, t.text) > 0
 union all
 select 'issue', i.key, null, i.status, i.assignee,

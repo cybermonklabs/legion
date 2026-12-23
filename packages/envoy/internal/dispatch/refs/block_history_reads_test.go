@@ -63,7 +63,8 @@ const historyCopyTicks = 100
 // in main's shape (refstest.AsMainLeavesThem); a later version this build writes; and the part_of
 // of every block in the store, where the block index places it (placeBlocks). The oracle stops
 // there and is read only through main's statements, frozen at e4cb76f8
-// (refstest.MainE4cb76f8*), over document_block_texts. The subject runs the copy to its end, the
+// (refstest.MainE4cb76f8*), and at 410f5341 for RecordedBlockTextAt, which main added later
+// (refstest.Main410f5341RecordedBlockTextAt), over document_block_texts. The subject runs the copy to its end, the
 // copy arm alone (docs.Service.CopyBlockTextsToTheEndForTest), and takes the contract migrations,
 // C1 and C2 (refstest.ApplyContract), so the spans alone serve its reads, through this build's
 // readers. Every row reads every block of every document at every version, and the version past
@@ -71,6 +72,7 @@ const historyCopyTicks = 100
 //
 //   - BlockTextAt: Exists, Indexed, Earliest, Text and RemovedVersion;
 //   - CurrentBlockText;
+//   - RecordedBlockTextAt, the text recorded at exactly each version;
 //   - Node, for a block a current version holds, and RemovedBlockNode, for one none holds: the
 //     maker its first version gives (blockFirstVersion), and RemovedBlockNode's every field;
 //   - RecordedBlockTexts, the read by which KeepRespelled keeps a candidate, for every key the
@@ -187,6 +189,8 @@ func rowCases() rowCaseList {
 		{row: "BlockTextAt", what: "a version the document does not have", reads: holds("exists=false")},
 		{row: "BlockTextAt", what: "a block a version recorded deleted", reads: func(_, answer string) bool { return !strings.HasSuffix(answer, " removed=0") }},
 		{row: "CurrentBlockText", what: "a block whose latest row records it deleted", reads: func(_, answer string) bool { return answer == `""` }},
+		{row: "RecordedBlockTextAt", what: "a version that recorded no text of the block", reads: func(_, answer string) bool { return answer == `""` }},
+		{row: "RecordedBlockTextAt", what: "a version that recorded a text of the block", reads: func(_, answer string) bool { return answer != `""` }},
 		{row: "Node and RemovedBlockNode", what: "a removed block", reads: holds("removed {")},
 		{row: "Node and RemovedBlockNode", what: "a block made at a known version", reads: holds(`made by [{"kind":"user"`)},
 		{row: "Node and RemovedBlockNode", what: "a block first seen after an unindexed version", reads: holds("made by [] at no time")},
@@ -371,6 +375,7 @@ func blockHistoryRows() []historyRow {
 	return []historyRow{
 		{"BlockTextAt", subjectBlockTextAt, oracleBlockTextAt},
 		{"CurrentBlockText", subjectCurrentBlockText, oracleCurrentBlockText},
+		{"RecordedBlockTextAt", subjectRecordedBlockTextAt, oracleRecordedBlockTextAt},
 		{"Node and RemovedBlockNode", subjectBlockNodes, oracleBlockNodes},
 		{"RecordedBlockTexts", subjectRecordedBlockTexts, oracleRecordedBlockTexts},
 		{"KeepRespelled", keptRespelled, keptRespelled},
@@ -530,6 +535,28 @@ func oracleCurrentBlockText(ctx context.Context, database *store.Store, document
 			}
 			body := deref(current)
 			answer(r.document.key(r.block, 0), shownText(&body))
+			return nil
+		})
+	})
+}
+
+func subjectRecordedBlockTextAt(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
+	return readEach(pinnedReads(documents), func(r pinnedRead) (string, string, error) {
+		recorded, err := refs.RecordedBlockTextAt(ctx, database.Pool, r.document.id, r.block, r.version)
+		return r.document.key(r.block, r.version), shownText(&recorded), err
+	})
+}
+
+// oracleRecordedBlockTextAt is main's RecordedBlockTextAt at 410f5341: its statement, which
+// answers "" for a version the document does not have or that recorded no text of the block.
+func oracleRecordedBlockTextAt(ctx context.Context, database *store.Store, documents []readDocument) (map[string]string, error) {
+	return batchEach(ctx, database, pinnedReads(documents), func(batch *pgx.Batch, r pinnedRead, answer func(string, string)) {
+		batch.Queue(refstest.Main410f5341RecordedBlockTextAt, r.document.id, r.block, r.version).QueryRow(func(row pgx.Row) error {
+			var recorded string
+			if err := row.Scan(&recorded); err != nil {
+				return err
+			}
+			answer(r.document.key(r.block, r.version), shownText(&recorded))
 			return nil
 		})
 	})
