@@ -1,0 +1,167 @@
+---
+title: The backlink count
+---
+## The backlink count
+
+Each server keeps the number of things that reference each issue, the count the issue pages show beside "Referenced by", in the background.
+Every write to what that count reads leaves a mark in its own transaction, and each server counts the issues the marks name again after the write and stores the counts.
+These loops run in every server, and all but the daily sweep take no lease:
+two servers never count one issue at once, since each count takes that issue's own claim row.
+
+- **The definition.**
+  The stored counts belong to a count definition:
+  a hash of what the server's build counts with (the count's statement, the tables, columns and functions it reads, and the code that decides which reader may see what) and of how the database reads those objects now.
+  Each server registers its definition when it starts, before it serves.
+  A new version whose count differs, or a migration that changes something the count reads, makes a new definition, and the counts of the old one are no longer read.
+  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the whole source files of that rule (`graphstore/author.go`, `model/canonical_login.go`, and `internal/fold/fold.go`).
+  An edit to one of those files, a comment included, makes a new definition and refill.
+  Registration takes the advisory lock distribution takes, refreshes `seen_at` and `catalog_rows` for an existing definition, and logs `dispatch: backlink count definition registered`.
+  A failed registration is logged and tried again on the next identity tick.
+
+- **The definition timer.**
+  Every second each server reads the objects its count reads, in one statement, and registers its definition again when a migration changed them, whichever server ran that migration.
+  If a function the count calls is no longer the one the server's own migrations made, the server cannot tell what that function reads now:
+  it counts nothing and reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming the function, until the server that made the change replaces it in the roll.
+  The timer reads the full fingerprint, a catalog-row stamp (G2), and the md5 of each listed function's and view's installed definition together.
+  G2 hashes database-local oids and `xmin` values for the counted columns, view rewrite rules, listed functions, the public `issue_backlink_mark_*` triggers and their functions, and the fingerprint function;
+  it omits `pg_class.xmin`, which also changes for unrelated work, but reads `pg_class.relnamespace` to scope the triggers.
+  Registration reads G2 and the fingerprint in one statement, so a catalog change cannot pair a new stamp with an old fingerprint.
+  If only G2 moves, the timer refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
+  The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
+  A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
+  A change to both makes stored reads miss immediately, before the next tick:
+  the `stored_or_live` form, which the issue page (`IssuePage`) sends, answers the live count, and the `stored` form, which the outline page (`IssueOutlinePage`) sends, answers null.
+  Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until the timer refreshes the stamp.
+  An unrelated table or unread column changes neither value and leaves counts available.
+  A name outside the stamped rows is checked by the full fingerprint on the next tick, not by G2 before it.
+  An unverifiable function or view logs its `process` and `object` once for each change observed until every md5 matches again;
+  during a roll, the build whose migrations made that definition fills, and the older build counts nothing until replaced.
+
+- **The mark loop.**
+  It counts the issues the marks name, woken by each write's commit and every 5 seconds besides.
+  Marks notify `dispatch_issue_backlink_marks` at commit.
+  Registration of a definition the process did not hold wakes the mark loop and fill immediately.
+  After a pass skips an issue whose claim another worker holds, it also wakes at the next count notice on `dispatch_issue_backlink_counts` or the end of a round of its own fill that counted an issue;
+  if still claimed, it waits for another such commit or the fallback tick.
+  It counts an issue only once the oldest mark it owes the issue is 250 ms old, so the writer's page reads the issue again before the count runs and a burst of writes to one issue is counted once;
+  after a pass leaves such issues, it wakes when the first of them reaches that age, so each is counted at its own 250 ms.
+  The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
+  Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
+  Unchanged parts keep their generation and `counted_at`, send no notice, and log `dispatch: backlink count unchanged` with the same fields.
+
+- **The fill.**
+  After a deploy whose definition has no stored counts, the first deploy of this count among them, each server counts every issue that has none, the issues with the most links first, beside the mark loop.
+  Until the fill reaches an issue, there is no stored count of it to read.
+  `issue_backlink_count_definitions` records when the fill started and ended.
+  The first round records `fill_started_at`; a round whose REPEATABLE READ snapshot finds no missing count records `fill_ended_at`.
+  A new issue made during the fill is counted by a later round or the mark loop before the fill ends, and an issue whose claim is held is left for a later round.
+  Each count of the fill runs with `max_parallel_workers_per_gather = 0`, so the fill takes no parallel worker, and less CPU, from the reads it runs beside.
+  The fill counts up to N issues at once across every server of a definition, each count holding one of the definition's N slots (transaction advisory locks), except at the start of its order:
+  the issues of at least 20,000 links, up to the last that keeps the running sum of links within 228,000, are counted one at a time, so no other count of the fill runs on any server beside one of them.
+  Such a count first reserves the fill, one reservation at a time;
+  while it waits no new count takes a slot, so it starts as soon as the counts running when it reserved have ended, and it then holds all N slots.
+  That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one.
+  The mark loop and the sweep take no slot.
+  After the fill ends, the process checks every five seconds whether it holds a definition that still needs filling, and at once when registration wakes it.
+
+- **The report.**
+  Once a minute each server reports how long the oldest mark of its definition has waited for its count, whether or not a mark waits:
+  as the gauge `envoy_dispatch_backlink_mark_oldest_seconds` ([Metrics](/legion/dispatch/running-dispatch/#metrics)), as a row of `issue_backlink_count_reports`, and as one INFO line of this form, which a queue-age alert reads:
+  `msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>`.
+  `definition` is the definition's 64 lower-case hex digits and `oldest_mark_age_ms` the age in whole milliseconds, 0 when no mark waits.
+  `marks_untaken` counts the marks of writes the server has not yet read, and `issue_marks` the marks it made of them, one for each issue a write touched, that wait for that issue's count.
+  Two servers write two lines a minute.
+  As it starts, each server logs once `dispatch: backlink count reporter started` with its `process` and its `definition`, which names the server of each row.
+  A row holds the server's `process`, the time of the report, the age twice, as the server computes it (`worker_age_ms`) and as a fixed SQL query of the marks reads it in the same snapshot (`query_age_ms`), which agree within a millisecond, and the two counts.
+  A report deletes its definition's rows that are more than two hours old.
+  It also moves the definition's `seen_at` to now, so Distribution, below, never removes a definition while a server of it runs, even with its worker stopped or with nothing to count.
+  The report's REPEATABLE READ snapshot takes its time T from `select clock_timestamp()` before reading the ages, so no mark it sees is younger than T.
+  A serialization failure or deadlock is retried immediately in a new transaction, up to five tries;
+  exhausted tries write no row or queue line and log each error.
+  Deleting old report rows and refreshing `seen_at` happen afterward in a READ COMMITTED transaction.
+
+- **Distribution.**
+  Each pass of the mark loop first moves each new mark into a queue of every registered definition, and each definition's server then takes only its own queue, so a definition no server runs costs the others nothing.
+  A definition that no server has reported for seven days, such as an older version's after a roll, is removed with its counts and its queue.
+  A server of that version that starts again within those days counts the marks its queue kept; one that starts later registers it again and fills it.
+  Distribution moves at most 500 committed raw marks per transaction under registration's advisory lock:
+  one statement deletes them from `issue_backlink_marks` and inserts each into every registered definition's `issue_backlink_mark_queue`.
+  No mark id is compared with another, so an earlier id committed after a later mark was taken is still distributed on the next pass.
+  A definition registered after distribution needs none of the moved marks, because its fill counts after them.
+  Each definition reads only its own queue and `issue_backlink_issue_marks`;
+  the migration's queue-reading functions force index reads led by `definition_id` for their calls alone, under custom or generic plans, without changing the count's connection settings.
+
+- **The sweep.**
+  Once each day (UTC), under one lease across the servers, with the first attempt at server start.
+  Only a completed sweep serves the day.
+  After a failed sweep, a missing definition, a held lease, or a failure to acquire the lease or read its record, the server retries after one minute and doubles the wait up to one hour, capped at the UTC day's end.
+  After an attempt finds the day served, its next attempt is scheduled 24 hours after that attempt began.
+  The sweep starts only once its definition's fill has ended:
+  an attempt before that records no start, ranks nothing, leaves the day unserved and logs `dispatch: backlink count sweep held: the fill has not ended`, and the fill's end starts the day's sweep at once, without waiting for the retry.
+  The sweep finds a mark that was lost after its write committed.
+  It compares every stored count of every issue, the issues with the most links first, with the count made now under that issue's claim, each author's and each credential's part included, and marks each issue a part of which differs, so the mark loop counts it again; it stores nothing itself.
+  Each part that differs is logged, at WARN, as `msg="dispatch: backlink count differs" definition=<id> issue=<key> part=<part> stored=<n> counted=<n>`, `none` for a part that is not there.
+  It leaves an issue the server already owes a count.
+  `issue_backlink_count_definitions` records when the last sweep started and ended, and when the first one that ended started and ended;
+  each sweep logs `dispatch: backlink count sweep started` and `dispatch: backlink count sweep ended`, the second with its `length`.
+  The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
+  Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
+  After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
+  Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
+
+So while two versions with two definitions serve one database, each keeps its own counts and marks, and neither deletes a mark the other still needs.
+A rollback to a version without this count leaves the marks in place; the next version with it counts them.
+
+A write that fires no trigger leaves no mark, so the counts it changed are not counted again:
+
+- **A restore.**
+  `pg_restore` and a plain dump's SQL load every table's rows before they make its triggers.
+  The restores this repository runs end by marking every issue, and fail when that mark fails:
+  the operator-run restore task of `envoy-infra:aws:Dispatch`, the move of `packages/envoy/scripts/dev-postgres.sh` to a new container (the commands it prints mark each restored database), and the load test's restores of its seed (`stack.sh replay-get` and `cluster.sh replay-prepare` under `packages/envoy/loadtest`).
+  A dump made before the backlink count existed holds no stored count and no such function, and is restored as before, its counts filled once a server migrates it.
+  After any other restore, Cloud SQL's restore of a backup and its point-in-time recovery among them, run `psql "$DATABASE_URL" -c "select issue_backlink_mark_every_issue('restore')"` on the restored database.
+
+- **A bulk load with the triggers off**, under `session_replication_role = replica` or with
+  `alter table … disable trigger`: end it by running
+  `DATABASE_URL='<your database URL>' envoy-dispatch mark-backlink-counts`.
+  `packages/envoy/scripts/corpus-copy.sh`, the copy run's restore of the evaluation export, loads
+  its rows so, and ends its load with the same mark.
+
+- **A migration that replaces or rewrites a table the count reads**, rather than writing its rows:
+  such a migration marks every issue twice in its own transaction, before its first change and as
+  its last statement, and a test of the build fails on one that does not.
+
+Each mark names every issue and every key with a stored count, so every server counts every issue again, and an issue the write removed loses its stored count.
+Logical replication into the tables the count reads is not supported: its apply fires no statement trigger, so it leaves no mark.
+
+The issue read supports `?referenced_by_count=stored` (the stored count, or null without sending a count statement) and `?referenced_by_count=stored_or_live` (the stored count, or the live count if none is stored).
+A read with no form answers the stored count too, or the live count where none is stored; `?referenced_by_count=none` reads no count and answers null.
+At a cut the answer leaves the count out in every form.
+The access-log field `count_source` on a successful issue read names `stored`, `live`, or `none`; it applies to both API versions.
+On `/api/v2`, `include=referenced_by_count` answers what the read with no form answers, and omitting it reads no count.
+
+The page subscribes to `{kind: "backlink_count", issue}` on its existing `/ws/live` socket, with no resume or other view fields.
+An invalid view is `INVALID_FRAME`; a missing issue and one the caller cannot read are both `NOT_FOUND`.
+The relay registers first, then sends `{type: "backlink_count", sub, issue, count}` with the caller's stored count: its public part plus that caller's author part and credential part, never another author's or another credential's, or null if none is stored or no definition is held.
+The page reads the issue again only if that first count is null or differs from the number shown.
+Each later `{type: "backlink_count", sub, issue}` has no count and makes the page read the issue again.
+It follows a changed count stored by any build, after a fresh check of the caller's access; unchanged counts send no notice, and neither frame appends an event or changes the issue's history.
+A count stored between registration and the first reads appears in the first count; one stored after the generations were read also sends a later frame.
+After every `LISTEN`, the relay reads subscribed issues' stored generations to recover changes committed while disconnected, retrying failed reads with backoff.
+The first frame logs `dispatch: backlink count subscribed` with `process`, `issue`, `count` (`none` for null), and `generation` (0 for none); later notices log `dispatch: backlink count notice` with `process`, `issue`, `sockets`, and `at`.
+Its Postgres listener, held only while subscribed, has `application_name=dispatch-backlink-relay <process>`.
+
+`DISPATCH_TEST_BACKLINK_WORKER=0` disables the mark loop, fill, and sweep in a test process, but not definition registration or reporting.
+`DISPATCH_TEST_BACKLINK_HOLD_ISSUES` names issues those loops leave uncounted, keeping their marks, until `DELETE /api/v1/_test/backlink-hold`.
+A deployment sets neither test setting.
+
+## Across two builds
+
+The issue read's count forms are an exception to reader-first query values ([Running more than one process](/legion/dispatch/server/processes/)): the release that first reads `referenced_by_count=stored` and `referenced_by_count=stored_or_live` (`GET /api/v1/issues/{key}`) also ships the two issue pages that send them, the issue page (`IssuePage`) `stored_or_live` and the outline page (`IssueOutlinePage`) `stored`.
+A process of a build before it refuses both values with `400 INVALID_QUERY`, and a page can reach one while the release rolls out and after a rollback to such a build.
+So the page reads the issue once more in a form that build reads, the issue page with the form left out and the outline page with `none`, and draws what that read answers (`getIssue` in `web/src/api/client.ts`).
+The pages keep that second read for as long as a rollback to a build before the stored forms is possible.
+
+The `backlink_count` view is an exception to the reconnect on `INVALID_FRAME`:
+the page keeps the socket and the view, and marks the view as not held on that socket, so it sends no unsubscribe for it there (`onError` in `createLiveSocket`).
+The page's next socket sends the view again with every other subscription.

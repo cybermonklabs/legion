@@ -609,6 +609,24 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{}); boot.ParentPullRequestReadEvery != 0 {
+			t.Errorf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY unset: ParentPullRequestReadEvery = %v, want 0 (delivery.ParentPullRequestReadEvery's hour)", boot.ParentPullRequestReadEvery)
+		}
+		const quick = 2 * time.Second
+		boot := resolveWith(t, map[string]string{
+			"DISPATCH_TEST_HOOKS":                          "1",
+			"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": quick.String(),
+		})
+		if boot.ParentPullRequestReadEvery != quick {
+			t.Errorf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY: ParentPullRequestReadEvery = %v, want %v", boot.ParentPullRequestReadEvery, quick)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": invalid},
+				fmt.Sprintf("DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY=%q (expected a positive Go duration)", invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
 	"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.MaintenanceSweepInterval != 0 {
 			t.Errorf("DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL unset: MaintenanceSweepInterval = %v, want 0 (api.MaintenanceSweepInterval's minute)", boot.MaintenanceSweepInterval)
@@ -770,6 +788,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "999us"},
 			`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT="999us" (expected at least 1ms`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY": func(t *testing.T) {
+		const name = "DISPATCH_TEST_BOOT_REPAIR_RETRY"
+		if boot := resolveWith(t, nil); boot.BootRepairRetry != 0 {
+			t.Errorf("%s unset: BootRepairRetry = %v, want 0", name, boot.BootRepairRetry)
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})
+		if boot.BootRepairRetry != 100*time.Millisecond {
+			t.Errorf("%s: BootRepairRetry = %v, want 100ms", name, boot.BootRepairRetry)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
 	"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY"
@@ -1145,29 +1178,5 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		// Its reader, a process that takes the documents putting the elements its manifest stages
 		// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
 		// whose two process boots run beside the package's other tests.
-	},
-	"DISPATCH_TEST_BACKLINK_WORKER": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "0"}); !boot.BacklinkWorkerOff {
-			t.Error("DISPATCH_TEST_BACKLINK_WORKER=0: BacklinkWorkerOff false")
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "1"}); boot.BacklinkWorkerOff {
-			t.Error("DISPATCH_TEST_BACKLINK_WORKER=1: BacklinkWorkerOff true")
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.BacklinkWorkerOff {
-			t.Error("unset: BacklinkWorkerOff true")
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_WORKER": "off"}, `DISPATCH_TEST_BACKLINK_WORKER="off" (expected 0 or 1)`)
-		refusedWith(t, map[string]string{"DISPATCH_TEST_BACKLINK_WORKER": "0"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BACKLINK_WORKER")
-	},
-	"DISPATCH_TEST_BACKLINK_HOLD_ISSUES": func(t *testing.T) {
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1, ACME-12"}); !slices.Equal(boot.BacklinkHoldIssues, []string{"ACME-1", "ACME-12"}) {
-			t.Errorf("DISPATCH_TEST_BACKLINK_HOLD_ISSUES=ACME-1, ACME-12: BacklinkHoldIssues %q", boot.BacklinkHoldIssues)
-		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); boot.BacklinkHoldIssues != nil {
-			t.Errorf("unset: BacklinkHoldIssues %q", boot.BacklinkHoldIssues)
-		}
-		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1,,ACME-2"},
-			`DISPATCH_TEST_BACKLINK_HOLD_ISSUES="ACME-1,,ACME-2" (expected issue keys separated by commas)`)
-		refusedWith(t, map[string]string{"DISPATCH_TEST_BACKLINK_HOLD_ISSUES": "ACME-1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_BACKLINK_HOLD_ISSUES")
 	},
 })

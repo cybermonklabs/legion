@@ -1,7 +1,6 @@
 package graphstore
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,15 +122,16 @@ func VisibilityFor(requested string, actor model.Actor) (string, error) {
 // credential that names none is a JSON null here and a missing key there, which compare equal
 // as jsonb, where an empty string would compare equal to neither.
 //
-// Author rides beside those four and is never compared with them: it is the author the credential
-// proved (provedAuthor), which the one rule compares (AuthorIsSQL). AuthorCredentialIsSQL takes it
-// off the argument before it compares the four.
+// Author and PersonScope ride beside those four and are never compared with them: the author the
+// credential proved (provedAuthor), and whether it holds the person scope. AuthorCredentialIsSQL
+// removes both before comparing the four credential fields.
 type authorCredential struct {
-	Kind    string  `json:"kind"`
-	ID      string  `json:"id"`
-	Owner   *string `json:"owner"`
-	Service *string `json:"service"`
-	Author  author  `json:"author"`
+	Kind        string  `json:"kind"`
+	ID          string  `json:"id"`
+	Owner       *string `json:"owner"`
+	Service     *string `json:"service"`
+	Author      author  `json:"author"`
+	PersonScope bool    `json:"person_scope,omitempty"`
 }
 
 // ActingCredential is the one value an author-private read binds beside its own arguments: the
@@ -146,6 +146,7 @@ func ActingCredential(actor model.Actor) any {
 	}
 	encoded, err := json.Marshal(authorCredential{
 		Kind: actor.Kind, ID: actor.ID, Owner: actor.Owner, Service: actor.Service, Author: proved,
+		PersonScope: actor.Credential.Holds(model.ScopePerson),
 	})
 	if err != nil {
 		// Strings and string pointers: json.Marshal has nothing here to fail on.
@@ -182,11 +183,11 @@ func BoundCredentialKeySQL(param string) string { return actingCredentialSQL(par
 // records proved somebody, and that somebody is the author bound at param (ActingCredential). It
 // states in SQL exactly what provedAuthor states of a credential, so a read and a route cannot
 // answer differently. A login is compared in the form user_threads_login gives it on both sides,
-// the stored one and the bound one, so the two are canonical by one function. It is the
-// comparison of every kind refs' registry holds but an interaction: every kind
-// cybermonklabs/legion#3178 registers, and a lens, a finding of one, a risk and a constraint
-// (the spec's R19), so a person's cookie, her personal token and a session the
-// broker verified as hers read what any of them wrote.
+// the stored one and the bound one, so one function canonicalizes both.
+// Every node kind refs registers uses this rule but an interaction: each kind resolvedKind or
+// unresolvedKind registers, and lenses, findings, risks and constraints (spec R19). A background
+// turn uses it with a person-scope check in refs; a short-answer interaction compares whole
+// credentials.
 //
 // The whole test is wrapped in coalesce so it is false rather than unknown for an acting
 // credential that binds null, and for a stored author that names nobody: a reader that proves no
@@ -195,14 +196,13 @@ func AuthorIsSQL(column, param string) string {
 	return `coalesce(` + AuthorKeySQL(column) + ` = ` + BoundAuthorKeySQL(param) + `, false)`
 }
 
-// AuthorCredentialIsSQL is the comparison of a kind whose predicate compares the whole acting
-// credential rather than the author it proved (refs' registry states which a kind compares), an
-// interaction alone: true when the author a node's `made_by` column records names a credential at
-// all (namesCredentialSQL) and is the credential bound at param. It states in SQL what
-// model.Actor.SameCredential states of two credentials, so a run is read by the credential that
+// AuthorCredentialIsSQL compares the whole acting credential rather than its proved author.
+// Refs uses it for short-answer interactions. The stored author must name a credential
+// (namesCredentialSQL) and match the bound one. It states model.Actor.SameCredential in SQL:
+// a run is read by the credential that
 // asked it and by no other, as the going stream reads it, and a run whose author is nobody - the
 // shared bearer's empty author - by nobody. It compares the credential's four fields and nothing
-// else: the argument also carries the author the credential proved, which is taken off it first,
+// else: the argument's proved-author and person-scope metadata are removed before comparison,
 // since the stored author this compares it with is those four fields alone.
 //
 // It does not ask the one rule of the stored author, and need not: a run's made_by is the
@@ -229,9 +229,9 @@ func NamesCredential(actor model.Actor) bool {
 }
 
 // actingCredentialSQL is the acting credential bound at param as authorNameSQL builds a stored
-// one: its four fields, with the author ActingCredential sets beside them taken off.
+// one: its four fields, without the author and person-scope metadata ActingCredential adds.
 func actingCredentialSQL(param string) string {
-	return `(` + param + `::jsonb - 'author'::text)`
+	return `(` + param + `::jsonb - 'author'::text - 'person_scope'::text)`
 }
 
 // namesCredentialSQL is NamesCredential over a stored author.
@@ -273,20 +273,6 @@ func authorSQL(column string) string {
 func authorKeySQL(kind, id string) string {
 	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
 		`' then user_threads_login(` + id + `) else ` + id + ` end)`
-}
-
-// authorSource is this file's own text, as the build compiled it.
-//
-//go:embed author.go
-var authorSource string
-
-// AuthorSource is the text of the file the author rule is declared in (provedAuthor,
-// ActingCredential and the SQL of both sides), as the build compiled it: one of the files of the
-// credential rule the issue's backlink count kept in the background hashes into its definition
-// (refs, backlink_definition.go), since each stored part of a count is keyed by the author this
-// rule names. So an edit of this file, a comment's included, makes a new definition and a refill.
-func AuthorSource() string {
-	return authorSource
 }
 
 // ErrVisibilityNotAdmitted refuses a node reserved for its author whose kind takes no such node.

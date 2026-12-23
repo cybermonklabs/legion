@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -444,5 +445,19 @@ func (r *storeWriterRig) lensedHookRemoval() storeWriter {
 				return statusOrError(removeWithTheHook(t, r.call, document.ID), http.StatusNoContent)
 			}}
 		},
+	}
+}
+
+// requireMarkWriteRefused fails unless response is status with code, its message holding each of words.
+func requireMarkWriteRefused(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string, words ...string) {
+	t.Helper()
+	refusal := decodeBody[refusedWrite](t, response)
+	if response.Code != status || refusal.Code != code {
+		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
+	}
+	for _, word := range words {
+		if !strings.Contains(refusal.Error, word) {
+			t.Fatalf("%s: the refusal %q does not say %q", what, refusal.Error, word)
+		}
 	}
 }

@@ -4,16 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
 	"log/slog"
 	"maps"
-	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -29,7 +23,7 @@ import (
 )
 
 // The stored counts' definition is the hash of the build's statement, its node kinds,
-// what it reads, the author rule's files and
+// what it reads, the code of the author rule and its
 // outputs, the visibility predicate, and the catalog's fingerprint of what it reads, mark triggers
 // included (backlink_definition.go); and a process keeps its definition current across the
 // migrations that change that catalog, whatever their numbers, while it is alive.
@@ -103,8 +97,8 @@ const countedColumnTypeMigration = `
 // of that input alone, the catalog's changes in a transaction of their own that rolls back, and
 // requires the two identities to differ. The build's part: the statement, the node kinds, a
 // relation of the lists, the visibility predicate the arms render, the credential the author rule
-// binds for one of its branches, and the source of a file of the rule, the author rule's
-// (credential-rule) and the login fold's (login-normalization), each while every actor's
+// binds for one of its branches, and a statement of the code the credential rule runs, the author
+// rule's (credential-rule) and the login fold's (login-normalization), each while every actor's
 // credential stays what it was. The catalog's part: the type of a column the statement reads, the
 // body of a function it calls, the query of a view in the lists (the check's own fixture view,
 // since the statement reads none), and a mark trigger's text and its function's.
@@ -127,16 +121,11 @@ func TestDefinitionChanges(t *testing.T) {
 			return before, backlinkDefinitionIn(t, tx, base)
 		}
 	}
-	// ruleFile changes the source of one file of the credential rule, in the check's own copy of
-	// the files, and requires the credential of every actor to stay what it was.
-	ruleFile := func(file string) func(t *testing.T, changed *backlinkBuild) {
+	// ruleStatement changes a statement of the code the credential rule runs, in the check's own
+	// copy of the source, and requires the credential of every actor to stay what it was.
+	ruleStatement := func(file, old, replacement string) func(t *testing.T, changed *backlinkBuild) {
 		return func(t *testing.T, changed *backlinkBuild) {
-			files := backlinkCredentialFiles()
-			if _, ok := files[file]; !ok {
-				t.Fatalf("the credential rule holds no file %s", file)
-			}
-			files[file] += "\n// A comment the rule's code does not run.\n"
-			changed.credentialRule = backlinkCredentialRule(files)
+			changed.credentialRule = credentialRuleOf(t, credentialRuleOverlay(t, nil, file, old, replacement))
 			if credentials := backlinkCredentials(); !maps.Equal(credentials, base.credentials) {
 				t.Fatalf("the credentials moved from %v to %v: the case would change more than the source", base.credentials, credentials)
 			}
@@ -177,8 +166,8 @@ func TestDefinitionChanges(t *testing.T) {
 		{"credential-branch", buildOnly(func(t *testing.T, changed *backlinkBuild) {
 			changed.credentials["proved-unowned-session"] = `{"kind":"session","id":"another"}`
 		})},
-		{"credential-rule", buildOnly(ruleFile("internal/dispatch/graphstore/author.go"))},
-		{"login-normalization", buildOnly(ruleFile("internal/fold/fold.go"))},
+		{"credential-rule", buildOnly(ruleStatement("internal/dispatch/graphstore/author.go", "\treturn encoded\n", "\treturn any(encoded)\n"))},
+		{"login-normalization", buildOnly(ruleStatement("internal/fold/fold.go", "b[j] += 'a' - 'A'", "b[j] += 32"))},
 		{"trigger-text", catalogOnly("give refs' delete mark a when clause", `
 			create or replace trigger issue_backlink_mark_refs_delete after delete on public.refs
 			referencing old table as old_rows
@@ -200,175 +189,6 @@ func TestDefinitionChanges(t *testing.T) {
 			}
 		})
 	}
-}
-
-// envoyModule is the module path of packages/envoy, which every package of this tree begins with.
-const envoyModule = "github.com/sjawhar/envoy"
-
-// credentialRuleUnembedded walks every call from graphstore.ActingCredential on through the
-// functions files declares (by path in packages/envoy, each with its text), and answers each call
-// the walk reaches that it does not follow into a function of files: a function outside the
-// standard library declared in a file files does not hold, or a call it cannot place. A call of a
-// standard library package, a builtin or a conversion is followed no further.
-func credentialRuleUnembedded(files map[string]string) ([]string, error) {
-	type declared struct {
-		funcs, methods map[string]*ast.FuncDecl
-		types          map[string]bool
-	}
-	packages := map[string]*declared{}
-	packageOf := map[*ast.FuncDecl]string{}
-	importsOf := map[*ast.FuncDecl]map[string]string{}
-	fset := token.NewFileSet()
-	for name, text := range files {
-		file, err := parser.ParseFile(fset, name, text, parser.SkipObjectResolution)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", name, err)
-		}
-		pkg := envoyModule + "/" + path.Dir(name)
-		if packages[pkg] == nil {
-			packages[pkg] = &declared{funcs: map[string]*ast.FuncDecl{}, methods: map[string]*ast.FuncDecl{}, types: map[string]bool{}}
-		}
-		imports := map[string]string{}
-		for _, spec := range file.Imports {
-			imported, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				return nil, fmt.Errorf("read an import of %s: %w", name, err)
-			}
-			local := path.Base(imported)
-			if regexp.MustCompile(`^v[0-9]+$`).MatchString(local) {
-				local = path.Base(path.Dir(imported))
-			}
-			if spec.Name != nil {
-				local = spec.Name.Name
-			}
-			imports[local] = imported
-		}
-		for _, decl := range file.Decls {
-			switch decl := decl.(type) {
-			case *ast.FuncDecl:
-				if decl.Recv == nil {
-					packages[pkg].funcs[decl.Name.Name] = decl
-				} else {
-					packages[pkg].methods[decl.Name.Name] = decl
-				}
-				packageOf[decl], importsOf[decl] = pkg, imports
-			case *ast.GenDecl:
-				for _, spec := range decl.Specs {
-					if spec, ok := spec.(*ast.TypeSpec); ok {
-						packages[pkg].types[spec.Name.Name] = true
-					}
-				}
-			}
-		}
-	}
-	graphstore := packages[envoyModule+"/internal/dispatch/graphstore"]
-	if graphstore == nil || graphstore.funcs["ActingCredential"] == nil {
-		return nil, errors.New("no file declares graphstore.ActingCredential")
-	}
-	standard := func(imported string) bool { return !strings.Contains(strings.Split(imported, "/")[0], ".") }
-	var unembedded []string
-	seen := map[*ast.FuncDecl]bool{}
-	for queue := []*ast.FuncDecl{graphstore.funcs["ActingCredential"]}; len(queue) > 0; queue = queue[1:] {
-		fn := queue[0]
-		if seen[fn] || fn.Body == nil {
-			continue
-		}
-		seen[fn] = true
-		pkg, own := packageOf[fn], packages[packageOf[fn]]
-		ast.Inspect(fn.Body, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			callee := call.Fun
-			for unwrapped := false; !unwrapped; {
-				switch inner := callee.(type) {
-				case *ast.ParenExpr:
-					callee = inner.X
-				case *ast.IndexExpr:
-					callee = inner.X
-				case *ast.IndexListExpr:
-					callee = inner.X
-				default:
-					unwrapped = true
-				}
-			}
-			switch callee := callee.(type) {
-			case *ast.Ident:
-				switch {
-				case own.funcs[callee.Name] != nil:
-					queue = append(queue, own.funcs[callee.Name])
-				case own.types[callee.Name] || types.Universe.Lookup(callee.Name) != nil:
-				default:
-					unembedded = append(unembedded, pkg+"."+callee.Name)
-				}
-			case *ast.SelectorExpr:
-				if receiver, ok := callee.X.(*ast.Ident); ok {
-					if imported, ok := importsOf[fn][receiver.Name]; ok {
-						switch target := packages[imported]; {
-						case standard(imported):
-						case target != nil && target.funcs[callee.Sel.Name] != nil:
-							queue = append(queue, target.funcs[callee.Sel.Name])
-						case target != nil && target.types[callee.Sel.Name]:
-						default:
-							unembedded = append(unembedded, imported+"."+callee.Sel.Name)
-						}
-						return true
-					}
-				}
-				if method := own.methods[callee.Sel.Name]; method != nil {
-					queue = append(queue, method)
-				} else {
-					unembedded = append(unembedded, fmt.Sprintf("%s: a call of a method %s no file declares", pkg, callee.Sel.Name))
-				}
-			case *ast.FuncLit:
-				// Its body is inspected with the body that holds it.
-			case *ast.ArrayType, *ast.MapType, *ast.ChanType, *ast.FuncType, *ast.InterfaceType, *ast.StructType, *ast.StarExpr:
-				// A conversion, which runs no function.
-			default:
-				unembedded = append(unembedded, fmt.Sprintf("%s: a call the walk cannot place, at %s", pkg, fset.Position(call.Pos())))
-			}
-			return true
-		})
-	}
-	slices.Sort(unembedded)
-	return slices.Compact(unembedded), nil
-}
-
-// TestTheCredentialRuleFilesHoldEveryFunctionItCalls holds the credential rule's files
-// (backlinkCredentialFiles) to the code that turns a reader into the credential the count binds:
-// it parses the three embedded files and walks every call from graphstore.ActingCredential on
-// through the functions they declare, and every function outside the standard library the walk
-// reaches is declared in one of them, so an edit of that code is an edit of a file the identity
-// hashes. Its control adds, in the check's own copy of the sources, a call from fold.Login to a
-// function of another file, and requires the walk to name it.
-func TestTheCredentialRuleFilesHoldEveryFunctionItCalls(t *testing.T) {
-	t.Parallel()
-	files := backlinkCredentialFiles()
-	unembedded, err := credentialRuleUnembedded(files)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(unembedded) > 0 {
-		t.Errorf("the walk from ActingCredential reaches functions no file of the credential rule declares: %q", unembedded)
-	}
-	t.Run("control", func(t *testing.T) {
-		t.Parallel()
-		copied := maps.Clone(files)
-		const fold = "internal/fold/fold.go"
-		changed := strings.Replace(copied[fold], "return ASCII(strings.TrimSpace(login))", "return ASCII(strings.TrimSpace(trimmedElsewhere(login)))", 1)
-		if changed == copied[fold] {
-			t.Fatal("fold.Login holds no `return ASCII(strings.TrimSpace(login))` to change")
-		}
-		copied[fold] = changed
-		unembedded, err := credentialRuleUnembedded(copied)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := envoyModule + "/internal/fold.trimmedElsewhere"; !slices.Contains(unembedded, want) {
-			t.Errorf("the walk over a fold.Login that calls a function of another file answers %q, want it to name %s", unembedded, want)
-		}
-	})
 }
 
 // TestIdenticalSchemasInTwoDatabasesHaveOneDefinition holds the identity to names and no catalog

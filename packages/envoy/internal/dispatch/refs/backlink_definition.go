@@ -3,13 +3,12 @@ package refs
 import (
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,9 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/fold"
 )
 
 // A count definition is the identity of what the stored counts count: the sha256, in lower-case
@@ -28,14 +25,13 @@ import (
 //
 //   - The build's part (backlinkBuild): the statement the issue's count is counted with, the node
 //     kinds it binds (nodeKinds), the relations with the columns, the views and the SQL functions
-//     it reads (the three lists below), the credential rule, which is the sha256 of every file the
-//     code that turns a reader into the credential the statement binds runs in
-//     (backlinkCredentialFiles), the credential that rule binds for one actor of each of its
-//     branches (backlinkCredentialActors), and the visibility predicate every arm of the statement
-//     renders. An edit of one of those files, a comment's included, so makes a new definition
-//     whatever outputs it gives: each stored part is keyed by the author the SQL renders, and the
-//     read finds its reader's part through the same rule, so a changed rule is counted again rather
-//     than trusted.
+//     it reads (the three lists below), the credential rule, which is the sha256 of the code that
+//     turns a reader into the credential the statement binds (backlinkCredentialRuleSource), the
+//     credential that rule binds for one actor of each of its branches (backlinkCredentialActors),
+//     and the visibility predicate every arm of the statement renders. A change to that code, but
+//     not to its comments or to code it does not reach, so makes a new definition whatever outputs
+//     it gives: each stored part is keyed by the author the SQL renders, and the read finds its
+//     reader's part through the same rule, so a changed rule is counted again rather than trusted.
 //   - The catalog's part: issue_backlink_count_fingerprint_of (migration
 //     20261222140000_issue_backlink_counts) over the build's own three lists, as the catalog reads
 //     it: each listed relation's kind and listed columns, each listed view's columns and query,
@@ -105,31 +101,17 @@ var backlinkCountDefinitions = map[string]string{
 	"user_threads_login(text)":          "4c5d30481dbc9daee86690e92e2171e8",
 }
 
-// backlinkCredentialFiles is every file the code that turns a reader into the credential the
-// count binds ($3, VisibilityArg) runs in, by its path in packages/envoy, with its text as the
-// build embeds it, each by a //go:embed of its own package: the author rule (provedAuthor,
-// ActingCredential), the canonical login it names a person by (model.CanonicalLogin,
-// canonicalLoginFile) and the fold that login takes (fold.Login, fold.ASCII).
-// TestTheCredentialRuleFilesHoldEveryFunctionItCalls walks every call from ActingCredential on and
-// fails on one that reaches a function declared in a file this does not name.
-func backlinkCredentialFiles() map[string]string {
-	loginPath, loginText := canonicalLoginFile()
-	return map[string]string{
-		"internal/dispatch/graphstore/author.go": graphstore.AuthorSource(),
-		loginPath:                                loginText,
-		"internal/fold/fold.go":                  fold.Source(),
-	}
-}
+// backlinkCredentialRuleSource is the code that turns a reader into the credential the count binds
+// ($3, VisibilityArg): graphstore.ActingCredential and every function, method, const, var and type
+// it reaches, comments left out, as TestTheCredentialRuleIsTheCodeItReaches writes it.
+//
+//go:embed backlink_credential_rule.txt
+var backlinkCredentialRuleSource string
 
-// backlinkCredentialRule is the sha256, in lower-case hex, of files: each file's name and text in
-// name order, each preceded by its length, so no two sets of files hash alike.
-func backlinkCredentialRule(files map[string]string) string {
-	hash := sha256.New()
-	for _, name := range slices.Sorted(maps.Keys(files)) {
-		hash.Write([]byte(strconv.Itoa(len(name)) + ":" + name + strconv.Itoa(len(files[name])) + ":"))
-		hash.Write([]byte(files[name]))
-	}
-	return hex.EncodeToString(hash.Sum(nil))
+// backlinkCredentialRule is the sha256, in lower-case hex, of source.
+func backlinkCredentialRule(source string) string {
+	sum := sha256.Sum256([]byte(source))
+	return hex.EncodeToString(sum[:])
 }
 
 // backlinkVisibility is the visibility predicate the arms of the statement render (visibility.go):
@@ -171,7 +153,7 @@ var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
 		relations:      backlinkCountRelations,
 		views:          backlinkCountViews,
 		functions:      backlinkCountFunctions,
-		credentialRule: backlinkCredentialRule(backlinkCredentialFiles()),
+		credentialRule: backlinkCredentialRule(backlinkCredentialRuleSource),
 		credentials:    backlinkCredentials(),
 		visibility:     backlinkVisibility(),
 		definitions:    backlinkCountDefinitions,

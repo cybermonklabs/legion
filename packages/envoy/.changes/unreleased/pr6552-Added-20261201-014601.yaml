@@ -33,11 +33,18 @@ body: |-
   beside them. The fill and the sweep plan no parallel worker, and a write that changes
   nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
-  the sweep's lease and one for the socket's relay, 129 in all. On `envoy-infra:gcp:Dispatch`'s
+  the sweep's lease and one for the socket's relay, 132 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit
-  three app pods holding connections at once (387) and refuse four (516), as at 127 a pod: a
+  three app pods holding connections at once (396) and refuse four (528), as at 130 a pod: a
   deployment that holds four or more at once, a roll's surge pod and its terminating pods counted
   in, sets `databaseTier` for that count.
+  The count's definition hashes the code that turns a reader into the credential its statement
+  binds, as `refs/backlink_credential_rule.txt` holds it, rather than whole files, so an edit of a
+  comment or of code that code does not reach keeps the stored counts. The definition changes with
+  this release: the visibility rule for agent-run interactions (#11563) changes the statement and
+  its visibility predicate, and the credential rule is hashed in this new form. Until the fill has
+  counted every issue again under the new definition, a read answers the live count, or null for
+  `referenced_by_count=stored`, where an earlier build's definition stored one.
 time: 2026-12-01T01:46:01Z
 custom:
     Issue: INFRA-7290

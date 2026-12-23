@@ -98,10 +98,14 @@ type liveSocket struct {
 	// resolves. Each events or agent subscription runs on a context derived from it.
 	ctx    context.Context
 	cancel context.CancelFunc
-	// caller is the caller as the upgrade resolved it, with its credential, which is where every
+	// credential is the caller's credential as the upgrade resolved it, which is where every
 	// socket's authorization is decided: a frame carries no credential of its own, so a view the
-	// socket serves reads what the caller proved when it opened (holds), and a view whose reader's
-	// right to what it shows is read again resolves this caller again (liveStreamer.Caller).
+	// socket serves reads what the caller proved when it opened (holds).
+	credential *model.Credential
+	// caller is the caller as the upgrade resolved it, whose projects a legion view is held to when
+	// it subscribes (subscribeLive, access.Resolve): a hidden project's board is refused, and a
+	// board's numbers are read for the projects the caller sees. A view whose reader's right to
+	// what it shows is read again resolves this caller again (liveStreamer.Caller).
 	caller model.Actor
 	// queue holds the hub's frames and the socket's own refusals (Send).
 	queue chan any
@@ -157,27 +161,27 @@ type liveSocket struct {
 	beforePick func(socket *liveSocket, takesStream bool)
 }
 
-func newLiveSocket(ctx context.Context, conn *gws.Conn, caller model.Actor, deadlines clock.Clock) *liveSocket {
+func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
 	ctx, cancel := context.WithCancel(ctx)
 	return &liveSocket{
-		conn:   conn,
-		ctx:    ctx,
-		cancel: cancel,
-		caller: caller,
-		queue:  make(chan any, liveSocketQueue),
-		stream: make(chan liveStreamFrame, liveSocketStream),
-		full:   make(chan struct{}),
-		shut:   make(chan struct{}),
-		closed: make(chan struct{}),
-		subs:   map[string]*liveSub{},
-		clock:  cmp.Or[clock.Clock](deadlines, clock.Real()),
+		conn:       conn,
+		ctx:        ctx,
+		cancel:     cancel,
+		credential: credential,
+		queue:      make(chan any, liveSocketQueue),
+		stream:     make(chan liveStreamFrame, liveSocketStream),
+		full:       make(chan struct{}),
+		shut:       make(chan struct{}),
+		closed:     make(chan struct{}),
+		subs:       map[string]*liveSub{},
+		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
 	}
 }
 
 // holds reports whether the caller's credential holds scope: the socket's own test of what the
 // caller may watch, which is model.Credential.Holds over the credential the upgrade kept.
 func (socket *liveSocket) holds(scope string) bool {
-	return socket.caller.Credential.Holds(scope)
+	return socket.credential.Holds(scope)
 }
 
 // liveSocketAge is how long a socket opening now lives: Deps.LiveSocketAge's, or
@@ -506,8 +510,8 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 // serveLiveSocket serves GET /ws/live to a signed-in person or an agent's bearer, keeping what
-// that caller's credential may do: a frame carries no credential, so the caller and the credential
-// it proved here are what each of its views is answered against (liveSocket.caller). The upgrade
+// that caller's credential may do: a frame carries no credential, so the credential the caller
+// proved here is what each of its views is answered against (liveSocket.credential). The upgrade
 // keeps gorilla's same-origin check, so another site's page cannot open the socket with a person's
 // cookie. Its resolution of the caller is the upgrade's last piece of authentication, so the
 // upgrade's time on authentication is observed as it returns (authTime), since the upgraded
@@ -545,7 +549,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
-	socket := newLiveSocket(r.Context(), conn, actor, s.deps.LiveSocketClock)
+	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
+	socket.caller = actor
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
 	if retired {
