@@ -285,7 +285,7 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = calls })
 	req.Verdict, req.FailedTasks = "pass", nil
-	req.Commit, req.GrantID = "a-head-that-needs-compare", tester.grant(t)
+	req.Commit, req.GrantID = unreadHead, tester.grant(t)
 	_ = h.complete(req)
 	calls.mu.Lock()
 	defer calls.mu.Unlock()
