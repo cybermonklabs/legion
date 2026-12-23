@@ -63,7 +63,7 @@ private theorem closeNoChoice {merge : OpaqueMerge.State} {bad : Bool} {clock : 
     subst key
     exact idle.2.2.2.2 (.refusal 2) ⟨_, rfl, rfl, rfl⟩
 
-private def CloseNativeNeed : RuleRunner.Event → Prop
+def CloseNativeNeed : RuleRunner.Event → Prop
   | .gap (.endObsolete _) | .gap (.reconnect _)
   | .request (.retry _) | .request (.receive _) | .request (.publish _)
   | .queueExpired _ | .replaceSilent .. | .workerClock (.due ..) | .workerClock (.exhaust _)

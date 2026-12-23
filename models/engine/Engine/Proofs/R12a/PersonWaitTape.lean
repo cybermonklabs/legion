@@ -1,0 +1,296 @@
+import Engine.Proofs.R12a.GrantTape
+
+namespace Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
+
+open Engine.V6 TimedFleet RuleRunner
+
+private def key : EscalationKey := ⟨0, 0⟩
+private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def ask : PersonAsk := ⟨key, 4, .workDecision 7⟩
+private def e (label : V6.Event) : TimedFleet.Event := .base (.engine (.engine label))
+
+private def update (s : RuleRunner.State) (label : V6.Event) (w : World) : RuleRunner.State :=
+  let f := { s.fleet with fleet := { fleet s with engine := { (fleet s).engine with world := w } } }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (e label) f }
+
+private def authored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := architectRunning merge
+  let w := world s
+  update s (.authorAsk 3 3) { w with agents := { w.agents with personAskIntents := put w.agents.personAskIntents 3 (some ask) } }
+
+private def committed (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := authored merge
+  let w := world s
+  update s (.commitAsk 3) { w with dispatch := { w.dispatch with personAsks := put w.dispatch.personAsks 3 (some ask) } }
+
+private def declared (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := committed merge
+  let w := world s
+  update s (.declarePersonWait 0 3 3) { w with
+    agents := { w.agents with personWaitIntents := put w.agents.personWaitIntents 0 (some 3) } }
+
+def registered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := declared merge
+  let w := world s
+  update s (.acceptPersonWait 0) { w with daemon := { w.daemon with personWaits := put w.daemon.personWaits 0 (some 3) } }
+
+def unattended (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := registered merge
+  let w := world s
+  update s (.attemptEnded 3) { w with
+    daemon := { w.daemon with attempts := put w.daemon.attempts 3 (some ⟨key, .architect, .ended⟩) } }
+
+private def wire (s : RuleRunner.State) (label : V6.Event) (w : World) : TimedFleet.State := (update s label w).fleet
+
+private theorem lift {s : RuleRunner.State} {p label w}
+    (move : Move (world s) p label w) (current : Engine.V7.Event.currentV7 label = true)
+    (allowed : Fleet.allowCore (.engine label)) (gate : (fleet s).engineGate (.engine label))
+    (ordinary : regular (.engine (.engine label))) (guard : s.fleet.baseGuard (.engine (.engine label)))
+    (unattached : s.modeIssue = none) (untracked : s.gap = none)
+    (permits : Original.permitsNativeFleet s (e label) (wire s label w))
+    (drain : Original.permitsDrainFleet s (e label) (wire s label w)) :
+    RuleRunner.Step Original s p (.fleet (e label)) (update s label w) := by
+  exact .fleet s (.native (.base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ move current)
+    allowed gate) ordinary guard)) (by intro _ h; rw [unattached] at h; cases h) untracked trivial
+    (Or.inl rfl) permits drain
+
+private theorem openSlot (merge : OpaqueMerge.State) : (fleet (architectRunning merge)).hasAdmittedSlot key :=
+  ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
+
+private theorem authoredEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (architectRunning merge) .agent (.fleet (e (.authorAsk 3 3))) (authored merge) := by
+  let s := architectRunning merge
+  let t := authored merge
+  have move : Move (world s) .agent (.authorAsk 3 3) (world t) :=
+    .authorAsk _ 3 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)
+  refine lift move rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, ask, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, rfl, rfl⟩ ?_
+  change s.native.drain.permitsFleet s.fleet (e (.authorAsk 3 3)) t.fleet .original
+  refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    have found : (decide (3 = id ∧ (world s).agents.personAskIntents id = none) &&
+        ((world t).agents.personAskIntents id).any (fun a => decide (a.key.issue = i))) = true := by
+      change (if (decide (3 = id ∧ (world s).agents.personAskIntents id = none) &&
+        ((world t).agents.personAskIntents id).any (fun a => decide (a.key.issue = i))) then _ else none) = some effect at queued
+      split at queued
+      · assumption
+      · cases queued
+    have sameId : 3 = id := (of_decide_eq_true (Bool.and_eq_true_iff.mp found).1).1
+    subst id
+    have sameIssue : i = 0 := (of_decide_eq_true (Bool.and_eq_true_iff.mp found).2).symm
+    subst i
+    cases Option.some.inj queued
+    exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+  · rintro _ ⟨kind, _⟩ absent
+    cases kind <;> cases absent
+
+private theorem committedEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (authored merge) .dispatch (.fleet (e (.commitAsk 3))) (committed merge) := by
+  let s := authored merge
+  let t := committed merge
+  have move : Move (world s) .dispatch (.commitAsk 3) (world t) := .commitAsk _ 3 ask row rfl rfl rfl rfl
+  refine lift move rfl trivial trivial trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
+  change s.native.drain.permitsFleet s.fleet (e (.commitAsk 3)) t.fleet .original
+  refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ absent
+    cases kind <;> cases absent
+  · rintro i ⟨kind, id⟩ taken
+    cases kind <;> try cases taken
+    have sameId : 3 = id := by
+      by_cases same : 3 = id
+      · exact same
+      · simp [NativeDrain.captureCommit, e, same] at taken
+    subst id
+    have sameIssue : i = 0 := by
+      change decide (0 = i) = true at taken
+      exact (of_decide_eq_true taken).symm
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect stored
+    cases Option.some.inj stored
+    exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+
+private inductive NoWaitWrites : V6.Event → Prop where
+  | declare : NoWaitWrites (.declarePersonWait 0 3 3)
+  | register : NoWaitWrites (.acceptPersonWait 0)
+  | end : NoWaitWrites (.attemptEnded 3)
+  | wake : NoWaitWrites (.wakePersonWait 0)
+
+private theorem noCapture {s t : TimedFleet.State} {label : V6.Event} (quiet : NoWaitWrites label)
+    (native : NativeDrain.State) (same : (NativeDrain.world s).dispatch.issues = (NativeDrain.world t).dispatch.issues) :
+    native.permitsFleet s (e label) t .original := by
+  refine ⟨fun i x found => ⟨x, (congrArg (fun rows => rows i) same.symm).trans found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ absent
+    cases quiet <;> cases kind <;> cases absent
+  · rintro _ ⟨kind, _⟩ absent
+    cases quiet <;> cases kind <;> cases absent
+
+private theorem declaredEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (committed merge) .agent (.fleet (e (.declarePersonWait 0 3 3))) (declared merge) := by
+  have move : Move (world (committed merge)) .agent (.declarePersonWait 0 3 3) (world (declared merge)) :=
+    .declarePersonWait _ 3 0 3 ask row rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)
+  exact lift move rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, ask, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge, rfl, rfl⟩
+    (noCapture .declare _ rfl)
+
+private theorem registeredEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (declared merge) .daemon (.fleet (e (.acceptPersonWait 0))) (registered merge) := by
+  have move : Move (world (declared merge)) .daemon (.acceptPersonWait 0) (world (registered merge)) :=
+    .acceptPersonWait _ 0 3 rfl rfl
+  exact lift move rfl trivial trivial trivial trivial rfl rfl
+    ⟨trivial, 3, ask, rfl, rfl, rfl, rfl, ⟨row, rfl, rfl, Or.inl rfl⟩, openSlot merge⟩
+    (noCapture .register _ rfl)
+
+private theorem unattendedEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (registered merge) .daemon (.fleet (e (.attemptEnded 3))) (unattended merge) := by
+  let live : Attempt := ⟨key, .architect, .running⟩
+  have move : Move (world (registered merge)) .daemon (.attemptEnded 3) (world (unattended merge)) :=
+    .endAttempt _ 3 live rfl (by intro impossible; cases impossible)
+  exact lift move rfl trivial trivial trivial ⟨live, rfl, rfl⟩ rfl rfl ⟨trivial, trivial⟩ (noCapture .end _ rfl)
+
+theorem nativeRegisteredWait (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (architectRunning merge) .agent (.fleet (e (.authorAsk 3 3))) (authored merge) ∧
+    RuleRunner.Step Original (authored merge) .dispatch (.fleet (e (.commitAsk 3))) (committed merge) ∧
+    RuleRunner.Step Original (committed merge) .agent (.fleet (e (.declarePersonWait 0 3 3))) (declared merge) ∧
+    RuleRunner.Step Original (declared merge) .daemon (.fleet (e (.acceptPersonWait 0))) (registered merge) ∧
+    RuleRunner.Step Original (registered merge) .daemon (.fleet (e (.attemptEnded 3))) (unattended merge) ∧
+    CurrentWait (unattended merge) key 3 ∧ (fleet (unattended merge)).hasAdmittedSlot key ∧
+    (world (unattended merge)).dispatch.personAnswers 3 = none :=
+  ⟨authoredEdge merge, committedEdge merge, declaredEdge merge, registeredEdge merge, unattendedEdge merge,
+    ⟨ask, rfl, rfl, rfl, rfl, rfl, row, rfl, rfl, Or.inl rfl⟩, openSlot merge, rfl⟩
+
+#print axioms nativeRegisteredWait
+
+def answered (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := unattended merge
+  let f := NativeDuties.recordAnswer s.fleet 3 7 ask
+  { s with fleet := f
+           native := { s.native with duties := s.native.duties.markSource (.answer 3) key 7
+                                     choice := s.native.captureChoice s.fleet f } }
+
+theorem personAnswerEdge (rules : Rules) (merge : OpaqueMerge.State) :
+    RuleRunner.Step rules (unattended merge) .dispatch (.duties (.answer 3 7)) (answered merge) :=
+  .duties _ trivial (.answer _ _ _ 3 7 ask rfl rfl ⟨rfl, rfl⟩) (by intro _ missing; cases missing)
+
+private def woke (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := answered merge
+  let w := world s
+  update s (.wakePersonWait 0) { w with daemon := { w.daemon with personWaits := put w.daemon.personWaits 0 none } }
+
+private def wakeStutter (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := answered merge
+  { s with native := s.native.captureFleet s.fleet (e (.wakePersonWait 0)) s.fleet }
+
+private theorem actualWake (merge : OpaqueMerge.State) :
+    TimedFleet.Step (answered merge).fleet .daemon (e (.wakePersonWait 0)) (woke merge).fleet :=
+  .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.wakePersonWait _ 0 3 rfl rfl) rfl) trivial trivial)
+    trivial ⟨3, ask, row, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩
+
+theorem nativeWakeFork (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (answered merge) .daemon (.fleet (e (.wakePersonWait 0))) (woke merge) ∧
+    RuleRunner.Step { fleet := .dropsWake } (answered merge) .daemon (.fleet (e (.wakePersonWait 0))) (wakeStutter merge) ∧
+    (world (woke merge)).daemon.personWaits 0 = none ∧
+    (fleet (woke merge)).hasAdmittedSlot key ∧
+    (world (wakeStutter merge)).daemon.personWaits 0 = some 3 := by
+  let s := answered merge
+  refine ⟨?_, ?_, rfl, openSlot merge, rfl⟩
+  · exact .fleet s (.native (actualWake merge)) (by intro _ missing; cases missing)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (noCapture .wake _ rfl)
+  · exact .fleet s (.dropsWake _ _ 0 rfl (actualWake merge)) (by intro _ missing; cases missing)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (noCapture .wake _ rfl)
+
+private def reservation : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
+
+private def releasedWaitSlot (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := unattended merge
+  let f := Audit.releaseRegisteredSlot s.fleet reservation
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.base (.admission (.release 3))) f }
+
+private theorem openWait (merge : OpaqueMerge.State) : (world (unattended merge)).openPersonWait key :=
+  ⟨3, ask, rfl, rfl, rfl, rfl⟩
+
+theorem registeredWaitSlotRemoved (merge : OpaqueMerge.State) :
+    RuleRunner.Step { fleet := .releasesSlotOnRegisteredWait } (unattended merge) .daemon
+      (.fleet (.base (.admission (.release 3)))) (releasedWaitSlot merge) ∧
+    (timed (releasedWaitSlot merge)).current key ∧ ¬ (fleet (releasedWaitSlot merge)).hasAdmittedSlot key := by
+  let s := unattended merge
+  let t := releasedWaitSlot merge
+  let label : TimedFleet.Event := .base (.admission (.release 3))
+  have current : s.fleet.current key := ⟨row, rfl, rfl, Or.inl rfl⟩
+  have unique : ∀ other ∈ (fleet s).occupied, other.key.issue = reservation.key.issue → other = reservation :=
+    fun _ held _ => List.mem_singleton.mp held
+  have typed : Audit.MoveWith .releasesSlotOnRegisteredWait s.fleet .daemon label t.fleet :=
+    .releasesSlotOnRegisteredWait _ reservation rfl (openWait merge) ⟨3, ask, rfl, rfl, rfl, rfl⟩
+      current (List.mem_cons_self ..) (Or.inr ⟨_, rfl⟩) unique
+  have drain : ({ fleet := .releasesSlotOnRegisteredWait } : Rules).permitsDrainFleet s label t.fleet := by
+    change s.native.drain.permitsFleet s.fleet label t.fleet .original
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ absent
+      cases kind <;> cases absent
+    · rintro _ ⟨kind, _⟩ absent
+      cases kind <;> cases absent
+  refine ⟨.fleet s typed (by intro _ missing; cases missing) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ drain, current, ?_⟩
+  exact Audit.releasedRegisteredSlotNotAdmitted s.fleet reservation unique
+
+#print axioms personAnswerEdge
+#print axioms nativeWakeFork
+#print axioms registeredWaitSlotRemoved
+
+private theorem noWaitingArchitect (merge : OpaqueMerge.State) : ¬ LiveOrReplacing (world (unattended merge)) key := by
+  rintro ⟨id, a, found, _, _, live⟩
+  change (if id = 3 then some (⟨key, .architect, .ended⟩ : Attempt)
+    else if id = 3 then some ⟨key, .architect, .running⟩
+    else if id = 3 then some ⟨key, .architect, .pending⟩ else none) = some a at found
+  by_cases same : id = 3
+  · have known : (⟨key, .architect, .ended⟩ : Attempt) = a :=
+      Option.some.inj (by simpa only [same, ite_true] using found)
+    subst a
+    rcases live with h | h <;> cases h
+  · simp [same] at found
+
+private def replacementStarted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := unattended merge
+  let w := world s
+  let f := { s.fleet with
+    fleet := { fleet s with engine := { (fleet s).engine with world := { w with
+      daemon := { w.daemon with attempts := put w.daemon.attempts 4 (some ⟨key, .architect, .pending⟩) } } } }
+    starts := put s.fleet.starts 4 (some ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.start key 4) f }
+
+theorem registeredWaitReplaced (merge : OpaqueMerge.State) :
+    RuleRunner.Step { fleet := .replacesPersonWait } (unattended merge) .daemon
+      (.fleet (.start key 4)) (replacementStarted merge) ∧
+    (timed (replacementStarted merge)).starts 4 = some ⟨key, .architect, 1⟩ ∧
+    (world (replacementStarted merge)).daemon.personWaits 0 = some 3 := by
+  let s := unattended merge
+  let t := replacementStarted merge
+  let rules : Rules := { fleet := .replacesPersonWait }
+  have move : Audit.MoveWith rules.fleet s.fleet .daemon (.start key 4) t.fleet :=
+    .replacesPersonWait _ key 4 rfl (openWait merge) ⟨row, rfl, rfl, Or.inl rfl⟩ (openSlot merge)
+      ⟨0, rfl⟩ (noWaitingArchitect merge) rfl (Nat.le_refl 0) rfl rfl
+  have drain : rules.permitsDrainFleet s (.start key 4) t.fleet := by
+    change s.native.drain.permitsFleet s.fleet (.start key 4) t.fleet .original
+    refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, id⟩ effect queued
+      cases kind <;> try cases queued
+      have stamped : (decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun q => decide (q.key = key))) = true := by
+        change (if decide (4 = id ∧ 0 = i ∧ s.fleet.starts id = none) &&
+          (t.fleet.starts id).any (fun q => decide (q.key = key)) then _ else none) = some effect at queued
+        split at queued
+        · assumption
+        · cases queued
+      have evidence := of_decide_eq_true (Bool.and_eq_true_iff.mp stamped).1
+      obtain ⟨rfl, rfl, _⟩ := evidence
+      cases Option.some.inj queued
+      exact ⟨rfl, rfl, row, rfl, ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩⟩
+    · rintro _ ⟨kind, _⟩ absent
+      cases kind <;> cases absent
+  exact ⟨.fleet s move (by intro _ missing; cases missing) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inl ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩ drain, rfl, rfl⟩
+
+#print axioms registeredWaitReplaced
+
+end Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
