@@ -88,8 +88,6 @@ internal/dispatch/docs/store_writer_lock_steps_test.go 1
 internal/dispatch/docs/storedorder_test.go 2
 internal/dispatch/docs/task_progress_test.go 1
 internal/dispatch/docs/token_step_test.go 1
-internal/dispatch/docs/upload_memory_test.go 1
-internal/dispatch/docs/xid_window_load_linux_test.go 2
 internal/dispatch/docs/xid_window_test.go 2
 internal/dispatch/duty/woken_test.go 1
 internal/dispatch/embedqueue/pace_claim_test.go 1

@@ -50,7 +50,7 @@ func TestCheckoutFilesFollowsEveryLink(t *testing.T) {
 	write("dir/target.txt", "the path a cleaned target would name\n")
 	link("dir/link", "../b/inner")
 	link("a/normal", "../dir/link/file.txt")
-	link("a/dotdot", "../dir/link/../target.txt") // ".." after dir/link applies to b/inner, not dir
+	link("a/dotdot", "../dir/link/../target.txt")
 	for _, tc := range []struct {
 		input   string
 		reached []string
