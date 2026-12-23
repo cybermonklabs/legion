@@ -14,12 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// The daemon answers whether a newer run replaced a cancelled run of a watched workflow from one
-// read of the workflow's runs on the run's branch, as the implement App: replaced exactly when a
-// run with a larger id, of an event the entry names, started before the cancelled run ended. A run
-// that started after the end, one of another event, an older run, and a list with none of these
-// are no replacement; a read GitHub refuses is the reader's error, so the alert says the read was
-// not made. The request names the workflow file, the branch and the token's App and owner.
+// GitHub's list can omit a replacement on the first read and show it on the next.
+// A newer run still has to start before the cancelled run ended and match the entry's events.
 func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItEnded(t *testing.T) {
 	t.Parallel()
 	ended := time.Date(2026, 11, 30, 5, 0, 0, 0, time.UTC)
@@ -31,17 +27,21 @@ func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItE
 	for _, tc := range []struct {
 		name     string
 		runs     string
+		later    string
 		status   int
 		replaced bool
 		fails    bool
+		reads    int
 	}{
-		{"a newer schedule run that started before the end", `[{"id":71,"event":"schedule","run_started_at":"2026-11-30T04:59:00Z"},{"id":70,"event":"schedule","run_started_at":"2026-11-30T04:00:00Z"}]`, 200, true, false},
-		{"a newer dispatched run that started before the end", `[{"id":72,"event":"workflow_dispatch","run_started_at":"2026-11-30T04:58:00Z"}]`, 200, true, false},
-		{"a newer run that started after the end", `[{"id":71,"event":"schedule","run_started_at":"2026-11-30T05:01:00Z"}]`, 200, false, false},
-		{"a newer run of an event the entry does not name", `[{"id":71,"event":"push","run_started_at":"2026-11-30T04:59:00Z"}]`, 200, false, false},
-		{"an older run", `[{"id":69,"event":"schedule","run_started_at":"2026-11-30T03:00:00Z"}]`, 200, false, false},
-		{"no run", `[]`, 200, false, false},
-		{"a refused read", "", 403, false, true},
+		{"a newer schedule run that started before the end", `[{"id":71,"event":"schedule","run_started_at":"2026-11-30T04:59:00Z"},{"id":70,"event":"schedule","run_started_at":"2026-11-30T04:00:00Z"}]`, "", 200, true, false, 1},
+		{"a newer dispatched run that started before the end", `[{"id":72,"event":"workflow_dispatch","run_started_at":"2026-11-30T04:58:00Z"}]`, "", 200, true, false, 1},
+		{"a replacement visible only on the second read", `[{"id":70,"event":"schedule","run_started_at":"2026-11-30T04:59:42Z"}]`,
+			`[{"id":71,"event":"schedule","created_at":"2026-11-30T04:59:59Z","run_started_at":"2026-11-30T04:59:59Z"},{"id":70,"event":"schedule","run_started_at":"2026-11-30T04:59:42Z"}]`, 200, true, false, 2},
+		{"a newer run that started after the end", `[{"id":71,"event":"schedule","run_started_at":"2026-11-30T05:01:00Z"}]`, "", 200, false, false, 2},
+		{"a newer run of an event the entry does not name", `[{"id":71,"event":"push","run_started_at":"2026-11-30T04:59:00Z"}]`, "", 200, false, false, 2},
+		{"an older run", `[{"id":69,"event":"schedule","run_started_at":"2026-11-30T03:00:00Z"}]`, "", 200, false, false, 2},
+		{"no run", `[]`, "", 200, false, false, 2},
+		{"a refused read", "", "", 403, false, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -50,13 +50,18 @@ func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItE
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				requests = append(requests, r.URL.RequestURI()+" "+r.Header.Get("Authorization"))
+				readNumber := len(requests)
 				mu.Unlock()
 				if tc.status != 200 {
 					w.WriteHeader(tc.status)
 					_, _ = w.Write([]byte(`{"message":"Resource not accessible by integration"}`))
 					return
 				}
-				_, _ = w.Write([]byte(`{"total_count":1,"workflow_runs":` + tc.runs + `}`))
+				runs := tc.runs
+				if readNumber == 2 && tc.later != "" {
+					runs = tc.later
+				}
+				_, _ = w.Write([]byte(`{"workflow_runs":` + runs + `}`))
 			}))
 			defer server.Close()
 			w := &workflowRuntime{tokens: roleTokens{}, githubAPI: server.URL, log: quietLogger()}
@@ -66,10 +71,14 @@ func TestAWatchedRunIsReplacedOnlyByANewerRunOfAnEntrysEventThatStartedBeforeItE
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			if len(requests) != 1 || !strings.HasPrefix(requests[0],
-				"/repos/acme/gadgets/actions/workflows/nightly.yaml/runs?branch=main&per_page=30 ") ||
-				!strings.HasSuffix(requests[0], "implement-app-token-for-acme") {
-				t.Fatalf("the reader asked %v, want one read of nightly.yaml's runs on main as the implement App of acme", requests)
+			if len(requests) != tc.reads {
+				t.Fatalf("the reader made %d requests, want %d", len(requests), tc.reads)
+			}
+			const want = "/repos/acme/gadgets/actions/workflows/nightly.yaml/runs?branch=main&per_page=30 "
+			for _, request := range requests {
+				if !strings.HasPrefix(request, want) || !strings.HasSuffix(request, "implement-app-token-for-acme") {
+					t.Errorf("the reader asked %q, want a read of nightly.yaml's runs on main as the implement App of acme", request)
+				}
 			}
 		})
 	}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon reads the workflow run list a second time before it alerts on a cancellation with no visible replacement.
+time: 2026-12-23T10:54:22.542594561Z
+custom:
+    Issue: pr12732

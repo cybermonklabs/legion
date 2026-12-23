@@ -1199,9 +1199,11 @@ What each part is for:
   The daemon keeps these alerts in memory, so after it starts again a workflow's next failed run
   opens a new alert.
   A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
-  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
-  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
-  alerts anyway, naming the read it did not make.
+  the entry names, started before it ended.
+  The daemon reads the workflow's newest runs from GitHub as the implement App.
+  GitHub can list the newer run after it reports the cancellation, so the daemon waits briefly
+  and reads the list once more if the first read finds no replacement.
+  If a read fails, the daemon still alerts and includes the reason.
   An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
   it gives the run up the controller is told, as for any message it gives up
   ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
