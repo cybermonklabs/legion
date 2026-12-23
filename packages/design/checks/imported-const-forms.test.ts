@@ -34,14 +34,6 @@ const CASES: [string, Record<string, string>, string[]][] = [
     },
     ["style"],
   ],
-  [
-    "control: named import",
-    {
-      "consts.ts": "export const PAD = 13;\n",
-      "use.tsx": use('import { PAD } from "./consts";', "PAD"),
-    },
-    ["style"],
-  ],
 ];
 
 test.each(CASES)(

@@ -61,7 +61,7 @@ A Bazel target whose files source, import or run the writer names `//.github/scr
 
 ## The workflow boundary harnesses
 
-The Bazel test `//.github/scripts:check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 64,000-byte and 45-call limits at their boundaries, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
+The Bazel test `//.github/scripts:check_workflow_files_test` runs `.github/scripts/check-workflow-files.test.sh` for GitHub's 500,000-byte cap, the local 45-call limit at its boundary, invalid YAML, repeated and aliased keys, reusable-workflow permission grants, workflow-command escaping and the runner's action-metadata expression contexts.
 It also checks that `ci-ok` and `pr-title` do not post passing skips under plain names, and rejects drift between a required check's name expression, its job's `if:`, and the `if:` of jobs without `needs:`.
 The harness symlinks the real checker into miniature repositories and uses `.github/scripts/test-lib.sh`, as the other shell harnesses do.
 It does not test timeout bookkeeping or Postgres test settings.
