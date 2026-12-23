@@ -91,8 +91,11 @@
 - Before selecting a change that cancels unmerged implementation, send the worker your issue key and session ID with the archive request.
   Tell the worker to use `refs/tags/legion-cancelled/REQUEST/HEAD`.
   `REQUEST` is the request ID you intend to cancel. `HEAD` is the full commit ID to retain.
-  Ask for a link to its Dispatch comment. Read the repository, retained commit and full tag ref in the comment.
-  Check that the ref contains that request ID and commit ID in the stated format, and that the remote tag points to that commit.
+  Ask the worker to post a Dispatch comment with the repository, full commit ID, and full tag ref. Ask for its link.
+  Read the comment. Check that its repository matches the request's checkout repository.
+  Check that its commit ID equals the one you chose to retain.
+  The comment's ref must be exactly `refs/tags/legion-cancelled/REQUEST/HEAD`, with those IDs in place of `REQUEST` and `HEAD`.
+  Check that this tag points to that commit in the request's remote checkout repository. Cancel only after these checks pass.
   In the `plan_select` action's `dispositions`, set the task's `disposition` to `"cancelled"` and `archive_ref` to the full `refs/tags/` ref.
 - For each removed step, find the affected task's `open_requests` with that step's `role`.
   Add one action per matching `request_id`. Give a new `action_id`, `kind: "session_cancel"`, the `request_id`, and the `reason`. If no matching request is open, add none.
