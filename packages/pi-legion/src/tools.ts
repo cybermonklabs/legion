@@ -1,15 +1,13 @@
 import {
   DESIGN_GATE_STEPS,
   isLegionRole,
-  isStepRole,
   LEGION_ROLES,
-  type LegionStepRole,
-  STEP_ROLE_PATTERN,
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
   LEGION_PHASES,
+  type LegionClaimRequest,
   LegionGateRegisterRequest,
   type LegionGrant,
   type LegionIssue,
@@ -50,6 +48,7 @@ import {
 } from "@legion/pi-shared/legion-phase-ops";
 import type { PiApi, RegisteredTool, SessionContext, ToolResult } from "@legion/pi-shared/pi-types";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
+import type { z } from "zod";
 import pkg from "../package.json";
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir);
@@ -82,7 +81,7 @@ type AgentAction = (typeof AGENT_ACTIONS)[number];
 const isAgentAction = (operation: string): operation is AgentAction =>
   (AGENT_ACTIONS as readonly string[]).includes(operation);
 
-const AGENT_FIELDS = ["issue", "role", "claim"] as const;
+const AGENT_FIELDS = ["claim"] as const;
 
 const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   architect: [
@@ -168,12 +167,7 @@ const jsonSuccess = (details: Readonly<Record<string, unknown>>): ToolResult =>
 async function agentAction(
   client: LegionDaemonClient,
   operation: AgentAction,
-  request: {
-    readonly grantId: string;
-    readonly issue: string;
-    readonly role: LegionStepRole;
-    readonly claim?: string;
-  }
+  request: Readonly<z.input<typeof LegionClaimRequest>>
 ): Promise<ToolResult> {
   switch (operation) {
     case "compact":
@@ -561,10 +555,9 @@ function toolSchema(pi: PiApi): unknown {
       .optional(),
     phase: z.enum([...LEGION_PHASES]).optional(),
     settings: z.boolean().optional(),
-    role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     claim: z
       .string()
-      .describe("The claim token from read_state, selecting one agent for a controller action")
+      .describe("The agent token from `read_state`, required for an agent action")
       .optional(),
     giveUp: z
       .number()
@@ -995,23 +988,28 @@ export function createLegionTool(deps: {
         "Then read the child again before you decide again. " +
         "assign_review (issue, repo, pull_request, head) records the pull request the reviewer of an issue of your tree " +
         "reviews: pull request pull_request of repo, the issue's own repository, at head, its full 40-character lower-case " +
-        "head commit as GitHub answers it. Record it before you ask that reviewer for the review. While the issue's own pull " +
-        "request is not open, its reviewer launches on that pull request at that head, and a reviewer that runs at another " +
-        "head is started again at this one when its turn ends or before the daemon hands it a task. Nothing updates an " +
+        "head commit as GitHub answers it. Record the assignment before you ask the reviewer to review. " +
+        "The reviewer launches at the assigned pull request's head, even if the issue's own pull request is open. " +
+        "If the reviewer runs at another head, the daemon restarts it at the assigned head when its turn ends or before the daemon delivers a task. " +
+        "Nothing updates an " +
         "assignment: when a push lands before that reviewer submits its review, assign_review the new head; an approval " +
         "GitHub still counts needs no new assignment after a push. A launch at a head GitHub no longer answers waits up to " +
         "3 hours 5 minutes for that assignment and then fails under cause assigned_head_moved, " +
         "and your notice of that failure names the head GitHub answers. An assign_review the daemon records also retries " +
         "the issue's reviewer where its claim failed under that cause, and no reviewer that failed for another cause; " +
         "while the daemon stops, it records the assignment and answers DAEMON_STOPPING instead of that retry: assign it " +
-        "again once the daemon is back. A later assign_review of the issue replaces it, and a next change of the issue " +
-        "drops it. The daemon refuses, recording nothing, among others an issue whose own " +
-        "pull request is open (OWN_PULL_REQUEST_OPEN: its reviewer reviews that one), a pull request an issue records or links " +
-        "(PULL_REQUEST_RECORDED), one GitHub does not know (PULL_REQUEST_NOT_FOUND), one from a fork (PULL_REQUEST_FROM_FORK) " +
-        "or that GitHub answers at another head (HEAD_NOT_CURRENT: assign the head GitHub answers), another repository " +
-        "(REVIEW_REPOSITORY_MISMATCH), an issue outside your tree (ISSUE_OUTSIDE_TREE), a GitHub read that fails " +
-        "(GITHUB_UNREAD: assign it again), and an issue that started another generation, or whose tree was re-admitted, " +
-        "during that read (REVIEW_ASSIGNMENT_STALE: assign it again). " +
+        "again once the daemon is back. Each new assignment replaces the previous assignment for the issue. " +
+        "A confirmed review of the assigned pull request at the assigned head clears that assignment. An identical review the daemon already recorded for the same request also counts. " +
+        "To replace an unfinished side review, assign the pull request of the task the reviewer serves. Pass the head GitHub reports. " +
+        "After the submission completes that replacement, the next launch reads the task's pull request at its current head. " +
+        "Starting the issue's next change also clears any unfinished assignment. " +
+        "You can assign a pull request that an issue already records or links. Recording or linking it later leaves the assignment in place. " +
+        "The daemon records no assignment for the following refusals. " +
+        "It refuses a pull request GitHub cannot find (PULL_REQUEST_NOT_FOUND) or one whose head is in a fork (PULL_REQUEST_FROM_FORK). " +
+        "If GitHub reports a different head, the HEAD_NOT_CURRENT reply names that head. Use that head in a new assignment. " +
+        "It refuses a repository other than the named issue's repository (REVIEW_REPOSITORY_MISMATCH) or a named issue outside the architect's tree (ISSUE_OUTSIDE_TREE). " +
+        "If the GitHub read fails (GITHUB_UNREAD), try the assignment again. " +
+        "If the named issue starts a new run or the daemon admits its tree again during the read (REVIEW_ASSIGNMENT_STALE), call assign_review again. " +
         "The controller's read_state with no field returns a summary of the daemon's whole state — the project, the pause " +
         "that stands or the last one ended, admission, how many wakes the daemon's pacing holds and when the next is due, how " +
         "many give-ups each intake consumer has open and the newest stream sequence among them, each " +
@@ -1103,7 +1101,7 @@ export function createLegionTool(deps: {
         "The operation stops no role and ends no turn. " +
         "Its answer does not show that the pod went: read locator.sandbox.podUid on the issue's claims for that. " +
         "A daemon older than this operation has no route for it, and the tool says so. " +
-        "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
+        "fresh_session starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
         "The answer is empty when the agent came back and its start is under way or queued: the daemon answers once it has " +
@@ -1131,14 +1129,14 @@ export function createLegionTool(deps: {
         "suspension that does not outrank yours is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
         "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
         "queued, with its launch in flight, or left working under a relaunch the " +
-        "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. Before any of those it refuses an agent " +
+        "wake pacing parked (CLAIM_UNSETTLED). Before any of those it refuses an agent " +
         "whose suspension outranks yours, landed or waiting for a turn to end: the operator's, which only the operator " +
         "lifts (SUSPENDED_BY_OPERATOR). A suspension that outranks yours and takes the agent over while the request " +
         "runs ends it with the same code, after your own suspension of the agent ran: the agent keeps the session its " +
         "claim recorded. The one exception is a fresh_session of an agent that was suspended before it, whose session " +
         "was already left behind when that suspension refused its resume: the answer is a success with the refusal, " +
         "naming the operator's command, in phaseNotRestarted. " +
-        "compact (issue, role) shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
+        "compact shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
         "session so far, and the agent keeps its session, its workspace and everything it knows of its issue and is sent " +
         "whatever task it owes again. Try compact first for an agent whose session a provider keeps refusing, and " +
         "fresh_session for an agent whose claim no process stands behind, which compact refuses and fresh_session reaches. The answer " +
@@ -1155,10 +1153,9 @@ export function createLegionTool(deps: {
         "where it is not), for an agent whose claim is between states — queued, with its launch in " +
         "flight, registered and not ready yet, which fresh_session " +
         "reaches, or left working under a relaunch the wake pacing parked " +
-        "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
-        "and for role controller. " +
-        "stop, retry, suspend and resume_agent, with fresh_session and compact, name an agent by issue and role. " +
-        "When a role has multiple claims, add its claim token from read_state; the daemon refuses an ambiguous role. " +
+        "(CLAIM_UNSETTLED) — and for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP). " +
+        "The stop, retry, suspend, resume_agent, compact and fresh_session actions require only `claim`, the agent token from `read_state`. " +
+        "These actions cannot target the controller's own claim. " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
@@ -1187,8 +1184,7 @@ export function createLegionTool(deps: {
         "Where fresh_session had left that session behind before the operator's suspension refused its resume, the answer " +
         "is a success, not SUSPENDED_BY_OPERATOR, with that refusal in phaseNotRestarted. " +
         "The controller's compact is not refused the operator's suspension, and refuses such an agent " +
-        "in its own codes. The four " +
-        "refuse role controller as fresh_session and compact do. " +
+        "in its own codes. " +
         "Each refusal says what the claim does now and which operation reaches each state. It " +
         "names no moment to come back at: ask again later, and read the claim's state in " +
         "read_state. " +
@@ -1280,24 +1276,9 @@ export function createLegionTool(deps: {
           if (operation === "read_state")
             return readState(await client.state(active.reader), parameters);
           if (isAgentAction(operation)) {
-            const issue = requiredString(parameters, operation, "issue");
-            const role = parameters.role;
-            if (typeof role !== "string" || !isStepRole(role)) {
-              throw new Error(
-                `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the issue's plan`
-              );
-            }
-            const claim =
-              parameters.claim === undefined
-                ? undefined
-                : requiredString(parameters, operation, "claim");
+            const claim = requiredString(parameters, operation, "claim");
             const { grantId } = await controllerGrant(active.sessionID);
-            return await agentAction(client, operation, {
-              grantId,
-              issue,
-              role,
-              ...(claim === undefined ? {} : { claim }),
-            });
+            return await agentAction(client, operation, { grantId, claim });
           }
           if (operation === "pause") {
             const reason = requiredString(parameters, operation, "reason");

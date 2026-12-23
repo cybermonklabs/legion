@@ -2214,6 +2214,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim) (supervise.Claim, error) {
@@ -2222,6 +2223,11 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 }
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *supervisedSandboxStore) NextRetirementMark(context.Context) (int64, error) {
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	c := &s.claim
