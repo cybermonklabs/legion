@@ -434,6 +434,63 @@ theorem laterMutantEnqueueOmitsDuty (merge : OpaqueMerge.State) (n : Nat) :
   have fork := nativeParentEnqueueExact duty rfl rfl rfl rfl {} rfl actual envelope drain
   exact ⟨fork.2.1, nowDue.1, rfl, rfl⟩
 
+private def choiceDebt : OwedRecord := ⟨key, 0, 1⟩
+
+private theorem noOpenDuty (f : TimedFleet.State)
+    (work : ∀ id, (NativeDuties.world f).dispatch.obligations id = none)
+    (refusal : ∀ id, f.refusalDuties id = none) (parents : ∀ id, f.fleet.engine.owed id = none) :
+    ∀ d, ¬ NativeDuties.Open f key d := by
+  intro d openDuty
+  cases d with
+  | work id =>
+    obtain ⟨_, found, _⟩ := openDuty
+    rw [work id] at found
+    cases found
+  | refusal id =>
+    obtain ⟨_, found, _⟩ := openDuty
+    rw [refusal id] at found
+    cases found
+  | parent id =>
+    obtain ⟨_, _, ⟨_, found⟩, _⟩ := openDuty
+    rw [parents id] at found
+    cases found
+
+private theorem heldAtChoice (merge : OpaqueMerge.State) :
+    (fleet (due merge)).hasAdmittedSlot key :=
+  ⟨⟨3, key, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+
+private theorem idleAtChoice (merge : OpaqueMerge.State) : NativeChoice.idleScope (due merge).fleet key :=
+  ⟨⟨parent, rfl, rfl, Or.inl rfl⟩, heldAtChoice merge, (fun _ _ found => by cases found),
+    (fun _ _ found => by cases found), noOpenDuty _ (fun _ => rfl) (fun _ => rfl) (fun _ => rfl)⟩
+
+private theorem choiceSeed (merge : OpaqueMerge.State) : (due merge).native.choice.candidate key 0 := by
+  change (NativeChoice.State.capture {} (configuredReady merge).fleet (configuredArchitect merge).fleet).candidate key 0
+  refine Or.inr ⟨?_, ?_, (fun _ impossible => impossible), rfl⟩
+  · exact ⟨idleAtChoice merge, 3, rfl, rfl⟩
+  · rintro ⟨_, attempt, _, found⟩
+    by_cases atId : attempt = 3
+    · subst attempt; cases found
+    · change put (fun _ : SessionId => (none : Option Attempt)) 3
+        (some ⟨key, .architect, .pending⟩) attempt = some ⟨key, .architect, .running⟩ at found
+      simp [put, atId] at found
+
+private def openedChoice (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := due merge
+  { s with fleet := NativeChoice.openOwed s.fleet key 8 0 1
+           native := { s.native with choice := s.native.choice.openChoice key 8 } }
+
+/-- A child wait does not disable the unrelated native idle offer. The
+mutated history can actually service that offer without paying the child duty. -/
+theorem oneSlotOpensIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
+    RuleRunner.Step (rules v) (due merge) .dispatch (.openChoice key 8) (openedChoice merge) ∧
+      (world (openedChoice merge)).dispatch.obligations 8 = some choiceDebt ∧
+      duty.current (world (openedChoice merge)) ∧ (fleet (openedChoice merge)).engine.owed duty = none := by
+  have current := (configuredOneSlotParentWait merge .original).2.2.2.2.2.1.1
+  exact ⟨.openChoice _ key 8 0 {} rfl (choiceSeed merge) (idleAtChoice merge) ⟨rfl, rfl⟩ rfl,
+    rfl, current, rfl⟩
+
+#print axioms oneSlotOpensIdleChoice
+
 #print axioms laterMutantEnqueueOmitsDuty
 
 #print axioms configuredParentCapacityTrigger
