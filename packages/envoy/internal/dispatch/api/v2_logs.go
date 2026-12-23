@@ -256,6 +256,10 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where := strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	var total int
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select count(*) from events e where `+where, arguments...).Scan(&total); err != nil {
 		return page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
@@ -271,7 +275,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, trees bool) string {
+func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -281,6 +285,9 @@ func (s *server) eventFeedV2ETag(lastSeq int, createdAt time.Time, read ownerEve
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		createdAt.UnixMicro(), lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -304,11 +311,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(lastSeq, createdAt, read, trees)
-	if answerNotModified(w, r, etag) {
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
+	kept.etag = s.eventFeedV2ETag(lastSeq, createdAt, read, kept.sight, trees)
+	if answerNotModified(w, r, kept.etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
