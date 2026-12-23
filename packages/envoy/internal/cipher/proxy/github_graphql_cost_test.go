@@ -26,22 +26,39 @@ import (
 )
 
 // growthScale is how many times larger the large input of a step of growsLinearly is than its
-// small input, and growthBound how many times the work of the read may grow over the step: work in
+// small input, and a bound how many times the work of the read may grow over the step: work in
 // proportion to the input grows about growthScale times, and work for each pair of its units about
-// growthScale squared, 256. A large input outgrows the caches its small one fits in, so the rows'
-// reads grew past growthScale: 7.4 to 59.3 times on a native build runner and 14 to 33 times in a
-// gVisor pod. Each named revert, and a read of $q for each search, grew 137.2 to 281.4 times on
-// the runner and 144 to 287 times in the pod. growthBound is about 1.6 times the reads' highest and
-// 1.4 times below the reverts' lowest. growthRounds is the most rounds a step measures.
+// growthScale squared, 256. Every row's first step shares firstStepBound. Each row's second step
+// has a bound of its own: its large input outgrows the caches its small one fits in, and in a run
+// of the whole package other tests' memory traffic adds thread CPU time to it, more for some reads
+// than for others. Each bound stands near the middle, on a log scale, of the highest growth the
+// reads showed over that step and the lowest their defects showed (the named reverts, and main's
+// read of $q for each search), at least 1.5 times from each, measured on a native build runner:
+//
+//	row                   step                 reads   defects   bound
+//	every row             first                 51.0     127.8      78
+//	block strings         65,536 to 1 MiB      100.5     257.8     161
+//	nested lists          6,250 to 100,000      82.1     273.9     127
+//	a mebibyte of names   65,536 to 1 MiB       42.0     175.6      86
+//	held names            25,000 to 400,000     46.6     300.2     117
+//	searches of one $q    65,536 to 1 MiB       30.1     242.1      82
+//
+// growthRounds is the most rounds a step measures.
 const (
-	growthScale  = 16
-	growthBound  = 96
-	growthRounds = 3
+	growthScale             = 16
+	firstStepBound          = 78
+	blockStringsSecondBound = 161
+	nestedListsSecondBound  = 127
+	namesSecondBound        = 86
+	heldNamesSecondBound    = 117
+	searchesSecondBound     = 82
+	growthRounds            = 3
 )
 
 // growsLinearly fails t unless the work of what grows in proportion to its input at each step, a
 // large size of steps, in order, over a small size growthScale times smaller, measured on the
-// thread clock (cputest.Growth). It stops at the first step past growthBound, so a read whose work
+// thread clock (cputest.Growth): over the first step by under firstStepBound, and over each later
+// step by under secondBound. It stops at the first step past its bound, so a read whose work
 // grows as the square of its input fails at the first step, in seconds, rather than at the last,
 // where it would take minutes. A step measures each side once a round and keeps the least of each,
 // since a busy machine only adds to a side; a new round runs only while the step is past the
@@ -49,14 +66,18 @@ const (
 // the read it returns runs on a goroutine of its own (testwait.Returns), which a test that gives up
 // leaves running, so it does not use t. Each round's last read is one at its large size, so what
 // the reads write is the last step's large input's once growsLinearly returns.
-func growsLinearly(t *testing.T, what string, steps []int, run func(size int) func()) {
+func growsLinearly(t *testing.T, what string, steps []int, secondBound int, run func(size int) func()) {
 	t.Helper()
-	for _, large := range steps {
+	for i, large := range steps {
+		bound := float64(firstStepBound)
+		if i > 0 {
+			bound = float64(secondBound)
+		}
 		small := large / growthScale
 		smallRead, largeRead := run(small), run(large)
 		smallWork, largeWork := time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)
 		var growth float64
-		for round := 0; round < growthRounds && (round == 0 || growth >= growthBound); round++ {
+		for round := 0; round < growthRounds && (round == 0 || growth >= bound); round++ {
 			testwait.Returns(t, fmt.Sprintf("%s at %d and at %d", what, small, large), func() {
 				_, smallOnce, largeOnce := cputest.Growth(1, growthScale, cputest.Again(smallRead), cputest.Again(largeRead))
 				smallWork, largeWork = min(smallWork, smallOnce), min(largeWork, largeOnce)
@@ -64,8 +85,8 @@ func growsLinearly(t *testing.T, what string, steps []int, run func(size int) fu
 			growth = growthScale * float64(largeWork) / float64(smallWork)
 		}
 		verdict := fmt.Sprintf("%s took %v for %d reads at %d and %v for one at %d, %.1f times", what, smallWork, growthScale, small, largeWork, large, growth)
-		if growth >= growthBound {
-			t.Fatalf("%s; want under %d times", verdict, growthBound)
+		if growth >= bound {
+			t.Fatalf("%s; want under %.0f times", verdict, bound)
 		}
 		t.Log(verdict)
 	}
@@ -94,7 +115,7 @@ func TestGraphQLBlockStringsAreReadOnce(t *testing.T) {
 		}
 	}
 	var tokens []graphQLToken
-	growsLinearly(t, "reading a document of empty block strings", []int{maxGraphQLBody / growthScale, maxGraphQLBody}, func(size int) func() {
+	growsLinearly(t, "reading a document of empty block strings", []int{maxGraphQLBody / growthScale, maxGraphQLBody}, blockStringsSecondBound, func(size int) func() {
 		document := strings.Repeat(`""""""`, (size-4)/6) + `\"""`
 		return func() { tokens = graphQLTokens(document) }
 	})
@@ -128,7 +149,7 @@ func TestGraphQLArgumentsReadNestedListsOnce(t *testing.T) {
 	}
 	const depth = 100_000
 	var lists []map[string]string
-	growsLinearly(t, "reading a document of nested lists", []int{depth / growthScale, depth}, func(size int) func() {
+	growsLinearly(t, "reading a document of nested lists", []int{depth / growthScale, depth}, nestedListsSecondBound, func(size int) func() {
 		tokens := graphQLTokens("query { a(b: " + strings.Repeat("[", size) + strings.Repeat("]", size) + `, owner: "acme") }`)
 		return func() { lists = graphQLArguments(tokens) }
 	})
@@ -154,7 +175,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var accounts int
 	var graphql githubGraphQL
 	var refusal *accountRefusal
-	growsLinearly(t, "deciding a body that names accounts", []int{maxGraphQLBody / 4, maxGraphQLBody}, func(size int) func() {
+	growsLinearly(t, "deciding a body that names accounts", []int{maxGraphQLBody / 4, maxGraphQLBody}, namesSecondBound, func(size int) func() {
 		var document strings.Builder
 		document.WriteString("query{")
 		named := 0
@@ -189,7 +210,7 @@ func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 	const distinct = 400_000
 	var names githubNames
 	var held [2]int
-	growsLinearly(t, "holding distinct names twice", []int{distinct / growthScale, distinct}, func(size int) func() {
+	growsLinearly(t, "holding distinct names twice", []int{distinct / growthScale, distinct}, heldNamesSecondBound, func(size int) func() {
 		spelled := make([]githubName, size)
 		for i := range spelled {
 			spelled[i] = githubName{account: "u" + strconv.Itoa(i), source: sourceGraphQL}
@@ -223,7 +244,7 @@ func TestAHeldNameIsFoundInOneLook(t *testing.T) {
 //nolint:paralleltest // it holds a read's CPU time to a growth ratio (growsLinearly, on cputest.Growth), which the load the package's parallel tests put on the cores, their caches and their clock frequency moves, and Growth collects the whole process's heap (runtime.GC) before each window.
 func TestManySearchesOfOneVariableReadItOnce(t *testing.T) {
 	var names []githubName
-	growsLinearly(t, "reading the names of searches over one query variable", []int{maxGraphQLBody / growthScale, maxGraphQLBody}, func(size int) func() {
+	growsLinearly(t, "reading the names of searches over one query variable", []int{maxGraphQLBody / growthScale, maxGraphQLBody}, searchesSecondBound, func(size int) func() {
 		var document strings.Builder
 		document.WriteString("query($q:String!){")
 		for alias := 0; document.Len() < size/2-100; alias++ {
