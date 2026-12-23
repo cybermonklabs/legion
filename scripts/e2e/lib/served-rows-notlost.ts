@@ -1259,6 +1259,9 @@ export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
     500
   ).catch(() => card.read());
   await card.shot("card-F");
+  // Past the relay's third failed offer, about 3 s after its first, at which a give-up would
+  // settle F.
+  await sleep(10_000);
   const after = await ctx.dispatch.latest(sent.id);
   const handed = session
     .journalFile()
@@ -1274,6 +1277,16 @@ export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
     handed,
     plugin: { before: plugin ?? null, after: pluginAfter ?? null },
   });
+  check(
+    offers.every((offer) => waiting(offer.attempt)) && waiting(after),
+    "at each offer and after them F's stored attempt waits: write receipt pending, no expiry, hold, reply, withdrawal or reply reason, not failed, handoff none or pending",
+    { offers: offers.map((offer) => offer.attempt), after }
+  );
+  check(
+    shown?.text.includes(WAITING_LINE) === true,
+    `past those offers F's card shows the waiting line, "${WAITING_LINE}"`,
+    shown ?? null
+  );
   check(
     offers.length >= 2 && offers.every((offer) => !offer.socketPresent),
     "the bridge's inbox socket stays removed through at least two offers of F",
@@ -1295,15 +1308,5 @@ export async function inboxNeverOpens(ctx: RowContext): Promise<void> {
     plugin !== undefined && pluginAfter?.pid === plugin.pid,
     "the claude-envoy server lives through the offers",
     { before: plugin, after: pluginAfter }
-  );
-  check(
-    offers.every((offer) => waiting(offer.attempt)) && waiting(after),
-    "at each offer and after them F's stored attempt waits: write receipt pending, no expiry, hold, reply, withdrawal or reply reason, not failed, handoff none or pending",
-    { offers: offers.map((offer) => offer.attempt), after }
-  );
-  check(
-    shown?.text.includes(WAITING_LINE) === true,
-    `past those offers F's card shows the waiting line, "${WAITING_LINE}"`,
-    shown ?? null
   );
 }

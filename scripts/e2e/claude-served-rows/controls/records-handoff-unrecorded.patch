@@ -1,0 +1,17 @@
+Control records-handoff-unrecorded (row send-to-handoff-records): the plugin of a session that keeps
+records makes the handoff record of a Send only where Dispatch's accept asked for one, as before
+every hand-over had its record, so no Send of such a session is recorded before the bridge has its
+line. Its facts are the comparison of the row's measure: the same cohort with no record in place.
+diff --git a/packages/claude-envoy/src/user-turn-router.ts b/packages/claude-envoy/src/user-turn-router.ts
+index 3fd47cd0eb..1ecc79f63d 100644
+--- a/packages/claude-envoy/src/user-turn-router.ts
++++ b/packages/claude-envoy/src/user-turn-router.ts
+@@ -2034,7 +2034,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
+           if (frame !== "hand-over" && frame !== "card") {
+             throw new UserTurnAcceptanceUnresolvedError(delivery, nativeUnknownReason(state, key))
+           }
+-          if (frame === "hand-over" || state.handoffOwed(key)) {
++          if (state.handoffOwed(key)) {
+             if (records.owedHandoffClears().includes(key) && !(await clearHandoff(records, key))) {
+               throw new Error(
+                 `the handoff record of attempt ${delivery.attempt} of message ${delivery.id} still owes Dispatch its clear, so no new record is made`,
