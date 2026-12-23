@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// The client, its secret and the Workspace domain the tests' stand-ins sign people in for.
 const (
 	testSignInClient = "dispatch-copy"
 	testSignInSecret = "the-run's-client-secret"
@@ -41,10 +40,6 @@ func mustStandInKey(t *testing.T, alg jose.SignatureAlgorithm) *standInKey {
 	return key
 }
 
-// serveStandIn serves a stand-in issuer at an http address of its own, which is the issuer it
-// names, signing its ID tokens with signer and publishing published's key set: the two are one key
-// for the stand-in a run starts, and two where a test needs an issuer whose tokens its own key set
-// does not verify. It answers the issuer's URL.
 func serveStandIn(t *testing.T, signer, published *standInKey) string {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
@@ -62,16 +57,11 @@ func serveStandIn(t *testing.T, signer, published *standInKey) string {
 	return issuer
 }
 
-// noRedirects is a client that reads a redirect rather than follows it, as signin.People does, on a
-// transport of its own, whose idle connections no other test's httptest.Server.Close closes.
 var noRedirects = &http.Client{
 	Transport:     http.DefaultTransport.(*http.Transport).Clone(),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-// authorizeAt sends the authorization the server's code flow asks for (authURL) to the stand-in
-// as the person email, and answers the code its redirect carries, checking the redirect returns
-// state to redirect.
 func authorizeAt(t *testing.T, authURL, email, state string) string {
 	t.Helper()
 	at, err := url.Parse(authURL)
@@ -99,9 +89,6 @@ func authorizeAt(t *testing.T, authURL, email, state string) string {
 	return back.Query().Get("code")
 }
 
-// signInThrough signs email in with the server's own code flow, as its /auth/start and
-// /auth/callback do (internal/dispatch/routes: AuthURL, then Exchange of the code the issuer
-// redirected back with), and answers the session.
 func signInThrough(t *testing.T, flow *oidc.CodeFlow, email string) (oidc.Session, error) {
 	t.Helper()
 	ctx := t.Context()
@@ -240,8 +227,6 @@ func TestTheStandInRefusesWhatGoogleRefuses(t *testing.T) {
 	}
 }
 
-// recordedPeople is the people store IAP identity records each admitted person in; Login calls
-// Record alone.
 type recordedPeople struct {
 	auth.PeopleStore
 	recorded []string
@@ -252,9 +237,6 @@ func (p *recordedPeople) Record(_ context.Context, email string) error {
 	return nil
 }
 
-// iapAssertion is the assertion Identity-Aware Proxy signs for a request of email, as the copy
-// would sign one with the stand-in's ES256 key: IAP's issuer, the backend's audience, a Google
-// account's subject and the account's domain.
 func iapAssertion(t *testing.T, key *standInKey, audience, email string) string {
 	t.Helper()
 	now := time.Now()

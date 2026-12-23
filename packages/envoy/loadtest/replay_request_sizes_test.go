@@ -167,11 +167,6 @@ func TestWholeReplayBundleRequestBodies(t *testing.T) {
 		"claim", "issue-create", "issue-create spec")
 }
 
-// seedBodies measures every JSON body the seed sends for p, as replay_seed.go builds it: the
-// issue's create, its documents' creates and histories (each padding edit over the padding the
-// edit before it left, as Dispatch stores the words sent; the restore; the ask steps' answers and
-// resolves), its comments (an anchored one with every quote anchored may try), its asks, their
-// answers and resolves, and its fields and claim.
 func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes) {
 	_, body, _, err := s.issueBody(p)
 	if err != nil {
@@ -315,7 +310,6 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 	}
 }
 
-// askBodies measures the answer (a review for an approval) or, with resolve, the resolve of ask a.
 func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issueDoc, sizes *bodySizes, resolve bool) {
 	where := a.ID
 	switch {
@@ -337,8 +331,6 @@ func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issu
 	}
 }
 
-// anchoredBodies measures body anchored at every quote anchored may try for the logged anchor:
-// the choice's candidates, and the choice's without the logged quote.
 func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *servedAnchor, body map[string]any, sizes *bodySizes) {
 	if d == nil {
 		sizes.body(kind, where, body)

@@ -90,11 +90,6 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 	}
 }
 
-// fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
-// again once they run out), the request_keys table check `keyed` and the search_term_totals table
-// check `termTotals`. Every other table check reads false, so the database holds none of the
-// server's boot work (a build older than each Work's migration), and no Query is answered. ran is
-// every statement in order.
 type fakeSeedDB struct {
 	counts     map[string][]int64
 	keyed      bool
@@ -144,7 +139,6 @@ func (db *fakeSeedDB) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, 
 	return nil, fmt.Errorf("fakeSeedDB answers no Query: %s", sql)
 }
 
-// fakeFinisher is a seedFinisher on a fake clock that each sleep advances; it logs into logged.
 func fakeFinisher(timeout time.Duration, logged *logtest.Buffer) (*seedFinisher, *time.Time) {
 	clock := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
 	f := &seedFinisher{
@@ -156,7 +150,6 @@ func fakeFinisher(timeout time.Duration, logged *logtest.Buffer) (*seedFinisher,
 	return f, &clock
 }
 
-// count is how many times sql is in ran.
 func count(ran []string, sql string) int {
 	n := 0
 	for _, s := range ran {

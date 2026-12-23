@@ -20,20 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// defaultBranch is the default branch of every repository the fake serves (repositoryPayload).
 const defaultBranch = "main"
 
-// repositoryHeads is what the fake knows of one repository's pull requests: its name as the heads
-// first spelled it; the head commit the copy's heads list for each number; its open pull requests,
-// in the order of their numbers, and their heads; each closed one (closed) and each merged one
-// (merged); and the default branch's line: the place of each commit it holds, earlier commits at
-// lower places, and its tip.
-//
-// The line holds the copy's merged heads in the order of their merge times, each head before its
-// merge commit and both before the tip the branch had when the fake started (place 0), then each
-// merge the fake is told of after it, its head then its merge commit, which becomes the tip. A
-// commit the heads do not name is taken as one of the branch's history before all of them, as
-// production's commits a copy's deploys and results name are; an open head's commit is on no line.
 type repositoryHeads struct {
 	name      string
 	shas      map[int]string
@@ -46,8 +34,6 @@ type repositoryHeads struct {
 	told      int
 }
 
-// merged is one merged pull request: when it merged and its merge commit, and, for a merge the
-// fake was told of, the pull request's author and labels; a merged head of the copy has neither.
 type merged struct {
 	at     time.Time
 	commit string
@@ -62,13 +48,8 @@ func MergeCommitSHA(repository string, number int) string {
 	return shaOf(repository + "#" + strconv.Itoa(number) + "@merge")
 }
 
-// mergedWindow is the window before the fake started in which its merged heads were merged: the
-// 28 days the server's delivery reconcile backfills (delivery.BackfillWindow), less two hours, so
-// a backfill that starts within two hours of the fake finds every merged head.
 const mergedWindow = 28*24*time.Hour - 2*time.Hour
 
-// repositoryOf is the heads of repository full, made empty where the fake holds none. The caller
-// holds headsMu for writing.
 func (f *Fake) repositoryOf(full string) *repositoryHeads {
 	key := strings.ToLower(full)
 	held := f.heads[key]
@@ -83,9 +64,6 @@ func (f *Fake) repositoryOf(full string) *repositoryHeads {
 	return held
 }
 
-// seedHeads takes the copy's heads: each open head's number and commit, each closed one, and each
-// merged head, merged at a time drawn from its commit over mergedWindow before the fake started,
-// and placed on its repository's line in the order of those times.
 func (f *Fake) seedHeads(heads []Head) {
 	for _, head := range heads {
 		held := f.repositoryOf(head.Repository)
@@ -125,8 +103,6 @@ func (f *Fake) seedHeads(heads []Head) {
 	}
 }
 
-// shaOf is the head commit of pull request number: the one the copy's heads list for it, or
-// HeadSHA of repository (owner/name) and number for one they do not.
 func (held *repositoryHeads) shaOf(repository string, number int) string {
 	if held != nil {
 		if sha, ok := held.shas[number]; ok {
@@ -136,15 +112,12 @@ func (held *repositoryHeads) shaOf(repository string, number int) string {
 	return HeadSHA(repository, number)
 }
 
-// pull is what the fake answers of pull request number of repository full: its head commit, whether
-// the copy holds it closed, and, where it merged, its merge.
 type pull struct {
 	head   string
 	closed bool
 	merged *merged
 }
 
-// pullOf is pull request number of repository full as the fake knows it.
 func (f *Fake) pullOf(full string, number int) pull {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
@@ -159,7 +132,6 @@ func (f *Fake) pullOf(full string, number int) pull {
 	return answer
 }
 
-// openPulls is the numbers of repository full's open pull requests, in order.
 func (f *Fake) openPulls(full string) []int {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
@@ -169,7 +141,6 @@ func (f *Fake) openPulls(full string) []int {
 	return nil
 }
 
-// mergedPulls is the merged pull requests of repository full, by number.
 func (f *Fake) mergedPulls(full string) (numbers []int, facts map[int]merged) {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
@@ -186,9 +157,6 @@ func (f *Fake) mergedPulls(full string) (numbers []int, facts map[int]merged) {
 	return numbers, facts
 }
 
-// branchSHA is the commit branch of repository full points at: for the default branch, its
-// tip, the merge commit of the last merge the fake was told of; for any other, a commit made of
-// its name.
 func (f *Fake) branchSHA(full, branch string) string {
 	if branch == defaultBranch {
 		f.headsMu.RLock()
@@ -200,13 +168,6 @@ func (f *Fake) branchSHA(full, branch string) string {
 	return shaOf(full + "@" + branch)
 }
 
-// compare is GitHub's status of a comparison of base with head in repository full, each a commit
-// or a branch (its tip, on the default branch's line), from where the heads put each: identical
-// for one commit; behind where base's history holds head; ahead where head's holds base; and
-// diverged where neither holds the other. A commit's history holds every commit at or before its
-// place on the line, and every commit the heads do not name; an open head's holds itself and the
-// line up to the tip the branch had when the fake started, which it began from, and no commit's
-// but its own holds it.
 func (f *Fake) compare(full, base, head string) string {
 	f.headsMu.RLock()
 	defer f.headsMu.RUnlock()
@@ -227,15 +188,12 @@ func (f *Fake) compare(full, base, head string) string {
 	}
 }
 
-// side is one side of a comparison: its commit, its place on the default branch's line, and
-// whether it is an open head's commit.
 type side struct {
 	commit string
 	place  int
 	open   bool
 }
 
-// side is ref, a whole commit or a branch, as one side of a comparison in repository full.
 func (held *repositoryHeads) side(full, ref string) side {
 	commit := ref
 	if !wholeSHA.MatchString(ref) {
@@ -253,7 +211,6 @@ func (held *repositoryHeads) side(full, ref string) side {
 	return side{commit: commit, place: math.MinInt}
 }
 
-// holds reports whether a's history holds b.
 func holds(a, b side) bool {
 	switch {
 	case b.open:
@@ -276,8 +233,6 @@ type Merge struct {
 	MergedAt   time.Time `json:"merged_at"`
 }
 
-// takeMerge is POST MergesPath: it takes the Merge r's body holds (merge), and answers 204, or 400
-// naming what it refuses.
 func (f *Fake) takeMerge(r *http.Request) answer {
 	var told Merge
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&told); err != nil {
@@ -289,11 +244,6 @@ func (f *Fake) takeMerge(r *http.Request) answer {
 	return noContent()
 }
 
-// merge closes told's pull request as merged by its author, at its time, with its labels: it is
-// no longer open, a search of its repository's merged pull requests finds it, its head and its
-// merge commit (MergeCommitSHA) go on the default branch's line after every commit there, and the
-// merge commit is the branch's tip. A pull request told merged again keeps its place on the line.
-// It refuses a repository that is not owner/name, a number below 1, no author and no time.
 func (f *Fake) merge(told Merge) error {
 	if _, err := ownerOf(told.Repository); err != nil {
 		return err

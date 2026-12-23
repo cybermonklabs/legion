@@ -1,10 +1,5 @@
 package main
 
-// loadgen pg-statements and loadgen pg-size: the readings of R6 that Postgres itself holds and
-// that no other command of this package takes -- the window's slowest statements, its lock waits,
-// and the database's size at the step's start and at its end. Cloud Monitoring gives the
-// instance's CPU and memory from outside (cloudsqlcpu.go); these two read the server.
-
 import (
 	"context"
 	"encoding/csv"
@@ -25,43 +20,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// pgStatementsExtension is the extension the window's statements come from. The load-test
-// instance carries it as a database flag (pg_stat_statements.track=all), so a database that does
-// not hold it is a deployment that was not made as it should have been, and the watcher says so
-// by name rather than recording a step with no statement.
 const pgStatementsExtension = "pg_stat_statements"
 
-// pgLockInterval is how often the watcher reads pg_locks. The run's own ungranted-lock sampler
-// reads every second (locksampler.go) and this read is the heavier of the two -- it joins
-// pg_stat_activity twice, for the statement at each end of the wait -- so it reads half as often
-// beside it, which still sees a wait of a few seconds and costs the instance little.
 const pgLockInterval = 2 * time.Second
 
-// pgTopStatements is how many statements the file keeps, slowest by total time first.
 const pgTopStatements = 50
 
-// pgStatementTextMax and pgLockQueryTextMax are how much of a statement's text is kept: the whole
-// normalized statement for pg_stat_statements' own rows, and one line of it for the two ends of a
-// lock wait, where the point is which statement waited, not its whole text.
 const (
 	pgStatementTextMax = 2000
 	pgLockQueryTextMax = 200
 )
 
-// pgReadTimeout is how long the reads around the window are given: the sizes and the dealloc
-// counter are single rows, and the window's statements are one read of the view's rows.
 const pgReadTimeout = 30 * time.Second
 
-// pgLockReadTimeout bounds one read of pg_locks. It is generous beside the interval: the read
-// takes tens of milliseconds with tens of waiters, and a read this bound cancels is a server
-// that stopped answering, not a slow window.
 const pgLockReadTimeout = 10 * time.Second
 
-// pgLockWaitGroup is one (lock, waiter, blocker) of the window's lock waits, as the samples saw
-// it. A wait that is over leaves no row in pg_locks, so these come from sampling: Observations is
-// how many reads saw this wait, and SeenForS is how long it was in view, a lower bound on its
-// length. WaitMsMax and WaitMsMean are the real thing where the server offers it --
-// pg_locks.waitstart, which Postgres 14 added -- and null where it does not.
 type pgLockWaitGroup struct {
 	LockType     string    `json:"lock_type"`
 	Target       string    `json:"target"`
@@ -76,22 +49,16 @@ type pgLockWaitGroup struct {
 	WaitMsMean   *float64  `json:"wait_ms_mean"`
 }
 
-// pgStatementsOut is a step's pg-statements.json.
 type pgStatementsOut struct {
-	Database         string    `json:"database"`
-	ServerVersion    string    `json:"server_version"`
-	Extension        string    `json:"extension"`
-	ExtensionVersion string    `json:"extension_version"`
-	StartedAt        time.Time `json:"started_at"`
-	EndedAt          time.Time `json:"ended_at"`
-	WindowS          float64   `json:"window_s"`
-	// Statements are the window's statements ranked by the increase of their total execution
-	// time, the two edge reads subtracted by queryid; StatementsPartial says pg_stat_statements
-	// evicted a statement between the reads (dealloc rose), so a start figure was lost.
-	Statements        []rankedStatement `json:"statements"`
-	StatementsPartial bool              `json:"statements_partial"`
-	// The lock-wait sampling: how many reads it took, how many failed, how often it read, and
-	// where each wait's length comes from.
+	Database           string            `json:"database"`
+	ServerVersion      string            `json:"server_version"`
+	Extension          string            `json:"extension"`
+	ExtensionVersion   string            `json:"extension_version"`
+	StartedAt          time.Time         `json:"started_at"`
+	EndedAt            time.Time         `json:"ended_at"`
+	WindowS            float64           `json:"window_s"`
+	Statements         []rankedStatement `json:"statements"`
+	StatementsPartial  bool              `json:"statements_partial"`
 	LockSamples        int               `json:"lock_samples"`
 	LockSampleFailures int               `json:"lock_sample_failures"`
 	LockIntervalS      float64           `json:"lock_interval_s"`
@@ -99,8 +66,6 @@ type pgStatementsOut struct {
 	LockWaits          []pgLockWaitGroup `json:"lock_waits"`
 }
 
-// pgSizeOut is a step's pg-size.json. The end is written by the second phase, so a step whose end
-// phase never ran holds null there: a reader tells that from a database that did not grow.
 type pgSizeOut struct {
 	Database   string     `json:"database"`
 	StartAt    time.Time  `json:"start_at"`
@@ -109,30 +74,20 @@ type pgSizeOut struct {
 	EndBytes   *int64     `json:"end_bytes"`
 }
 
-// --- what these commands read from Postgres ----------------------------------------------------
-
-// pgLockObservation is one ungranted lock a sample saw.
 type pgLockObservation struct {
 	LockType     string
 	Mode         string
 	Target       string
 	WaiterQuery  string
 	BlockerQuery string
-	// WaitMs is how long the waiter had waited when the sample read it, from pg_locks.waitstart;
-	// nil on a server whose pg_locks has no waitstart.
-	WaitMs *float64
+	WaitMs       *float64
 }
 
-// pgLockSample is one read of every ungranted lock.
 type pgLockSample struct {
 	At    time.Time
 	Waits []pgLockObservation
 }
 
-// pgStatsDB is the Postgres these collectors read. It is an interface so the commands' own
-// behaviour -- the window's two edge reads of pg_stat_statements, the sampling, the summaries
-// and every file they write -- is tested without a server (pgstats_test.go), while the
-// one implementation below holds the SQL.
 type pgStatsDB interface {
 	database(ctx context.Context) (string, error)
 	serverVersion(ctx context.Context) (string, error)
@@ -145,8 +100,6 @@ type pgStatsDB interface {
 	close()
 }
 
-// openPGStats connects to the step's database. It is a variable so a test runs the whole command
-// against a fake server.
 var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
@@ -155,7 +108,6 @@ var openPGStats = func(ctx context.Context, url string) (pgStatsDB, error) {
 	return &pgxStatsDB{conn: conn}, nil
 }
 
-// pgxStatsDB is pgStatsDB over one direct connection.
 type pgxStatsDB struct{ conn *pgx.Conn }
 
 func (d *pgxStatsDB) close() { d.conn.Close(context.Background()) }
@@ -172,8 +124,6 @@ func (d *pgxStatsDB) serverVersion(ctx context.Context) (string, error) {
 	return v, err
 }
 
-// extensionVersion is the installed version of the extension, or "" when the database does not
-// hold it.
 func (d *pgxStatsDB) extensionVersion(ctx context.Context, name string) (string, error) {
 	var v string
 	err := d.conn.QueryRow(ctx, `select extversion from pg_catalog.pg_extension where extname = $1`, name).Scan(&v)
@@ -183,7 +133,6 @@ func (d *pgxStatsDB) extensionVersion(ctx context.Context, name string) (string,
 	return v, err
 }
 
-// relationColumns are a relation's column names in order, from the catalogue.
 func (d *pgxStatsDB) relationColumns(ctx context.Context, relation string) ([]string, error) {
 	rows, err := d.conn.Query(ctx, `select a.attname from pg_catalog.pg_attribute a
 where a.attrelid = $1::regclass and a.attnum > 0 and not a.attisdropped
@@ -203,8 +152,6 @@ order by a.attnum`, relation)
 	return cols, rows.Err()
 }
 
-// windowStatements reads every row of pg_stat_statements for the current database, with no limit,
-// so both edges of the window read the same population (pgStatementsWindowQuery).
 func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading, error) {
 	rows, err := d.conn.Query(ctx, pgStatementsWindowQuery())
 	if err != nil {
@@ -222,8 +169,6 @@ func (d *pgxStatsDB) windowStatements(ctx context.Context) ([]pgStatementReading
 	return out, rows.Err()
 }
 
-// statementsDealloc is pg_stat_statements_info.dealloc, how many times the server has evicted the
-// least-used statements; a rise between the window's two reads marks the ranked list partial.
 func (d *pgxStatsDB) statementsDealloc(ctx context.Context) (int64, error) {
 	var dealloc int64
 	err := d.conn.QueryRow(ctx, `select dealloc from pg_stat_statements_info`).Scan(&dealloc)
@@ -253,14 +198,6 @@ func (d *pgxStatsDB) databaseSize(ctx context.Context) (int64, error) {
 	return size, err
 }
 
-// --- the catalogue's answers, turned into the reads -------------------------------------------
-
-// pgLockWaitsQuery reads every ungranted heavyweight lock once, with the statement at each end of
-// the wait. Like the run's own sampler it names each waiter's blocker from the same scan -- a
-// granted holder of the same lock, the lowest pid -- and never calls pg_blocking_pids, which
-// takes exclusive access to the lock manager's shared state (locksampler.go). $1 and $2 are the
-// commit-order lock's classid and objid. waitstart says whether pg_locks has the column Postgres
-// 14 added, which the catalogue answers.
 func pgLockWaitsQuery(waitstart bool) string {
 	wait := "null::float8"
 	if waitstart {
@@ -306,9 +243,6 @@ left join pg_stat_activity a on a.pid = w.pid
 left join pg_stat_activity b on b.pid = w.blocker`, cols, pgLockQueryTextMax, pgLockQueryTextMax, wait)
 }
 
-// summarizePGLockWaits groups the samples' waits by the lock and the two statements, longest wait
-// first. A wait no sample saw is not here: a wait that is over leaves no row in pg_locks, which
-// is why the watcher samples rather than reading once.
 func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLockWaitGroup {
 	type key struct{ lockType, target, mode, waiter, blocker string }
 	index := map[key]int{}
@@ -342,8 +276,6 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 	}
 	for i := range groups {
 		g := &groups[i]
-		// One sample sees a wait that lasted at least up to that read; the interval is what a
-		// second sighting adds to what is known.
 		g.SeenForS = g.LastSeen.Sub(g.FirstSeen).Seconds() + interval.Seconds()
 		if n := counts[i]; n > 0 {
 			g.WaitMsMean = new(sums[i] / float64(n))
@@ -369,10 +301,6 @@ func summarizePGLockWaits(samples []pgLockSample, interval time.Duration) []pgLo
 	return groups
 }
 
-// --- loadgen pg-statements --------------------------------------------------------------------
-
-// pgStatementsOptions are the watcher's settings, as its flags give them. windowStart is the
-// window's start once the run has named it (metaWindowStart over its meta.json).
 type pgStatementsOptions struct {
 	top         int
 	interval    time.Duration
@@ -381,16 +309,6 @@ type pgStatementsOptions struct {
 	lg          *log.Logger
 }
 
-// collectPGStatements reads every row of pg_stat_statements and pg_stat_statements_info.dealloc at
-// the measured window's start, as the run's meta.json names it once its warm-up is under way, so
-// the warm-up's statements are out; samples the lock waits until ctx ends or the window is over;
-// then reads every row and dealloc again at the window's end, before the drain. It never resets the
-// statistics: the window's statements are the increase of each row between the two reads, by
-// queryid, ranked by total execution time, and the list is partial when dealloc rose between the
-// reads (a statement the server evicted lost its start figures). A database with no
-// pg_stat_statements is refused, since a step that read none is a reading a quiet step could not
-// be told from, and so is a step that ends before the run names its window's start, whose
-// statements no start edge counts from.
 func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOptions) (pgStatementsOut, error) {
 	out := pgStatementsOut{
 		Extension:     pgStatementsExtension,
@@ -425,8 +343,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	cancel()
 
-	// The window's start edge, once the window has started: every row of pg_stat_statements and
-	// the dealloc counter.
 	if err := untilWindowStart(ctx, opt.windowStart, opt.interval); err != nil {
 		return out, err
 	}
@@ -442,7 +358,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 		return out, err
 	}
 
-	// The window: every pgLockInterval until the step ends, which is a signal or -window.
 	start := time.Now()
 	until := start.Add(365 * 24 * time.Hour)
 	if opt.window > 0 {
@@ -450,10 +365,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	}
 	samples := make([]pgLockSample, 0, 1024)
 	out.LockSampleFailures = poll(ctx, start, until, opt.interval, "pg-statements lock waits", opt.lg, func(context.Context) error {
-		// The read has a context of its own rather than the window's: a signal that reached the
-		// watcher while a query was in flight would cancel it, and pgx closes a connection whose
-		// query was cancelled -- the very connection the end edge is read over once the window
-		// has ended. The loop still stops on the signal, at its next sleep.
 		read, cancel := context.WithTimeout(context.Background(), pgLockReadTimeout)
 		defer cancel()
 		waits, err := db.lockWaits(read, waitstart)
@@ -466,8 +377,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	out.LockSamples = len(samples)
 	out.LockWaits = append(out.LockWaits, summarizePGLockWaits(samples, opt.interval)...)
 
-	// The window's end edge, before the drain: the same two reads again, each with a context of
-	// its own since the window has ended and ctx is done.
 	end, endCancel := context.WithTimeout(context.Background(), pgReadTimeout)
 	defer endCancel()
 	endStatements, err := db.windowStatements(end)
@@ -486,9 +395,6 @@ func collectPGStatements(ctx context.Context, db pgStatsDB, opt pgStatementsOpti
 	return out, nil
 }
 
-// untilWindowStart returns once the window has started: once windowStart, read every interval,
-// names its start and that time has come. A ctx that ends first is an error: the step ended before
-// its window started, or before the run named its start.
 func untilWindowStart(ctx context.Context, windowStart func() (time.Time, bool), interval time.Duration) error {
 	for {
 		if ws, known := windowStart(); known {
@@ -562,7 +468,6 @@ pg-statements.json fields:
 	}
 	lg := newLogger("pg-statements")
 
-	// The step ends the watcher with a signal, as it ends the cgroup sampler (vm/vm.sh).
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	connect, cancel := context.WithTimeout(ctx, pgReadTimeout)
@@ -589,10 +494,6 @@ pg-statements.json fields:
 	return nil
 }
 
-// --- loadgen pg-size ----------------------------------------------------------------------------
-
-// pgSizePhaseStart and pgSizePhaseEnd are -phase's two values: the size before the load and the
-// size after it, which R6 asks for as the database's size at the start and the end.
 const (
 	pgSizePhaseStart = "start"
 	pgSizePhaseEnd   = "end"
@@ -662,10 +563,6 @@ func runPGSize(args []string) error {
 	return nil
 }
 
-// pgSizeRecord is the file the phase writes: the start phase begins it, and the end phase adds
-// its size to the start phase's file. An end phase with no file to add to is refused by the path
-// it looked in: a start_bytes of 0 is no reading, and a file holding one would read as a step
-// whose database was empty when it began.
 func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSizeOut, error) {
 	if phase == pgSizePhaseStart {
 		return pgSizeOut{Database: database, StartAt: at, StartBytes: size}, nil
@@ -686,18 +583,6 @@ func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSiz
 	return f, nil
 }
 
-// --- the window read of pg_stat_statements (Part D of dispatch://INFRA-7159's plan) -------------
-//
-// The judge's statements diagnostic is a window read: every row of pg_stat_statements for the
-// database is read, with no limit, at the measured window's start and at its end (before the
-// drain), subtracted by queryid (never a reset), and ranked by the increase of total execution
-// time. The list is marked partial when pg_stat_statements_info.dealloc rose between the two
-// reads, since a statement the server evicted between them loses its start figures. The live read
-// is pgxStatsDB.windowStatements over pgStatementsWindowQuery; the psql -X --csv form of queryid,
-// calls, total_exec_time, rows, shared_blks_read, shared_blks_hit and left(query, 200) is how the
-// test fixtures were captured, which parsePGStatementCSV reads. pgStatementReading holds one row.
-
-// pgStatementReading is one row of a window read of pg_stat_statements.
 type pgStatementReading struct {
 	QueryID        int64
 	Calls          int64
@@ -708,14 +593,8 @@ type pgStatementReading struct {
 	Query          string
 }
 
-// pgStatementColumnsCSV are the columns each window read asks for, in order, as the CSV header
-// names them.
 var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}
 
-// pgStatementsWindowQuery is the read of every row of pg_stat_statements for the current database,
-// with no limit, so both edges of the window read the same population. pg_stat_statements holds one
-// row per (userid, dbid, queryid, toplevel), so the read sums by queryid to a single row per
-// statement; a statement run by two roles or at both levels is one row, not several.
 func pgStatementsWindowQuery() string {
 	return "select queryid, sum(calls) as calls, sum(total_exec_time) as total_exec_time, sum(rows) as rows, " +
 		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, left(min(query), " +
@@ -723,9 +602,6 @@ func pgStatementsWindowQuery() string {
 		"\nwhere dbid = (select oid from pg_database where datname = current_database())\ngroup by queryid"
 }
 
-// parsePGStatementCSV reads the rows of one window read from psql's --csv output: a header row of
-// pgStatementColumnsCSV, then one row per statement. A row whose queryid or a figure is not a
-// number is an error, so a malformed read is never counted as no statement.
 func parsePGStatementCSV(r io.Reader) ([]pgStatementReading, error) {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = len(pgStatementColumnsCSV)
@@ -756,9 +632,6 @@ func parsePGStatementCSV(r io.Reader) ([]pgStatementReading, error) {
 	return rows, nil
 }
 
-// rankedStatement is one statement's increase over the window: its figures at the window's end
-// minus its figures at the start, by queryid. A statement with no start row is new in the window
-// and counts from zero.
 type rankedStatement struct {
 	QueryID                int64   `json:"queryid"`
 	Query                  string  `json:"query"`
@@ -769,16 +642,10 @@ type rankedStatement struct {
 	SharedBlksHitIncrease  int64   `json:"shared_blks_hit_increase"`
 }
 
-// topStatementsByIncrease subtracts the window's two reads by queryid and ranks the statements by
-// the increase of their total execution time, the greatest first, keeping top of them. A statement
-// in the end read and not the start counts from zero; one only in the start (the server evicted it)
-// is dropped, since its window increase cannot be read. deallocRose, true when
-// pg_stat_statements_info.dealloc rose between the reads, marks the list partial: a statement the
-// server evicted lost its start figures. Only statements whose total time grew are kept.
 func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, top int) (ranked []rankedStatement, partial bool) {
 	startByID := sumStatementsByQueryID(start)
 	for _, e := range sumStatementsByQueryID(end) {
-		base := startByID[e.QueryID] // zero value when the statement is new in the window
+		base := startByID[e.QueryID]
 		increase := e.TotalExecTime - base.TotalExecTime
 		if increase <= 0 {
 			continue
@@ -805,9 +672,6 @@ func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, 
 	return ranked, deallocRose
 }
 
-// sumStatementsByQueryID sums each read's rows by queryid, so a statement pg_stat_statements holds
-// several rows for (one per userid or toplevel) is one reading. The query text is the same for a
-// queryid, so the first non-empty one is kept.
 func sumStatementsByQueryID(rows []pgStatementReading) map[int64]pgStatementReading {
 	out := map[int64]pgStatementReading{}
 	for _, s := range rows {

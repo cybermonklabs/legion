@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// copyFloorFactor is how many times its count of 2026-12-01 each kind of stored item must reach.
 const copyFloorFactor = 10
 
-// copyBaselineCounts are each kind's count of 2026-12-01 in
-// dispatch://INFRA-6722/artifact/baseline-md. Documents, comments and asks have no count of that
-// day there: copyFloors takes theirs from the run (copyBaselines).
 var copyBaselineCounts = map[string]int64{
 	copyKindIssues:           16371,
 	copyKindEvents:           1671455,
@@ -27,27 +23,20 @@ var copyBaselineCounts = map[string]int64{
 	copyKindSearchWindows:    2514360,
 }
 
-// copyFloorKinds are the kinds the multiple brings to their floors, in the order the copy prints
-// them.
 var copyFloorKinds = []string{
 	copyKindIssues, copyKindDocuments, copyKindDocumentVersions, copyKindComments,
 	copyKindEvents, copyKindAsks, copyKindResults, copyKindSearchWindows,
 }
 
-// The rules copyMultipleRule.Rule names.
 const (
 	copyRuleSmallestMultiple = "smallest whole multiple at which every kind reaches its floor"
 	copyRuleGivenMultiple    = "given by the run (-multiple)"
 )
 
-// copyBaselines are the counts of documents, comments and asks created on or before 2026-12-01,
-// which a read of production gives the run; 0 is a count the run did not give.
 type copyBaselines struct {
 	Documents, Comments, Asks int64
 }
 
-// copyFloors is each kind's floor: copyFloorFactor times its count of 2026-12-01. A baseline the
-// run did not give leaves its kind out.
 func copyFloors(b copyBaselines) map[string]int64 {
 	floors := map[string]int64{}
 	for kind, n := range copyBaselineCounts {
@@ -61,9 +50,6 @@ func copyFloors(b copyBaselines) map[string]int64 {
 	return floors
 }
 
-// chooseCopyMultiple is the smallest whole multiple m at which m times each kind's source count
-// reaches its floor. A kind with a floor and none in the source, or one the source does not
-// count, can reach no floor at any multiple and is refused by name.
 func chooseCopyMultiple(floors, source map[string]int64) (int, error) {
 	m := int64(1)
 	for _, kind := range copyFloorKinds {
@@ -80,11 +66,6 @@ func chooseCopyMultiple(floors, source map[string]int64) (int, error) {
 	return int(m), nil
 }
 
-// checkCopyFloors refuses a copy whose multiple the floors chose (copyRuleSmallestMultiple) and
-// that holds a kind below its floor, naming each such kind with its count and floor: the multiple
-// was chosen to bring every kind to its floor, so a copy short of one did not write what its
-// multiple promised. A multiple the run gives promises no floor, as R1 lets a run take one, such
-// as 1 for the runs that check the replay and the probe.
 func checkCopyFloors(r copyMultipleRule) error {
 	if r.Rule != copyRuleSmallestMultiple {
 		return nil
@@ -101,8 +82,6 @@ func checkCopyFloors(r copyMultipleRule) error {
 	return nil
 }
 
-// copySourceCounts are the counts the multiple is chosen from, on one side of the copy: each kind
-// of copyFloorKinds, the search windows of every kind together, and openChecks.
 func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openChecks int64) map[string]int64 {
 	counts := map[string]int64{copyKindOpenChecks: openChecks}
 	for _, k := range rec.Kinds {
@@ -118,15 +97,6 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 	return counts
 }
 
-// readCopySource is the database's source: the dump the restore recorded in it, or, where no
-// restore loaded it, a seed (a target of the run's own) or a database outside the pod (a Cloud SQL
-// target), whose snapshot is recoveryPoint and whose build start is buildStart. Such a source
-// records neither time of its own, and the judge reads both from copy.json, so a missing
-// recoveryPoint is refused rather than taken as now, which would read as a source made at the
-// copy's own start. A seed is made at its snapshot, so its build starts there unless the run gives
-// another start; a database outside the pod was made from its recovery point later, at a time only
-// the run knows, so it needs buildStart. A build that starts more than buildMaxAge after the
-// snapshot is refused.
 func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time) (copySource, error) {
 	src, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
@@ -163,12 +133,6 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 	return src, nil
 }
 
-// sqlOpenCheckIssues selects the open issues that hold an unretracted production or graph result,
-// as the recording issue or as the check's owner, and that resolve to a repository through the
-// walk the deploy fan-out reads (refs.IssueRepoTerms): the issues it announces a deploy on
-// (delivery.liveCheckIssues) over every program and repository, so an issue of no repository, or
-// one whose parent chain runs past refs.IssueDepthCap, is none.
-// TestTheOpenChecksAreTheIssuesTheDeployFanOutAnnouncesTo holds it to the fan-out's own events.
 var sqlOpenCheckIssues = `
 	with recursive subjects as (
 		select distinct candidate.issue_key as key
@@ -183,7 +147,6 @@ var sqlOpenCheckIssues = `
 	where i.key in (select key from subjects)
 		and not ` + refs.IssueRepoTooDeep + ` and ` + refs.IssueRepoResolved + ` is not null`
 
-// countOpenChecks counts the issues sqlOpenCheckIssues selects.
 func countOpenChecks(ctx context.Context, pool *store.Pool) (int64, error) {
 	var n int64
 	if err := pool.QueryRow(ctx, `select count(*)::bigint from (`+sqlOpenCheckIssues+`) open_checks`).Scan(&n); err != nil {
@@ -192,7 +155,6 @@ func countOpenChecks(ctx context.Context, pool *store.Pool) (int64, error) {
 	return n, nil
 }
 
-// countCopySearchWindows fills each search window kind's Copy count.
 func countCopySearchWindows(ctx context.Context, pool *store.Pool, rec *copyRecord) error {
 	windows, err := countSearchWindows(ctx, pool)
 	if err != nil {
@@ -208,8 +170,6 @@ func countCopySearchWindows(ctx context.Context, pool *store.Pool, rec *copyReco
 	return nil
 }
 
-// logCopyTimes prints the times the copy's freshness is judged by: its source's snapshot, the start
-// of its build and, once its ranking has marked it, the time it is ready.
 func logCopyTimes(logger *log.Logger, rec *copyRecord) {
 	ready := "not yet"
 	if rec.ReadyAt != nil {
@@ -220,8 +180,6 @@ func logCopyTimes(logger *log.Logger, rec *copyRecord) {
 		rec.Source.BuildStartedAt.Sub(rec.Source.SnapshotTime).Round(time.Second), ready)
 }
 
-// logCopyMultiple prints the copy's times (logCopyTimes), each kind's count in the source (and in
-// the copy, once it is made) beside its floor, and the multiple.
 func logCopyMultiple(logger *log.Logger, rec *copyRecord) {
 	logCopyTimes(logger, rec)
 	kinds := slices.Clone(copyFloorKinds)

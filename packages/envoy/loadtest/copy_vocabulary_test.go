@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// copyServerValues reads, from each package the Dispatch server's command imports from this
-// module, directly or through another such package, the server's own values a column may hold:
-// each string constant that is one value (no white space, at most 64 bytes) and each JSON field
-// name of its types. It follows build constraints as the go command does (build.Default.MatchFile).
 func copyServerValues(t *testing.T) map[string]bool {
 	t.Helper()
 	module := ""

@@ -1,13 +1,5 @@
 package main
 
-// loadgen ci-revisions-seed fills the copy's copy of intake's CI record for every head of
-// seeded-heads.json, so each results read of the run finds its head there. It goes through
-// Dispatch's own reader: it declares the revisions stream and Dispatch's durable from production's
-// row (ciRevisionsStore), publishes each head's revision on its head's subject, holding the check
-// runs the GitHub fake answers for that head and no status, waits until Dispatch's durable has
-// acknowledged every one, and then reads the results of a sample of the heads' issues, which must
-// answer from the copy. It reads and writes no table of the server's own.
-
 import (
 	"context"
 	"encoding/json"
@@ -29,16 +21,12 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciSeedOptions are the copy's own settings of the revisions stream, and how long the seed waits
-// for Dispatch's durable to take every revision.
 type ciSeedOptions struct {
 	Replicas int
 	MaxBytes int64
 	Wait     time.Duration
 }
 
-// ciSeedResult is what the seed did: the revisions it published, the stream sequence of the last,
-// and how long the publish and the wait for Dispatch's durable took.
 type ciSeedResult struct {
 	Published     int     `json:"published"`
 	LastSequence  uint64  `json:"last_sequence"`
@@ -47,14 +35,8 @@ type ciSeedResult struct {
 	ReadBack      int     `json:"read_back_answers"`
 }
 
-// ciReadFailedCase is the case a results read gives a check at a head the copy holds no revision
-// of (the results read's ciCaseReadFailed).
 const ciReadFailedCase = "read_failed"
 
-// ciRevisionsStore is the copy's revisions stream and Dispatch's durable: production's row
-// (topology.Declared, which production's topology apply makes them from), with the copy's replica
-// count and byte limit. Production's limit is sized for production's hub and is above a copy's
-// whole file store, and a one-server NATS cannot hold three replicas.
 func ciRevisionsStore(replicas int, maxBytes int64) (topology.Store, error) {
 	if replicas < 1 || maxBytes <= 0 {
 		return topology.Store{}, fmt.Errorf("the copy's revisions stream needs replicas of at least 1 and a byte limit above 0, not %d and %d", replicas, maxBytes)
@@ -73,8 +55,6 @@ func ciRevisionsStore(replicas int, maxBytes int64) (topology.Store, error) {
 	return topology.Store{}, fmt.Errorf("topology.Declared holds no stream %s", cievidence.RevisionsStream)
 }
 
-// ciHeadRevision is the revision the seed publishes for head: its first, settled and complete,
-// holding the runs the fake answers for it and no commit status, which the fake answers none of.
 func ciHeadRevision(head prHead, sample *githubfake.Sample) (cievidence.Revision, error) {
 	owner, repo, ok := strings.Cut(head.Repo, "/")
 	if !ok {
@@ -97,9 +77,6 @@ func ciHeadRevision(head prHead, sample *githubfake.Sample) (cievidence.Revision
 	return cievidence.Revision{Seq: 1, LowestSeq: 1, Settled: true, Complete: true, Record: record}, nil
 }
 
-// seedCIRevisions declares the copy's revisions stream and Dispatch's durable (ciRevisionsStore),
-// publishes each head's revision with a message id of its subject, so a second seed is taken as a
-// duplicate, and waits until Dispatch's durable has acknowledged every revision.
 func seedCIRevisions(ctx context.Context, conn *natsgo.Conn, heads []prHead, sample *githubfake.Sample, opts ciSeedOptions) (ciSeedResult, error) {
 	var result ciSeedResult
 	store, err := ciRevisionsStore(opts.Replicas, opts.MaxBytes)
@@ -170,8 +147,6 @@ func seedCIRevisions(ctx context.Context, conn *natsgo.Conn, heads []prHead, sam
 	return result, nil
 }
 
-// ciResultsAnswer is the part of GET /api/v1/issues/{key}/results the read-back reads: each check's
-// CI answer, its case and the commit it stands at.
 type ciResultsAnswer struct {
 	Checks []ciResultsCheck `json:"checks"`
 }
@@ -186,9 +161,6 @@ type ciResultsCI struct {
 	Detail string `json:"detail"`
 }
 
-// ciReadBackVerdict passes when the results reads answered a head the seed published from the copy
-// and answered none of them read_failed, the answer of a head the copy holds no revision of; it
-// fails when no answer named a published head, which shows nothing of the copy.
 func ciReadBackVerdict(published map[string]bool, answers []ciResultsAnswer) error {
 	answered := 0
 	unread := map[string]bool{}
@@ -218,8 +190,6 @@ func ciReadBackVerdict(published map[string]bool, answers []ciResultsAnswer) err
 	return nil
 }
 
-// ciReadBack reads the results of up to limit issues of heads, the seeded ones first, and judges
-// them (ciReadBackVerdict).
 func ciReadBack(ctx context.Context, client *http.Client, dispatch, token string, heads []prHead, limit int) (int, error) {
 	published := make(map[string]bool, len(heads))
 	var issues []string
@@ -239,7 +209,6 @@ func ciReadBack(ctx context.Context, client *http.Client, dispatch, token string
 		if err != nil {
 			return 0, err
 		}
-		// Without a token, the read is the person loadgen copy writes the probe projects as.
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		} else if err := setPerson(ctx, req.Header, dispatch, copyDefaultServiceUser, false); err != nil {

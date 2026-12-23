@@ -15,8 +15,6 @@ import (
 	"time"
 )
 
-// envoyMetricsBody is a minimal envoy_dispatch_* exposition a pod's /metrics serves, enough for
-// scrapeEnvoyMetrics to keep a series.
 const envoyMetricsBody = "envoy_dispatch_http_request_duration_seconds_count{method=\"GET\",route=\"/api/v1/issues/{key}\",code=\"2xx\"} 42\n"
 
 func envoyMetricsServer() *httptest.Server {
@@ -29,7 +27,6 @@ func envoyMetricsServer() *httptest.Server {
 	}))
 }
 
-// readProcessRecords reads envoy-processes.jsonl back into its records.
 func readProcessRecords(t *testing.T, path string) []judgeProcessRecord {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -66,7 +63,7 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	rounds := 0
 	resolve := func() ([]string, error) {
 		rounds++
-		if rounds <= 2 { // B appears from the third round
+		if rounds <= 2 {
 			return []string{addrA}, nil
 		}
 		return []string{addrA, addrB}, nil
@@ -82,11 +79,11 @@ func TestScrapeProcessesSamplesEachPodAndMergesItsPodRecord(t *testing.T) {
 	}
 	s := newProcessScraper(resolve, now, noWindowStart)
 
-	s.round() // 1: A answers
-	s.round() // 2: A answers
+	s.round()
+	s.round()
 	srvA.Close()
-	s.round() // 3: A stopped answering (null series); B answers
-	s.round() // 4: A still gone; B answers
+	s.round()
+	s.round()
 
 	podsPath := filepath.Join(t.TempDir(), "pods.json")
 	pb, err := json.Marshal([]podEntry{{Address: addrA, Ended: true, FinalLog: "final-a.log", Unstamped: 7}})
@@ -146,8 +143,6 @@ func TestRoundScrapesAddressesConcurrently(t *testing.T) {
 	defer fast.Close()
 	slowAddr := strings.TrimPrefix(slow.URL, "http://")
 	fastAddr := strings.TrimPrefix(fast.URL, "http://")
-	// resolve returns the slow address first, so a sequential round would scrape it before the fast
-	// one and stamp the fast one 200 ms late.
 	s := newProcessScraper(func() ([]string, error) { return []string{slowAddr, fastAddr}, nil }, time.Now, noWindowStart)
 	start := time.Now()
 	s.round()

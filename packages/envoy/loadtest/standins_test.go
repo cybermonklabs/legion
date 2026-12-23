@@ -121,8 +121,6 @@ func TestAStandInCountsAnAnswerBeforeItsClientHasIt(t *testing.T) {
 	}
 }
 
-// standInServedAt is what the stand-in behind server answers on its served route, asked through
-// server's own client.
 func standInServedAt(t *testing.T, server *httptest.Server) map[string]standInServed {
 	t.Helper()
 	response, err := server.Client().Get(server.URL + standInServedRoute)
@@ -335,8 +333,6 @@ func TestAStandInRefusesASampleOverWhatAConfigMapCarries(t *testing.T) {
 	}
 }
 
-// keepSampleLine is line, a text line as its process logged it, with only the fields read: the
-// line a sample of production's record holds.
 func keepSampleLine(t *testing.T, line string, read []string) string {
 	t.Helper()
 	fields, err := parseLineFields(line)

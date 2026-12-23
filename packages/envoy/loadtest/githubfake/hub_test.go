@@ -8,13 +8,11 @@ import (
 	"testing"
 )
 
-// The live delivery hub is the non-test files of hubPackage whose names match hubFiles.
 const (
 	hubPackage = "internal/dispatch/api"
 	hubFiles   = "delivery_live_hub*.go"
 )
 
-// hubFilesOf is the hub's files in the server's code.
 func hubFilesOf(code *serverCode) []*codeFile {
 	var files []*codeFile
 	if pkg := code.pkgs[code.module+"/"+hubPackage]; pkg != nil {
@@ -27,10 +25,6 @@ func hubFilesOf(code *serverCode) []*codeFile {
 	return files
 }
 
-// gitHubClients is each package the server's code reaches GitHub through, by import path, with
-// why: go-github, the outside package the server's clients build their requests with
-// (apiBaseFlow.builders); each package of the server that builds requests on the API base
-// (apiBaseFlow.clients), and each that imports go-github; and the server's GitHub proxy.
 func gitHubClients(code *serverCode) map[string]string {
 	clients := map[string]string{}
 	for builder := range code.apiBase.builders {

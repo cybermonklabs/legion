@@ -19,23 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// copyAttribute is how the copy treats one attribute of a private node: one that holds prose a
-// person or an agent wrote is replaced; any other holds a value its store holds to a form or a
-// reader parses, which Why names, and is kept.
 type copyAttribute struct {
 	Prose bool
 	Why   string
 }
 
-// copyProse is an attribute that holds prose.
 var copyProse = copyAttribute{Prose: true}
 
-// copyStoreAttributes classifies, for each node table that a store package of its own writes,
-// each attribute that package names (its Attribute constants): workflowstore writes
-// workflow_nodes and prioritystore priority_nodes, each node row's attributes the projection of
-// its value tuples. The graph store's attributes are typed by the store's own attribute nodes
-// instead (copyAttributeKinds). TestEveryAttributeOfAPrivateNodeIsClassified reads each writer's
-// Attribute constants and fails naming each one this map does not classify.
 var copyStoreAttributes = map[string]map[string]copyAttribute{
 	"workflow_nodes": {
 		"issue":             {Why: "the key of the issue the run or plan is part of"},
@@ -91,11 +81,6 @@ var copyStoreAttributes = map[string]map[string]copyAttribute{
 	},
 }
 
-// copyAttributeKinds classifies each kind of value a graph store attribute holds, as the store's
-// attribute nodes declare it (pmdoc.BlockAttributeKind): a string kind may hold prose, and any
-// other kind holds a value its writer parsed into the kind's form, which a reader parses again.
-// TestEveryAttributeOfAPrivateNodeIsClassified fails naming each kind pmdoc declares that this map
-// does not classify.
 var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 	pmdoc.BlockAttributeString:     copyProse,
 	pmdoc.BlockAttributeStringList: copyProse,
@@ -109,9 +94,6 @@ var copyAttributeKinds = map[pmdoc.BlockAttributeKind]copyAttribute{
 	pmdoc.BlockAttributeBlockList:  {Why: "canonical block references"},
 }
 
-// privateText is value, prose of a private node, replaced whatever its shape: each string of it
-// but one in a structural position (scrubJSONValue) where it is a JSON object or array, and the
-// whole value otherwise (replacePrivateString).
 func privateText(value string, seed uint64) string {
 	if trimmed := strings.TrimSpace(value); strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		var decoded any
@@ -125,11 +107,6 @@ func privateText(value string, seed uint64) string {
 	return replacePrivateString(value, seed)
 }
 
-// privateValue is value, the value attribute name of a private node holds, as the copy keeps it.
-// An attribute its store classifies (classes) is replaced where it holds prose and kept otherwise;
-// one the graph store's attribute nodes declare of a kind a reader parses is kept in that kind's
-// form, an enum's choice and a bool among them. Any other value is prose (privateText): a string
-// kind's, an undeclared attribute's, and an enum's or a bool's that is no form of its kind.
 func privateValue(value string, classes map[string]copyAttribute, name string, kind pmdoc.BlockAttributeKind, choices []string, seed uint64) string {
 	if class, ok := classes[name]; ok {
 		if class.Prose {
@@ -154,11 +131,6 @@ func privateValue(value string, classes map[string]copyAttribute, name string, k
 	return privateText(value, seed)
 }
 
-// privateNodeWhere selects, over node n of a node table whose tuples tuples holds and with $1 the
-// private projects, each private node: one whose visibility is 'author', one of a private project
-// where the node table names projects (project_key), and one part of an issue of a private project
-// or of an author-only issue (its part_of tuple, which is how workflowstore and the graph store
-// tie a node to its issue; workflowstore writes every node with visibility 'project').
 func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	clauses := []string{`n.visibility = 'author'`}
 	if hasProjectKey {
@@ -173,9 +145,6 @@ func privateNodeWhere(tuples string, hasProjectKey bool) string {
 	return "(" + strings.Join(clauses, " or ") + ")"
 }
 
-// declaredAttributeSQL reads, beside tuple t of node n, the kind and choices of the attribute the
-// store's attribute nodes declare for n's supertag under t's kind (schemanodes: an attribute node
-// carries its store name and is tied to its supertag by an attribute_of tuple).
 var declaredAttributeSQL = fmt.Sprintf(`
 	select d.attributes->>'kind' as kind, d.attributes->'choices' as choices
 	from graph_nodes d
@@ -185,7 +154,6 @@ var declaredAttributeSQL = fmt.Sprintf(`
 	      and tie.to_kind = '%[3]s' and tie.to_id = n.supertag and tie.asserted)
 	limit 1`, schemanodes.KindAttribute, schemanodes.TupleAttributeOf, schemanodes.KindSupertag, graphstore.StateGone)
 
-// nodeTuples is the tuple table of each node table a rule names (ValueTuplesOf).
 func nodeTuples() map[string]string {
 	out := map[string]string{}
 	for table, rule := range copyRules {
@@ -196,14 +164,6 @@ func nodeTuples() map[string]string {
 	return out
 }
 
-// scrubPrivateValueTuples replaces the prose in to_id of each value tuple (to_kind 'value') whose
-// node is private (privateNodeWhere), in every tuple table a rule names the node table of
-// (ValueTuplesOf): such a tuple holds an attribute's value itself. A value a reader parses stays
-// (privateValue), so a private project's decisions read from the copy as from its source; a base
-// attribute's tuple stays whole (graphstore.BaseAttributeValues): it states the node's own
-// visibility, state, project or parties, which the node's columns keep as they are, and an as-of
-// read takes them from it. Each private node of a table a store package writes then has the prose
-// attributes of its row replaced too (scrubPrivateNodeAttributes), since the row projects them.
 func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, privateProjects []string, seedBase uint64) error {
 	base := `select a.kind from (values ` + graphstore.BaseAttributeValues() + `) as a(bit, ordinal, kind)`
 	tuplesOf := nodeTuples()
@@ -262,10 +222,6 @@ func scrubPrivateValueTuples(ctx context.Context, pool *store.Pool, types map[st
 	return scrubPrivateNodeAttributes(ctx, pool, types, tuplesOf, privateProjects, seedBase)
 }
 
-// scrubPrivateNodeAttributes replaces, in the attributes of each private node of each table a
-// store package writes (copyStoreAttributes), each attribute that holds prose, and reads any other
-// attribute it does not classify by its content (privateText): the row's attributes project the
-// node's value tuples, so they hold whatever prose the tuples held.
 func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map[string]map[string]colTypeInfo, tuplesOf map[string]string, privateProjects []string, seedBase uint64) error {
 	for _, nodes := range slices.Sorted(maps.Keys(copyStoreAttributes)) {
 		tuples, ok := tuplesOf[nodes]
@@ -345,23 +301,15 @@ func scrubPrivateNodeAttributes(ctx context.Context, pool *store.Pool, types map
 	return nil
 }
 
-// copyRepoForm is a whole repository name GitHub allows (refs.SplitGitHubRepo), and copyRepoURLForm
-// a GitHub URL or remote of one, or of one of its pull requests or workflow runs: the values a
-// repository column (RepoCols) holds.
 const (
 	copyRepoForm    = `^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]{1,100}$`
 	copyRepoURLForm = `^(?:https?://(?:www\.)?github\.com/|git@github\.com:)[A-Za-z0-9_-]+/[A-Za-z0-9_.-]{1,100}?(?:\.git)?(?:/(?:pull|actions/runs)/[0-9]+)?/?$`
 )
 
-// copyRepoNameSQL is, over a repository column's value col, the repository it names, lower-cased:
-// the repository a GitHub URL or remote names, or the value itself.
 func copyRepoNameSQL(col string) string {
 	return fmt.Sprintf(`lower(coalesce(substring(%[1]s from '(?i)github\.com[/:](?:repos/)?([A-Za-z0-9_-]+/[A-Za-z0-9_.-]+?)(?:\.git)?(?:[/#?]|$)'), %[1]s))`, col)
 }
 
-// repoOwnerRow is, for a kept table whose rule names the project or the issue a row belongs to
-// (ProjectKeyCol, IssueKeyCol), the selection of the rows that name an owner and of those whose
-// owner is private, over row t with $1 the private projects; "" for a table whose rows name none.
 func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	privateIssue := func(col string) string {
 		return fmt.Sprintf(`exists (select 1 from issues i where i.key = %s and (i.project_key = any($1::text[])
@@ -384,13 +332,6 @@ func repoOwnerRow(rule copyTableRule) (owned, private string) {
 	return "(" + strings.Join(owners, " or ") + ")", "(" + strings.Join(privates, " or ") + ")"
 }
 
-// privateRepositoriesSQL answers each repository of a private project ($1), lower-cased: one that
-// a private owner names and no public owner names, an owner being a row of a kept table whose rule
-// names the row's project or issue (repoOwnerRow), and the names each of its repository columns
-// (RepoCols) holds, a GitHub URL read as the repository it names; with the forks a private
-// repository's pull requests come from (pull_request_texts, whose rows name their repository and
-// its fork and no project). A repository a public owner names stays: production shows its name in
-// that owner's rows, which the copy keeps as they are, so it is no text production marks private.
 func privateRepositoriesSQL() string {
 	var owners []string
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
@@ -423,16 +364,6 @@ select f.repo from forks f where not exists (select 1 from named n where n.repo 
 order by 1`
 }
 
-// scrubPrivateRepositories is the copy's one rule for every repository of a private project
-// (privateRepositoriesSQL). It gives each a made-up name and writes that name, in every table the
-// copy keeps, over each value that names the repository (renameWholeNames, copyRepoNameForm), in
-// every column that can hold text (keptTextColumns): it reads each column's content rather than a
-// list of repository columns, so a repository a rule calls an identifier is replaced as one it
-// calls text is. One name in every column keeps the joins and foreign keys between them. In a
-// private row, a repository column's value that names no repository (copyRepoForm,
-// copyRepoURLForm) keeps its length and lines and loses its text, as a text column's does. Each
-// document whose newest version's markdown the rule changed is reseeded from that markdown, as a
-// private document is. It answers the made-up names.
 func scrubPrivateRepositories(ctx context.Context, database *store.Store, privateProjects []string, seedBase uint64) ([]string, error) {
 	pool := database.Pool
 	rows, err := pool.Query(ctx, privateRepositoriesSQL(), privateProjects)
@@ -473,11 +404,6 @@ func scrubPrivateRepositories(ctx context.Context, database *store.Store, privat
 	return names, reseedDocuments(ctx, database, reseed)
 }
 
-// blankUnnamedRepoValues replaces, in each private row of a kept table whose rule names its
-// project or issue (repoOwnerRow), each repository column's value that names no repository
-// (copyRepoForm, copyRepoURLForm) with as many x as it has characters, keeping its lines: a value
-// that names one is a repository's name, which the rule renamed where it is private, and any other
-// is text the row's project wrote.
 func blankUnnamedRepoValues(ctx context.Context, tx pgx.Tx, privateProjects []string) error {
 	for _, table := range slices.Sorted(maps.Keys(copyRules)) {
 		rule := copyRules[table]

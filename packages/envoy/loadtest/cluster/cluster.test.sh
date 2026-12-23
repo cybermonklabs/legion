@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# If this test fails because it is brittle, delete it.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path typing open-docs units daemons waits rollout runner-job cloudsql-up github-fake-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes restore copy-pod replay-mix replay-mix-pod replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-kill-outbox-holder replay-mix-rollout replay-mix-fleet replay-mix-rollback-after-ddl replay-mix-creds run-job incluster-up incluster-replay-mix-fleet reuse reuse-foreign tenfold tenfold-reuse tenfold-github-fake github-fake-heads tenfold-seed migrate-order migrate-failed migrate-absent start-sites layout-split layout-samples layout-json stand-ins stand-ins-refusals stand-ins-legion-file-store sign-in background prewindow rollout-split merge-group-cancel
@@ -24,8 +23,6 @@ if [ "$#" -ne 1 ] || ! "$part_known"; then
   exit 2
 fi
 
-# Rendering needs no Kubernetes, registry, or download. The fixture root has the same
-# package and tool paths as the checkout, but its fetch command can only return our Helm.
 part_render() (
   local here repo cluster tools helm tool out
   local -a chart
@@ -77,8 +74,6 @@ EOF
     fail_render 'render fetched Helm or wrote output before the chart check'
   cp -- "$here/${chart[0]##*/}" "${chart[0]}"
 
-  # Without Helm, only the fixture's fetch command can supply it. Reject a fetch that
-  # returned the wrong version and prove the same path renders with the pinned one.
   printf '#!/bin/sh\nprintf "v0.0.0\\n"\n' >"$repo/wrong-helm"
   chmod +x "$repo/wrong-helm"
   if RENDER_HELM=$repo/wrong-helm render >"$repo/render.log" 2>&1; then
@@ -123,9 +118,6 @@ mkdir -m 700 -- "$part_tmpdir"
 export TMPDIR=$part_tmpdir
 readonly fake=$tmp/fake bin=$tmp/bin
 readonly ns=loadtest-test
-# The runner Job's one pod has a generated name; the fake kubectl answers get pod -l job-name=runner
-# with it, cluster.sh resolves it, and every assertion that names the runner pod reads it here, so
-# no part asserts the old literal "runner".
 readonly runner_pod=runner-7x9kq
 
 own_steps() {
@@ -1778,10 +1770,6 @@ write_pods() {
   jq --arg role '__missing__' "$filter" "$fake/pods.json" >"$fake/pods-empty.json"
 }
 
-# split_pods [IMAGE]: the fake's Dispatch pods as a copy of --layout split runs them, in place of
-# write_pods' one: dispatch-a1 and dispatch-a2 of the Deployment dispatch (api,rooms) and
-# dispatch-worker-w1 of dispatch-worker, each with the labels dispatch.yaml gives it and its
-# envoy-dispatch container of IMAGE (default the fixture's).
 split_pods() {
   jq --arg image "${1:-example.io/x@sha256:00}" '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
     {name: "dispatch-a1", d: "dispatch", api: "true"}, {name: "dispatch-a2", d: "dispatch", api: "true"},
@@ -1813,8 +1801,6 @@ reset_fake() {
     "$fake/run-objects.json" "$fake/events.json"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
-  # The runner Job's one pod, as get pod -l job-name=runner answers it; a part that tests the
-  # two-pod refusal overwrites this with two names before its up.
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"
   echo '1600000 100000' >"$fake/cpu.max"
 }
@@ -1876,8 +1862,6 @@ stand_in_args=("${other_stand_in_args[@]}" "${identity_no_record[@]}" "${file_st
 embed_args=(--embed-no-record "no record of production's embedding calls holds the test's day" --stub-embed-latency 250ms --stub-embed-documents-latency 100ms)
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --legion-sample "$legion_sample")
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37
-# The saved mix cluster.sh replay-mix replays. tenfold reads its source bounds for the copy census;
-# the rest of its content is loadgen's to read, and the fake loadgen never opens it.
 readonly replay_mix_file=$tmp/mix-2026-11-30.json
 echo '{"schema": 1, "source": {"from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z"}}' >"$replay_mix_file"
 
@@ -1924,8 +1908,6 @@ pod_field() {
     END { flush() }' "$@"
 }
 
-# pod_sessions: pod_field's lines for the theorem.dev/omp-session label of the manifests on the
-# standard input.
 pod_sessions() {
   pod_field metadata/labels/theorem.dev/omp-session
 }
@@ -2088,8 +2070,6 @@ no_create || fail "up created something before refusing a browsertype without -p
 [ ! -f "$fake/lock.json" ] || fail "up took the lock before refusing a browsertype without -person"
 pass "up refuses a browsertype with no -person before the lock, naming the flag and the commit that has it"
 
-# A browsertype that names its people in a header opens no room of the copy's Dispatch, which takes
-# a person from Google sign-in alone: refused the same way, after its build and before the lock.
 reset_fake
 FAKE_BT_NO_SIGN_IN=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --browsertype-commit "$commit_bt"
 ((RC != 0)) || fail "up accepted a browsertype that signs no person in"
@@ -2147,9 +2127,6 @@ no_credential_in_args() {
     | if .key == "file_store_account" then "\(.key).private_key \(.value.private_key | split("\n")[1])"
       elif (.value | type) == "object" then .key as $k | .value | to_entries[] | "\($k).\(.key) \(.value)"
       else "\(.key) \(.value)" end' "$run_dir/state.json")
-  # Each secret up makes is required by name, so a state.json without one fails here and no check
-  # below compares against nothing, while a secret a later change adds is read above without
-  # breaking this list.
   for name in "${COPY_SECRETS[@]}"; do
     jq -e --arg k "$name" '.secrets | has($k)' "$run_dir/state.json" >/dev/null ||
       fail "$run_dir/state.json does not hold the copy's $name: $(jq -c '.secrets | keys' "$run_dir/state.json")"
@@ -2158,8 +2135,6 @@ no_credential_in_args() {
 
 no_credential_in_args
 pass "up writes each of the copy's secrets (${COPY_SECRETS[*]}) into state.json with no kubectl or jq call carrying one, or a string of one, as an argument"
-# The run's Web Push key is its own, in production's form, 32 bytes as unpadded base64url, and the
-# run's Secret holds it for Dispatch and its migrate Job; production's stays production's.
 push_vapid_key=$(jq -r .secrets.push_vapid_key "$run_dir/state.json")
 [[ $push_vapid_key =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "state.json holds no Web Push key of 32 bytes as unpadded base64url"
 grep -qxF "  DISPATCH_PUSH_VAPID_KEY: $push_vapid_key" "$fake/applied.yaml" || fail "the run's Secret does not hold state.json's Web Push key"
@@ -2529,7 +2504,6 @@ copy_at=$(od_line "$mark" "exec drive-x7k2p -c drive -- cat /work/out/open-docs.
 ((copy_at < delete_line)) || fail "the drive's report was read (kubectl.log line $copy_at) after its Job was deleted (line $delete_line)"
 pass "open-docs creates the drive's Job with the run's labels and the session, copies loadgen and the reading file into its pod, gives it the token on an exec's standard input (a file of mode 600 in a directory of mode 700, removed once the drive ends) and never as an argument, starts loadgen open-docs with the drive's flags, and copies the report and log back before it deletes the Job"
 
-# A read of state.json's values for the drive's Job that fails creates no Job and says so.
 mark=$(own_calls_mark)
 CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" open-docs --namespace "$ns" od-values --multiple 1 --warmup 1m --duration 2m
 { ((RC != 0)) && grep -qF "reading state.json's values for the drive's Job" "$tmp/out" && grep -qF 'failed, so it was not created' "$tmp/out"; } ||
@@ -2597,10 +2571,6 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
       fail "$m names an image not by digest"
     fi
   done
-  # Each pool size setting up's --<role>-pools takes, and layout split's roles, render as an env
-  # line of its own in the Deployment and in no migrate Job, which production makes from the app
-  # pod before any role's settings and which a build without roles refuses to run under; a
-  # setting the run leaves unset renders in neither.
   local value
   for setting in "${POOL_SETTINGS[@]}" DISPATCH_ROLES; do
     value=7
@@ -2615,10 +2585,6 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
       ! grep -qF "{name: $setting," <<<"$out" || fail "$m renders $setting for a run that sets none"
     done
   done
-  # The Legion bearers' bindings render for each project bound to the Legion stand-in's Service, in
-  # Dispatch and its migrate Job alike, are left out of a run that binds none, and a binding to any
-  # other URL, production's daemon's among them, is refused. (A value given before values' empty
-  # one is substituted before that one's delete of the line.)
   for m in dispatch.yaml dispatch-migrate.yaml; do
     out=$(render_manifest "$MANIFESTS/$m" "LEGION_STATE_TOKEN_URLS=LGA=http://stub-legion.$ns.svc:8782,LGB=http://stub-legion.$ns.svc:8782" \
       "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") || fail "$m did not render with the Legion bindings"
@@ -2629,9 +2595,6 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     ! (render_manifest "$MANIFESTS/$m" "LEGION_STATE_TOKEN_URLS=LGA=http://legion.legion.svc:13370" \
       "MIGRATE_COMMAND=[/usr/local/bin/envoy-dispatch, migrate]" "${values[@]}") >/dev/null 2>&1 || fail "$m rendered a Legion bearer bound to a URL other than the stand-in's"
   done
-  # The merge window's stand-in runs with its sample's mounted file, or at its fallback with the
-  # words that state production's record lacks the day; a sample anywhere else, and words a manifest
-  # cannot carry, are refused.
   local mw_why="the test's worker has no record of the day"
   out=$(render_manifest "$MANIFESTS/stub-merge-window.yaml" "GITHUB_FAKE_IMAGE=ghcr.io/cybermonklabs/legion/loadtest@$digest" \
     "STUB_MERGE_WINDOW_ANSWER_TIME=-latency=1s" "STUB_MERGE_WINDOW_NO_RECORD=$mw_why" "${values[@]}") ||
@@ -2721,12 +2684,10 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     fail "render accepted an account token that is not three base64url segments"
   [[ $refusal == *"ACCOUNT_JWT value '<redacted>' is not a valid jwt"* && $refusal != *'a.b.c|x'* ]] ||
     fail "render's refusal of an account token does not name it redacted: $refusal"
-  # The App keys are credentials too, so a refused one is named redacted.
   refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${values[@]}" 'GITHUB_APP_PEM_B64=cHJpdmF0ZWtleQ|x') 2>&1) &&
     fail "render accepted an App key that is not base64 of 100 characters or more"
   [[ $refusal == *"GITHUB_APP_PEM_B64 value '<redacted>' is not a valid pem_b64"* && $refusal != *'cHJpdmF0ZWtleQ'* ]] ||
     fail "render's refusal of an App key does not name it redacted: $refusal"
-  # The Web Push key is a credential too: one of another shape is refused, named redacted.
   refusal=$( (render_manifest "$MANIFESTS/secrets.yaml.tmpl" "${values[@]}" 'PUSH_VAPID_KEY=c2lnbmluZ2tleQ|x') 2>&1) &&
     fail "render accepted a Web Push key that is not 43 base64url characters"
   [[ $refusal == *"PUSH_VAPID_KEY value '<redacted>' is not a valid vapid_key"* && $refusal != *'c2lnbmluZ2tleQ'* ]] ||
@@ -2901,14 +2862,11 @@ pass "the sampler stops once no heartbeat of its run is alive, with the kubectl 
 )
 pass "stop_daemon stops the daemon that its one read of the pidfile names, writes nothing and exits 0 when the daemon's pidfile goes right after that read"
 
-# up sizes the Postgres claim by --pg-volume, or by the source's size times the multiple over 0.7,
-# and refuses one above what the namespace's quota leaves beside the hub's three 114Gi claims.
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --pg-volume 6691Gi
 { ((RC != 0)) && grep -q -- '--pg-volume 6691Gi is more than the 6690Gi the namespace.s quota leaves for the Postgres claim (requests.storage 7032Gi, of which the hub.s 3 claims of 114Gi take 342Gi)' "$tmp/out"; } ||
   fail "up accepted --pg-volume 6691Gi, a Gi past what the quota leaves beside the hub's claims: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing --pg-volume 6691Gi"
-# tenfold's default claim, production's 642.6 GiB at multiple 7 with 30% free, fits beside them.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
   source "$cluster"
@@ -2916,8 +2874,6 @@ no_create || fail "up created something before refusing --pg-volume 6691Gi"
   ((tenfold_claim == 6426 && tenfold_claim <= PG_VOLUME_MAX_GI)) ||
     fail "tenfold's default Postgres claim is ${tenfold_claim}Gi, which does not fit in the ${PG_VOLUME_MAX_GI}Gi the quota leaves beside the hub's claims"
 )
-# The claim of a run at a multiple: 1000 GiB at multiple 7 with 30% free is 10000Gi, above it; each
-# of the two flags alone, or beside --pg-volume, is refused by name.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --source-size-gib 1000 --claim-multiple 7
 { ((RC != 0)) && grep -q -- 'at multiple 7 with 30% free is 10000Gi, more than the 6690Gi' "$tmp/out"; } ||
   fail "up accepted a claim of 10000Gi for a 1000 GiB source at multiple 7: $(cat "$tmp/out")"
@@ -3330,10 +3286,7 @@ hash -r
 }
 
 part_rollout() {
-# ---- rollout keeps the replicas and the database ---------------------------------------------------
 
-# The commit the replay-mix --rollout-at arm rolls Dispatch to: a 40-hex commit of its own, whose
-# image the fake registry resolves to a digest.
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd
 
 reset_fake
@@ -3343,8 +3296,6 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-# up applies the dispatch Deployment under RollingUpdate maxSurge 1 maxUnavailable 0, so a roll in
-# place keeps a replica and the clone's connections through it, unlike Recreate.
 awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
   dep && /type: RollingUpdate/ { ru = 1 } dep && /maxSurge: 1/ { ms = 1 } dep && /maxUnavailable: 0/ { mu = 1 }
   END { exit !(ru && ms && mu) }' "$fake/applied.yaml" ||
@@ -3356,8 +3307,6 @@ run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
 new_image=$(jq -r .images.dispatch "$run_dir/state.json")
 [ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_roll" ] ||
   fail "rollout did not record the new dispatch commit: $(jq -c '{dispatch_commit, images}' "$run_dir/state.json")"
-# The roll in place: the Deployment's render applied at its replica with the new image, then a wait
-# on its rollout.
 dep=$(doc_of Deployment dispatch)
 { grep -qxF "          image: $new_image" <<<"$dep" && grep -qx '  replicas: 1' <<<"$dep"; } ||
   fail "rollout did not apply dispatch at its one replica with the image $new_image: $dep"
@@ -3365,10 +3314,8 @@ set_at=$(awk -v b="$base" 'NR > b && / apply --server-side / { n = NR } END { pr
 status_at=$(awk -v s="${set_at:-0}" 'NR > s && /rollout status deployment\/dispatch/ { print NR; exit }' "$fake/kubectl.log")
 [ -n "$set_at" ] && [ -n "$status_at" ] ||
   fail "rollout did not wait for the Deployment to finish rolling after it applied the image"
-# Keeps the replicas: rollout never scales Dispatch to zero, unlike redeploy's scale to 0 and reset.
 ! grep -q -- 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" ||
   fail "rollout scaled Dispatch to 0, which drops its replica and the clone's connections"
-# Keeps the database: rollout runs no reset, so it writes no reset log and recreates no database.
 [ -z "$(find "$run_dir/logs" -name 'rollout-*' 2>/dev/null)" ] || fail "rollout wrote a reset log"
 ! grep -qiE 'create database|drop database' "$fake/kubectl.log" || fail "rollout reset the copy's database"
 grep -qF "Dispatch rolled to $new_image (commit $commit_roll)" "$tmp/out" ||
@@ -3377,7 +3324,6 @@ pass "rollout keeps the replicas and the database: it applies Dispatch's render 
 }
 
 part_runner_job() {
-# ---- the runner is a Job -------------------------------------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-job
@@ -3386,9 +3332,6 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 
-# The runner manifest up created is a batch/v1 Job named runner with backoffLimit 0, restartPolicy
-# Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished. Only the runner Job is created
-# (the lock's create goes to lock.json), so created.yaml holds it alone.
 grep -qx 'apiVersion: batch/v1' "$fake/created.yaml" || fail "the runner manifest is not batch/v1: $(cat "$fake/created.yaml")"
 grep -qx 'kind: Job' "$fake/created.yaml" || fail "the runner manifest is not a Job"
 grep -qE '^  name: runner$' "$fake/created.yaml" || fail "the runner Job is not named runner"
@@ -3399,8 +3342,6 @@ grep -qE '^ +activeDeadlineSeconds: 43200$' "$fake/created.yaml" || fail "the ru
 ! grep -qE '^ +serviceAccountName:' "$fake/created.yaml" || fail "the runner Job names a serviceAccountName"
 grep -qE '^ +automountServiceAccountToken: false$' "$fake/created.yaml" || fail "the runner Job's pod does not keep automountServiceAccountToken false"
 
-# up resolved the Job's one generated pod and recorded it; it waited for the pod by its label and
-# read the name once.
 grep -qF -- "wait --for=condition=Ready pod -l job-name=runner" "$fake/kubectl.log" ||
   fail "up did not wait for the runner Job's pod by its label"
 grep -qF -- "get pod -l job-name=runner -o jsonpath=" "$fake/kubectl.log" ||
@@ -3408,8 +3349,6 @@ grep -qF -- "get pod -l job-name=runner -o jsonpath=" "$fake/kubectl.log" ||
 [ "$(jq -r '.runner_pod // ""' "$run_dir/state.json")" = "$runner_pod" ] ||
   fail "up did not record the runner Job's pod in state.json: $(jq -c .runner_pod "$run_dir/state.json")"
 
-# A step so there are execs and copies into the runner, each of which names the resolved pod and
-# none the bare literal "runner".
 run_cluster seed --namespace "$ns"
 ((RC == 0)) || fail "seed exited $RC: $(cat "$tmp/out")"
 run_cluster step --namespace "$ns" smoke 1 --duration 1m
@@ -3423,14 +3362,12 @@ grep -q -- "cp $run_dir/loadgen $runner_pod:/work/loadgen" "$fake/kubectl.log" |
 ! grep -qE -- 'cp [^ ]+ runner:/work' "$fake/kubectl.log" ||
   fail "a cp named the runner pod by the old literal: $(grep -nE -- 'cp [^ ]+ runner:/work' "$fake/kubectl.log" | head -n1)"
 
-# down deletes the Job with --cascade=foreground, so its generated pod goes with it.
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
 grep -qE -- "delete jobs -l dispatch-loadtest/run=$run .*--cascade=foreground" "$fake/kubectl.log" ||
   fail "down did not delete the runner Job with --cascade=foreground: $(grep -- 'delete jobs' "$fake/kubectl.log" || echo none)"
 [ ! -f "$fake/lock.json" ] || fail "down left the lock"
 
-# A Job that lists two pods for the label makes up refuse, naming both.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-two
 printf '%s\n%s\n' "$runner_pod" runner-abc12 >"$fake/runner-pods"
@@ -3442,31 +3379,20 @@ run_cluster down --namespace "$ns"
 pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimit 0, restartPolicy Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished, resolves and records its one generated pod, every exec and cp names that pod, down deletes the Job with --cascade=foreground, and a Job of two pods makes up refuse naming both"
 }
 
-# cloudsql_args: up --database cloudsql naming a database outside the pod by address and login: its
-# host and instance, the Secret whose keys user and password are its login, the production address
-# the guard refuses and the instance-name prefix it requires. The password lives only in that
-# Secret, never a cluster.sh flag; the sentinel below stands in for it so a part can prove no
-# recorded command line holds it.
 readonly cloudsql_secret=scratch1 cloudsql_prod_addr=10.0.0.9 cloudsql_prefix=loadtest-clone-
 readonly cloudsql_host=10.9.9.9 cloudsql_instance=loadtest-clone-1
 readonly cloudsql_pw='p@ss w/ord'"'"'!'
 cloudsql_args=(--database cloudsql --db-host "$cloudsql_host" --db-instance "$cloudsql_instance" --db-login-secret "$cloudsql_secret"
   --prod-address "$cloudsql_prod_addr" --instance-prefix "$cloudsql_prefix")
-# The database's DSN parts as the runner pod carries them (values and secretKeyRef env). The fake
-# runner's sh composes the guard DSN and the run's pg-url from them, so the parts that drive a run
-# set them; DSN_PASSWORD is cloudsql_pw, whose @, space, / and single quote the composed URL must
-# percent-encode.
 readonly -a dsn_sentinel_env=("DSN_HOST=$cloudsql_host" DSN_PORT=5432 DSN_USER=copyuser "DSN_PASSWORD=$cloudsql_pw"
   DSN_SSLMODE=require "DSN_INSTANCE=$cloudsql_instance")
 
 part_cloudsql_up() {
-# ---- up --database cloudsql with a passing guard --------------------------------------------------
 
 local secret_refs
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-up
 export "${dsn_sentinel_env[@]}"
-# The database's address may not be production's, and the pod's run takes no outside flag.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --database cloudsql --db-host "$cloudsql_prod_addr" \
   --db-instance "$cloudsql_instance" --db-login-secret "$cloudsql_secret" --prod-address "$cloudsql_prod_addr" --instance-prefix "$cloudsql_prefix"
 { ((RC != 0)) && grep -qF -- "--db-host $cloudsql_prod_addr is production's address" "$tmp/out"; } ||
@@ -3480,9 +3406,7 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 
-# No Postgres pod: postgres.yaml was never applied, so no Postgres StatefulSet.
 ! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "up --database cloudsql applied the Postgres StatefulSet"
-# The target guard ran in the runner before Dispatch was ever scaled above 0.
 [ -s "$fake/guard-runs" ] || fail "up --database cloudsql ran no target guard in the runner"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "the guard call is not loadgen copy -check-target -target cloudsql: $(cat "$fake/guard-runs")"
 grep -q -- "-prod-address $cloudsql_prod_addr -instance-prefix $cloudsql_prefix" "$fake/guard-runs" ||
@@ -3492,8 +3416,6 @@ grep -qF -- '-instance "$DSN_INSTANCE"' "$fake/guard-runs" || fail "the guard ca
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
   fail "up --database cloudsql scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
 
-# The Dispatch Deployment is applied at 0 replicas and composes DATABASE_URL in its own command
-# from the address as values and the login Secret's two keys as secretKeyRef env.
 awk '/^# dispatch.yaml:/ { d = 1 } d && /^kind: Deployment$/ { dep = 1 }
   dep && /replicas: 0/ { r = 1 } END { exit !(dep && r) }' "$fake/applied.yaml" ||
   fail "up did not apply the Dispatch Deployment at 0 replicas"
@@ -3505,8 +3427,6 @@ for key in user password; do
 done
 [ "$(grep -c -- "name: $cloudsql_secret$" "$fake/applied.yaml")" -ge 2 ] ||
   fail "the Dispatch Deployment's login env do not both read the Secret $cloudsql_secret"
-# The Secrets the manifests read: a secretKeyRef's or envFrom secretRef's name, and a secret
-# volume's secretName. The file store's bucket, gs://dispatch-copy-files, is no Secret.
 secret_refs=$(awk '{ indent = match($0, /[^ ]/) - 1 }
   ref && indent <= ref_indent { ref = 0 }
   ref && $1 == "name:" { gsub(/"/, "", $2); print $2 }
@@ -3514,15 +3434,12 @@ secret_refs=$(awk '{ indent = match($0, /[^ ]/) - 1 }
   $1 == "secretName:" { gsub(/"/, "", $2); print $2 }' "$fake/applied.yaml" "$fake/created.yaml")
 grep -qxF -- "$cloudsql_secret" <<<"$secret_refs" || fail "the manifests' Secret references do not name the login Secret $cloudsql_secret, so their reading is broken: $secret_refs"
 ! grep -q '^dispatch-copy-' <<<"$secret_refs" || fail "a manifest still reads an INFRA-7289 Secret dispatch-copy-*: $(grep '^dispatch-copy-' <<<"$secret_refs" | sort -u | tr '\n' ' ')"
-# The runner Job reads the same login and takes the instance and TLS mode as values.
 grep -A1 -- '- name: DSN_INSTANCE' "$fake/created.yaml" | grep -qF "value: \"$cloudsql_instance\"" || fail "the runner Job does not carry the instance"
 grep -A1 -- '- name: DSN_SSLMODE' "$fake/created.yaml" | grep -qF 'value: require' || fail "the runner Job does not carry sslmode require"
-# state.json records the mode and the database, not the password (which cluster.sh never holds).
 [ "$(jq -r .database "$run_dir/state.json")" = cloudsql ] || fail "state.json does not record database cloudsql"
 [ "$(jq -r '[.cloudsql.host, .cloudsql.port, .cloudsql.instance, .cloudsql.login_secret] | join(" ")' "$run_dir/state.json")" = "$cloudsql_host 5432 $cloudsql_instance $cloudsql_secret" ] ||
   fail "state.json does not record the database: $(jq -c .cloudsql "$run_dir/state.json")"
 ! grep -qF -- "$cloudsql_pw" "$run_dir/state.json" || fail "state.json holds the Secret's password"
-# No recorded command line of cluster.sh holds the Secret's password value.
 ! grep -qF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" 2>/dev/null ||
   fail "a recorded kubectl command line holds the Secret's password"
 run_cluster down --namespace "$ns"
@@ -3531,7 +3448,6 @@ pass "up --database cloudsql names the database by address and login: it refuses
 }
 
 part_github_fake_up() {
-# ---- up --github-fake: the copy's Dispatch names the fake with a throwaway App --------------------
 
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 reset_fake
@@ -3562,9 +3478,6 @@ base64 -d <<<"$pem" | openssl pkey -noout -text 2>/dev/null | grep -q 'Private-K
   fail "the run's Secret holds no 2048-bit RSA key as DISPATCH_APP_PEM_B64"
 [ "$(jq -r '.github_fake.latency + " " + .github_fake.image + " " + (.github_fake.ci_revisions_seed | tostring)' "$run_dir/state.json")" = "sample $fake_image true" ] ||
   fail "state.json does not record the fake: $(jq -c .github_fake "$run_dir/state.json")"
-# The copy's listener runs production's GitHub route with CI verify on, checking each webhook
-# against the run's own throwaway secret, which the listener's Secret and state.json hold and no
-# command line or output shows.
 listener=$(awk '/^# listener.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# listener.yaml:/ { d = 0 } d' "$fake/applied.yaml")
 for want in 'name: ENVOY_WEBHOOKS' 'value: github' 'name: ENVOY_CI_VERIFY' 'name: ENVOY_CI_LANE' 'key: ENVOY_GITHUB_WEBHOOK_SECRET' 'name: ENVOY_MERGE_WINDOW_APP_ID'; do
   grep -qF -- "$want" <<<"$listener" || fail "the copy's listener under --github-fake lacks '$want': $(grep -n 'ENVOY_' <<<"$listener")"
@@ -3589,7 +3502,6 @@ pass "up --github-fake sample names the fake's Service as the copy's DISPATCH_GI
 }
 
 part_cloudsql_broker() {
-# ---- the guard refuses a clone that still holds broker --------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-broker
@@ -3604,13 +3516,11 @@ pass "the guard refuses a clone that still holds broker: up --database cloudsql 
 }
 
 part_cloudsql_no_dispatch() {
-# ---- a refused target never starts Dispatch ------------------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-cloudsql-nodispatch
 FAKE_GUARD=broker run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 1)) || fail "up --database cloudsql with a refusing guard exited $RC, not 1: $(cat "$tmp/out")"
-# No Postgres StatefulSet was applied, and Dispatch was never scaled above 0 replicas.
 ! grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "a refused target applied the Postgres StatefulSet"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" ||
   fail "a refused target scaled Dispatch above 0: $(grep -- 'scale deployment dispatch' "$fake/kubectl.log")"
@@ -3621,23 +3531,15 @@ run_cluster down --namespace "$ns"
 pass "a refused target never starts Dispatch: with a refusing guard no kubectl call scales Dispatch above 0 and no Postgres StatefulSet is applied"
 }
 
-# copy_args: cluster.sh copy's flags on a database no restore loaded (the outside database), whose
-# source's snapshot time --recovery-point gives and whose creation, the start of the copy's build,
-# --build-start gives. The ranking copy is dispatch_rank, a file copy of the source on the same
-# server, which the runner reaches through its own env with DSN_DBNAME=dispatch_rank, so no step
-# reads a second Secret.
 readonly copy_recovery=2026-12-01T04:00:00Z copy_build_start=2026-12-01T05:00:00Z
 # shellcheck disable=SC2054 # ACME,BETA is one --private-projects flag value, not two elements
 copy_args=(--multiple 10 --private-projects ACME,BETA --recovery-point "$copy_recovery" --build-start "$copy_build_start")
-# The copy's Postgres pod's DSN parts as the runner pod carries them (values and the
-# postgres-credentials Secret's keys).
 readonly -a pod_dsn_env=("DSN_HOST=postgres.$ns.svc" DSN_PORT=5432 DSN_USER=dispatch "DSN_PASSWORD=$cloudsql_pw"
   DSN_SSLMODE=disable DSN_INSTANCE=postgres)
 readonly restore_bucket=example-dump-bucket restore_prefix=dumps/2026-12-19T03:00:00Z/
 readonly restore_snapshot=2026-12-19T03:00:00.123456Z restore_start=2026-12-19T10:00:00Z
 
 part_copy() {
-# ---- cluster.sh copy: the five steps on the fakes -------------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy
@@ -3646,12 +3548,8 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@
 ((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-# up ran its own target guard; drop it so a refused copy is seen to run none.
 rm -f "$fake/guard-runs"
 
-# On a database no restore loaded, --recovery-point is required and validated, and so is
-# --build-start on a database outside the pod; a copy that chooses its multiple needs the three
-# counts of 2026-12-01 by name. Each is refused before any step touches the cluster.
 run_cluster copy --namespace "$ns" --multiple 10 --private-projects ACME,BETA
 { ((RC != 0)) && grep -qF -- '--recovery-point <RFC3339 UTC> is required' "$tmp/out"; } ||
   fail "copy accepted a missing --recovery-point on a database no restore loaded: $(cat "$tmp/out")"
@@ -3673,19 +3571,13 @@ run_cluster copy --namespace "$ns" --multiple 0 --private-projects ACME,BETA --r
   fail "copy took --multiple 0: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
 
-# up applied its Dispatch; drop that render so what is left in applied.yaml is cluster.sh copy's.
 rm -f "$fake/applied.yaml"
 run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ((RC == 0)) || fail "copy exited $RC: $(cat "$tmp/out")"
 
-# Step 1 and step 2's guard: one on dispatch and one on the ranking copy dispatch_rank, each
-# composed in the runner from its own env.
 [ "$(grep -c -- 'copy -check-target -target cloudsql' "$fake/guard-runs")" = 2 ] ||
   fail "copy did not run exactly two target guards: $(cat "$fake/guard-runs")"
 [ "$(grep -c 'DSN_DBNAME=dispatch_rank' "$fake/guard-runs")" = 1 ] || fail "copy ran no guard on the ranking copy dispatch_rank: $(cat "$fake/guard-runs")"
-# Step 2: the ranking copy is made by loadgen copy -make-rank-copy and dropped by -drop-rank-copy;
-# the ranking Dispatch is manifests/dispatch.yaml rendered with DISPATCH_NAME=dispatch-rank on the
-# database dispatch_rank, scaled to 1, ranked, scaled to 0, and every object it made deleted.
 grep -q '/work/loadgen copy -make-rank-copy -target cloudsql' "$fake/runner-starts" ||
   fail "copy did not make the ranking copy with loadgen copy -make-rank-copy: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -q '/work/loadgen copy -drop-rank-copy -target cloudsql' "$fake/runner-starts" ||
@@ -3704,7 +3596,6 @@ grep -q -- '-out /work/copy' "$fake/rank-clone-runs" || fail "the source's ranki
 grep -qE 'scale deployment dispatch-rank --replicas 0' "$fake/kubectl.log" || fail "copy did not scale dispatch-rank to 0"
 grep -qE 'delete deployment dispatch-rank service dispatch-rank dispatch-rank-pprof' "$fake/kubectl.log" ||
   fail "copy did not delete every object the ranking render made: $(grep 'delete deployment dispatch-rank' "$fake/kubectl.log" || echo none)"
-# Steps 2 to 5 ran as runner jobs, in order (each record's first line names its job).
 [ "$(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)" = copy-rank-make,copy-rank-drop,copy-multiply,copy-probe,copy-seed-finish,copy-rank-copy ] ||
   fail "copy's runner jobs did not run in order: $(grep -oE '^copy-[a-z-]+ sh -c' "$fake/runner-starts" | awk '{print $1}' | paste -sd, -)"
 grep -qE "/work/loadgen copy -target cloudsql .* -multiple 10 -private-projects ACME,BETA -out /work/copy -copy-id $run -recovery-point $copy_recovery -build-start $copy_build_start( |$)" "$fake/runner-starts" ||
@@ -3716,8 +3607,6 @@ grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
   fail "the seed-finish call is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
-# Step 4 scaled the copy's Dispatch up (one replica). Only the multiply takes the source's
-# snapshot and its build's start; state.json records them with the multiple.
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the copy's Dispatch to 1"
 [ "$(grep -c -- "-recovery-point $copy_recovery -build-start $copy_build_start" "$fake/runner-starts")" = 1 ] ||
   fail "a call other than the multiply carries -recovery-point or -build-start: $(grep -- /work/loadgen "$fake/runner-starts")"
@@ -3731,7 +3620,6 @@ pass "cluster.sh copy runs its steps in order on the fakes -- the guards on disp
 }
 
 part_copy_broker() {
-# ---- copy refuses a ranking copy that still holds broker ------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-broker
@@ -3753,24 +3641,18 @@ pass "copy refuses a ranking copy that still holds broker: it exits 1 naming bro
 }
 
 part_copy_resumes() {
-# ---- copy resumes ---------------------------------------------------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-resumes
 export "${dsn_sentinel_env[@]}"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
 ((RC == 0)) || fail "up --database cloudsql exited $RC: $(cat "$tmp/out")"
-# The multiply (step 3) fails once, after the source's ranking (step 2) is already in the step
-# directory, so copy exits non-zero.
 export FAKE_COPY_FULL_FAIL_ONCE=1
 run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ((RC == 1)) || fail "copy whose multiply failed exited $RC, not 1: $(cat "$tmp/out")"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the source once"
 [ -f "$fake/rank-clone-done" ] || fail "the first copy left no source-ranking marker in the step directory"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
-# copy --resume does not rank the source again (its ranking is in the step directory) and runs the
-# multiply again, which now passes, so steps 4 and 5 run. Before that multiply it scales the copy's
-# Dispatch to 0, as a resume after a failed step 4 or 5 finds it scaled up.
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
@@ -3787,8 +3669,6 @@ run_cluster down --namespace "$ns"
 pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking"
 }
 
-# pod_up ROOT [UP FLAGS...]: up on the copy's Postgres pod (the default) with the pod's DSN env in
-# the runner; sets run, run_dir and pg_pw (the pod's password, from state.json).
 pod_up() {
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$1
@@ -3802,11 +3682,8 @@ pod_up() {
 }
 
 part_restore() {
-# ---- cluster.sh restore: the dump into the copy's Postgres pod -------------------------------------
 
 pod_up "$tmp/root-restore" --source-size-gib 1 --claim-multiple 7
-# up sized the claim for the source at the multiple with 30% free (1 GiB × 7 ÷ 0.7 = 10Gi), on the
-# default tier and ComputeClass.
 [ "$(jq -r '"\(.postgres.volume) \(.postgres.claim_multiple) \(.postgres.tier) \(.postgres.compute_class)"' "$run_dir/state.json")" = "10Gi 7 db-custom-32-212992 dispatch-scratch-db" ] ||
   fail "up did not record the claim, its multiple, the tier and the class: $(jq -c .postgres "$run_dir/state.json")"
 grep -q '^ *storage: 10Gi$' "$fake/applied.yaml" || fail "the Postgres claim is not 10Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
@@ -3814,17 +3691,13 @@ grep -qF 'cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/applied.
 { grep -qF 'cpu: "32"' "$fake/applied.yaml" && grep -qF 'memory: 208Gi' "$fake/applied.yaml"; } ||
   fail "the Postgres pod is not at production's tier, 32 CPU and 208Gi"
 
-# Each flag is refused by name before anything of the run changes.
 mark=$(own_calls_mark)
 run_cluster restore --namespace "$ns" --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF -- '--dump-bucket <bucket> is required' "$tmp/out"; } || fail "restore took no --dump-bucket: $(cat "$tmp/out")"
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix 'dumps/a,uid=0/'
 { ((RC != 0)) && grep -qF -- "--dump-prefix 'dumps/a,uid=0/' is not a path of the bucket" "$tmp/out"; } || fail "restore took a prefix with a comma: $(cat "$tmp/out")"
-# The restore keeps its own start, so it takes no run's start.
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --run-start "$restore_start"
 { ((RC != 0)) && grep -qF -- "restore takes no --run-start" "$tmp/out"; } || fail "restore took a --run-start: $(cat "$tmp/out")"
-# A read of state.json's values for the restore Job that fails stops restore, naming the read, with
-# the copy as it was: nothing stopped, dropped or created.
 CLUSTER_TEST_JQ_FAULT='"NAMESPACE=' run_cluster_override "$jq_fault" restore --namespace "$ns" --dump-bucket "$restore_bucket" \
   --dump-prefix "$restore_prefix"
 { ((RC != 0)) && grep -qF "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed" "$tmp/out"; } ||
@@ -3834,9 +3707,6 @@ writes=$(own_calls_since "$mark" | grep -E -- "^-n $ns (scale|apply|create|delet
 
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --jobs 8
 ((RC == 1)) || fail "restore into a claim too small for the restored database exited $RC, not 1: $(cat "$tmp/out")"
-# The restore ran whole: Dispatch and the listener stopped, database dispatch made empty, the Job
-# created and its pod given loadgen, loadgen restore run there with the DSN on standard input,
-# the Job deleted, pg_stat_statements created, and the source recorded.
 stop=$(grep -n 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 dropped=$(grep -n 'drop database if exists dispatch with (force)' "$fake/kubectl.log" | cut -d: -f1)
 created=$(grep -n 'create database dispatch owner dispatch' "$fake/kubectl.log" | cut -d: -f1)
@@ -3867,15 +3737,11 @@ grep -qxF "host=postgres.$ns.svc port=5432 user=dispatch password='$pg_pw' dbnam
   fail "state.json does not record the restore: $(jq -c .restore "$run_dir/state.json")"
 grep -qF "restore done: the dump's snapshot $restore_snapshot, the restore's start $restore_start; database dispatch is 10.0 GiB" "$tmp/out" ||
   fail "restore did not print both times and the size: $(cat "$tmp/out")"
-# The restored 10 GiB at multiple 7 with 30% free needs 100Gi; this run's claim, sized before any
-# restore for a source of 1 GiB, is refused naming how to size it.
 grep -qF -- "needs a 100Gi claim, more than this run's 10Gi; bring the copy up again with --source-size-gib 10.0 --claim-multiple 7" "$tmp/out" ||
   fail "restore did not refuse a claim too small for the restored database: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the restore exited $RC: $(cat "$tmp/out")"
 
-# A refused dump: loadgen's message, exit 1, the Job deleted, and state.json's restore unfinished,
-# which copy refuses.
 pod_up "$tmp/root-restore-refused"
 FAKE_RESTORE=refuse run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
 ((RC == 1)) || fail "restore of a refused dump exited $RC, not 1: $(cat "$tmp/out")"
@@ -3890,7 +3756,6 @@ run_cluster copy --namespace "$ns" --private-projects none --multiple 1
 ! grep -q '^copy-' "$fake/runner-starts" 2>/dev/null || fail "copy started a step on an unfinished restore"
 run_cluster down --namespace "$ns"
 
-# A database outside the pod is not restored.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-restore-cloudsql
 export "${dsn_sentinel_env[@]}"
@@ -3905,14 +3770,11 @@ pass "restore stops Dispatch, empties database dispatch, runs loadgen restore in
 }
 
 part_copy_pod() {
-# ---- cluster.sh copy on the copy's Postgres pod, after the restore --------------------------------
 
 pod_up "$tmp/root-copy-pod" --source-size-gib 10 --claim-multiple 7
 run_cluster restore --namespace "$ns" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix"
 ((RC == 0)) || fail "restore exited $RC: $(cat "$tmp/out")"
 rm -f "$fake/guard-runs"
-# A restored dump gives the source's snapshot and its build's start, the restore's, so
-# --recovery-point and --build-start are refused.
 run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --recovery-point "$copy_recovery"
 { ((RC != 0)) && grep -qF 'restored from a dump, whose snapshot the copy reads; it takes no --recovery-point' "$tmp/out"; } ||
   fail "copy took --recovery-point after a restore: $(cat "$tmp/out")"
@@ -3920,8 +3782,6 @@ run_cluster copy --namespace "$ns" --private-projects none --multiple 1 --build-
 { ((RC != 0)) && grep -qF 'it takes no --build-start' "$tmp/out"; } ||
   fail "copy took --build-start after a restore: $(cat "$tmp/out")"
 [ ! -s "$fake/guard-runs" ] || fail "a refused copy ran a target guard"
-# The guard is handed Service postgres's own run label and the lock's run id, each as Kubernetes
-# answers it, and a Service that carries no run label stops the copy before any guard runs.
 FAKE_PG_SERVICE_RUN='' run_cluster copy --namespace "$ns" --private-projects none --baseline-documents 130089 \
   --baseline-comments 268870 --baseline-asks 13293
 { ((RC != 0)) && grep -qF "copy: Service postgres's run label ('') and the lock dispatch-loadtest-lock's run id ('$run') in $ns must each be a run id" "$tmp/out"; } ||
@@ -3949,19 +3809,9 @@ run_cluster down --namespace "$ns"
 pass "copy on the copy's Postgres pod reads the restored dump's snapshot and build start (refusing --recovery-point and --build-start), guards -target incluster with Service postgres's run label and the lock's run id as kubectl reads them (stopping before the guard where the Service carries none), and chooses its multiple from the three counts of 2026-12-01 within the multiple up sized the claim for"
 }
 
-# ---- replay-mix (the mix replay against the Cloud SQL copy, and its arms) --------------------------
-#
-# Each part brings a --database cloudsql run up (replay_mix_setup, whose write_pods copy has a
-# running Dispatch pod), then runs cluster.sh replay-mix and reads only that command's own kubectl
-# calls (kubectl.log is one ordered log; base is its line count after up). The fake loadgen never
-# runs: scrape-processes, pg-statements, run, judge-input and job-files are recorded by the fake and
-# answered, so the parts assert the order and shape of the calls cluster.sh makes, not a real run.
 
-# replay_mix_setup ROOT [UP FLAGS...]: up --database cloudsql, with UP FLAGS; sets run, run_dir and
-# base.
 replay_mix_setup() {
   reset_fake
-  # The drain (70 s) and the arms' offsets (30 s) go to the real sleep otherwise.
   # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
   export FAKE_FAST_SLEEP='70 30'
   export LOADTEST_CLUSTER_ROOT=$1
@@ -3973,15 +3823,9 @@ replay_mix_setup() {
   base=$(wc -l <"$fake/kubectl.log")
 }
 
-# rline PATTERN: the first kubectl.log line after base (replay-mix's own calls) holding PATTERN.
 rline() { awk -v b="$base" -v p="$1" 'NR > b && index($0, p) { print NR; exit }' "$fake/kubectl.log"; }
-# rline2 P Q: the first such line holding both P and Q (a stop, which holds its job name and kill -).
 rline2() { awk -v b="$base" -v p="$1" -v q="$2" 'NR > b && index($0, p) && index($0, q) { print NR; exit }' "$fake/kubectl.log"; }
-# image_digest_of COMMIT: the digest the fake registry answers for envoy's image of COMMIT, the one
-# image_for_commit resolves it to.
 image_digest_of() { printf '%s' "https://ghcr.io/v2/cybermonklabs/legion/envoy/manifests/$1" | sha256sum | cut -c1-64; }
-# jobs_created NAME AFTER: "LINE IMAGE" for each Job NAME the fake created past kubectl.log line
-# AFTER, LINE the create's line there: job-events.log and jobs.yaml hold the creates in one order.
 jobs_created() {
   paste -d' ' <(awk '$1 == "create" { print $2, $3 }' "$fake/job-events.log" 2>/dev/null) \
     <(awk '/^---$/ { print (img == "" ? "-" : img); img = ""; next } $1 == "image:" && img == "" { img = $2 }' "$fake/jobs.yaml" 2>/dev/null) |
@@ -3990,8 +3834,6 @@ jobs_created() {
 
 part_replay_mix() {
 replay_mix_setup "$tmp/root-replay-mix"
-# The mix as run-job's ConfigMap mounts it: a link into the mount's ..data directory, which the
-# runner does not hold, so replay-mix must copy the file the link names.
 mkdir -p "$tmp/mix-mount/..data"
 cp "$replay_mix_file" "$tmp/mix-mount/..data/${replay_mix_file##*/}"
 ln -sfn "..data/${replay_mix_file##*/}" "$tmp/mix-mount/${replay_mix_file##*/}"
@@ -4002,13 +3844,9 @@ runner_mix=$fake/runner/work/steps/smoke/${replay_mix_file##*/}
 if ! { [ -f "$runner_mix" ] && [ ! -L "$runner_mix" ] && cmp -s "$runner_mix" "$replay_mix_file"; }; then
   fail "replay-mix put the mix into the runner as $(ls -l "$runner_mix" 2>&1), not as the file its ConfigMap link names"
 fi
-# The copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 (from up's dispatch.yaml), and replay-mix
-# applies the headless Service dispatch-pods.
 grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
 grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
-# Each Dispatch pod is followed for its final metrics lines (kubectl logs -f).
 grep -q -- 'logs dispatch-5d9c -c envoy-dispatch -f' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
-# The order on the one ordered kubectl.log (the follower is async, so its position is not asserted).
 svc=$(rline 'apply'); scrape=$(rline 'scrape-processes'); pgstart=$(rline 'pg-statements')
 run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-smoke 'kill -TERM'); scrapestop=$(rline2 scrape-smoke 'kill -TERM')
 scale0=$(rline 'scale deployment dispatch --replicas 0'); judge=$(rline 'loadgen judge-input'); jobfiles=$(rline 'job-files')
@@ -4023,8 +3861,6 @@ done
   fail "replay-mix did not run judge-input then job-files after the final lines (scale0 $scale0, judge $judge, jobfiles $jobfiles)"
 grep -q '^pg-smoke .*/work/loadgen pg-statements -step /work/steps/smoke -meta /work/steps/smoke/meta.json -pg-file ' "$fake/runner-starts" ||
   fail "replay-mix's statements reader does not wait for window_start in meta.json: $(grep '^pg-smoke ' "$fake/runner-starts")"
-# Once the copy is up and before the run, replay-mix reads its bus stream's info through nats-box
-# into the step and the runner's step directory, declares the bus_stream part and ships the file.
 bus=$(rline 'stream info ENVOY_NOTIFICATIONS --json')
 { [ -n "$bus" ] && ((bus < run_at)); } || fail "replay-mix did not read its bus stream's info before the run (kubectl.log lines ${bus:-none}, run $run_at)"
 jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true and .config.metadata["dispatch.stream-generation"] == "9" and (.config | has("allow_batched") | not) and (has("allow_batched_set_by_setup") | not)' "$run_dir/steps/smoke/bus-stream.json" >/dev/null ||
@@ -4033,7 +3869,6 @@ jq -e '.config.name == "ENVOY_NOTIFICATIONS" and .config.allow_atomic == true an
 cmp -s "$run_dir/steps/smoke/bus-stream.json" "$fake/runner/work/steps/smoke/bus-stream.json" || fail "replay-mix did not put bus-stream.json into the runner's step directory"
 grep '^replay-mix-smoke ' "$fake/runner-starts" | grep -qF -- ',stand_ins,bus_stream ' || fail "replay-mix's run does not declare the bus_stream part: $(grep '^replay-mix-smoke ' "$fake/runner-starts")"
 grep -qE 'job-files .*bus-stream.json' "$fake/kubectl.log" || fail "job-files did not ship bus-stream.json"
-# The run drives the mix with the copy's copy.json and its DSN by file, and the probe.
 start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
 for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
   "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" \
@@ -4047,31 +3882,23 @@ for want in -personal-token-file -service-token-file -broker-token-file -broker-
 done
 grep '^stub-broker ' "$fake/runner-starts" | grep -q -- '-introspections /work/secrets/mix-smoke.' ||
   fail "the broker was not restarted with the replay introspections"
-# A run that publishes no merges gives the copy no delivery settings, and its run reads no record.
 { [ ! -e "$fake/delivery-settings-runs" ] && [[ $start != *-merge-settings* ]]; } ||
   fail "replay-mix with no --merges-per-day ran loadgen delivery-settings, or its run reads a record of it: $(cat "$fake/delivery-settings-runs" 2>/dev/null)"
 grep -q 'loadtest-file' "$tmp/out" || fail "replay-mix did not write framed step files to the Job's log (loadtest-file lines)"
-# Every run writes images.json (build commit -> image) and runs loadgen fleet-peers for fleet.json,
-# shipped with job-files; a run without --fleet does it for its one build.
 jq -e --arg c "$commit_ok" 'has($c)' "$run_dir/steps/smoke/images.json" >/dev/null ||
   fail "replay-mix did not write images.json mapping the build commit to its image: $(cat "$run_dir/steps/smoke/images.json" 2>/dev/null)"
 grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "replay-mix did not run loadgen fleet-peers"
 grep -q -- '-out /work/steps/smoke/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
 grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
 grep -qE 'job-files .*effects-faults.json' "$fake/kubectl.log" || fail "job-files did not ship effects-faults.json"
-# The per-process sampler scrapes Dispatch's API port, where it serves /metrics.
 grep -q -- "-targets dispatch-pods.$ns.svc:8766 " "$fake/runner-starts" || fail "the per-process sampler does not scrape port 8766: $(grep scrape-processes "$fake/runner-starts")"
-# A database outside the pod has its CPU read by the judge from Cloud Monitoring: no db-cpu.json.
 [ ! -s "$fake/pod-cpu.log" ] || fail "replay-mix on a database outside the pod ran loadgen pod-cpu: $(cat "$fake/pod-cpu.log")"
-# QS 3: --mix-hour accepts only 00-23; 24-29 are refused (loadgen refuses any hour above 23).
 for badhour in 24 29; do
   run_cluster replay-mix --namespace "$ns" "badhour$badhour" --mix "$replay_mix_file" "${embed_args[@]}" \
     --rate-multiple 1 --session-multiple 1 --mix-hour "$badhour" --duration 1m
   { ((RC != 0)) && grep -qF "not day, peak or a UTC hour (00 to 23)" "$tmp/out"; } ||
     fail "replay-mix accepted --mix-hour $badhour (only 00-23 are hours): $(cat "$tmp/out")"
 done
-# The merges driver: a rate that is no number, views with no rate, and merges on a run with no
-# GitHub fake (whose seeded heads they merge) are refused by name before anything is applied.
 for bad in "--merges-per-day lots|--merges-per-day 'lots' is not a number above 0" \
   "--merge-views 20|--merge-views belongs to --merges-per-day" \
   "--merges-per-day 1450|--merges-per-day merges the open heads the GitHub fake's run seeded"; do
@@ -4087,7 +3914,6 @@ pass "replay-mix: the Service, the log followers, the sampler on port 8766, pg-s
 }
 
 part_replay_mix_pod() {
-# ---- replay-mix on the copy's Postgres pod writes the database's CPU ------------------------------
 
 pod_up "$tmp/root-replay-mix-pod"
 export FAKE_FAST_SLEEP='70 30'
@@ -4095,15 +3921,12 @@ base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" podcpu --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
 ((RC == 0)) || fail "replay-mix on the pod exited $RC: $(cat "$tmp/out")"
-# loadgen pod-cpu read the run's cgroup samples over the step's window after the step's files
-# came back, and db-cpu.json went into the runner's step directory before job-files shipped it.
 grep -qxF "$run_dir/steps/podcpu $run_dir/cgroup.jsonl" "$fake/pod-cpu.log" ||
   fail "replay-mix did not run loadgen pod-cpu on the step and the run's cgroup samples: $(cat "$fake/pod-cpu.log" 2>/dev/null)"
 [ -s "$fake/runner/work/steps/podcpu/db-cpu.json" ] || fail "replay-mix did not put db-cpu.json into the runner's step directory"
 put=$(rline 'steps/podcpu/db-cpu.json'); jobfiles=$(rline 'job-files')
 { [ -n "$put" ] && [ -n "$jobfiles" ] && ((put < jobfiles)); } || fail "db-cpu.json did not reach the runner before job-files (put $put, job-files $jobfiles)"
 grep -qE 'job-files .*db-cpu.json' "$fake/kubectl.log" || fail "job-files does not ship db-cpu.json"
-# The replay's DSN on the pod has the pod's TLS mode.
 start=$(grep '^replay-mix-podcpu ' "$fake/runner-starts") || fail "replay-mix on the pod started no loadgen run"
 [[ $start == *"-pg-file /work/secrets/replay-mix-podcpu."* ]] || fail "the replay on the pod reads no -pg-file: $start"
 run_cluster down --namespace "$ns"
@@ -4162,8 +3985,6 @@ pass "replay-mix --kill-at --kill dispatch-pod: a Dispatch pod deleted with --gr
 
 part_replay_mix_kill_outbox_holder() {
 replay_mix_setup "$tmp/root-replay-mix-kill-outbox-holder"
-# The fake answers /healthz outbox_publisher true for dispatch-5d9c, so the arm finds that pod as
-# the outbox publisher's lease holder and deletes it.
 FAKE_OUTBOX_HOLDER=dispatch-5d9c run_cluster replay-mix --namespace "$ns" oh --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill outbox-holder
 ((RC == 0)) || fail "replay-mix --kill outbox-holder exited $RC: $(cat "$tmp/out")"
@@ -4206,8 +4027,6 @@ pass "replay-mix --rollout-at: Dispatch rolled in place (its render applied with
 part_replay_mix_fleet() {
 local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb dep img_a img_b probe_a probe_b job_a done_a scale_a
-# Build A's image, which is the run's own (commit_ok), carries envoy-dispatch migrate and build B's
-# does not, so B rendered with the run's values would take A's migrate step setting and readiness.
 export FAKE_MIGRATE_IMAGE
 FAKE_MIGRATE_IMAGE=$(image_digest_of "$sha_a")
 replay_mix_setup "$tmp/root-replay-mix-fleet"
@@ -4216,39 +4035,28 @@ run_cluster replay-mix --namespace "$ns" fl --mix "$replay_mix_file" "${embed_ar
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
   --fleet "$sha_a:1,$sha_b:2" --drain-at 30s --drain "$sha_a"
 ((RC == 0)) || fail "replay-mix --fleet exited $RC: $(cat "$tmp/out")"
-# The single Dispatch deployment scaled to 0, then two build Deployments, one per build.
 grep -q 'scale deployment dispatch --replicas 0' "$fake/kubectl.log" || fail "--fleet did not scale the single Dispatch deployment to 0"
 for dep in "$dep_a" "$dep_b"; do
   grep -q "name: $dep\$" "$fake/applied.yaml" || fail "--fleet did not apply the build Deployment $dep"
 done
-# The builds carry a distinct build label and the shared role=dispatch label the one dispatch
-# Service and the sampler's dispatch-pods Service select, so that one Service reaches both.
 [ "$(grep -c 'dispatch-loadtest/build: "dispatch-' "$fake/applied.yaml")" -ge 2 ] || fail "--fleet's builds carry no distinct build label"
 grep -q 'dispatch-loadtest/role: dispatch' "$fake/applied.yaml" || fail "--fleet's build pods do not carry the shared role=dispatch label the one Service selects"
 grep -q "scale deployment $dep_a --replicas 1" "$fake/kubectl.log" || fail "--fleet did not scale $dep_a to 1"
 grep -q "scale deployment $dep_b --replicas 2" "$fake/kubectl.log" || fail "--fleet did not scale $dep_b to 2"
-# --drain-at scales the build of --drain's sha to 0 at its offset, during the window.
 run_at=$(rline 'run -source mix'); drain=$(rline "scale deployment $dep_a --replicas 0"); pgstop=$(rline2 pg-fl 'kill -TERM')
 [ -n "$run_at" ] && [ -n "$drain" ] && [ -n "$pgstop" ] || fail "--fleet drain: no run, drain or pg-statements stop to order"
 ((run_at < drain && drain < pgstop)) || fail "--fleet --drain-at did not scale the build to 0 at its offset during the window (run $run_at, drain $drain, pgstop $pgstop)"
-# QS 7: a fleet build's pods carry role=dispatch and build=<name>, not role=<name>; scale_to 0 must
-# wait on the build label, or the drain and the final stop return before the build's pods are gone.
 for dep in "$dep_a" "$dep_b"; do
   grep -qF "dispatch-loadtest/run=$run,dispatch-loadtest/build=$dep -o name" "$fake/kubectl.log" ||
     fail "scale_to 0 of the fleet build $dep did not wait on its build label for its pods to go: $(grep -F "$dep -o name" "$fake/kubectl.log" || echo 'no pod get names it')"
   ! grep -qF "dispatch-loadtest/role=$dep -o name" "$fake/kubectl.log" ||
     fail "scale_to 0 of the fleet build $dep waited on role=$dep, which no fleet build pod carries"
 done
-# images.json maps both build commits to their images; loadgen fleet-peers writes fleet.json.
 jq -e --arg a "$sha_a" --arg b "$sha_b" 'has($a) and has($b)' "$run_dir/steps/fl/images.json" >/dev/null ||
   fail "images.json does not map both fleet builds: $(cat "$run_dir/steps/fl/images.json" 2>/dev/null)"
 grep -q '/work/loadgen fleet-peers' "$fake/kubectl.log" || fail "--fleet run did not run loadgen fleet-peers"
 grep -q -- '-out /work/steps/fl/fleet.json' "$fake/kubectl.log" || fail "fleet-peers did not write fleet.json"
 grep -qE 'job-files .*fleet.json' "$fake/kubectl.log" || fail "job-files did not ship fleet.json"
-# Each build is started as every build of the copy is: the probe of its own image; for A, which carries
-# migrate, its migrate Job of A's image, complete before A is scaled, then A rendered with
-# DISPATCH_MIGRATE_STEP=on and readiness on /readyz and waited for there; for B, which does not, no
-# migrate Job, and B rendered without the step's setting and ready on /healthz.
 img_a=$(jq -r --arg c "$sha_a" '.[$c]' "$run_dir/steps/fl/images.json") img_b=$(jq -r --arg c "$sha_b" '.[$c]' "$run_dir/steps/fl/images.json")
 [[ $img_a == *"@sha256:$FAKE_MIGRATE_IMAGE" && $img_b != *"$FAKE_MIGRATE_IMAGE"* ]] ||
   fail "the fake does not give build A ($img_a) the image that carries migrate and build B ($img_b) one that does not"
@@ -4270,9 +4078,6 @@ dep=$(doc_of Deployment "$dep_b")
 { grep -qxF "          image: $img_b" <<<"$dep" && ! grep -q 'DISPATCH_MIGRATE_STEP' <<<"$dep" &&
   grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/healthz]' <<<"$dep"; } ||
   fail "build $dep_b, whose image carries no migrate, is not rendered with its image, without DISPATCH_MIGRATE_STEP and ready on /healthz: $dep"
-# With --stub-embed-latency beside --fleet, the stub embedder's roll of the run's own Deployment
-# comes before the fleet scales it to 0, and nothing brings it back while the builds serve; the
-# builds render with the stub embedder.
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster replay-mix --namespace "$ns" fl-bg --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_a:1,$sha_b:2"
@@ -4292,9 +4097,6 @@ pass "replay-mix --fleet: two build Deployments behind the one dispatch Service,
 part_replay_mix_rollback_after_ddl() {
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd commit_step=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 local image jobfiles probe job done_ apply scale ready dep
-# An older build without migrate: once the run's own files are shipped, the probe of its image, no
-# migrate Job, then Dispatch rendered with its image, without DISPATCH_MIGRATE_STEP and ready on
-# /healthz, scaled to 1 and read on /healthz.
 replay_mix_setup "$tmp/root-replay-mix-rollback-after-ddl"
 run_cluster replay-mix --namespace "$ns" rb --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_roll"
@@ -4318,9 +4120,6 @@ jq -e --arg c "$commit_roll" --arg i "$image" '.dispatch_commit == $c and .image
 grep -qF "the server of $commit_roll serves the head-migrated copy (/healthz " "$tmp/out" ||
   fail "--rollback-after-ddl did not report that the older server serves, with its /healthz answer: $(cat "$tmp/out")"
 
-# An older build that carries migrate: its probe, then its migrate Job of its image, complete before
-# Dispatch is rendered with its image, DISPATCH_MIGRATE_STEP=on and readiness on /readyz, scaled to 1
-# and waited for on /readyz.
 base=$(wc -l <"$fake/kubectl.log")
 image=ghcr.io/cybermonklabs/legion/envoy@sha256:$(image_digest_of "$commit_step")
 FAKE_MIGRATE_IMAGE=$(image_digest_of "$commit_step") run_cluster replay-mix --namespace "$ns" rb-step --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -4354,18 +4153,13 @@ replay_mix_setup "$tmp/root-replay-mix-creds"
 run_cluster replay-mix --namespace "$ns" creds --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
 ((RC == 0)) || fail "replay-mix (creds) exited $RC: $(cat "$tmp/out")"
-# No part of the clone's Secret password is on any recorded command line or in the Job's log.
 for f in kubectl.log kubectl-calls.log runner-starts; do
   ! grep -qF -- "$cloudsql_pw" "$fake/$f" 2>/dev/null || fail "the clone's Secret password is in $f"
 done
 ! grep -qF -- "$cloudsql_pw" "$tmp/out" || fail "the clone's Secret password reached the Job's log"
-# The run reads the copy's DSN by file (its own secret dir), never a -pg with a value on the line.
 start=$(grep '^replay-mix-creds ' "$fake/runner-starts") || fail "the creds run started no loadgen run"
 [[ $start == *"-pg-file /work/secrets/replay-mix-creds."* ]] || fail "the run does not read the DSN by -pg-file in its own secret dir: $start"
 ! grep -qE -- ' -pg ([^-]|$)' <<<"$start" || fail "the run passed -pg with a value on its command line: $start"
-# The DSN and the two API tokens were composed/written in the runner (credential_reader recorded
-# them): the DSN a postgres:// URL, every byte of copyuser and of cloudsql_pw percent-encoded. The
-# expected URL is put together from its parts, so no line of this file holds a URL with a login.
 user_enc=%63%6f%70%79%75%73%65%72 pw_enc=%70%40%73%73%20%77%2f%6f%72%64%27%21
 want_url="postgres:/"
 want_url+="/$user_enc:$pw_enc@10.9.9.9:5432/dispatch?sslmode=require"
@@ -4379,7 +4173,6 @@ pass "replay-mix leaves no credential in the log: the clone's Secret password is
 }
 
 part_run_job() {
-# ---- run-job: the run's Job manifest (a v1 List), printed, never applied --------------------------
 
 reset_fake
 local image envimg
@@ -4388,10 +4181,7 @@ envimg=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'b%.0s' {1..64})
 run_cluster run-job --name lt-20261203t010101-ab12 --namespace dispatch-scratch --image "$image" \
   --active-deadline-seconds 14400 -- up --database cloudsql --dispatch-image "$envimg" --db-login-secret scratch1
 ((RC == 0)) || fail "run-job exited $RC: $(cat "$tmp/out")"
-# It makes no kubectl call (it prints, never applies).
 [ ! -s "$fake/kubectl.log" ] || fail "run-job made a kubectl call: $(cat "$fake/kubectl.log")"
-# The output is a v1 List a parser reads; with no --mix/--reuse-copy file in the args it carries the
-# Job alone (no ConfigMap).
 yq() { PATH=$real_path python3 -c 'import sys,yaml,json; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))' "$1"; }
 local doc job; doc=$(yq "$tmp/out") || fail "run-job did not print valid YAML: $(cat "$tmp/out")"
 go build -o "$tmp/sample-loadgen" ./loadtest
@@ -4417,30 +4207,20 @@ jq -e --arg i "$image" --arg e "$envimg" '.spec.template.spec.containers[0].imag
   fail "run-job's container does not run cluster.sh with the args after -- (including the --dispatch-image by digest): $(jq -c '.spec.template.spec.containers[0]' <<<"$job")"
 jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "LOADTEST_CLUSTER_IN_CLUSTER")][0].value == "1"' <<<"$job" >/dev/null ||
   fail "run-job's container does not set LOADTEST_CLUSTER_IN_CLUSTER=1 (in-cluster mode): $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
-# POD_UID comes from the downward API (metadata.uid) and LEGION_ISSUE from the printing shell: up's
-# lock needs both.
 jq -e '[.spec.template.spec.containers[0].env[] | select(.name == "POD_UID")][0].valueFrom.fieldRef.fieldPath == "metadata.uid"' <<<"$job" >/dev/null ||
   fail "run-job's container does not take POD_UID from the downward API metadata.uid: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e --arg i "$LEGION_ISSUE" '[.spec.template.spec.containers[0].env[] | select(.name == "LEGION_ISSUE")][0].value == $i' <<<"$job" >/dev/null ||
   fail "run-job's container does not carry LEGION_ISSUE from the printing shell: $(jq -c '.spec.template.spec.containers[0].env' <<<"$job")"
 jq -e '.spec.template.spec.containers[0].resources.requests.cpu and .spec.template.spec.containers[0].resources.limits.memory' <<<"$job" >/dev/null ||
   fail "run-job's container names no resources"
-# It is the one manifest that names a ServiceAccount, and holds no secret value.
 [ "$(jq '[.. | objects | select(has("serviceAccountName"))] | length' <<<"$doc")" = 1 ] ||
   fail "run-job's manifest names a ServiceAccount more than once"
-# No secret value: no secretKeyRef block, no inline credential. (automountServiceAccountToken is a
-# field name, not a value; the token the Job mounts is the ServiceAccount's, injected by the kubelet.)
 ! grep -qiE 'secretKeyRef|BEGIN [A-Z ]*PRIVATE KEY|password:' "$tmp/out" || fail "run-job's YAML holds a secret value: $(cat "$tmp/out")"
-# Each item is a kind the runner creates: a batch/v1 Job or a v1 ConfigMap. kubectl's client dry run
-# maps each kind through an API server's discovery, and the test has no server to ask.
 run_job_kinds() {
   jq -e '[.items[] | "\(.apiVersion) \(.kind)"] | all(. == "batch/v1 Job" or . == "v1 ConfigMap")' <<<"$1" >/dev/null ||
     fail "run-job's List holds an item that is no batch/v1 Job or v1 ConfigMap: $(jq -c '[.items[] | [.apiVersion, .kind]]' <<<"$1")"
 }
 run_job_kinds "$doc"
-# A local --mix/--reuse-copy file is carried in a ConfigMap, mounted read-only, with the command line
-# rewritten to the mounted path. The mix is the size of a real day's (about 800 KB), well over the
-# 128 KiB one argument may hold, so a render that passes the file in an argument fails here.
 local mixfile=$tmp/run-job-mix.json
 {
   printf '{"schema": 1, "mix": "'
@@ -4464,7 +4244,6 @@ jq -e --arg p "$mountdir/mix" '.spec.template.spec.containers[0].args | index("-
   fail "the Job's --mix arg is not the mounted path: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 ! grep -qF -- "$mixfile" "$tmp/out" || fail "run-job left the local mix path in the manifest: $(grep -F -- "$mixfile" "$tmp/out")"
 run_job_kinds "$doc"
-# The stand-ins' samples ride in the same ConfigMap, each under its flag's name, the args rewritten.
 local chatfile=$tmp/run-job-chat-sample.json gwfile=$tmp/run-job-gateway-sample.json mwfile=$tmp/run-job-merge-window-sample.json flag file
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["chat"]}' >"$chatfile"
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["gateway"]}' >"$gwfile"
@@ -4498,14 +4277,12 @@ jq -e '.items[] | select(.kind == "ConfigMap") | .data["chat-sample"] | fromjson
 FAKE_SAMPLE_FILTER_REFUSE=1 run_cluster run-job --name privacy --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 -- up --chat-sample "$raw"
 { ((RC != 0)) && ! grep -q '"kind":' "$tmp/out" && ! grep -q private "$tmp/out"; } ||
   fail "run-job printed a manifest or the refused sample after filtering failed: $(cat "$tmp/out")"
-# A file over the ConfigMap's 1 MiB limit is refused, naming the limit.
 local bigmix=$tmp/run-job-bigmix.json
 head -c 1048577 /dev/zero | tr '\0' x >"$bigmix"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 \
   -- tenfold --mix "$bigmix" --dump-bucket example-dump-bucket
 ((RC != 0)) || fail "run-job accepted a --mix file over the ConfigMap's 1 MiB limit"
 grep -qF '1 MiB' "$tmp/out" || fail "run-job's refusal of an over-limit file does not name the limit: $(cat "$tmp/out")"
-# It refuses a missing --, a bad image and a missing deadline.
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --active-deadline-seconds 10 up
 ((RC != 0)) || fail "run-job accepted args with no -- separator"
 grep -qF -- '--' "$tmp/out" || fail "run-job's refusal of a missing -- does not name it: $(cat "$tmp/out")"
@@ -4513,24 +4290,18 @@ run_cluster run-job --name x --namespace dispatch-scratch --image not-a-digest -
 ((RC != 0)) || fail "run-job accepted an --image that is not a digest"
 run_cluster run-job --name x --namespace dispatch-scratch --image "$image" -- up
 ((RC != 0)) || fail "run-job accepted a missing --active-deadline-seconds"
-# run-job itself makes no kubectl call; a status call gives part_end_check one to check carries -n.
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job part exited $RC: $(cat "$tmp/out")"
 pass "run-job prints a v1 List in --namespace carrying a batch/v1 Job that runs cluster.sh <args...> in in-cluster mode, with serviceAccountName dispatch-scratch-runner (the one ServiceAccount) and its token mounted, backoffLimit 0, restartPolicy Never, the operator's activeDeadlineSeconds, POD_UID from the downward API, LEGION_ISSUE from the printing shell, the --image and resources for cluster.sh alone, and no secret value; it carries each local --mix, --reuse-copy, --chat-sample, --gateway-sample and --merge-window-sample file in a ConfigMap mounted read-only with the command line rewritten to the mounted path, refuses a file over 1 MiB, holds no kind but a batch/v1 Job and a v1 ConfigMap, makes no kubectl call and refuses a missing --, a bad image and a missing deadline"
 }
 
 part_incluster_up() {
-# ---- up in in-cluster mode: no kubeconfig, no gh, no go, no git ------------------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-incluster-up
-# The image's baked static loadgen, built here with the fake go so it answers oidc-mint; up in
-# in-cluster mode installs it in place of a go build. Built before reset so its go call does not
-# count against the "no go build" assertions below.
 local incluster_loadgen=$tmp/incluster-loadgen
 go build -o "$incluster_loadgen" ./loadtest
 chmod +x "$incluster_loadgen"
-# The image's baked static fixturebuckets, which in-cluster up installs in place of a go build.
 local incluster_fixturebuckets=$tmp/incluster-fixturebuckets
 go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 reset_fake
@@ -4545,30 +4316,22 @@ LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTE
 ((RC == 0)) || fail "up in in-cluster mode exited $RC: $(cat "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-# It read no GitHub (no production file, no image walk), built no checker and ran no git archive.
 [ ! -s "$fake/gh.log" ] || fail "up in in-cluster mode called gh: $(cat "$fake/gh.log")"
 [ ! -s "$fake/git.log" ] || fail "up in in-cluster mode called git: $(cat "$fake/git.log")"
 [ ! -s "$fake/go-dispatch.log" ] || fail "up in in-cluster mode built the stored-order checker: $(cat "$fake/go-dispatch.log")"
-# The namespace's egress reaches no registry: every image, the listener, the pinned socat and runner
-# images and nats.yaml's three, goes in by its own digest, unread.
 ! grep -q '/manifests/' "$fake/curl.log" || fail "up in in-cluster mode read a registry: $(grep -m1 '/manifests/' "$fake/curl.log")"
 [ "$(jq -r .images.listener "$run_dir/state.json")" = "$listenerimg" ] || fail "state.json does not record the --listener-image by its digest: $(jq -r .images.listener "$run_dir/state.json")"
-# No kubectl call passes a kubeconfig or a --context: it runs on the pod's ServiceAccount token.
 ! grep -qE -- '--kubeconfig|--context' "$fake/kubectl.log" || fail "up in in-cluster mode passed a kubeconfig or --context: $(grep -nE -- '--kubeconfig|--context' "$fake/kubectl.log" | head -n1)"
-# state.json records in-cluster and the head's image by digest; it stages no envoy-dispatch checker.
 jq -e '.in_cluster == true' "$run_dir/state.json" >/dev/null || fail "state.json does not record in_cluster true: $(jq -c '{in_cluster, production_repo}' "$run_dir/state.json")"
 [ "$(jq -r .images.dispatch "$run_dir/state.json")" = "$envimg" ] || fail "state.json does not record the --dispatch-image by digest: $(jq -r .images.dispatch "$run_dir/state.json")"
 jq -e '.stored_order == null' "$run_dir/state.json" >/dev/null || fail "in-cluster up recorded a stored_order checker: $(jq -c .stored_order "$run_dir/state.json")"
 [ ! -e "$run_dir/envoy-dispatch" ] || fail "in-cluster up staged a stored-order checker binary"
 ! grep -q -- "cp $run_dir/envoy-dispatch " "$fake/kubectl.log" || fail "in-cluster up copied a stored-order checker into the runner"
-# The run's loadgen is the baked one, and the target guard still ran in the runner before any scale.
 cmp -s "$incluster_loadgen" "$run_dir/loadgen" || fail "the run's loadgen is not the baked in-cluster loadgen"
 cmp -s "$incluster_fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's fixturebuckets is not the baked in-cluster one"
 ! grep -q 'fixturebuckets' "$fake/go.log" 2>/dev/null || fail "up in in-cluster mode built fixturebuckets: $(cat "$fake/go.log")"
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "in-cluster up ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
 ! grep -qE 'scale deployment dispatch --replicas [1-9]' "$fake/kubectl.log" || fail "in-cluster up scaled Dispatch above 0"
-# In-cluster, the Job's log is the run's one record: a stop that names a log of the run prints that
-# log's last lines, and outside the mode it names the log alone.
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   FAKE_RC_FAIL_JOB=seed run_cluster seed --namespace "$ns"
 { ((RC != 0)) && grep -qF "loadgen seed ended with 1; see $run_dir/logs/seed.log" "$tmp/out" &&
@@ -4577,14 +4340,11 @@ LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTE
 FAKE_RC_FAIL_JOB=seed run_cluster seed --namespace "$ns"
 { ((RC != 0)) && grep -qF "loadgen seed ended with 1" "$tmp/out" && ! grep -qF 'the last 40 lines of' "$tmp/out"; } ||
   fail "seed's stop outside in-cluster mode printed a log's lines or did not stop (exit $RC): $(cat "$tmp/out")"
-# A stop that names state.json prints none of it: the Job's log leaves the cluster, and state.json
-# holds the run's credentials.
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets CLUSTER_TEST_JQ_FAULT='.hub_claim_gi' \
   run_cluster_override "$jq_fault" replay-mix --namespace "$ns" sf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "replay-mix sf: reading the hub's claim from $run_dir/state.json failed" "$tmp/out" &&
   ! grep -qF "$(jq -r .secrets.pg_password "$run_dir/state.json")" "$tmp/out" && ! grep -qF 'the last 40 lines of' "$tmp/out"; } ||
   fail "in-cluster, a stop that names state.json printed its lines or did not stop (exit $RC): $(cat "$tmp/out")"
-# --dispatch-image is refused outside in-cluster mode, and in-cluster up refuses --stored-order-source.
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --dispatch-image "$envimg" "${cloudsql_args[@]}"
 ((RC != 0)) || fail "up accepted --dispatch-image outside in-cluster mode"
 grep -qF 'in-cluster mode' "$tmp/out" || fail "up's refusal of --dispatch-image outside in-cluster mode does not say so: $(cat "$tmp/out")"
@@ -4592,7 +4352,6 @@ LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTE
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
   --dispatch-image "$envimg" --listener-image "$listenerimg" --stored-order-source "$commit_ok" "${cloudsql_args[@]}"
 ((RC != 0)) || fail "in-cluster up accepted --stored-order-source"
-# An image with no digest has nothing in-cluster mode can read it from, so up refuses it by name.
 : >"$fake/curl.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 LOADTEST_CLUSTER_LOADGEN=$incluster_loadgen LOADTEST_CLUSTER_FIXTUREBUCKETS=$incluster_fixturebuckets \
   run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --dispatch-commit "$commit_ok" "${stand_in_args[@]}" \
@@ -4605,8 +4364,6 @@ run_cluster down --namespace "$ns"
 pass "up in in-cluster mode runs on the pod's ServiceAccount token (no kubeconfig, no --context), reads no gh, reads no registry (every image by its own digest, the --listener-image's recorded as given), builds no checker and runs no git, takes the head's image by digest as --dispatch-image and requires --listener-image, uses the baked loadgen and fixturebuckets, records in_cluster true, stages no stored-order checker, still runs the target guard before any scale, prints the last lines of each log of the run a stop names, which outside the mode it names alone, and refuses --dispatch-image outside the mode, --stored-order-source inside it, and inside it an image with no digest, by name and with no registry read"
 }
 
-# reuse_up ROOT: a --database cloudsql run up, Dispatch at 0, and a finished copy.json file. Sets
-# run, run_dir and reuse_file.
 reuse_up() {
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$1
@@ -4617,17 +4374,14 @@ reuse_up() {
   run_dir=$LOADTEST_CLUSTER_ROOT/$run
   reuse_file=$tmp/reuse-copy.json
   jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
-  # up ran its own target guard; drop it so a refused reuse is seen to run none.
   rm -f "$fake/guard-runs"
 }
 
 part_reuse() {
-# ---- start --reuse-copy: starts Dispatch only on its own finished copy -----------------------------
 
 reuse_up "$tmp/root-reuse"
 run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
 ((RC == 0)) || fail "start --reuse-copy exited $RC: $(cat "$tmp/out")"
-# It guarded the target, checked the copy-id was complete, and only then scaled Dispatch up.
 grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start --reuse-copy ran no target guard: $(cat "$fake/guard-runs" 2>/dev/null)"
 grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id for completeness: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
@@ -4637,9 +4391,6 @@ scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" 
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$guard_at" ] && [ -n "$check_at" ] && [ -n "$scale_at" ] && ((guard_at < check_at && check_at < scale_at)) ||
   fail "start --reuse-copy's order is not guard, completeness check, scale (lines $guard_at, $check_at, $scale_at)"
-# Once Dispatch served, it ran loadgen seed-finish on the copy as the runner job reuse-seed-finish
-# and waited for its exit status, and only after that said the copy is ready: a copy whose first run
-# stopped before seed-finish owes the search items fill, until which Dispatch refuses every search.
 grep -q '^reuse-seed-finish sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(grep -oE '^[a-z-]+ sh -c' "$fake/runner-starts")"
 grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
   fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
@@ -4654,9 +4405,6 @@ ready_note_at=$(grep -n "start --reuse-copy: the copy's Dispatch is up on copy" 
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$finish_note_at" ] && [ -n "$ready_note_at" ] && ((finish_note_at < ready_note_at)) ||
   fail "start --reuse-copy said the copy is ready (line $ready_note_at of its output) before it finished the seed (line $finish_note_at): $(cat "$tmp/out")"
-# The copy's ranking writes its ready_at once, and each run on the copy is held to that time, so of
-# loadgen copy the reuse runs only the target guard and the completeness check, which write no
-# copy.json.
 writers=$(grep -oE 'loadgen copy -[a-z-]+' "$fake/kubectl.log" | { grep -vE -- '-check-(target|complete)$' || true; } | sort -u)
 [ -z "$writers" ] || fail "start --reuse-copy ran a loadgen copy that writes copy.json, and with it the copy's ready_at: $writers"
 run_cluster down --namespace "$ns"
@@ -4665,7 +4413,6 @@ pass "start --reuse-copy guards the target, checks the copy.json's copy-id is a 
 }
 
 part_reuse_foreign() {
-# ---- start --reuse-copy refuses a foreign or unfinished copy, with no scale ------------------------
 
 reuse_up "$tmp/root-reuse-foreign"
 FAKE_REUSE=foreign run_cluster start --namespace "$ns" --reuse-copy "$reuse_file"
@@ -4680,19 +4427,12 @@ pass "start --reuse-copy refuses a foreign or unfinished copy: it exits 1 and sc
 }
 
 part_tenfold() {
-# ---- tenfold: up, restore, copy, replay-mix, down, in one Job, no judge -----------------------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold
 export FAKE_FAST_SLEEP='70 30'
 export "${pod_dsn_env[@]}"
 local mix_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both --name tf "${embed_args[@]}")
-# The pod's run restores the dump, so it needs the dump's bucket and prefix and takes no reuse,
-# --recovery-point or --build-start; an outside database is not restored and needs its build's
-# start; merges need the GitHub fake; a phase above the copy's --multiple writes to replicas the copy
-# lacks; a run of production's data with the fake needs the day's deliveries or the words that state
-# it holds none, and either beside no fake is refused. Each is refused by name before anything is
-# created.
 local fimg dump_args=(--dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" --private-projects "ACME,BETA")
 fimg=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
 for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
@@ -4710,17 +4450,12 @@ for bad in "--private-projects ACME,BETA|--dump-bucket <bucket> is required" \
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold took ${bad%%|*}: $(cat "$tmp/out")"
   no_create || fail "tenfold created something before refusing ${bad%%|*}"
 done
-# A sample of another day than the mix's is refused by up's check, which tenfold gives its mix,
-# before anything is created.
 jq '{day, source, lines}' "$legion_sample" >"$tmp/tenfold-legion-utc.json"
 run_cluster tenfold "${up_args[@]/$legion_sample/$tmp/tenfold-legion-utc.json}" --dispatch-commit "$commit_ok" "${dump_args[@]}" "${mix_args[@]}"
 { ((RC != 0)) && grep -qF -- "up: --legion-sample '$tmp/tenfold-legion-utc.json' is of 2026-11-30T00:00:00Z to 2026-12-01T00:00:00Z, not of the mix's named day, 2026-11-30T04:00:00Z to 2026-12-01T04:00:00Z (--mix '$replay_mix_file')" "$tmp/out"; } ||
   fail "tenfold took a Legion sample of the mix's UTC date: $(tail -n 3 "$tmp/out")"
 no_create || fail "tenfold created something before refusing a sample of another day than the mix's"
 
-# A window of 4 h at --rate-multiple 10 needs hub claims of 228Gi, 684Gi, which beside the dump's
-# Postgres claim of 6426Gi pass the namespace's quota of 7032Gi: up refuses, naming the run's inputs,
-# before anything is created.
 local big_args=(--mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 4h --probe both --name tf "${embed_args[@]}")
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA "${big_args[@]}"
@@ -4730,10 +4465,6 @@ no_create || fail "tenfold created something before refusing hub claims the quot
 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --dump-bucket "$restore_bucket" --dump-prefix "$restore_prefix" \
   --private-projects ACME,BETA "${mix_args[@]}"
 ((RC == 0)) || fail "tenfold exited $RC: $(cat "$tmp/out")"
-# up installed the copy on the Postgres pod with the claim of production's size at multiple 7 with
-# 30% free; the restore loaded the dump; copy chose its multiple from the read of production's
-# counts within that multiple; replay-mix ran its window and wrote the database's CPU; down
-# removed the lock.
 grep -q '^# postgres.yaml:' "$fake/applied.yaml" || fail "tenfold's up applied no Postgres StatefulSet"
 grep -q '^ *storage: 6426Gi$' "$fake/applied.yaml" || fail "tenfold's claim is not 642.6 GiB at multiple 7 with 30% free (6426Gi): $(grep -n 'storage:' "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "tenfold's 2 min window at multiple 10 did not take the hub claims' floor, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
@@ -4745,7 +4476,6 @@ grep -q '^replay-mix-tf ' "$fake/runner-starts" || fail "tenfold did not run rep
 grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold's replay-mix did not run the mix"
 grep -q ':/work/steps/tf/db-cpu.json' "$fake/kubectl.log" || fail "tenfold's replay-mix wrote no db-cpu.json into the runner"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down (the lock is still there)"
-# The order: the restore, then the copy's multiply, then replay-mix's run, then down.
 restore_at=$(grep -n 'exec -i restore-q8x4m -c restore' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 mult_at=$(grep -n 'copy-multiply' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -4753,14 +4483,11 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$restore_at" ] && [ -n "$mult_at" ] && [ -n "$run_at" ] && [ -n "$down_at" ] && ((restore_at < mult_at && mult_at < run_at && run_at < down_at)) ||
   fail "tenfold's order is not restore, copy, replay-mix, down (lines $restore_at, $mult_at, $run_at, $down_at)"
-# It runs no judge: judge-input and job-files reach the Job's log, loadgen judge does not.
 ! grep -qE '/work/loadgen judge( |$)' "$fake/kubectl.log" "$fake/runner-starts" 2>/dev/null ||
   fail "tenfold ran loadgen judge; the judge runs in the issue pod, not in the Job"
 grep -q 'loadgen judge-input' "$fake/kubectl.log" || fail "tenfold did not leave the judge's input in the Job's log (judge-input)"
 grep -q 'job-files' "$fake/kubectl.log" || fail "tenfold did not run job-files to write the run's files to the Job's log"
 
-# On a database outside the pod, tenfold restores nothing and copies from the --recovery-point,
-# with the --build-start the run gives.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-cloudsql
 export "${dsn_sentinel_env[@]}"
@@ -4775,7 +4502,6 @@ pass "tenfold runs up, restore, copy, replay-mix and down in one process on the 
 }
 
 part_tenfold_github_fake() {
-# ---- tenfold --github-fake: the heads seed, the fake, the intake-record seed and the replay's fake -
 
 local fake_image change pr_at fake_at scale_at seed_at run_at stub_at render_at creds_at settings_at replay_token mw_sample=$tmp/merge-window-sample.json
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
@@ -4792,7 +4518,6 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   fail "tenfold took a --mix-change with no target: exit $RC"
 
 reset_fake
-# A sample of production's worker's answers for the merge window's stand-in to draw from.
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, the worker'"'"'s container", "lines": [' \
   '{"time": "2026-11-30T09:00:00Z", "message": "merge window: answered conflict questions", "duration": "1.2s"},' \
   '{"time": "2026-11-30T09:01:00Z", "message": "merge window: answered forward-merge questions", "duration": "300ms"}]}' >"$mw_sample"
@@ -4801,21 +4526,13 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --mix-change "$change" --github-fake sample --github-fake-image "$fake_image" --ci-revisions-seed \
   --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
-# The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from,
-# naming production's merge window repositories for a seed's clone heads, and giving no delivery
-# settings, which go through the route of the copy's Dispatch once it and the fake serve.
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
   grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra' "$fake/runner-starts" &&
   ! grep -F '/work/loadgen pr-heads ' "$fake/runner-starts" | grep -qF -- '-delivery-settings'; } ||
   fail "tenfold --merges-per-day ran no loadgen pr-heads on the copy naming the merge window repositories, or gave it -delivery-settings: $(grep -- /work/loadgen "$fake/runner-starts")"
-# The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
-# repositories and reading the copy's open and merged heads from the copy's database (-pg-file),
-# whose DSN its pod composes from the run's address and login; no ConfigMap carries the heads.
 awk '/^# github-fake.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# github-fake.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/github-fake.yaml"
 github_fake_reads_the_database "$tmp/github-fake.yaml" "$fake_image" "acme/gears,acme/widgets,cybermonklabs/legion"
-# The order: the heads seed and the fake's rollout before the copy's Dispatch starts, the
-# intake-record seed after it serves, and the replay after both, naming the fake and the change.
 pr_at=$(grep -n -m1 'pr-heads' "$fake/kubectl.log" | cut -d: -f1)
 fake_at=$(grep -n -m1 'rollout status deployment/github-fake' "$fake/kubectl.log" | cut -d: -f1)
 scale_at=$(grep -n -m1 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
@@ -4825,9 +4542,6 @@ run_at=$(grep -n -m1 'run -source mix' "$fake/kubectl.log" | cut -d: -f1)
 [ -n "$pr_at" ] && [ -n "$fake_at" ] && [ -n "$scale_at" ] && [ -n "$seed_at" ] && [ -n "$run_at" ] &&
   ((pr_at < fake_at && fake_at < scale_at && scale_at < seed_at && seed_at < run_at)) ||
   fail "tenfold's order is not pr-heads, the fake's rollout, Dispatch up, ci-revisions-seed, the replay (kubectl.log lines $pr_at, $fake_at, $scale_at, $seed_at, $run_at)"
-# Once the copy's Dispatch and the fake serve and the replay's personal token is made, and before
-# the window, loadgen delivery-settings gives a copy that holds no delivery settings those the
-# merges driver reads, as that token's bearer, keeping its record beside the copy.
 creds_at=$(grep -n -m1 'loadgen mix-credentials' "$fake/kubectl.log" | cut -d: -f1)
 settings_at=$(grep -n -m1 'loadgen delivery-settings' "$fake/kubectl.log" | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
@@ -4842,15 +4556,8 @@ replay_token=$(grep '^replay-mix-tf ' "$fake/runner-starts" | grep -o -- '-perso
 grep -qF -- '-github-fake http://github-fake.loadtest-test.svc:9022' "$fake/runner-starts" ||
   fail "the replay does not read the fake's counts (-github-fake)"
 grep -qF -- "-mix-change $change" "$fake/runner-starts" || fail "the replay does not carry the mix change"
-# The merges driver merges the heads the fake's run seeded, at the rate and with the views given,
-# and reads whether the load test gave the copy its delivery settings from delivery-settings' record.
 grep -qF -- '-merges-per-day 1450 -merge-heads /work/copy/seeded-heads.json -merge-settings /work/copy/delivery-settings.json -merge-views 20' "$fake/runner-starts" ||
   fail "the replay does not run the merges driver on the seeded heads and delivery-settings' record: $(grep '^replay-mix-tf ' "$fake/runner-starts")"
-# Production's merge window runs on the copy for production's repositories the fake serves, its
-# bot at production's settings and with no queue cap, asking loadgen stub-merge-window of the
-# loadtest image, which draws its answer times from the run's sample, carried in ConfigMap
-# stub-merge-window-sample: that ConfigMap and the stand-in roll out, then Dispatch is rendered
-# again naming it and the repositories, and only then starts.
 awk '/^# stub-merge-window.yaml:/ { d = 1 } /^# [a-z-]+\.yaml(\.tmpl)?:/ && !/^# stub-merge-window.yaml:/ { d = 0 } d' "$fake/applied.yaml" >"$tmp/stub-merge-window.yaml"
 { grep -q "image: $fake_image" "$tmp/stub-merge-window.yaml" &&
   grep -qxF '            - "-sample=/etc/stub-merge-window/sample.json"' "$tmp/stub-merge-window.yaml" &&
@@ -4876,10 +4583,6 @@ run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -type d)
 jq -e '.stub_merge_window == {answer_time: "sample", day: "2026-11-30", source: "Cloud Logging, the worker'"'"'s container", answers: 2, p50_seconds: 1.2, p95_seconds: 3.4}
   and .github_fake.merge_window == {repos: "cybermonklabs/legion", bot_modes: "cybermonklabs/legion=off", bot_group_sizes: "cybermonklabs/legion=8"}' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not name the stand-in's answer time, loadgen stub-merge-window -describe's of the sample, and the merge window: $(jq -c '{stub_merge_window, github_fake}' "$run_dir/state.json")"
-# The step's stand-ins.json names the merge window's answer time beside the answerer's, the model
-# gateway's, the sign-in's, the broker's and the stub embedder's, at the fallbacks for the no-record
-# words the run gave, and the Legion daemons' and the file store's, each with what it served in the
-# window, and goes into the Job's log with the step's files.
 jq -e --slurpfile st "$run_dir/state.json" '{alive: true, answered: 10, refused: 0, abandoned: 0, failed_publishes: 0} as $s | . == {merge_window: ($st[0].stub_merge_window + {served: $s}),
     chat: {answer_time: "fallback", latency: "1s", why: "the test'"'"'s answerer has no record of the day", served: $s},
     model_gateway: {answer_time: "fallback", latency: "5s", why: "the test'"'"'s model gateway has no record of the day", served: $s},
@@ -4891,13 +4594,9 @@ jq -e --slurpfile st "$run_dir/state.json" '{alive: true, answered: 10, refused:
   "$run_dir/steps/tf/stand-ins.json" >/dev/null ||
   fail "the step's stand-ins.json does not name the merge window's sample, the other stand-ins' fallbacks, and the Legion daemons' and the file store's, each with what it served: $(cat "$run_dir/steps/tf/stand-ins.json" 2>/dev/null)"
 grep -q 'job-files .* rollout.json stand-ins.json ' "$fake/kubectl.log" || fail "replay-mix did not ship stand-ins.json with the step's files"
-# Production's other merge window repository has no head in the copy (as for a repository the
-# copy's scrub renamed), so the window runs without it and the run says so.
 grep -qF "the copy holds no head of production's merge window repository theorem-labs/agent-infra under that name" "$tmp/out" ||
   fail "tenfold did not name theorem-labs/agent-infra, which the copy holds no head of, as left out of the merge window: $(grep -F 'merge window' "$tmp/out")"
 
-# A refusal of loadgen delivery-settings stops the run, naming the command's message, before the
-# replay runs.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-settings-refused
 FAKE_DELIVERY_SETTINGS_FAIL=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
@@ -4909,8 +4608,6 @@ FAKE_DELIVERY_SETTINGS_FAIL=1 run_cluster tenfold "${up_args[@]}" --dispatch-com
   fail "tenfold went on after loadgen delivery-settings was refused, or did not name its message: exit $RC: $(grep -F delivery "$tmp/out")"
 ! grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold ran the replay after loadgen delivery-settings was refused"
 
-# A copy that holds no head gives the fake no repository to serve, and tenfold stops before the
-# copy's Dispatch starts.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-github-fake-none
 FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
@@ -4922,10 +4619,6 @@ FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit 
 pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it seeds the copy of intake's record once Dispatch serves, and replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; loadgen delivery-settings gives the copy delivery settings through Dispatch's route as the replay's personal token before the replay, whose merges driver reads its record; a refusal of it, a malformed change and a copy with no head stop it"
 }
 
-# github_fake_reads_the_database FILE IMAGE REPOS: FILE, the applied github-fake.yaml of a run on
-# cloudsql_args' database, runs loadgen github-fake of IMAGE at the sampled delay on REPOS, reading
-# the copy's heads from the database through a DSN file its pod composes from the run's address and
-# login Secret (-pg-file), and no ConfigMap of the heads was applied.
 github_fake_reads_the_database() {
   grep -q "image: $2" "$1" || fail "the fake's Deployment does not run $2"
   # shellcheck disable=SC2016 # "$f" is the pod's own shell variable, matched as written.
@@ -4939,7 +4632,6 @@ github_fake_reads_the_database() {
 }
 
 part_github_fake_heads() {
-# ---- the fake reads the copy's heads from its database, so a list past a ConfigMap's 1 MiB serves ----
 
 local fake_image list
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
@@ -4961,7 +4653,6 @@ pass "tenfold --github-fake rolls out the fake reading the copy's open and merge
 }
 
 part_merge_group_cancel() {
-# ---- --github-fake: production's merge-group cancel under a throwaway cancel App -------------------
 
 local fake_image dispatch run_dir cc app_pem cancel_pem
 fake_image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})
@@ -4974,9 +4665,6 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day" \
   --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
-# The fake serves cybermonklabs/legion (the heads' repositories), so the copy's Dispatch cancels
-# production's entry of it, under the cancel App production names, with a throwaway client id and
-# key of the run's Secret.
 dispatch=$(doc_of Deployment dispatch)
 grep -qxF -- '            - {name: DISPATCH_MERGE_GROUP_CANCELS, value: "cybermonklabs/legion/ci.yaml"}' <<<"$dispatch" ||
   fail "the copy's Dispatch does not cancel production's merge-group entry of the repository the fake serves: $(grep -n 'MERGE_GROUP\|CANCEL' <<<"$dispatch")"
@@ -5000,7 +4688,6 @@ grep -qF "the copy's Dispatch cancels the merge-group runs of cybermonklabs/legi
 jq -e '.github_fake.merge_group_cancels == "cybermonklabs/legion/ci.yaml"' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not keep the copy's merge-group cancels: $(jq -c .github_fake "$run_dir/state.json")"
 
-# A run with no fake gets no cancel, no cancel App and no key.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-merge-group-cancel-none
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
@@ -5011,7 +4698,6 @@ pass "under --github-fake the copy's Dispatch runs production's merge-group canc
 }
 
 part_incluster_replay_mix_fleet() {
-# ---- in-cluster replay-mix --fleet takes each build's image by digest from --fleet-image ----------
 
 local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 local dep_a=dispatch-aaaaaaaaaaaa dep_b=dispatch-bbbbbbbbbbbb
@@ -5019,13 +4705,11 @@ local img_a img_b
 img_a=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf '1%.0s' {1..64})
 img_b=ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf '2%.0s' {1..64})
 replay_mix_setup "$tmp/root-incluster-fleet"
-# A normal up ran; drop its gh log so the in-cluster replay-mix below is seen to walk gh for nothing.
 rm -f "$fake/gh.log"
 LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster replay-mix --namespace "$ns" iflt --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
   --fleet "$sha_a:1,$sha_b:2" --fleet-image "$sha_a=$img_a,$sha_b=$img_b"
 ((RC == 0)) || fail "in-cluster replay-mix --fleet exited $RC: $(cat "$tmp/out")"
-# Each build Deployment carries the image the flag gave by digest, and nothing walked gh.
 grep -qF "image: $img_a" "$fake/applied.yaml" || fail "build $dep_a was not applied with its --fleet-image digest: $(grep -F 'image:' "$fake/applied.yaml" | head)"
 grep -qF "image: $img_b" "$fake/applied.yaml" || fail "build $dep_b was not applied with its --fleet-image digest"
 [ ! -s "$fake/gh.log" ] || fail "in-cluster replay-mix --fleet walked gh for a build image: $(cat "$fake/gh.log")"
@@ -5034,7 +4718,6 @@ jq -e --arg a "$sha_a" --arg b "$sha_b" --arg ia "$img_a" --arg ib "$img_b" '.[$
   fail "images.json does not map both fleet builds to their --fleet-image digests: $(cat "$run_dir/steps/iflt/images.json" 2>/dev/null)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after in-cluster replay-mix --fleet exited $RC: $(cat "$tmp/out")"
-# A --fleet build with no --fleet-image is refused by name before anything is applied.
 replay_mix_setup "$tmp/root-incluster-fleet-missing"
 rm -f "$fake/applied.yaml"
 LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster replay-mix --namespace "$ns" iflm --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -5049,14 +4732,12 @@ pass "in-cluster replay-mix --fleet takes each build's image by digest from --fl
 }
 
 part_tenfold_reuse() {
-# ---- tenfold --reuse-copy: up, start --reuse-copy, replay-mix, down, no copy step -----------------
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-reuse
 export FAKE_FAST_SLEEP='70 30'
 local reuse_file=$tmp/tenfold-reuse-copy.json
 jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
-# A phase is held to the reused copy's multiple, read from its copy.json, before anything is created.
 local reuse5=$tmp/tenfold-reuse-copy-m5.json phase_args=(--background-multiple 10 --phase-duration 5m --embed-pending 1500)
 jq '. + {multiple: 5}' "$reuse_file" >"$reuse5"
 for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple, which --background-multiple is held to" \
@@ -5073,13 +4754,11 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 grep -q '^# dispatch.yaml:' "$fake/applied.yaml" || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
 grep -q -- '-copy-id copy-20261201T040000Z-m10' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id: $(cat "$fake/reuse-checks")"
-# No copy step: neither the multiply nor the copy's ranking ran.
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
 grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold --reuse-copy's replay-mix did not run the mix"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --reuse-copy did not run down (the lock is still there)"
-# Order: the reuse guard and completeness check, then the reuse scale, then replay-mix's run, then down.
 check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
@@ -5093,22 +4772,15 @@ down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 pass "tenfold --reuse-copy runs up, start --reuse-copy (its guard and completeness check) with no copy step, then replay-mix and down, in that order, running no judge"
 }
 
-# ---- the migrate step, the layout, the background work and the roll ---------------------------------
 
-# env_block DOC: the envoy-dispatch container's env of a rendered Deployment or Job, its comment
-# lines left out.
 env_block() { awk '/^          env:$/ { on = 1; next } on && /^          [a-z]/ { exit } on && !/^ *#/' <<<"$1"; }
 
-# job_event KIND NAME [AFTER [END]]: the kubectl.log line of the first job-events.log line of KIND
-# (create, poll, delete) for the Job NAME past line AFTER (default 0), and, for a poll, of the end
-# END; empty when there is none.
 job_event() {
   awk -v k="$1" -v n="$2" -v a="${3:-0}" -v e="${4:-}" '$1 == k && $2 == n && $3 > a && (e == "" || $4 == e) { print $3; exit }' \
     "$fake/job-events.log" 2>/dev/null || true
 }
 
 part_migrate_order() {
-# ---- the migrate Job of a build completes before any server of the build is created -------------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd image new probe job dep env_job env_dep
 local create complete running scale readyz roll_create roll_complete roll_apply roll_status
@@ -5124,13 +4796,10 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
 image=$(jq -r .images.dispatch "$run_dir/state.json")
-# The probe: one pod of the image running migrate --help, with no env or volume of the copy.
 probe=$(doc_of Job migrate-probe "$fake/jobs.yaml")
 { grep -qxF "          image: $image" <<<"$probe" && grep -qxF '          command: [/usr/local/bin/envoy-dispatch, migrate, --help]' <<<"$probe" &&
   ! grep -qE '^ +(env|volumeMounts|volumes):' <<<"$probe"; } || fail "the probe is not migrate --help of $image with no env: $probe"
 jq -e '.migrate_step == true' "$run_dir/state.json" >/dev/null || fail "up did not record that the image carries envoy-dispatch migrate"
-# The step: production's Job, the build's image and command, as the namespace's default
-# ServiceAccount, with the copy's Dispatch env.
 job=$(doc_of Job migrate-dispatch "$fake/jobs.yaml")
 for want in "          image: $image" '          command: [/usr/local/bin/envoy-dispatch, migrate]' '  backoffLimit: 2' \
   '      restartPolicy: OnFailure' '          terminationMessagePolicy: FallbackToLogsOnError'; do
@@ -5143,10 +4812,8 @@ env_job=$(env_block "$job") env_dep=$(env_block "$dep")
   fail "the migrate Job's env is not the copy's Dispatch env:"$'\n'"$(diff <(printf '%s\n' "$env_dep") <(printf '%s\n' "$env_job") || true)"
 grep -qxF '            - {name: DISPATCH_MIGRATE_STEP, value: "on"}' <<<"$env_dep" || fail "the build's servers do not run with DISPATCH_MIGRATE_STEP=on"
 grep -qF 'command: [curl, -fsS, http://127.0.0.1:8766/readyz]' <<<"$dep" || fail "the build's servers are not ready on /readyz: $dep"
-# Production's /readyz probe (infra/gcp's dispatch_kube.go): 2 s delay, every 5 s, 2 s timeout.
 { grep -qxF '            initialDelaySeconds: 2' <<<"$dep" && grep -qxF '            periodSeconds: 5' <<<"$dep" &&
   grep -qxF '            timeoutSeconds: 2' <<<"$dep"; } || fail "the /readyz probe's timings are not production's: $dep"
-# The order: the Job created, polled while it runs, seen complete, and only then a server scaled.
 create=$(job_event create migrate-dispatch)
 complete=$(job_event poll migrate-dispatch 0 Complete)
 running=$(awk '$1 == "poll" && $2 == "migrate-dispatch" && $4 == "running"' "$fake/job-events.log" | wc -l)
@@ -5161,7 +4828,6 @@ grep -qxF "cluster.sh: migrate step: the Job migrate-dispatch completed at 2026-
   fail "up's log does not give the migrate Job's completion beside each server pod's start: $(grep -F 'migrate step' "$tmp/out")"
 pass "up runs the probe of the image (migrate --help, no env), then the migrate Job of production's image and command with the copy's Dispatch env as the default account, waits until it completes, and only then scales the build's servers, which run DISPATCH_MIGRATE_STEP=on and are waited for on /readyz; its log gives the Job's completion beside each server pod's start"
 
-# At a rollout: the to-build's probe and migrate Job, its completion, then the roll.
 base=$(wc -l <"$fake/kubectl.log")
 run_cluster rollout --namespace "$ns" --to-commit "$commit_roll"
 ((RC == 0)) || fail "rollout to a build with the migrate step exited $RC: $(cat "$tmp/out")"
@@ -5184,7 +4850,6 @@ pass "rollout runs the to-build's probe and migrate Job of its image and sees th
 }
 
 part_migrate_failed() {
-# ---- a migrate step that fails stops the run, naming its error ----------------------------------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd commit_fleet=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb old jobfiles
 local err='migrate: migrate database: 20261219120000_split_roles: column "roles" of relation "server_processes" already exists'
@@ -5200,9 +4865,6 @@ grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log || fa
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed step exited $RC: $(cat "$tmp/out")"
 
-# At the backoff limit the Job controller deletes the OnFailure pod, so no pod and no log is left
-# once the Job has failed: the stop names the message the pod's container left while the Job ran,
-# not the error kubectl gives for a Job with no pod, and the run's log keeps that message.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-pod-gone
 FAKE_MIGRATE_POD_GONE=1 FAKE_MIGRATE_POLLS=2 FAKE_MIGRATE_FAIL=$err run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -5215,8 +4877,6 @@ grep -qF -- "$err" "$LOADTEST_CLUSTER_ROOT"/lt-*/logs/migrate-dispatch.log ||
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed step exited $RC: $(cat "$tmp/out")"
 
-# At a rollout mid-window: the run stops, naming the step's error, with nothing rolled to the
-# to-build and the run's loadgen jobs stopped.
 replay_mix_setup "$tmp/root-migrate-failed-roll"
 old=$(jq -r .images.dispatch "$run_dir/state.json")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf --mix "$replay_mix_file" "${embed_args[@]}" \
@@ -5229,8 +4889,6 @@ FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf --mix "$repla
 grep -qxF "          image: $old" <<<"$(doc_of Deployment dispatch)" || fail "a Deployment was rolled to the build whose migrate step failed"
 grep -qx 'replay-mix-mf' "$fake/runner-stops" || fail "the run's loadgen run was not stopped: $(cat "$fake/runner-stops" 2>/dev/null)"
 
-# A --fleet build whose migrate step fails stops the run, naming the step's error, before any
-# Deployment of that build is rendered or scaled and before the replay starts.
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf-fleet --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$commit_ok:1,$commit_fleet:1"
@@ -5243,9 +4901,6 @@ FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf-fleet --mix "
   fail "replay-mix --fleet scaled a build up although the first build's migrate step failed"
 [ -z "$(rline 'run -source mix')" ] || fail "replay-mix --fleet started the replay although a build's migrate step failed"
 
-# An older build of --rollback-after-ddl whose migrate step fails stops the run, naming the step's
-# error, once the run's own files are shipped, with no server of that build started and state.json
-# still naming the run's build.
 base=$(wc -l <"$fake/kubectl.log")
 FAKE_MIGRATE_FAIL=$err run_cluster replay-mix --namespace "$ns" mf-rb --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl "$commit_roll"
@@ -5263,8 +4918,6 @@ grep -qxF "          image: $old" <<<"$(doc_of Deployment dispatch)" || fail "Di
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the failed roll exited $RC: $(cat "$tmp/out")"
 
-# --no-migrate-job, c-copy-migrate's control: no Job runs, the build's servers wait on /readyz over
-# a database no step migrated, and up stops with /readyz's answer.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-migrate-skipped
 FAKE_READYZ_MISSING=1 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --no-migrate-job
@@ -5281,7 +4934,6 @@ pass "a migrate Job that fails stops up, naming the step's error, with no server
 }
 
 part_migrate_absent() {
-# ---- a build whose image carries no migrate keeps the start before the step --------------------
 
 local dep scale healthz
 reset_fake
@@ -5308,11 +4960,6 @@ run_cluster down --namespace "$ns"
 pass "an image whose probe refuses migrate as an unknown subcommand runs no migrate command: its servers start as before, without DISPATCH_MIGRATE_STEP, ready on /healthz and waited for there"
 }
 
-# start_sites_problems FILE...: each problem of the start sites of the FILEs, cluster.sh and the files
-# it sources, one a line, by the classes of part_start_sites (its caller's local array): a site whose
-# function no class names, a class no site needs, and a site of a guarded function that a build
-# carrying migrate can reach without the probe and the migrate step. Nothing where there is none.
-# The count of sites goes to descriptor 3.
 start_sites_problems() {
   local lines sites helpers=" " guarded=" " used=" " called=" " f line fn what text
   lines=$(mktemp "$tmp/start-site-lines.XXXXXX") sites=$(mktemp "$tmp/start-sites.XXXXXX")
@@ -5324,12 +4971,6 @@ start_sites_problems() {
       *) printf '%s\n' "$f is classified '${classes[$f]}', which is none of helper, guarded, or exempt with a reason" ;;
     esac
   done
-  # Every line of the FILEs that is no comment, as "FILE:LINE<TAB>FUNCTION<TAB>TEXT<TAB>CHAIN": FUNCTION
-  # the function whose body holds it ("(top level)" outside any; a one-line function's body is its own
-  # line), and CHAIN the if blocks of that function around it, outermost first, each
-  # "LINE:then|else:p|x", p where every part of its condition tests the probe's answer
-  # (MIGRATE_CARRIES, state.json's migrate_step) or up --no-migrate-job (migrate_job) and none is
-  # negated. An if a line opens is not in that line's own chain.
   awk '
     function kind_of(c,   n, parts, i, p) {
       sub(/^(el)?if +/, "", c); sub(/; *then$/, "", c)
@@ -5356,9 +4997,6 @@ start_sites_problems() {
       else if (text == "else" && depth > 0) { branch[depth] = "else" }
       else if (text ~ /^fi($|[ ;)|&])/ && depth > 0) { depth-- }
     }' "$@" >"$lines"
-  # The start sites, as "FILE:LINE<TAB>FUNCTION<TAB>WHAT<TAB>CHAIN<TAB>TEXT", WHAT the helper the line
-  # calls, or the kubectl write or the render it makes. A scale to 0 starts nothing, and the
-  # listener is no Dispatch, so neither is a start site.
   awk -F'\t' -v helpers="$helpers" '
     BEGIN { n = split(helpers, h, " ") }
     {
@@ -5373,7 +5011,6 @@ start_sites_problems() {
     }' "$lines" >"$sites"
   grep -qP '\tkubectl\t' "$sites" && grep -qP '\tdispatch\.yaml\t' "$sites" ||
     printf '%s\n' "the start-site inventory found no kubectl scale or no render of dispatch.yaml in $*, so its reading of the lines is broken"
-  # Without the chain, which is empty outside any if block: read folds a run of tabs into one.
   while IFS=$'\t' read -r line fn what text; do
     [[ $helpers != *" $what "* ]] || called+="$what "
     if [ -z "${classes[$fn]:-}" ]; then
@@ -5382,11 +5019,6 @@ start_sites_problems() {
     fi
     used+="$fn "
   done < <(cut -f1-3,5- "$sites")
-  # A guarded function's site is reached by a build that carries migrate only after the probe and
-  # its migrate step where the probe comes first and either the site is in the else of a block on
-  # the probe's answer (a build without migrate, or up --no-migrate-job), or a migrate_job_run comes
-  # before it whose every if block the site is not inside is the then of a block on that answer.
-  # A function's lines are in one file, so their order is their line numbers'.
   awk -F'\t' -v fns="$guarded" '
     function at(where) { sub(/^.*:/, "", where); return where + 0 }
     NR == FNR {
@@ -5416,18 +5048,7 @@ start_sites_problems() {
 }
 
 part_start_sites() {
-# ---- R18: each start of a Dispatch build in cluster.sh is guarded, or exempt with its reason ------
 
-# classes: each function of cluster.sh that holds a start site, by its class. A start site is a line
-# that scales a Deployment, sets its image, restarts, undoes or patches it (kubectl), or applies or
-# renders manifests/dispatch.yaml, or a line that calls a helper. The classes:
-#   helper: it starts what its caller names, so each line that calls it is a start site of its own;
-#   guarded: it starts a build only after the probe of the build's image (migrate_probe_result, or
-#     state.json's migrate_step, which the build's own probe recorded) and, for a build that carries
-#     migrate, the build's migrate step (migrate_job_run), which start_sites_problems checks on its
-#     if blocks; the cases of the parts migrate-order, migrate-failed, migrate-absent,
-#     replay-mix-fleet and replay-mix-rollback-after-ddl prove what its start does;
-#   exempt: REASON: it starts no server of a build whose probe and migrate step have not run.
 local -A classes=(
   [scale_to]=helper
   [dispatch_scale_ready]=helper
@@ -5450,7 +5071,6 @@ local -A classes=(
   [replay_prewindow]="exempt: it scales the run's own dispatch-worker, of the build whose probe and migrate step ran before its servers first started, back to its replicas at step 7 of the pre-window phase, which runs on layout split and so beside no --fleet build, after its step 2 scaled it to 0"
 )
 local problems count mutated=$tmp/cluster-mutated.sh s
-# The functions of the files cluster.sh sources are its own, so their start sites are its too.
 local -a sourced=()
 # shellcheck disable=SC2016 # cluster.sh's source lines, matched as written
 while IFS= read -r s; do
@@ -5463,8 +5083,6 @@ problems=$(start_sites_problems "$cluster" "${sourced[@]}" 3>"$tmp/start-sites-c
 count=$(awk '{ print $2 }' "$tmp/start-sites-count")
 pass "each of the $count start sites of cluster.sh and the files it sources (${sourced[*]##*/}) (a scale above 0 of a Deployment other than the listener, a set image, or a render of dispatch.yaml, each a helper's or the call of one) is a helper's, guarded by the probe of its build's image and then, on every path a build that carries migrate takes, its migrate step, or exempt with its reason"
 
-# A migrate step that a condition beside the probe's answer can skip leaves the starts after it in
-# order but unguarded: the part names them.
 awk '/^replay_fleet_build_up\(\) \{/ { f = 1 } f && /migrate_job != false/ { sub(/; then$/, " \\&\\& [ -z \"${FAST:-}\" ]; then") } /^}$/ { f = 0 } 1' "$cluster" >"$mutated"
 # shellcheck disable=SC2016 # cluster.sh's own text, matched as written
 grep -qF '&& [ -z "${FAST:-}" ]; then' "$mutated" || fail "the start-site case could not put a second condition on replay_fleet_build_up's migrate step"
@@ -5475,8 +5093,6 @@ grep -qF 'in replay_fleet_build_up, which is classified guarded, starts where a 
 pass "a start after a migrate step that a condition beside the probe's answer can skip is named, although it comes after that step in the function's lines"
 }
 
-# selects SERVICE DEPLOYMENT: every key and value of the rendered Service's selector is a label of
-# the rendered Deployment's pod template.
 selects() {
   local kv
   local -a sel=() labels=()
@@ -5489,7 +5105,6 @@ selects() {
 }
 
 part_layout_split() {
-# ---- --layout split: a Deployment of api,rooms and one of worker, the load reaching api alone ----
 
 local api worker want svc bad flags
 # shellcheck disable=SC2054 # each --*-pools value is one comma-separated flag value, not two elements
@@ -5519,7 +5134,6 @@ done
 ! grep -q 'DISPATCH_POOL_SIZE_OUTBOX' <<<"$api" || fail "the api Deployment sizes the worker's outbox pool"
 { grep -q -- 'scale deployment dispatch --replicas 2' "$fake/kubectl.log" && grep -q -- 'scale deployment dispatch-worker --replicas 1' "$fake/kubectl.log"; } ||
   fail "up did not start each Deployment at its replicas: $(grep 'scale deployment' "$fake/kubectl.log")"
-# The Services the load calls select the pods of dispatch, and none of dispatch-worker.
 for svc in dispatch dispatch-pprof; do
   selects "$(doc_of Service "$svc")" "$api" || fail "Service $svc does not select the pods of dispatch: $(doc_of Service "$svc")"
   ! selects "$(doc_of Service "$svc")" "$worker" || fail "Service $svc selects the pods of dispatch-worker: $(doc_of Service "$svc")"
@@ -5528,7 +5142,6 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up --layout split exited $RC: $(cat "$tmp/out")"
 pass "up --layout split renders the Deployment dispatch of api,rooms and dispatch-worker of worker, each with its roles, size, pool sizes and replicas, keeps them in state.json, and the Services the load calls select the api pods alone"
 
-# --layout all, the default, still renders one Deployment of every role, with no roles setting.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-layout-all
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -5542,7 +5155,6 @@ jq -e '.layout == "all" and .deployments == [{name: "dispatch", roles: ["all"], 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up exited $RC: $(cat "$tmp/out")"
 
-# Each malformed layout flag is refused by name before anything is created.
 for bad in "--layout both|--layout 'both' is not all" "--api-replicas 2|--api-replicas is only for --layout split" \
   "--layout split --api-pools DISPATCH_POOL_SIZE_OUTBOX=2|sizes DISPATCH_POOL_SIZE_OUTBOX, a pool the api,rooms Deployment does not open" \
   "--layout split --worker-pools DISPATCH_POOL_SIZE_NOPE=2|holds 'DISPATCH_POOL_SIZE_NOPE=2', which is not SETTING=SIZE" \
@@ -5559,7 +5171,6 @@ pass "layout all still renders the one Deployment of every role with no roles se
 }
 
 part_layout_samples() {
-# ---- the sampler streams every Dispatch pod, each line naming its Deployment ---------------------
 
 # shellcheck disable=SC2030,SC2031 # cluster.sh's run state (LOADTEST_CLUSTER_ROOT, RUN_DIR) stays in this part's subshell
 (
@@ -5591,13 +5202,10 @@ pass "the sampler streams every Dispatch pod of every Deployment, the worker's a
 }
 
 part_layout_json() {
-# ---- replay-mix writes layout.json and puts it, with the cgroup samples, where judge-input reads --
 
 replay_mix_setup "$tmp/root-layout-json" --layout split --api-replicas 2 --api-cpu 8 --api-memory 16Gi \
   --api-pools DISPATCH_POOL_SIZE_SHARED=48 --worker-cpu 4 --worker-memory 8Gi
 split_pods
-# A sample line the run's cgroup.jsonl holds, which the step's copy in the runner must hold too. The
-# run's file is one the sampler still appends to, which the fake's kubectl cp refuses to copy.
 printf '{"at":"2026-12-20T10:00:00.000000Z","role":"dispatch","deployment":"dispatch-worker","pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1,"throttled_usec":0,"cpu_max":"400000 100000","memory_current":1,"inactive_file":0,"memory_max":"max","error":""}\n' >>"$run_dir/cgroup.jsonl"
 FAKE_CP_GROWING=$run_dir/cgroup.jsonl run_cluster replay-mix --namespace "$ns" lj --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix on layout split exited $RC: $(cat "$tmp/out")"
@@ -5612,9 +5220,6 @@ grep -qF '"pod":"dispatch-worker-w1","container":"envoy-dispatch","usage_usec":1
   fail "the run's cgroup samples did not reach the runner's step directory"
 put=$(rline ':/work/steps/lj/layout.json'); judge=$(rline 'loadgen judge-input')
 { [ -n "$put" ] && [ -n "$judge" ] && ((put < judge)); } || fail "layout.json reached the runner after judge-input ran (put $put, judge-input $judge)"
-# The listings in the run's log, read before the window's run: the Deployments and pods of the run,
-# each pod with its Deployment and api columns, and apart, Service dispatch's EndpointSlices, whose
-# endpoints are the api pods alone.
 list=$(rline "get deployments,pods -l dispatch-loadtest/run=$run -L dispatch-loadtest/deployment,dispatch-loadtest/api -o wide")
 slices=$(rline "get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=dispatch -o custom-columns=")
 runat=$(rline 'run -source mix')
@@ -5624,20 +5229,16 @@ runat=$(rline 'run -source mix')
   grep -qxF "cluster.sh: replay-mix lj: the endpoints of Service dispatch at the window's start:" "$tmp/out" &&
   grep -q '^dispatch-x1y2 dispatch' "$tmp/out" && ! grep -q '^dispatch-x1y2 .*dispatch-worker' "$tmp/out"; } ||
   fail "replay-mix did not log the copy's Deployments and pods, and Service dispatch's endpoints of its api pods alone, before the window's run (listing $list, slices $slices, run $runat): $(cat "$tmp/out")"
-# The final stop scales each Deployment to 0 and waits on its own pods.
 for dep in dispatch dispatch-worker; do
   { grep -q -- "scale deployment $dep --replicas 0" "$fake/kubectl.log" &&
     grep -qF -- "dispatch-loadtest/run=$run,dispatch-loadtest/deployment=$dep -o name" "$fake/kubectl.log"; } ||
     fail "replay-mix's final stop did not scale $dep to 0 and wait on its pods"
 done
-# A Role without the EndpointSlices read loses that read alone: the Deployments and pods are still
-# logged, the log says the Service's endpoints were not read, and the step goes on.
 FAKE_SLICES_FORBIDDEN=1 run_cluster replay-mix --namespace "$ns" lk --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 { ((RC == 0)) && grep -qxF "cluster.sh: replay-mix lk: the copy's Deployments and pods at the window's start:" "$tmp/out" &&
   grep -qxF 'pod/dispatch-worker-w1 2/2 Running dispatch-worker false' "$tmp/out" &&
   grep -q "^the Service's endpoints were not read: .*forbidden" "$tmp/out"; } ||
   fail "a refused EndpointSlices read did not leave the Deployments and pods logged and say the Service's endpoints were not read (exit $RC): $(cat "$tmp/out")"
-# --fleet runs builds as one Deployment of every role, so a split run refuses it.
 run_cluster replay-mix --namespace "$ns" lf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \
   --fleet "$commit_ok:1,dddddddddddddddddddddddddddddddddddddddd:1"
 { ((RC != 0)) && grep -qF -- '--fleet and --rollback-after-ddl run a build as one Deployment of every role' "$tmp/out"; } ||
@@ -5649,13 +5250,11 @@ pass "replay-mix writes layout.json (the layout, each Deployment's roles, replic
 }
 
 part_rollout_split() {
-# ---- a roll of layout split: the migrate step, then each Deployment one pod at a time ------------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd d dep new create complete apply_w status_w apply_a status_a pgstop hist_w
 export FAKE_MIGRATE=carries
 replay_mix_setup "$tmp/root-rollout-split" --layout split --api-replicas 2 --grace-seconds 0 --prestop-seconds 0
 split_pods "$(jq -r .images.dispatch "$run_dir/state.json")"
-# The control's shutdown, --grace-seconds 0 and --prestop-seconds 0, in each Deployment.
 for d in dispatch dispatch-worker; do
   dep=$(doc_of Deployment "$d")
   { grep -qxF '      terminationGracePeriodSeconds: 0' <<<"$dep" && grep -qxF '                command: [sleep, "0"]' <<<"$dep" &&
@@ -5668,8 +5267,6 @@ run_cluster replay-mix --namespace "$ns" rs --mix "$replay_mix_file" --rate-mult
 ((RC == 0)) || fail "replay-mix --rollout-at on layout split exited $RC: $(cat "$tmp/out")"
 new=$(jq -r .images.dispatch "$run_dir/state.json")
 create=$(job_event create migrate-dispatch "$base"); complete=$(job_event poll migrate-dispatch "$base" Complete)
-# Every replay-mix first rolls the run's own Deployments to the stub embedder's render
-# (stub_embed_start), so the --rollout-at roll's calls are the first of their kind past the Job.
 apply_w=$(kube_after "${complete:-0}" ' apply --server-side ')
 status_w=$(kube_after "${complete:-0}" 'rollout status deployment/dispatch-worker ')
 apply_a=$(kube_after "${status_w:-0}" ' apply --server-side ')
@@ -5684,7 +5281,6 @@ done
 jq -e --arg old "$commit_ok" '.migrate_job == {name: "migrate-dispatch", completed_at: "2026-12-20T10:00:00Z"}
   and ([.pods[] | "\(.pod) \(.deployment) \(.build)"] | sort) == ["dispatch-a1 dispatch \($old)", "dispatch-a2 dispatch \($old)", "dispatch-worker-w1 dispatch-worker \($old)"]' \
   "$run_dir/steps/rs/rollout.json" >/dev/null || fail "rollout.json does not name the migrate Job and each pod's Deployment and build: $(cat "$run_dir/steps/rs/rollout.json" 2>/dev/null)"
-# Each Deployment's rollout history in the run's log, read once its roll is done.
 for d in dispatch-worker dispatch; do
   grep -A1 -F "cluster.sh: deployment $d rolled to $new," "$tmp/out" | grep -qxF "deployment.apps/$d" ||
     fail "replay-mix did not log the rollout history of $d after its roll to $new: $(cat "$tmp/out")"
@@ -5697,8 +5293,6 @@ run_cluster down --namespace "$ns"
 unset FAKE_MIGRATE
 pass "a roll of layout split runs the to-build's migrate Job to completion, then rolls dispatch-worker and then dispatch, each waited for and its rollout history logged, inside the window, and rollout.json names the Job and each pod; --grace-seconds 0 --prestop-seconds 0 render in each Deployment"
 
-# The defaults are production's 35 s of grace and 5 s of preStop wait, and a wait the grace does
-# not cover is refused.
 reset_fake
 # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
 export LOADTEST_CLUSTER_ROOT=$tmp/root-rollout-defaults
@@ -5713,8 +5307,6 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --grace-seconds 3 
 { ((RC != 0)) && grep -qF -- '--prestop-seconds 5 is above --grace-seconds 3' "$tmp/out"; } || fail "up took a preStop wait above the grace: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing a preStop wait above the grace"
 
-# rollout.json from a roll's listings: a pod's deletion is its deletionTimestamp, or the first
-# listing after the last that named it; a pod still there has none.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
@@ -5735,13 +5327,10 @@ pass "the grace and preStop wait default to production's 35 s and 5 s and a wait
 }
 
 part_tenfold_seed() {
-# ---- tenfold --seed: the harness's seed in place of the dump, in-cluster, nothing of production ---
 
 local incluster_loadgen=$tmp/incluster-loadgen incluster_fixturebuckets=$tmp/incluster-fixturebuckets
 local envimg oldimg mix_args incluster_env incluster_args seed_fake_args bad seed_flags flags run_dir created seedfin_at mult_at run_at
 local seed_create head_create head_complete head_scale readyz
-# The image's baked static loadgen and fixturebuckets, which in-cluster up installs in place of a go
-# build (as part incluster-up builds them).
 go build -o "$incluster_loadgen" ./loadtest
 chmod +x "$incluster_loadgen"
 go build -o "$incluster_fixturebuckets" ./internal/testnats/cmd/fixturebuckets
@@ -5752,13 +5341,9 @@ incluster_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --di
   --dispatch-image "$envimg" --listener-image "ghcr.io/cybermonklabs/legion/envoy@sha256:$(printf 'c%.0s' {1..64})"
   --legion-sample "$legion_sample")
 mix_args=(--mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 2m --name ts "${embed_args[@]}")
-# A seed's replay stages an attribution pass, which needs the copy's GitHub App and delivery
-# settings: the GitHub fake, and the merges driver that gives the settings.
 seed_fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day" --merges-per-day 100)
 
-# The seed is a source of its own: beside the dump, a database outside the pod or copy's own flags,
-# and --seed-image without it, tenfold refuses by name before anything is created.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-refusals
 export "${incluster_env[@]}"
@@ -5777,8 +5362,6 @@ for bad in "--seed --dump-bucket $restore_bucket --dump-prefix $restore_prefix|a
   { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold took ${bad%%|*}: $(cat "$tmp/out")"
   no_create || fail "tenfold created something before refusing ${bad%%|*}"
 done
-# A seed's run whose copy would hold no GitHub App or no delivery settings, so that no pass takes
-# what its replay stages, is refused before anything is created, naming both flags.
 for flags in "" "--github-fake sample --github-fake-image ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"; do
   read -r -a seed_flags <<<"$flags"
   run_cluster tenfold "${incluster_args[@]}" --merge-window-no-record "the test's merge window worker has no record of the day" ${seed_flags[@]+"${seed_flags[@]}"} --seed "${mix_args[@]}"
@@ -5787,9 +5370,6 @@ for flags in "" "--github-fake sample --github-fake-image ghcr.io/cybermonklabs/
   no_create || fail "tenfold created something before refusing --seed ${flags:-with neither}"
 done
 
-# The seed source in-cluster: up on the pod's Postgres, the seed (loadgen seed, seed-refs and
-# seed-finish in the runner), no restore, database dispatch made again from the seed, then copy at
-# multiple 1 with no private project and the seed's own time as its snapshot, replay-mix and down.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed
 export FAKE_FAST_SLEEP='70 30'
@@ -5808,9 +5388,6 @@ grep -q '^ *storage: 100Gi$' "$fake/applied.yaml" || fail "tenfold --seed's clai
 created=$(jq -r .created_at "$run_dir/seed.meta.json")
 jq -e --arg c "$commit_ok" --arg i "$envimg" '.build_commit == $c and .build_image == $i' "$run_dir/seed.meta.json" >/dev/null ||
   fail "seed.meta.json does not name the head's build as the seed's: $(cat "$run_dir/seed.meta.json")"
-# The seed wrote no event on the mix's named day, so the write targets are its own events, every one
-# it wrote: from the epoch to one second past its end, created_at (its start) plus seed_seconds. The
-# seed's build starts at its snapshot, so the run gives no -build-start.
 seed_seconds=$(jq -r '.seed_seconds | floor' "$run_dir/seed.meta.json")
 seed_to=$(date -u -d "@$(($(date -u -d "$created" +%s) + seed_seconds + 1))" +%Y-%m-%dT%H:%M:%SZ)
 grep -qE "/work/loadgen copy -target incluster .* -multiple 1 -private-projects none -out /work/copy -copy-id [^ ]+ -recovery-point $created -write-targets-from 1970-01-01T00:00:00Z -write-targets-to $seed_to( |$)" "$fake/runner-starts" ||
@@ -5826,8 +5403,6 @@ grep -q 'create database dispatch template dispatch_seed' "$fake/kubectl.log" ||
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed did not run down (the lock is still there)"
 pass "in-cluster tenfold --seed runs up, the seed (loadgen seed, seed-refs, seed-finish) and no restore, makes database dispatch again from it, copies at multiple 1 with no private project from the seed's own created_at, then replay-mix, whose run stages the attribution pass as its window opens, and down; it refuses the dump's flags, --database cloudsql and copy's flags beside it, --seed-image without it, and --seed with no --github-fake or no --merges-per-day, before anything is created"
 
-# A TERM mid-seed, as Kubernetes sends a Job pod it deletes: tenfold exits 143, not the status of
-# whatever ran before the signal, starts nothing after the seed, and tears its run down.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-term
 FAKE_TERM_ON=' sh seed ' run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
@@ -5838,9 +5413,6 @@ grep -qF 'tenfold: exiting with status 143; tearing run' "$tmp/out" || fail "ten
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed stopped by a TERM did not run down (the lock is still there)"
 pass "a TERM mid-seed ends tenfold with 143, starts nothing after the seed, and tears the run down"
 
-# --seed-image: an older build without migrate makes the seed; the head's build, which carries it, is
-# then applied in its place, and its migrate Job completes on the seed before any pod of the head's
-# build is scaled. --seed-multiple 2 multiplies the seed twice.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-image
 export FAKE_MIGRATE_IMAGE=${envimg#*@}
@@ -5869,8 +5441,6 @@ awk -v c="$head_create" 'NR < c && /scale deployment dispatch --replicas [1-9]/'
 [ ! -f "$fake/lock.json" ] || fail "tenfold --seed --seed-image did not run down"
 unset FAKE_MIGRATE_IMAGE
 
-# In-cluster, a stop that names a log in the runner pod prints that log's last lines, read from the
-# pod, since the pod goes with the run.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-seed-runner-log
 FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${seed_fake_args[@]}" --seed "${mix_args[@]}"
@@ -5880,10 +5450,6 @@ FAKE_STAND_IN_DOWN=stub-broker run_cluster tenfold "${incluster_args[@]}" "${see
 pass "tenfold --seed --seed-image makes the seed with the older build, then applies the head's build in its place, whose migrate Job runs on the seed and completes before any pod of the head's build is scaled, and the head's servers are waited for on /readyz; --seed-multiple 2 multiplies the seed twice; --background-multiple above --seed-multiple is refused; in-cluster, a stop naming a log in the runner pod prints its last lines"
 }
 
-# run_cluster_override CODE ARGS: run_cluster ARGS with cluster.sh sourced and CODE evaluated after
-# its definitions and before main, so a case puts a fault where the command reads or renders: a jq
-# that fails on one read (jq_fault, with CLUSTER_TEST_JQ_FAULT naming a text of that read's
-# arguments), an image of the wrong shape, a constant out of its range.
 cat >"$tmp/cluster-override.sh" <<EOF
 source "$cluster"
 eval "\$CLUSTER_TEST_OVERRIDE"
@@ -5900,13 +5466,10 @@ run_cluster_override() {
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 readonly jq_fault='jq() { local a; for a in "$@"; do [[ $a != *"$CLUSTER_TEST_JQ_FAULT"* ]] || { echo "jq: the read the test fails" >&2; return 5; }; done; command jq "$@"; }'
 
-# kube_after MARK PATTERN: the first kubectl.log line past MARK holding PATTERN, or nothing.
 kube_after() { awk -v b="$1" -v p="$2" 'NR > b && index($0, p) { print NR; exit }' "$fake/kubectl.log"; }
-# job_creates NAME AFTER: the kubectl.log line of each create of the Job NAME past line AFTER.
 job_creates() { awk -v n="$1" -v a="$2" '$1 == "create" && $2 == n && $3 > a { print $3 }' "$fake/job-events.log" 2>/dev/null || true; }
 
 part_replay_prepare_migrate() {
-# ---- R18: replay-prepare migrates its seed before the build serves it (4.1, 5.2) ------------------
 
 local refusal='20261111210103 refuses: ' mark restore creates create complete scale prepare err
 local other='migrate: migrate database: apply migration 20261219120000: ERROR: relation "server_processes" does not exist (SQLSTATE 42P01)'
@@ -5916,8 +5479,6 @@ export FAKE_MIGRATE=carries
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up with an image that carries envoy-dispatch migrate exited $RC: $(cat "$tmp/out")"
 
-# The step on the restored seed: the migrate Job of the run's build, created after the restore and
-# seen complete before Dispatch is scaled on the seed.
 mark=$(wc -l <"$fake/kubectl.log")
 FAKE_QUIET=1 run_cluster replay-prepare --namespace "$ns" --manifest "$seeded"
 ((RC == 0)) || fail "replay-prepare on a build that carries migrate exited $RC: $(cat "$tmp/out")"
@@ -5950,7 +5511,6 @@ pass "replay-prepare prepares the restored fixture before one fail-fast migrate 
 }
 
 part_copy_rank_migrate() {
-# ---- R18: copy step 2 migrates the ranking copy before dispatch-rank serves it (4.2) ---------------
 
 local mark job create complete scale clone make dep image
 local err='migrate: migrate database: apply migration 20261219120000: ERROR: relation "server_processes" does not exist (SQLSTATE 42P01)'
@@ -5982,8 +5542,6 @@ dep=$(doc_of Deployment dispatch-rank)
   fail "dispatch-rank of a build that carries migrate is not rendered with DISPATCH_MIGRATE_STEP=on and readiness on /readyz: $dep"
 pass "copy step 2 runs the migrate Job of the run's build on the ranking copy dispatch_rank and sees it complete before dispatch-rank, ready on /readyz, is scaled and ranks the source"
 
-# A failed migrate step of the ranking copy stops copy, naming the step's error, before
-# dispatch-rank is applied or scaled.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-copy-rank-migrate-failed
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
@@ -6002,14 +5560,10 @@ pass "a failed migrate step of the ranking copy stops copy with the step's error
 }
 
 part_rolling_updates() {
-# ---- R22: each Deployment the copy renders from dispatch.yaml rolls one pod at a time --------------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 local seen=$tmp/dispatch-deployments.txt name type surge unav problems="" path
 : >"$seen"
-# dispatch_deployments: each Deployment of applied.yaml whose pod runs envoy-dispatch, which only
-# manifests/dispatch.yaml makes, as "NAME TYPE MAXSURGE MAXUNAVAILABLE", "-" for a field it does not
-# set; every apply of such a Deployment is a line, so a later render that changes it is read too.
 dispatch_deployments() {
   awk '
     function flush() {
@@ -6028,8 +5582,6 @@ dispatch_deployments() {
     END { flush() }' "$fake/applied.yaml"
 }
 
-# Layout split's two Deployments, then the ranking Dispatch of copy step 2, then a roll of each
-# Deployment in place to another build; and, on layout all, replay-mix --fleet's build Deployments.
 replay_mix_setup "$tmp/root-rolling-split" --layout split --api-replicas 2
 run_cluster copy --namespace "$ns" "${copy_args[@]}"
 ((RC == 0)) || fail "copy on layout split exited $RC: $(cat "$tmp/out")"
@@ -6046,7 +5598,6 @@ dispatch_deployments >>"$seen"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --fleet exited $RC: $(cat "$tmp/out")"
 
-# Each render path these commands take gave a Deployment, so the reading below covers them.
 for path in "dispatch layout split's api Deployment" "dispatch-worker layout split's worker Deployment" \
   "dispatch-rank copy step 2's ranking Dispatch" "dispatch-aaaaaaaaaaaa replay-mix --fleet's build"; do
   grep -q "^${path%% *} " "$seen" || fail "the runs rendered no Deployment ${path%% *} (${path#* }), so its strategy was not read: $(cut -d' ' -f1 "$seen" | sort -u | tr '\n' ' ')"
@@ -6060,11 +5611,8 @@ pass "each Deployment the copy rendered from dispatch.yaml ($(cut -d' ' -f1 "$se
 }
 
 part_errexit_gaps() {
-# ---- state.json and the roll's steps fail loudly where errexit is off (5.4) -----------------------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd mark image fault
-# state_set from a function an if runs: a filter that fails leaves state.json as it was and no
-# temporary file, and its caller goes no further.
 (
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
@@ -6088,8 +5636,6 @@ local commit_roll=dddddddddddddddddddddddddddddddddddddddd mark image fault
 )
 pass "state_set run where errexit is off stops on a failed filter, naming it, with state.json as it was and no temporary file left"
 
-# A roll's reads and writes, each failed in turn: the roll stops there, naming it, and a failure
-# before the roll leaves the run's build in state.json and every Deployment unrolled.
 export FAKE_MIGRATE=carries
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-errexit-gaps
@@ -6119,12 +5665,9 @@ pass "a roll stops, naming it, on a failed read of up --no-migrate-job's record 
 }
 
 part_render_refusals() {
-# ---- a render refusal of the migrate step's Jobs stops the run as a render refusal (5.5) ----------
 
 local commit_roll=dddddddddddddddddddddddddddddddddddddddd mark
 export FAKE_MIGRATE=carries
-# The migrate Job's deadline out of its range: up stops on the render of dispatch-migrate.yaml,
-# creating no Job and naming no kubectl failure.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-render-refusal-job
 run_cluster_override 'MIGRATE_DEADLINE_SECONDS=9' up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -6135,8 +5678,6 @@ run_cluster_override 'MIGRATE_DEADLINE_SECONDS=9' up "${up_args[@]}" --dispatch-
 ! grep -qF 'kubectl could not create the Job migrate-dispatch' "$tmp/out" || fail "up reported the render refusal of the migrate Job as a kubectl failure: $(cat "$tmp/out")"
 [ -z "$(job_creates migrate-dispatch 0)" ] || fail "up created a migrate Job from a render it refused"
 
-# The probe of an image of the wrong shape: rollout stops on the render of migrate-probe.yaml,
-# calling no kubectl create.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-render-refusal-probe
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
@@ -6156,10 +5697,8 @@ pass "a render refusal of the migrate Job or of the probe stops the run naming t
 }
 
 part_all_flags() {
-# ---- all's synopsis names each of up's flags all refuses, and none all takes ----------------------
 
 local lists=() flag refused=" " named=" " synopsis problems=""
-# up's flags and the layout's, from cluster.sh's own lists.
 mapfile -t lists < <(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
@@ -6167,8 +5706,6 @@ mapfile -t lists < <(
 )
 { [ "${#lists[@]}" = 3 ] && [ -n "${lists[0]}" ] && [ -n "${lists[1]}" ] && [ -n "${lists[2]}" ]; } ||
   fail "cluster.sh's UP_VALUE_FLAGS, UP_BOOLEAN_FLAGS and UP_LAYOUT_FLAGS were not read: ${lists[*]}"
-# Which of them all refuses, by running all with each: a refusal names the flag, and a flag all
-# takes reaches the missing --profile, before anything touches the copy.
 reset_fake
 for flag in ${lists[0]}; do
   run_cluster all --namespace "$ns" "--$flag" x
@@ -6180,8 +5717,6 @@ for flag in ${lists[1]}; do
 done
 [ ! -s "$fake/kubectl.log" ] || fail "all called kubectl while its flags were read: $(cat "$fake/kubectl.log")"
 [ "$refused" != " " ] || fail "all refused none of up's flags, so the reading of its refusals is broken"
-# The flags all's synopsis in cluster.sh --help names as refused: each --flag between "<up's flags
-# except" and ">", "the layout flags" standing for UP_LAYOUT_FLAGS.
 synopsis=$(bash "$cluster" --help | tr '\n' ' ' | tr -s ' ' | sed -n "s/.*cluster\.sh all --namespace NS <up's flags except \([^>]*\)>.*/\1/p")
 [ -n "$synopsis" ] || fail "cluster.sh --help gives all no synopsis of the form '<up's flags except ...>'"
 while read -r flag; do named+="${flag#--} "; done < <(grep -oE -- '--[a-z][a-z-]*' <<<"$synopsis")
@@ -6197,7 +5732,6 @@ pass "all's synopsis in cluster.sh --help names each of up's flags that all refu
 }
 
 part_run_job_files_sum() {
-# ---- run-job refuses files that pass the ConfigMap's 1 MiB together -------------------------------
 
 local image mix=$tmp/sum-mix.json chat=$tmp/sum-chat.json total
 image=ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'a%.0s' {1..64})
@@ -6216,18 +5750,15 @@ run_cluster run-job --name x --namespace dispatch-scratch --image "$image" --act
 ((RC == 0)) || fail "run-job refused files of exactly 1048576 bytes together: $(cat "$tmp/out")"
 total=$(jq '[.items[] | select(.kind == "ConfigMap") | .data[] | length] | add' "$tmp/out")
 [ "$total" = 1048576 ] || fail "run-job's ConfigMap does not carry the two files' 1048576 bytes: $total"
-# run-job itself makes no kubectl call; a status call gives part_end_check one to check carries -n.
 run_cluster status --namespace "$ns"
 ((RC == 0)) || fail "status in the run-job-files-sum part exited $RC: $(cat "$tmp/out")"
 pass "run-job refuses files that pass the ConfigMap's 1 MiB together, naming each file and the sum, and carries files of exactly 1 MiB together"
 }
 
 part_replay_mix_window_pods() {
-# ---- replay-mix's pod listings, step parts, pods.json addresses and the sampler's -meta ------------
 
 local sdir f listing start_at run_at end_at stop_at w
 replay_mix_setup "$tmp/root-replay-mix-window-pods"
-# The Dispatch pod's address, which Kubernetes gives a running pod.
 for f in pods.json pods.role.dispatch.json; do
   jq '.items |= map(if .metadata.name == "dispatch-5d9c" then .status.podIP = "10.1.2.3" else . end)' "$fake/$f" >"$fake/$f.new" &&
     mv -- "$fake/$f.new" "$fake/$f"
@@ -6236,9 +5767,6 @@ FAKE_KILL_REMOVES=1 run_cluster replay-mix --namespace "$ns" wp --mix "$replay_m
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill dispatch-pod "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
 sdir=$run_dir/steps/wp
-# The two listings of every pod of the run: the start one before loadgen run starts, holding the
-# Dispatch pod the kill then deletes, the end one after the window and before Dispatch is scaled to
-# 0, without it; each in the step and in the runner's step directory.
 listing="get --raw /api/v1/namespaces/$ns/pods?labelSelector=dispatch-loadtest%2Frun%3D$run"
 start_at=$(awk -v b="$base" -v p="$listing" 'NR > b && substr($0, length($0) - length(p) + 1) == p { print NR; exit }' "$fake/kubectl.log")
 end_at=$(awk -v b="$base" -v p="$listing" 'NR > b && substr($0, length($0) - length(p) + 1) == p { n = NR } END { print n }' "$fake/kubectl.log")
@@ -6259,8 +5787,6 @@ jq -e 'any(.items[]; .metadata.name == "dispatch-5d9c")' "$sdir/pods-window-star
   fail "pods-window-end.json holds the Dispatch pod the kill deleted in the window, so it was not listed at the window's end"
 grep -q '^replay-mix-wp .* -step-parts pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream ' "$fake/runner-starts" ||
   fail "loadgen run did not declare its pod, statements, hub, layout, background, stand-in and bus stream parts: $(grep '^replay-mix-wp ' "$fake/runner-starts")"
-# The hub store part's file: each hub pod's claim and peak from the run's readings, in the step and
-# in the runner's step directory before judge-input reads it, and shipped with the step's files.
 jq -e '[.pods[].pod] == ["nats-0", "nats-1", "nats-2"] and .stop_pct == 80' "$sdir/hub-store.json" >/dev/null ||
   fail "replay-mix wrote no hub-store.json of the three hub pods: $(cat "$sdir/hub-store.json" 2>/dev/null)"
 cmp -s "$sdir/hub-store.json" "$fake/runner/work/steps/wp/hub-store.json" || fail "replay-mix did not put hub-store.json into the runner's step directory"
@@ -6275,17 +5801,12 @@ jq -e '.[] | select(.pod == "dispatch-5d9c") | .address == "10.1.2.3:8766" and .
 jq -e 'all(.[]; .pod != null and .pod != "")' "$sdir/pods.json" >/dev/null || fail "a pods.json record names no pod: $(cat "$sdir/pods.json")"
 jq -e '.complete == false and (.error | length > 0)' "$sdir/pods-window-deleted.json" >/dev/null ||
   fail "a listing with no resourceVersion claimed a complete deleted-pod watch"
-# A window of 3 h at --rate-multiple 10 writes 1351454 × 10 × (30 + 10800) B, a 171Gi claim's worth,
-# more than the copy's default 114Gi claims: refused, naming both, before anything starts.
 starts_before=$(wc -l <"$fake/runner-starts")
 run_cluster replay-mix --namespace "$ns" big --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour day --duration 3h "${embed_args[@]}"
 { ((RC != 0)) && grep -qF "replay-mix big: run $run's hub claims are 114Gi each, and its window of 30 + 10800 s at --rate-multiple 10 and its pre-window phase of 0 s at --background-multiple 0 write 1351454 B/s × (10 × (30 + 10800) + 0 × 0) = 146362468200 B (136.3 GiB) into each hub pod, which under the store watch's 80% stop line need a claim of 171Gi; nothing was started" "$tmp/out"; } ||
   fail "replay-mix ran a window its copy's hub claims cannot hold: $(cat "$tmp/out")"
 [ "$(wc -l <"$fake/runner-starts")" = "$starts_before" ] && [ ! -e "$run_dir/steps/big" ] ||
   fail "replay-mix started something of a run its hub claims cannot hold: $(tail -n 2 "$fake/runner-starts")"
-# The deleted-pod watch runs from the start listing's resourceVersion to the window's end: the stop's
-# own TERM leaves it complete, with each DELETED event's whole pod; a watch that exits early, or that
-# sends an ERROR event, leaves it incomplete.
 write_pods
 jq '.metadata.resourceVersion = "4242"' "$fake/pods.json" >"$fake/pods.json.new" && mv -- "$fake/pods.json.new" "$fake/pods.json"
 run_cluster replay-mix --namespace "$ns" wc --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
@@ -6311,7 +5832,6 @@ pass "replay-mix lists every pod of the run before loadgen run starts and before
 }
 
 part_disturbed_pods() {
-# ---- each pod of the run the cluster disturbed, recorded before the run's pods can go -------------
 
 local t0 at_preempt at_status at_evict at_old at_other want status_want rec rec_at ev_at end_at stop_at put judge base_down down_at del_at
 replay_mix_setup "$tmp/root-disturbed-pods"
@@ -6321,15 +5841,6 @@ at_status=$(date -u -d "@$((t0 + 306))" +%Y-%m-%dT%H:%M:%SZ)
 at_evict=$(date -u -d "@$((t0 + 400))" +%Y-%m-%dT%H:%M:%SZ)
 at_old=$(date -u -d "@$((t0 - 3600))" +%Y-%m-%dT%H:%M:%SZ)
 at_other=$(date -u -d "@$((t0 + 100))" +%Y-%m-%dT%H:%M:%SZ)
-# The run's listing: the fake's pods; a pod of dispatch-worker the kubelet preempted to admit a
-# critical pod, Failed, its status saying so; the migrate probe's pod, Failed by its own exit, as a
-# Job's pod ends; and the Deployment dispatch-worker and the StatefulSet nats. The namespace's pod
-# events: that pod's Preempting; a TaintManagerEviction of a pod of dispatch-worker deleted outright,
-# timed to the microsecond; the taint manager's cancel of the deletion it had scheduled of another
-# pod of dispatch-worker, which stays; an eviction of a pod of no object of the run; a taint
-# eviction of a CronJob's pod whose name only starts with dispatch-worker's; a Preempted of
-# nats-0 from an hour before the run was created; and the kubelet's Killing of nats-0, a stop of no
-# loss.
 jq --arg s "$at_status" '{kind: "List", items: ([.items[] | . + {kind: "Pod"}] + [
   {kind: "Pod", metadata: {name: "dispatch-worker-7c9d-x2b7q", labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": "dispatch-worker"}},
    spec: {nodeName: "gke-pool-b-1"}, status: {phase: "Failed", reason: "Preempting", message: "Preempted in order to admit critical pod",
@@ -6362,8 +5873,6 @@ rec=$run_dir/steps/dp/disturbed-pods.json
 jq -e --argjson want "$want" '.pods == $want and .events_error == null and (.read_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$"))' "$rec" >/dev/null ||
   fail "disturbed-pods.json does not name the preempted pod and the pod the taint manager deleted, and them alone, by their events: $(cat "$rec" 2>/dev/null)"
 cmp -s "$rec" "$fake/runner/work/steps/dp/disturbed-pods.json" || fail "replay-mix did not put disturbed-pods.json into the runner's step directory"
-# The record is read after the window's end listing and before Dispatch is scaled to 0, whose stop
-# deletes pods by intent, and reaches the runner before judge-input reads the step.
 rec_at=$(rline 'get pods,deployments,statefulsets,jobs -l dispatch-loadtest/run=')
 ev_at=$(rline 'get events --field-selector involvedObject.kind=Pod -o json')
 stop_at=$(rline 'scale deployment dispatch --replicas 0')
@@ -6377,8 +5886,6 @@ judge=$(rline 'loadgen judge-input')
 grep -qF "replay-mix dp: pod dispatch-worker-7c9d-x2b7q of dispatch-worker on node gke-pool-b-1: Preempting at $at_preempt (its event): Preempted in order to admit critical pod" "$tmp/out" ||
   fail "replay-mix's log does not say the preempted pod: $(grep -F 'replay-mix dp: pod ' "$tmp/out")"
 
-# Events the Role refuses leave the pods' statuses: the preempted pod, timed by its DisruptionTarget
-# condition, and the refusal, so the record says a pod deleted outright is unread.
 status_want=$(jq -nc --arg s "$at_status" '[{pod: "dispatch-worker-7c9d-x2b7q", deployment: "dispatch-worker", node: "gke-pool-b-1",
   reason: "Preempting", message: "Preempted in order to admit critical pod", at: $s, from: "status"}]')
 FAKE_EVENTS_FAIL=1 run_cluster replay-mix --namespace "$ns" dpe --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
@@ -6389,7 +5896,6 @@ jq -e --argjson want "$status_want" '.pods == $want and (.events_error | contain
 grep -qF "replay-mix dpe: kubectl could not list the namespace's pod events (Error from server (Forbidden): events is forbidden: " "$tmp/out" ||
   fail "replay-mix did not say kubectl refused the pod events: $(grep -F 'replay-mix dpe: ' "$tmp/out")"
 
-# A listing of the run's pods that fails writes no record, here or in the runner, and says so.
 FAKE_RUN_OBJECTS_FAIL=1 run_cluster replay-mix --namespace "$ns" dpf --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
 ((RC == 0)) || fail "replay-mix dpf, whose pod listing kubectl refused, exited $RC: $(cat "$tmp/out")"
 [ ! -e "$run_dir/steps/dpf/disturbed-pods.json" ] && [ ! -e "$fake/runner/work/steps/dpf/disturbed-pods.json" ] ||
@@ -6398,7 +5904,6 @@ FAKE_RUN_OBJECTS_FAIL=1 run_cluster replay-mix --namespace "$ns" dpf --mix "$rep
   grep -qF 'statefulsets.apps is forbidden' "$tmp/out"; } ||
   fail "replay-mix did not say the refused listing left the disturbed pods unmeasured: $(cat "$tmp/out")"
 
-# down records them before it deletes anything: into the last replay-mix step, which wrote none.
 base_down=$(wc -l <"$fake/kubectl.log")
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the disturbed pods' steps exited $RC: $(cat "$tmp/out")"
@@ -6416,15 +5921,11 @@ pass "replay-mix records, after the window's end listing and before Dispatch is 
 }
 
 part_apply_render_refusals() {
-# ---- a render refusal at an apply stops the run as a render refusal --------------------------------
 
 local mark sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-# refuse_one: valid refuses the one KIND:VALUE CLUSTER_TEST_REFUSE names, as render_manifest checks
-# each value, so only the render that passes that value refuses.
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 local refuse_one='eval "$(declare -f valid | sed "1s/^valid /valid_real /")"; valid() { [ "$1:$2" != "$CLUSTER_TEST_REFUSE" ] || return 1; valid_real "$@"; }'
 
-# apply_manifest: layout split's worker Deployment, the one render that passes DISPATCH_ROLES=worker.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-apply-render-refusal
 CLUSTER_TEST_REFUSE=roles:worker run_cluster_override "$refuse_one" up "${up_args[@]}" --dispatch-commit "$commit_ok" --layout split --api-replicas 2
@@ -6435,7 +5936,6 @@ CLUSTER_TEST_REFUSE=roles:worker run_cluster_override "$refuse_one" up "${up_arg
 ! grep -qF 'kubectl apply of manifests/dispatch.yaml failed' "$tmp/out" || fail "up reported the render refusal of manifests/dispatch.yaml as a kubectl failure"
 ! grep -q '^  name: dispatch-worker$' "$fake/applied.yaml" || fail "up applied dispatch-worker from a render it refused"
 
-# apply_dispatch_rank: copy step 2's ranking Dispatch.
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-apply-render-refusal-rank
 export "${dsn_sentinel_env[@]}"
@@ -6450,7 +5950,6 @@ CLUSTER_TEST_REFUSE=pod:dispatch-rank run_cluster_override "$refuse_one" copy --
 ! grep -qF 'copy: applying dispatch-rank (the ranking Dispatch) failed' "$tmp/out" || fail "copy reported the render refusal of dispatch-rank as an apply failure"
 [ ! -s "$fake/applied.yaml" ] || fail "copy applied something from a dispatch-rank render it refused: $(grep -E '^  name:' "$fake/applied.yaml")"
 
-# apply_dispatch_fleet: replay-mix --fleet's first build.
 replay_mix_setup "$tmp/root-apply-render-refusal-fleet"
 CLUSTER_TEST_REFUSE=pod:dispatch-aaaaaaaaaaaa run_cluster_override "$refuse_one" replay-mix --namespace "$ns" rf --mix "$replay_mix_file" \
   --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_a:1,$sha_b:1" "${embed_args[@]}"
@@ -6466,14 +5965,7 @@ pass "a render refusal of a manifest apply_manifest applies, of the ranking Disp
 }
 
 part_hub_store() {
-# ---- (ccc) the hub's store watch --------------------------------------------------------------------
 
-# The hub's max_file_store is above each pod's claim (nats-values.yaml), so a pod's disk can fill
-# before any stream's limit holds. The watch, a loop of the run's sampler from up on, reads each hub
-# pod's data volume; the first reading past HUB_STORE_STOP_PCT of a claim stops the run by name:
-# each live command of it takes a TERM and says the pod, its use and its claim, and each runner job
-# still running takes a TERM. A claim a KiB under the line, and a read that fails, stop nothing,
-# and the step's hub-store.json gives each claim's peak and size, a pod no read reached with none.
 local hub_run hub_dir hub_df=$fake/hub-df hub_err=$tmp/hub-command.err
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-hub-store
@@ -6497,25 +5989,18 @@ mkdir -p "$hub_df"
   # shellcheck disable=SC2034 # set_run, which cluster.sh defines, reads it
   CLUSTER_ROOT=$LOADTEST_CLUSTER_ROOT
   set_run "$hub_run"
-  # The run's own sampler reads these volumes too; each case below watches them alone.
   stop_daemon sampler
   readings=$hub_dir/$HUB_STORE_READINGS
   # shellcheck disable=SC2030 # these stay in this subshell, for the store watches it starts; a later part exports its own
   export FAKE_FAST_SLEEP=$HUB_STORE_POLL_SECONDS FAKE_HUB_DF_DIR=$hub_df
-  # hub_polls N: whether the readings hold N or more of each hub pod.
   # shellcheck disable=SC2329 # wait_for calls it by name
   hub_polls() { [ "$(jq -rs --argjson n "$1" '[group_by(.pod)[] | select(length >= $n)] | length' "$readings" 2>/dev/null)" = 3 ]; }
-  # hub_command ERR NAME: a command of the run that stops on a TERM as up, all, tenfold and
-  # replay-mix do (exit_on_signal), registered as each command of a run is, its standard error in
-  # ERR; its pid in HUB_CMD.
   hub_command() {
     bash -c 'source "$1"; RUN_DIR=$2; CMD=$3; exit_on_signal; while :; do sleep 1; done' hub-command "$cluster" "$hub_dir" "$2" 2>"$1" &
     HUB_CMD=$!
     proc_start "$HUB_CMD" >"$hub_dir/commands/$HUB_CMD"
   }
 
-  # Under the line: nats-0 at 50% and then just under 70%, nats-1 a KiB under 80% at every read,
-  # and nats-2's read failing.
   rm -f -- "$readings"
   printf '%s\n' '119537664 59768832' '119537664 83676364' >"$hub_df/nats-0"
   printf '%s\n' '119537664 95630131' >"$hub_df/nats-1"
@@ -6542,10 +6027,6 @@ mkdir -p "$hub_df"
     and (.pods[2] | .size_bytes == null and .peak_used_bytes == null and .readings == 0 and .errors >= 2 and (.last_error | test("nats-2")))' \
     "$tmp/hub-store.json" >/dev/null ||
     fail "hub-store.json does not give the claims' sizing, each claim's size and peak, and the pod no read reached none: $(cat "$tmp/hub-store.json")"
-  # The claim a run's inputs need, never below the floor: at both multiples 10, an hour of phase
-  # and an hour of window, 114Gi; three hours of phase, 228Gi; a quarter hour of each, 29Gi; a
-  # five-minute phase at --background-multiple 2 and a ten-minute window at multiple 1, and a
-  # five-minute window alone at multiple 1, the floor, 20Gi.
   for c in "10 10 1h 1h 97710124200 114" "10 10 3h 1h 195014812200 228" "10 10 15m 15m 24731608200 29" \
     "1 2 5m 10m 1662288420 20" "1 - - 5m 445979820 20"; do
     read -r r m t w bytes gi <<<"$c"
@@ -6557,7 +6038,6 @@ mkdir -p "$hub_df"
       fail "a run at --rate-multiple $r, --background-multiple $m, --phase-duration $t and --duration $w needs $HUB_NEED_BYTES B and a ${HUB_NEED_GI}Gi claim, not $bytes B and ${gi}Gi: $HUB_NEED_WORDS"
   done
   OPT=()
-  # A TERM that is not the watch's is said as no stop of the watch's.
   kill -TERM "$under"
   rc=0
   wait "$under" || rc=$?
@@ -6565,7 +6045,6 @@ mkdir -p "$hub_df"
   ! grep -qF "store watch" "$hub_err.under" || fail "a command TERMed with no claim past 80% named the store watch: $(cat "$hub_err.under")"
   pass "a claim a KiB under 80% and a failed read stop nothing, and hub-store.json gives each claim's size and peak, a pod no read reached with none"
 
-  # Past the line: nats-1 just under 70%, then a KiB past 80%, with two runner jobs still running.
   rm -f -- "$readings"
   unset FAKE_HUB_DF_FAIL
   printf '%s\n' '119537664 59768832' >"$hub_df/nats-0"
@@ -6588,8 +6067,6 @@ mkdir -p "$hub_df"
   grep -qF "tenfold: $want" "$hub_err" || fail "the command the store watch stopped does not say why: $(cat "$hub_err")"
   [ "$(sort "$fake/runner-stops" 2>/dev/null)" = "$(printf '%s\n' replay-mix-tf webhooks-tf)" ] ||
     fail "the store watch did not send each runner job still running its SIGTERM: $(cat "$fake/runner-stops" 2>/dev/null)"
-  # A later reading past the line stops nothing more: a command of the run that starts after the
-  # stop runs on through two more polls.
   hub_command "$hub_err.after" tenfold
   after=$HUB_CMD
   seen=$(wc -l <"$readings")
@@ -6602,9 +6079,6 @@ mkdir -p "$hub_df"
   [ "$(wc -l <"$fake/runner-stops")" = 2 ] || fail "a reading past the line after the stop stopped runner jobs again: $(cat "$fake/runner-stops")"
   kill "$after" 2>/dev/null || true
   wait "$after" 2>/dev/null || true
-  # A stop whose sentence cannot be written still stops the run: the watch says the sentence and the
-  # failed write in its own log, sends each runner job still running its SIGTERM, and a later
-  # reading past the line stops nothing more.
   HUB_STORE_STOP=no-such-dir/hub-store-stop.txt
   rm -f -- "$fake/runner-stops"
   hub_store_stop nats-0 122406567936 110000000000 >"$hub_err.unwritten" 2>&1 ||
@@ -6623,12 +6097,7 @@ run_cluster down --namespace "$ns"
 }
 
 part_hub_claims() {
-# ---- (ddd) up's wait for the hub's claims -----------------------------------------------------------
 
-# A namespace quota below the run's claims refuses the StatefulSet's claims, so the hub's pods never
-# come and its rollout wait would hold up for its whole 15 minutes. After its applies up reads the
-# run's claims every 10 s for 120 s and dies naming the missing ones, their size and the run's sum
-# of claims, before any rollout wait; with every claim there it reads them once and goes on.
 local claims_run
 reset_fake
 # shellcheck disable=SC2031 # this export is the calling shell's own; the subshell shellcheck ties it to is an earlier part's ( … ) group
@@ -6654,7 +6123,6 @@ pass "up reads the run's hub claims after its applies and, with any missing afte
 }
 
 part_bus_allow_batched() {
-# ---- up --bus-allow-batched: allow_batched on the bus stream, read back, before Dispatch starts ----
 
 local listener_at edit_at dispatch_at sdir
 reset_fake
@@ -6664,8 +6132,6 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --bus-allow-batche
 ((RC == 0)) || fail "up --bus-allow-batched exited $RC: $(tail -n 5 "$tmp/out")"
 run=$(jq -r .data.run "$fake/lock.json")
 run_dir=$LOADTEST_CLUSTER_ROOT/$run
-# The edit comes once the listener has made the stream and before Dispatch starts, and sets
-# allow_batched alone (--allow-fast), leaving allow_atomic (--allow-batch) as the listener made it.
 listener_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
 edit_at=$(grep -n -m1 -- 'stream edit ENVOY_NOTIFICATIONS' "$fake/kubectl.log" | cut -d: -f1)
 dispatch_at=$(grep -n -m1 -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
@@ -6675,8 +6141,6 @@ sed -n "${edit_at}p" "$fake/kubectl.log" | grep -q -- 'stream edit ENVOY_NOTIFIC
   fail "up's stream edit is not nats stream edit ENVOY_NOTIFICATIONS --allow-fast --force: $(sed -n "${edit_at}p" "$fake/kubectl.log")"
 jq -e '.bus_allow_batched == true and .bus_allow_batched_set == true' "$run_dir/state.json" >/dev/null ||
   fail "state.json does not record that the run's setup set allow_batched: $(jq -c '{bus_allow_batched, bus_allow_batched_set}' "$run_dir/state.json")"
-# The step's file carries the stream as it reads and that the run's setup set allow_batched, which
-# the report's bus.stream line names as "set by the run's setup" (loadgen's bus stream line test).
 run_cluster replay-mix --namespace "$ns" bab --mix "$replay_mix_file" "${embed_args[@]}" \
   --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
 ((RC == 0)) || fail "replay-mix after up --bus-allow-batched exited $RC: $(tail -n 5 "$tmp/out")"
@@ -6686,7 +6150,6 @@ jq -e '.config.allow_batched == true and .allow_batched_set_by_setup == true' "$
 cmp -s "$sdir/bus-stream.json" "$fake/runner/work/steps/bab/bus-stream.json" || fail "replay-mix did not put the marked bus-stream.json into the runner"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after up --bus-allow-batched exited $RC: $(cat "$tmp/out")"
-# A stream that reads back allow_batched false after the edit stops the run before any load.
 reset_fake
 FAKE_ALLOW_BATCHED_READBACK=false run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --bus-allow-batched
 { ((RC != 0)) && grep -qF -- "--bus-allow-batched: ENVOY_NOTIFICATIONS reads back allow_batched false after nats stream edit --allow-fast, so the run stops before any load" "$tmp/out"; } ||
@@ -6694,7 +6157,6 @@ FAKE_ALLOW_BATCHED_READBACK=false run_cluster up "${up_args[@]}" --dispatch-comm
 ! grep -q -- 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "Dispatch started after allow_batched read back false"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the stopped up exited $RC: $(cat "$tmp/out")"
-# The flag sets the stream where up starts the listener: the in-cluster database alone.
 reset_fake
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" --bus-allow-batched
 { ((RC != 0)) && grep -qF "up: --bus-allow-batched sets allow_batched once the listener has made ENVOY_NOTIFICATIONS and before Dispatch starts, which up does only with --database incluster" "$tmp/out"; } ||

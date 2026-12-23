@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
-// issuerJWT is an App's JSON Web Token naming iss as its issuer, which the fake reads and does not
-// verify.
 func issuerJWT(iss string) string {
 	enc := base64.RawURLEncoding
 	claims, _ := json.Marshal(map[string]any{"iss": iss, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix()})

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// copySignInSettings are production's sign-in settings, which infra/gcp's render sets for
-// production's stack (agent-infra dispatch/Pulumi.prod.yaml at d20bd5f8: signIn, signInClientId,
-// signInDomain), each with the value the copy's Dispatch and its migrate Job set and why: Google's
-// issuer as production's, and the run's own client, secret and domain, which loadgen stub-identity
-// signs people in for.
 var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_ISSUER", stubIdentityGoogleIssuer, "production's: Google's issuer, the one boot takes a Workspace domain under, whose host the Dispatch pods resolve to the stand-in"},
 	{"DISPATCH_SIGNIN_CLIENT_ID", "dispatch-copy", "the run's client, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_CLIENT_ID)"},
@@ -24,7 +19,6 @@ var copySignInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_SIGNIN_DOMAIN", "example.com", "the run's Workspace domain, the one cluster.sh starts loadgen stub-identity for (standins.sh SIGN_IN_DOMAIN)"},
 }
 
-// manifestHostAliases is each hostAliases entry of a manifest: its IP and its host names.
 var manifestHostAliases = regexp.MustCompile(`(?m)^\s+hostAliases:\n\s+- ip: (\S+)\n\s+hostnames: \[([^\]]*)\]$`)
 
 // TestTheCopySignsPeopleInWithGoogleAtTheStandIn: the copy's Dispatch and its migrate Job set
@@ -84,9 +78,6 @@ func TestTheCopySignsPeopleInWithGoogleAtTheStandIn(t *testing.T) {
 			t.Errorf("stub-identity.yaml's Service does not serve %q: Dispatch dials the issuer's https port, the people the stand-in's own, and the stand-in listens on 8445", port)
 		}
 	}
-	// The runner's people reach the stand-in in their own pod on loopback, since a pod's connection
-	// to itself through its own Service times out under GKE Dataplane V2; another pod's reach it at
-	// its Service.
 	for _, manifest := range []struct{ name, issuer, roots string }{
 		{"runner.yaml", "https://127.0.0.1:8445", "/work/stub-identity/cert.pem"},
 		{"drive.yaml", "https://stub-identity.__NAMESPACE__.svc:8445", "/var/run/stub-identity/cert.pem"},

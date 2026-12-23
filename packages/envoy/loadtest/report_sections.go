@@ -10,30 +10,17 @@ import (
 	"time"
 )
 
-// The report's sections of a run on the cluster copy beside its measures: the layout of its
-// Dispatch Deployments (layout.json), the background work at its window's start and end (loadgen
-// background's files), its rollout (rollout.json), the 5xx and resets of each minute (summary.json's
-// minutes) and each pod of the run the cluster preempted, evicted or lost (disturbed-pods.json).
-// replay-mix writes the step files; judge-input carries them in judge-input.json, and the report
-// renders each section, or the reason it has none.
-
-// The step files of the copy's layout, its rollout and its stand-ins, which cluster.sh replay-mix
-// writes.
 const (
 	layoutFileName   = "layout.json"
 	rolloutFileName  = "rollout.json"
 	standInsFileName = "stand-ins.json"
 )
 
-// The layouts cluster.sh up --layout names: one Deployment of every role, or the roles apart.
 const (
 	layoutAll   = "all"
 	layoutSplit = "split"
 )
 
-// stepLayout is layout.json: the layout the copy ran, each Dispatch Deployment with its roles,
-// replicas, pod size (Kubernetes quantities) and pool size settings, and each Dispatch pod the run
-// saw with its Deployment and roles.
 type stepLayout struct {
 	Layout      string             `json:"layout"`
 	Deployments []layoutDeployment `json:"deployments"`
@@ -55,9 +42,6 @@ type layoutPod struct {
 	Roles      []string `json:"roles"`
 }
 
-// stepRollout is rollout.json: the to-build's migrate Job and when it completed (null for a build
-// with no migrate step), and each Dispatch pod of the rollout with its build, its start, and when
-// it was ready and deleted (null for not in the run).
 type stepRollout struct {
 	MigrateJob *rolloutMigrateJob `json:"migrate_job"`
 	Pods       []rolloutPod       `json:"pods"`
@@ -77,8 +61,6 @@ type rolloutPod struct {
 	DeletedAt  *time.Time `json:"deleted_at"`
 }
 
-// readStepLayout reads layout.json, nil for a step without it: a run on no cluster copy, or one
-// of a cluster.sh before the layouts.
 func readStepLayout(step string) (*stepLayout, error) {
 	l, found, err := readStepFile[stepLayout](filepath.Join(step, layoutFileName), "layout", "a layout file", true)
 	if err != nil || !found {
@@ -90,7 +72,6 @@ func readStepLayout(step string) (*stepLayout, error) {
 	return &l, nil
 }
 
-// readStepRollout reads rollout.json, nil for a step without it, a run that rolled no build.
 func readStepRollout(step string) (*stepRollout, error) {
 	r, found, err := readStepFile[stepRollout](filepath.Join(step, rolloutFileName), "rollout", "a rollout file", true)
 	if err != nil || !found {
@@ -102,12 +83,8 @@ func readStepRollout(step string) (*stepRollout, error) {
 	return &r, nil
 }
 
-// stepStandIns is stand-ins.json: by each stand-in's key, the answer time of each stand-in the copy
-// runs in place of a service production calls, and what it served in the window, so the report
-// shows what each answered at; a stand-in the run did not start is absent.
 type stepStandIns map[string]*standIn
 
-// Decode each key separately so one unread stand-in does not hide the others.
 func readStepStandIns(step string) (*stepStandIns, error) {
 	path := filepath.Join(step, standInsFileName)
 	records, found, err := readStepFile[map[string]json.RawMessage](path, "stand-ins", "a stand-ins file", true)
@@ -145,17 +122,11 @@ func readStepStandIns(step string) (*stepStandIns, error) {
 	return &s, nil
 }
 
-// stubChatModelChange is main's change that made Define and the command bar answer sooner, their
-// model calls no longer thinking before they answer, and stubChatModelChangeLanded the day it
-// landed on main: a sample of stub-chat's from an earlier day draws the times production's calls
-// took before it.
 const (
 	stubChatModelChange       = "9e8fc3b87f"
 	stubChatModelChangeLanded = "2026-12-20"
 )
 
-// stubChatKeys are the keys stand-ins.json names stub-chat's two answer times by: those of its own
-// record (-describe).
 func stubChatKeys() []string {
 	b, _ := json.Marshal(stubChatDescription{})
 	var keys map[string]json.RawMessage
@@ -163,10 +134,6 @@ func stubChatKeys() []string {
 	return slices.Sorted(maps.Keys(keys))
 }
 
-// renderStandInsMarkdown appends the Stand-ins section: each stand-in's answer time and where it
-// came from, and what it served in the window, as its line in measures judged it
-// (standInMeasure); the samples of stub-chat that predate stubChatModelChange; or the reason there
-// is none.
 func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []measure) {
 	fmt.Fprint(b, "\n## Stand-ins\n\n")
 	if s == nil {
@@ -208,10 +175,6 @@ func renderStandInsMarkdown(b *strings.Builder, s *stepStandIns, measures []meas
 	}
 }
 
-// reportBackground is the report's background work: the loops' owed work at the window's start
-// and at its end, either nil where the run wrote no such file; the pre-window phase, nil for a run
-// with none; the window's webhook sender's record, nil for a run without one; and the passes of the
-// server's compaction sweep in the window, nil where the judge's input holds no reading of them.
 type reportBackground struct {
 	Start           *backgroundFile         `json:"start"`
 	End             *backgroundFile         `json:"end"`
@@ -220,8 +183,6 @@ type reportBackground struct {
 	CompactionSweep *compactionSweepReading `json:"compaction_sweep,omitempty"`
 }
 
-// renderLayoutMarkdown appends the Layout section: the layout, each Deployment's roles, replicas,
-// pod size and pool sizes, and each pod's roles; or the reason there is none.
 func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 	fmt.Fprint(b, "\n## Layout\n\n")
 	if l == nil {
@@ -244,8 +205,6 @@ func renderLayoutMarkdown(b *strings.Builder, l *stepLayout) {
 	}
 }
 
-// poolSettingsText is a Deployment's pool size settings, each setting=value in name order, or the
-// defaults when it sets none.
 func poolSettingsText(pools map[string]string) string {
 	if len(pools) == 0 {
 		return "the defaults"
@@ -258,11 +217,6 @@ func poolSettingsText(pools map[string]string) string {
 	return strings.Join(parts, ", ")
 }
 
-// renderBackgroundMarkdown appends the Background work section: the multiple, each loop's owed
-// work at the window's start and at its end with how the start's count was made, and the passes of
-// the server's compaction sweep in the window, then the pre-window phase (renderPrewindowMarkdown);
-// or the reason there is none. A loop a file holds unmeasured shows "unmeasured" in place of its
-// count, which the file holds as 0, so that no reader takes the loop for one that owed nothing.
 func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprint(b, "\n## Background work\n\n")
 	if bg.Start == nil && bg.End == nil {
@@ -338,8 +292,6 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 	}
 }
 
-// compactionSweepSentence says how many passes the server's compaction sweep ran in the window,
-// each with its counts or its error, or why that is unmeasured, never a count of 0 in its place.
 func compactionSweepSentence(s *compactionSweepReading) string {
 	switch {
 	case s == nil:
@@ -366,8 +318,6 @@ func compactionSweepSentence(s *compactionSweepReading) string {
 	return fmt.Sprintf("The server's compaction sweep ran %d %s in the window: %s.", len(s.Passes), noun, strings.Join(passes, "; "))
 }
 
-// renderMinutesMarkdown appends the table of each minute's requests, 5xx answers, resets and other
-// requests with no complete answer; or the reason there is none.
 func renderMinutesMarkdown(b *strings.Builder, minutes []minuteFailures) {
 	fmt.Fprint(b, "\n## 5xx and resets by minute\n\n")
 	if len(minutes) == 0 {
@@ -383,8 +333,6 @@ func renderMinutesMarkdown(b *strings.Builder, minutes []minuteFailures) {
 	}
 }
 
-// renderRolloutMarkdown appends the Rollout section: the migrate Job and each pod's build, start,
-// ready and deletion times, in start order; or the reason there is none.
 func renderRolloutMarkdown(b *strings.Builder, r *stepRollout) {
 	fmt.Fprint(b, "\n## Rollout\n\n")
 	if r == nil {
@@ -411,22 +359,14 @@ func renderRolloutMarkdown(b *strings.Builder, r *stepRollout) {
 	}
 }
 
-// disturbedPodsFileName is the record cluster.sh writes, before the run's pods can go, of each pod
-// of the run the cluster preempted, evicted or lost (cluster.sh disturbed_pods_json).
 const disturbedPodsFileName = "disturbed-pods.json"
 
-// disturbedPodsRecord is disturbed-pods.json: when cluster.sh read the run's pods, why it read no
-// pod events where kubectl refused them ("" where it read them), and each disturbance it found.
 type disturbedPodsRecord struct {
 	ReadAt      time.Time      `json:"read_at"`
 	EventsError string         `json:"events_error"`
 	Pods        []disturbedPod `json:"pods"`
 }
 
-// disturbedPod is one loss of a pod of the run: the pod, its Deployment (or the StatefulSet or Job
-// that owns it), its node ("" where neither the pod nor the event names one), the reason and message
-// an event or the pod's status gives, the time it gives (nil where it gives none), and which of the
-// two it came from, "event" or "status".
 type disturbedPod struct {
 	Pod        string     `json:"pod"`
 	Deployment string     `json:"deployment"`
@@ -437,16 +377,12 @@ type disturbedPod struct {
 	From       string     `json:"from"`
 }
 
-// Where in its step a disturbance fell: before the measured window, in it, or at or after its end.
 const (
 	disturbedBefore = "before"
 	disturbedWindow = "window"
 	disturbedAfter  = "after"
 )
 
-// placedDisturbance is a disturbedPod with where in its step it fell: Place; Seconds, its time
-// before the window's start, past its start or past its end; and, for one before the window, Span,
-// the stretch of the step it fell in (stepSpansBefore). One with no time has no place.
 type placedDisturbance struct {
 	disturbedPod
 	Place   string  `json:"place,omitempty"`
@@ -454,9 +390,6 @@ type placedDisturbance struct {
 	Span    string  `json:"span,omitempty"`
 }
 
-// reportDisturbedPods is the report's Disturbed pods section: when the run's pods were read, why
-// their events were not where they were not, and each disturbance placed in the step; or, for a
-// step with no record, why it is unmeasured.
 type reportDisturbedPods struct {
 	ReadAt       *time.Time          `json:"read_at,omitempty"`
 	EventsUnread string              `json:"events_unread,omitempty"`
@@ -464,19 +397,11 @@ type reportDisturbedPods struct {
 	Unmeasured   string              `json:"unmeasured,omitempty"`
 }
 
-// stepSpan is a stretch of a step before its window, named, up to end.
 type stepSpan struct {
 	name string
 	end  time.Time
 }
 
-// stepSpansBefore are the stretches of a step before its window's start ws, in order, each ending
-// at a time a file of the step records. With a pre-window phase p: its steps 0 to 2 end at their
-// counts (background-before.json, -drain.json and -held.json), step 3 at its last write, steps 4 to
-// 6 at the window's start count (start, background-start.json), and step 7 at loadgen run's start
-// (meta.json's start); without one, the step's setup ends at that start. The warm-up then ends at
-// ws. A time no file holds ends no stretch, so the stretch after it reaches back over it; with no
-// start in meta.json the last stretch has no name.
 func stepSpansBefore(meta metaFile, p *reportPrewindow, start *backgroundFile, ws time.Time) []stepSpan {
 	var spans []stepSpan
 	add := func(name string, end time.Time) {
@@ -507,8 +432,6 @@ func stepSpansBefore(meta metaFile, p *reportPrewindow, start *backgroundFile, w
 	return append(spans, stepSpan{last, ws})
 }
 
-// placeDisturbance is d placed in its step: before the window [ws, we), in the first of spans that
-// ends after it; in the window; or at or after its end.
 func placeDisturbance(d disturbedPod, spans []stepSpan, ws, we time.Time) placedDisturbance {
 	p := placedDisturbance{disturbedPod: d}
 	if d.At == nil {
@@ -532,8 +455,6 @@ func placeDisturbance(d disturbedPod, spans []stepSpan, ws, we time.Time) placed
 	return p
 }
 
-// readStepDisturbedPods reads disturbed-pods.json, each disturbance placed in the step by spans and
-// the window [ws, we); unmeasured, naming the file, for a step without it.
 func readStepDisturbedPods(step string, spans []stepSpan, ws, we time.Time) (*reportDisturbedPods, error) {
 	rec, found, err := readStepFile[disturbedPodsRecord](filepath.Join(step, disturbedPodsFileName), "disturbed pods", "a disturbed pods record", true)
 	if err != nil {
@@ -553,7 +474,6 @@ func readStepDisturbedPods(step string, spans []stepSpan, ws, we time.Time) (*re
 	return out, nil
 }
 
-// where says where in its step p fell.
 func (p placedDisturbance) where() string {
 	switch p.Place {
 	case disturbedWindow:
@@ -570,11 +490,6 @@ func (p placedDisturbance) where() string {
 	return "unplaced: the record gives it no time"
 }
 
-// renderDisturbedPodsMarkdown appends the Disturbed pods section: each pod of the run the cluster
-// preempted, evicted or lost, in time order, with its Deployment, node, reason, message, time and
-// where in the step it fell; "None" where the record holds none; and "Unmeasured", with why, for a
-// step with no record and, beside the rest, for a pod deleted outright where the run read no pod
-// events, which alone name such a pod. Nothing in it is gated.
 func renderDisturbedPodsMarkdown(b *strings.Builder, d *reportDisturbedPods) {
 	fmt.Fprint(b, "\n## Disturbed pods\n\n")
 	switch {

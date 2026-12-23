@@ -12,23 +12,8 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// loadgen prod-latency reads production's own latency of one route family two ways and prints them
-// side by side, for c-metrics: the p95 of the server's latency histogram
-// (accesslog.RequestDurationMetric) summed over the family's routes and over pods, read from
-// Managed Prometheus with a PromQL query (prodLatencyQuery), and the p95 of the same hour's
-// request lines of that family from the request-log view. The two should agree within the 10%
-// c-metrics asks, since the histogram's buckets (metrics.LimitBuckets) are close enough that a
-// percentile interpolated inside one lands near the request lines' own.
-
-// prodLatencyDefaultQuantile is the percentile prod-latency reports: the p95 the judge holds a
-// read family to.
 const prodLatencyDefaultQuantile = 0.95
 
-// routesOfFamily are the family's routes as familyTable spells each, "<METHOD> <pattern>" or the
-// path alone for a mount that takes every method, sorted so the query is the same from one run to
-// the next. A route of the family is a (method, pattern) pair, because the same pattern can be of
-// one family under GET (the issue read) and of another under PATCH (an issue write), so the query
-// names the pair, not the pattern alone.
 func routesOfFamily(family routeFamily) []string {
 	var routes []string
 	for _, group := range familyTable {
@@ -41,9 +26,6 @@ func routesOfFamily(family routeFamily) []string {
 	return routes
 }
 
-// prodLatencyRouteSelector is the bucket-rate selector of one route of the family: its method and
-// route label named exactly, so the selector matches that route alone and no route of another
-// family that shares its pattern. A path-only mount names its route label alone (every method).
 func prodLatencyRouteSelector(route string, rateWindow time.Duration) string {
 	method, pattern, hasMethod := strings.Cut(route, " ")
 	labels := fmt.Sprintf(`route=%q`, route)
@@ -53,11 +35,6 @@ func prodLatencyRouteSelector(route string, rateWindow time.Duration) string {
 	return fmt.Sprintf(`rate(%s_bucket{%s}[%s])`, httpDurationMetric, labels, promDuration(rateWindow))
 }
 
-// prodLatencyQuery is the PromQL that reads the family's p95 from the server's duration histogram:
-// histogram_quantile over the per-le rate of each of the family's routes, the rates joined with
-// `or` and summed by le (over every method and code of each route and every pod). It names each
-// of K2's routes of the family, exactly those and no other; rateWindow is the range the rate is
-// taken over, the read's whole window.
 func prodLatencyQuery(family routeFamily, quantile float64, rateWindow time.Duration) string {
 	routes := routesOfFamily(family)
 	selectors := make([]string, len(routes))
@@ -68,13 +45,8 @@ func prodLatencyQuery(family routeFamily, quantile float64, rateWindow time.Dura
 		quantile, strings.Join(selectors, " or "))
 }
 
-// promDuration is a PromQL range duration in whole seconds.
 func promDuration(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
 
-// prodLatencyRequestFilter restricts the request-line read to the family's routes: the request
-// filter, the family's routes ORed as routeFilter clauses, and the time clause, so the view returns
-// only the family's lines. classifyRoute still gates each line, since two families can share a
-// pattern under different methods.
 func prodLatencyRequestFilter(family routeFamily, from, to time.Time) string {
 	routes := routesOfFamily(family)
 	clauses := make([]string, len(routes))
@@ -88,9 +60,6 @@ func prodLatencyRequestFilter(family routeFamily, from, to time.Time) string {
 	return requestFilter + " (" + strings.Join(clauses, " OR ") + ") " + timeFilter(from, to)
 }
 
-// prodLatencyFamily parses the -family flag into one of the classifier's families, refusing a
-// name that classifies no route of its own (none, and other, which is a catch-all with no fixed
-// routes to read the histogram over).
 func prodLatencyFamily(name string) (routeFamily, error) {
 	var readable []string
 	for _, group := range familyTable {
@@ -105,8 +74,6 @@ func prodLatencyFamily(name string) (routeFamily, error) {
 	return "", fmt.Errorf("-family %q is no readable route family; one of %s", name, strings.Join(readable, ", "))
 }
 
-// requestLineP95Seconds is the p95 of the request lines' elapsed times, in seconds, by the
-// nearest-rank method, and false when no line was read.
 func requestLineP95Seconds(elapsedMS []int64, quantile float64) (float64, bool) {
 	if len(elapsedMS) == 0 {
 		return 0, false
@@ -118,7 +85,6 @@ func requestLineP95Seconds(elapsedMS []int64, quantile float64) (float64, bool) 
 
 func runProdLatency(args []string) error { return prodLatencyCommand(args, googleTokenSource) }
 
-// prodLatencyCommand is loadgen prod-latency with where its Google access tokens come from.
 func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2.TokenSource, error)) error {
 	fs := newCommandFlagSet("prod-latency", "", "")
 	familyFlag := fs.String("family", "", "the route family to read, one of the baseline's families (required)")
@@ -209,8 +175,6 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	return nil
 }
 
-// agreement is how close two readings are, 1 for equal and 0 for one of them zero against a
-// positive other, so a report says how far the series' p95 is from the request lines'.
 func agreement(a, b float64) float64 {
 	if a == 0 && b == 0 {
 		return 1

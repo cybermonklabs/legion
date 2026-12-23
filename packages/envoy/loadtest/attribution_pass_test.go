@@ -18,17 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// attributionTestRepos are the repositories cluster.sh stages in: production's merge window
-// repositories, which loadgen pr-heads' -seed-repos also names.
 var attributionTestRepos = []string{"cybermonklabs/legion", "theorem-labs/agent-infra"}
 
-// writeAttributionFixture writes a seed's copy as the staging finds it: project PRH's 130 issues,
-// of no repository as the seed's are, with the clone heads loadgen pr-heads gives them in
-// attributionTestRepos (numbers 1 to 65 in each); project AAA, whose issues come first in key order
-// and resolve to cybermonklabs/legion by its default repository, so a staged row crediting one
-// would hold and no pass would move it; and one unread delivery row, Theorem-Labs/agent-infra#70,
-// just past the heads and spelled in another case, which the walk does not read and a staged row
-// must not take the number of.
 func writeAttributionFixture(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -61,7 +52,6 @@ func writeAttributionFixture(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// databaseNow is the database's clock now, which the events' created_at is read on.
 func databaseNow(t *testing.T, ctx context.Context, pool *store.Pool) time.Time {
 	t.Helper()
 	var now time.Time
@@ -213,8 +203,6 @@ func TestTheRunStagesAsItsWindowOpens(t *testing.T) {
 	}
 }
 
-// attributionLineFixture is a judge-input step of a run on a seed that ran its attribution part,
-// with the copy.json of a seed's copy.
 func attributionLineFixture(t *testing.T) string {
 	t.Helper()
 	dir := judgeInputFixture(t)
@@ -223,8 +211,6 @@ func attributionLineFixture(t *testing.T) string {
 	return dir
 }
 
-// judgedAttribution assembles dir's judge input with rec as its attribution-passes.json (none for
-// nil) and answers the run's measures, none of whose attribution lines decides the verdict.
 func judgedAttribution(t *testing.T, dir string, rec *attributionPassesRecord) []measure {
 	t.Helper()
 	_ = os.Remove(filepath.Join(dir, attributionPassesFile))
@@ -243,8 +229,6 @@ func judgedAttribution(t *testing.T, dir string, rec *attributionPassesRecord) [
 	return ms
 }
 
-// stagedPass is a 120-event pass of the staged rows at 12:04:02Z, ids 5001 to 5120, all of one
-// lane, and lonePass a head write's one event at 12:07:30Z.
 var (
 	stagedPass = attributionPass{CreatedAt: winStart.Add(4*time.Minute + 2*time.Second), Minute: winStart.Add(4 * time.Minute), Events: 120, Staged: 120,
 		LargestLane: attributionLane{Owner: "LGA-1", Events: 120}, EventIDs: idRange(5001, 5120)}
@@ -364,8 +348,6 @@ func TestTheSendLineReadsTheOutboxSendHistogramWhereTheBuildServesIt(t *testing.
 	}
 }
 
-// sentBatchLine is a Dispatch pod's `dispatch outbox: sent batch` line of the span first to last,
-// with the commit-to-acknowledgement fields where ackMS is not negative.
 func sentBatchLine(first, last int64, ackMS int, ackID int64) string {
 	line := fmt.Sprintf(`time=2026-12-01T12:04:03.100Z level=INFO msg="dispatch outbox: sent batch" instance=i-1 sent=%d published=%d first_id=%d last_id=%d started=2026-12-01T12:04:02.900Z`,
 		last-first+1, last-first+1, first, last)

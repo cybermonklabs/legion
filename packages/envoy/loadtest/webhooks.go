@@ -1,34 +1,5 @@
 package main
 
-// loadgen webhooks is the copy's GitHub webhooks: it posts GitHub's deliveries to the copy's
-// listener (its GitHub route, /webhook/github), each signed with the copy's webhook secret as
-// GitHub signs one (X-Hub-Signature-256), at production's rate of each event and action on the
-// named day (loadgen webhook-rates writes it from the listener's delivery lines), each naming a
-// repository and a pull request head the copy holds (seeded-heads.json). The listener's GitHub
-// route is the only producer of what several background loops owe: the CI events it records (CI
-// verify's requests), the envelopes it publishes to the notification stream (the delivery intakes,
-// the merge-group cancel's events, the merge window's journal) and the CI lane's.
-//
-// In the pre-window phase (-copies M) each delivery of the multiple-1 schedule is sent M times at
-// its offset, copy k naming replica k's head of the same source head, each copy with its own
-// delivery GUID, its own object ids (check run, check suite, workflow run, workflow job, comment,
-// review) and its own merge group head, so the listener and the stream keep each copy apart; in
-// the window (-rate-multiple R) the deliveries come at R times the day's rate.
-//
-// Given the pull requests loadgen pr-subscribers subscribes (-subscribed), the deliveries that owe
-// a merge-state read (mergestate.Listener.Observe) owe it at the named day's shares: a
-// pull_request delivery of an action that owes a read names a subscribed pull request at the
-// day's share of those that named one, and a push names the base at the day's share of pushes to
-// a base, which owes a read of each subscribed pull request on it. The phase sends each such push
-// M times too, as every other delivery: the intakes count each copy, and the merge-state records
-// it owes are each pull request's one record, whichever copy owed it.
-//
-// The rates are of the mix's named day (-mix): rates of any other window are refused.
-//
-// webhookBodies and webhookLeftOut class every event the listener's GitHub route takes;
-// webhooks_test.go derives those events from the route's code (contracts' githubEventKinds and
-// the CI lane's events) and fails on one the sender neither sends nor leaves out with its reason.
-
 import (
 	"cmp"
 	"context"
@@ -55,23 +26,14 @@ import (
 	"github.com/sjawhar/envoy/internal/verify"
 )
 
-// webhooksFile is the sender's record of a window (webhooksRecord); the phase writes its own.
 const webhooksFile = "webhooks.json"
 
-// webhookSender is the login every delivery names as its sender, author and pusher.
 const webhookSender = "loadgen-webhooks"
 
-// webhookBase is the base branch of every pull request the sender names, and the branch the
-// GitHub fake answers as each one's base.
 const webhookBase = "main"
 
-// webhookInflight caps the deliveries in flight at once; an arrival over it is dropped and counted.
 const webhookInflight = 256
 
-// webhookDraw is one delivery to build: its event and action, the head it names, whether a push
-// is to the base rather than the head's branch, when it is sent, and seq, its place among every
-// delivery of the run, from which its delivery GUID and its object ids are made, so no two
-// deliveries of a run, the copies of one included, share one.
 type webhookDraw struct {
 	event, action string
 	head          prHead
@@ -81,19 +43,14 @@ type webhookDraw struct {
 	seq           int64
 }
 
-// id is the delivery's n-th object id: a whole number below 2^53, since the listener decodes a
-// body's numbers as float64 and a larger id would read as another delivery's.
 func (d webhookDraw) id(n int64) int64 {
 	return (d.run%1_000_000)*1_000_000_000 + d.seq*8 + n
 }
 
-// sha is a sha no head of the copy holds, made of the delivery and what names it.
 func (d webhookDraw) sha(what string) string {
 	return fmt.Sprintf("%x", sha1.Sum([]byte(fmt.Sprintf("loadgen-webhooks:%d:%d:%s", d.run, d.seq, what))))
 }
 
-// guid is the delivery's X-GitHub-Delivery: a GUID in GitHub's 36-character form, which the CI
-// lane requires, made of the run and seq.
 func (d webhookDraw) guid() string {
 	sum := sha1.Sum([]byte(fmt.Sprintf("loadgen-webhooks-delivery:%d:%d", d.run, d.seq)))
 	sum[6] = sum[6]&0x0f | 0x40
@@ -101,8 +58,6 @@ func (d webhookDraw) guid() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[0:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
-// repository is the head's repository under the id the GitHub fake answers for it (githubfake's
-// repositoryPayload: the first four bytes of the sha256 of its full name).
 func (d webhookDraw) repository() map[string]any {
 	owner, name, _ := strings.Cut(d.head.Repo, "/")
 	sum := sha256.Sum256([]byte(d.head.Repo))
@@ -120,7 +75,6 @@ func (d webhookDraw) user() map[string]any {
 	return map[string]any{"login": webhookSender, "id": 1, "type": "User"}
 }
 
-// pullRequests is the head's pull request as a CI object's pull_requests list names it.
 func (d webhookDraw) pullRequests() []any {
 	return []any{map[string]any{
 		"number": d.head.Number,
@@ -139,7 +93,6 @@ func (d webhookDraw) pullRequest() map[string]any {
 	}
 }
 
-// finished is whether action ends its CI object, so the object is completed with a conclusion.
 func finished(action string) bool { return action == "completed" }
 
 func ciStatus(action string) (status string, conclusion any) {
@@ -152,11 +105,6 @@ func ciStatus(action string) (status string, conclusion any) {
 	return "in_progress", nil
 }
 
-// webhookBodies builds the body of each event the sender sends, in the shape the listener's
-// route reads (contracts.GithubCIObservations, contracts.GithubEnvelopes, the CI lane): every CI
-// object of a pull request's head, so the listener records it in the CI store; a merge group of
-// the repository's queue, which the listener publishes; and the other events on the head's pull
-// request, which it publishes. No body names the mention trigger, so none fans out to mentions.
 var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 	"check_run": func(d webhookDraw) map[string]any {
 		status, conclusion := ciStatus(d.action)
@@ -261,7 +209,6 @@ var webhookBodies = map[string]func(d webhookDraw) map[string]any{
 	},
 }
 
-// webhookLeftOut are the events of the listener's GitHub route the sender sends none of, and why.
 var webhookLeftOut = map[string]string{
 	"repository":                "an authority event ends what Dispatch's GitHub snippet cache serves for the repository its numeric id names (contracts.DecodeGitHubAuthorityEvent); the copy holds none of production's ids, and one made up would end the cache of a repository the day ended nothing of",
 	"installation":              "an authority event ends what Dispatch's GitHub snippet cache serves for each repository of the installation it names deleted or suspended (contracts.DecodeGitHubAuthorityEvent); one made up would end the copy's installations, which the day did not",
@@ -269,10 +216,6 @@ var webhookLeftOut = map[string]string{
 	"github_app_authorization":  "an authority event ends what Dispatch serves a person whose GitHub user id it names revoked (contracts.DecodeGitHubAuthorityEvent); the copy holds none of production's user ids",
 }
 
-// webhookRates is a day's deliveries to the listener by event and action, each a count for each
-// UTC hour of the day (loadgen webhook-rates), and where they were read. Split, where set, is the
-// day whose shares of each event and action split this day's volume, which Source read, and why
-// this day's own lines could not give them.
 type webhookRates struct {
 	From       time.Time     `json:"from"`
 	To         time.Time     `json:"to"`
@@ -282,9 +225,6 @@ type webhookRates struct {
 	Deliveries []webhookRate `json:"deliveries"`
 }
 
-// webhookSplit is the day whose deliveries by event and action split another day's volume: its
-// bounds, where its lines were read and how many there were, and why the named day's own lines
-// give no shares, which the report states beside them.
 type webhookSplit struct {
 	From   time.Time `json:"from"`
 	To     time.Time `json:"to"`
@@ -293,7 +233,6 @@ type webhookSplit struct {
 	Why    string    `json:"why"`
 }
 
-// webhookRate is one event and action's deliveries of the day: in all and in each UTC hour.
 type webhookRate struct {
 	Event  string   `json:"event"`
 	Action string   `json:"action"`
@@ -301,8 +240,6 @@ type webhookRate struct {
 	Hours  mixHours `json:"hours"`
 }
 
-// readWebhookRates reads -rates, refusing a file that names no day, no source or no delivery, and
-// one split by another day's shares that says no reason.
 func readWebhookRates(path string) (webhookRates, error) {
 	var rates webhookRates
 	b, err := os.ReadFile(path)
@@ -326,8 +263,6 @@ func readWebhookRates(path string) (webhookRates, error) {
 	return rates, nil
 }
 
-// ratesOfTheMixsDay refuses rates of another window than the named day of the mix doc, [From, To)
-// as mix-fetch read it: the sender stands for that day's deliveries.
 func ratesOfTheMixsDay(rates webhookRates, doc mixDocument) error {
 	if rates.From.Equal(doc.Source.From) && rates.To.Equal(doc.Source.To) {
 		return nil
@@ -337,8 +272,6 @@ func ratesOfTheMixsDay(rates webhookRates, doc mixDocument) error {
 		doc.Source.From.UTC().Format(time.RFC3339), doc.Source.To.UTC().Format(time.RFC3339))
 }
 
-// webhookPlan is what a run sends: each event and action's rate a second at the run's hour and
-// multiple, the deliveries of the day it leaves out with why, and the run's total rate.
 type webhookPlan struct {
 	sent    []webhookPlanned
 	leftOut []webhookLeft
@@ -350,18 +283,12 @@ type webhookPlanned struct {
 	perSecond     float64
 }
 
-// webhookLeft is an event of the day's record the sender sends none of: its deliveries that day
-// and why.
 type webhookLeft struct {
 	Event      string `json:"event"`
 	Deliveries int    `json:"deliveries"`
 	Why        string `json:"why"`
 }
 
-// planWebhooks is the plan of rates at hour (day for the day's mean, peak for its busiest hour,
-// or a UTC hour 0 to 23) times multiple. An event of the record that is neither sent nor left
-// out is refused, naming it: the record holds a delivery the route takes that the sender has no
-// body for.
 func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPlan, error) {
 	var plan webhookPlan
 	at, err := webhookHour(rates, hour)
@@ -399,8 +326,6 @@ func planWebhooks(rates webhookRates, hour string, multiple float64) (webhookPla
 	return plan, nil
 }
 
-// webhookHour is the hour of the day the rates are read at: -1 for the day's mean, the busiest
-// hour for peak, or the UTC hour given.
 func webhookHour(rates webhookRates, hour string) (int, error) {
 	switch hour {
 	case "day":
@@ -421,7 +346,6 @@ func webhookHour(rates webhookRates, hour string) (int, error) {
 	return h, nil
 }
 
-// pick is the planned event and action at u in [0, 1), by rate.
 func (p webhookPlan) pick(u float64) webhookPlanned {
 	x := u * p.total
 	for _, s := range p.sent {
@@ -433,12 +357,6 @@ func (p webhookPlan) pick(u float64) webhookPlanned {
 	return p.sent[len(p.sent)-1]
 }
 
-// webhookReplicas are the copy's open heads by replica, aligned: replicas[k][j] is replica k's
-// head of the source head replicas[0][j]. A head is placed by its issue's key, replica r of P-n
-// being P-(n + r*N_P) (the copy's project spans); the j-th head of a repository on a source issue
-// is replica k's j-th head of that repository on the same issue's replica k. A head on no issue,
-// or of a project the copy did not multiply, has no replica the sender can name and is left out,
-// as is a source head some replica below copies holds none of.
 func webhookReplicas(heads []prHead, spans map[string]int, copies int) ([][]prHead, error) {
 	type slot struct {
 		repo, source string
@@ -492,10 +410,6 @@ func webhookReplicas(heads []prHead, spans map[string]int, copies int) ([][]prHe
 	return out, nil
 }
 
-// webhooksRecord is the sender's record: the day and source of its rates, the hour and multiple
-// it sent them at, the copies of each delivery, when it sent, and each event and action's
-// deliveries sent and how the listener answered them, each event of the day it sent none of, and,
-// given the subscribed pull requests, what it sent of the deliveries that owe a merge-state read.
 type webhooksRecord struct {
 	From         time.Time           `json:"from"`
 	To           time.Time           `json:"to"`
@@ -517,9 +431,6 @@ type webhooksRecord struct {
 	mu           sync.Mutex
 }
 
-// webhooksMergeState is what the sender sent of the deliveries that owe a merge-state read: the
-// subscribed pull requests it names, the shares it sent at, and the pull_request deliveries that
-// named a subscribed one and the pushes to the base.
 type webhooksMergeState struct {
 	Subscribed         int     `json:"subscribed"`
 	TriggerShare       float64 `json:"subscribed_trigger_share"`
@@ -528,8 +439,6 @@ type webhooksMergeState struct {
 	BasePushes         int     `json:"base_pushes"`
 }
 
-// webhooksSent is one event and action's deliveries and the listener's answers to them, by
-// status, transport failures as "error".
 type webhooksSent struct {
 	Event    string         `json:"event"`
 	Action   string         `json:"action"`
@@ -556,7 +465,6 @@ func (r *webhooksRecord) add(event, action, answer string, at time.Time) {
 	}
 }
 
-// webhookPoster posts one signed delivery and answers the listener's status, or "error".
 type webhookPoster struct {
 	client   *http.Client
 	listener string
@@ -586,9 +494,6 @@ func (p webhookPoster) post(ctx context.Context, d webhookDraw) string {
 	return strconv.Itoa(resp.StatusCode)
 }
 
-// webhookRun is one run of the sender: its plan, the heads it names (by replica, aligned, for
-// copies above 1), the copies of each delivery, the run's id, the arrivals' seed, the deliveries
-// it holds in flight at most, and where the deliveries that owe a merge-state read go, if any.
 type webhookRun struct {
 	plan          webhookPlan
 	replicas      [][]prHead
@@ -601,24 +506,14 @@ type webhookRun struct {
 	sleep         func(context.Context, time.Time) bool
 }
 
-// mergeStateTriggers are the pull_request actions on which the listener owes a read of the pull
-// request (mergestate's parseTrigger): a new head, one reopened, a push to it, one leaving draft,
-// and a close. An edit owes one only where it moves the base, which the sender's edits do not.
 var mergeStateTriggers = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true, "closed": true}
 
-// webhookSubscriptions is where the deliveries that owe a merge-state read go, given the pull
-// requests loadgen pr-subscribers subscribes: the slots of the sender's heads subscribed on every
-// replica it sends to and the other slots, and the named day's shares, of the pull_request
-// deliveries of a trigger action those that named a subscribed pull request, and of the pushes
-// those to a base.
 type webhookSubscriptions struct {
 	subscribed, others []int
 	triggerShare       float64
 	baseShare          float64
 }
 
-// newWebhookSubscriptions finds rec's subscribed pull requests among replicas, the heads the
-// sender names. A record that subscribes no slot on every replica is refused.
 func newWebhookSubscriptions(rec prSubscribersRecord, replicas [][]prHead) (*webhookSubscriptions, error) {
 	held := map[string]bool{}
 	for _, s := range rec.Sessions {
@@ -644,9 +539,6 @@ func newWebhookSubscriptions(rec prSubscribersRecord, replicas [][]prHead) (*web
 	return w, nil
 }
 
-// place is where a draw of planned at slot j goes: a pull_request delivery of a trigger action to
-// a subscribed slot at the trigger share and to another slot otherwise, which subscribed says;
-// a push to the base at the base share, which base says; any other draw to j.
 func (s *webhookSubscriptions) place(r *rand.Rand, planned webhookPlanned, j int) (slot int, subscribed, base bool) {
 	switch {
 	case planned.event == "push":
@@ -660,12 +552,6 @@ func (s *webhookSubscriptions) place(r *rand.Rand, planned webhookPlanned, j int
 	return j, false, false
 }
 
-// send sends the deliveries whose arrivals fall in [from, to), each arrival's copies together at
-// its offset, and records each answer in rec. An arrival whose copies would pass the in-flight
-// cap is dropped whole, so no arrival reaches some replicas and not others. The copies of a push
-// to the base go one after another: each owes a read of every subscribed pull request on the one
-// base, so copies at once would race one another for the same merge-state records, which no
-// day's single push does.
 func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksRecord) {
 	r := rand.New(rand.NewPCG(w.seed, w.seed^0x9e3779b97f4a7c15))
 	arrivals := mergeArrivals(r, w.plan.total*86400, from, to)
@@ -813,7 +699,6 @@ func runWebhooks(args []string) error {
 	}
 	sends := *copies
 	if !phase {
-		// The window names a head of any replica, each delivery once.
 		replicas, sends = [][]prHead{slices.Concat(replicas...)}, 1
 	}
 	var subscriptions *webhookSubscriptions

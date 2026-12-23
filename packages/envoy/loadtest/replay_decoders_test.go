@@ -1,7 +1,5 @@
 package main
 
-//ci:builds packages/envoy ./loadtest TestTheReplayDecodesOnlyFieldsOfTheServersShapes wirecheck.Check runs go list -deps -export over the load test (internal/wirecheck/wirecheck.go goList)
-
 import (
 	"encoding/json"
 	"path/filepath"
@@ -19,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/wirecheck"
 )
 
-// replayTransport are the functions that carry the exchange of the replay, and of the harness's
-// other readers of Dispatch, with Dispatch: its client's calls, replay-fetch's reads and cache,
-// the decoder every event payload goes through, and the readers of the live socket's frames and
-// of the bus's envelopes. wirecheck judges every value a caller of one decodes.
 var replayTransport = []string{
 	"(*github.com/sjawhar/envoy/loadtest.api).call",
 	"(*github.com/sjawhar/envoy/loadtest.api).callKeyed",
@@ -41,33 +35,22 @@ var replayTransport = []string{
 	"github.com/sjawhar/envoy/loadtest.getJSON",
 }
 
-// replayDecoderFile says whether a file is one whose decoders the inventory holds: the replay's,
-// the reference seed's, the rooms' reader, the live socket's, the stub embedder's and the sessions'.
 func replayDecoderFile(name string) bool {
 	base := filepath.Base(name)
 	return strings.HasPrefix(base, "replay_") && !strings.HasSuffix(base, "_test.go") ||
 		slices.Contains([]string{"refs.go", "rooms.go", "live.go", "stubembed.go", "sessions.go"}, base)
 }
 
-// serverPackages are the server's packages, whose types are the server's own shapes:
-// contracts.Envelope is listenerwire's, and live holds the live socket's frames (dispatchwire/live).
 var serverPackages = []string{"model", "api", "docs", "contracts", "embed", "listenerwire", "live"}
 
-// shape is the server's own shape of a JSON object: each key it carries, with the shape of that
-// key's value where the value is an object, nil where it is not or is not looked into.
 type shape map[string]shape
 
-// decodeRecord is a type of the load test the replay decodes a Dispatch answer, an event payload
-// or a frame into, with the server's shape of what it decodes.
 type decodeRecord struct {
 	value  any
 	what   string
 	server func(t *testing.T) shape
 }
 
-// decodeRecords is every type of the load test's own that a decoder of the inventory's files
-// decodes a Dispatch answer, payload or frame into; every other decode is into a type of the
-// server (serverPackages).
 func decodeRecords() map[string]decodeRecord {
 	answer := func(routes ...string) func(t *testing.T) shape {
 		return func(t *testing.T) shape { return openAPIAnswers(t, routes...) }
@@ -134,12 +117,9 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 		switch {
 		case slices.Contains(serverPackages, pkg):
 		case typ == "json.RawMessage" && filepath.Base(f.Pos.Filename) == "replay_fetch.go":
-			// A page of an issue's events, each read as replayEvent (parseReplayEvent).
 		case records[f.Type].value != nil:
 			seen[f.Type] = true
 		case typ == "map[string]json.RawMessage" && filepath.Base(f.Pos.Filename) == "replay_plan.go":
-			// The issue.updated snapshot the patch reads field by field: every field it reads is
-			// the server's issue payload's.
 			payload := goShape(reflect.TypeOf(model.IssueEventPayload{}), map[reflect.Type]bool{})
 			for _, field := range replayPatchFields {
 				if _, ok := payload[field]; !ok {
@@ -147,11 +127,7 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 				}
 			}
 		case typ == "map[string]json.RawMessage" && filepath.Base(f.Pos.Filename) == "rooms.go":
-			// /debug/vars is expvar's map of variables by name; dispatch_rooms of it is read as
-			// docs.RoomFigures.
 		case f.Type == "main.proxyStats":
-			// The load test's own proxy's wire counts (loadgen proxy -stats), no answer of
-			// Dispatch's.
 		default:
 			t.Errorf("%s: %s decodes into %s, which is no type of the server and no record of decodeRecords", f.Pos, f.Call, f.Type)
 		}
@@ -189,9 +165,6 @@ func TestReadsBeyondNamesAFieldTheServerDoesNotCarry(t *testing.T) {
 	}
 }
 
-// readsBeyond names every JSON field path of t, a record, that server does not carry: each field,
-// and the fields of a field whose type is a struct of the load test's own; a field of a server
-// type is the server's own below its key.
 func readsBeyond(t reflect.Type, server shape, path string) []string {
 	t = derefType(t)
 	if t.Kind() != reflect.Struct {
@@ -212,14 +185,11 @@ func readsBeyond(t reflect.Type, server shape, path string) []string {
 	return misses
 }
 
-// jsonField is one field as encoding/json reads it.
 type jsonField struct {
 	name string
 	typ  reflect.Type
 }
 
-// jsonFields are t's fields by JSON name, an embedded struct's flattened and a shallower field
-// shadowing a deeper one of its name, as encoding/json reads them.
 func jsonFields(t reflect.Type) []jsonField {
 	var out []jsonField
 	names := map[string]bool{}
@@ -258,14 +228,11 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
-// fromServer says whether t is declared in a package of the server: an internal package, or a wire
-// package of dispatchwire.
 func fromServer(t reflect.Type) bool {
 	return strings.HasPrefix(t.PkgPath(), "github.com/sjawhar/envoy/internal/") ||
 		strings.HasPrefix(t.PkgPath(), "github.com/sjawhar/envoy/dispatchwire/")
 }
 
-// goShape is the shape of a server type as encoding/json writes it.
 func goShape(t reflect.Type, visiting map[reflect.Type]bool) shape {
 	t = derefType(t)
 	if t.Kind() != reflect.Struct || visiting[t] {
@@ -280,7 +247,6 @@ func goShape(t reflect.Type, visiting map[reflect.Type]bool) shape {
 	return out
 }
 
-// mapShape is the shape of a payload the server builds as a map: its keys.
 func mapShape(m map[string]any) shape {
 	out := shape{}
 	for k := range m {
@@ -289,12 +255,8 @@ func mapShape(m map[string]any) shape {
 	return out
 }
 
-// renderOpenAPIOnce renders the /api/v1 OpenAPI documents once per test binary; every render
-// gives the same document, so openAPIAnswers shares one render across the routes it checks.
 var renderOpenAPIOnce = sync.OnceValues(dispatchapi.RenderOpenAPI)
 
-// openAPIAnswers is the shape of the 2xx JSON answers of routes ("<METHOD> <pattern>") in the
-// /api/v1 OpenAPI document the server renders, every key any of them carries.
 func openAPIAnswers(t *testing.T, routes ...string) shape {
 	t.Helper()
 	files, err := renderOpenAPIOnce()
@@ -334,8 +296,6 @@ func openAPIAnswers(t *testing.T, routes ...string) shape {
 	return out
 }
 
-// schemaShape is the shape of a JSON schema of doc: its properties, through $ref, allOf, oneOf,
-// anyOf and an array's items.
 func schemaShape(doc map[string]any, schema any, depth int) shape {
 	s, _ := schema.(map[string]any)
 	if s == nil || depth > 12 {
@@ -369,7 +329,6 @@ func schemaShape(doc map[string]any, schema any, depth int) shape {
 	return out
 }
 
-// merge adds every key of from to into.
 func merge(into, from shape) {
 	for k, v := range from {
 		if cur, ok := into[k]; ok && cur != nil && v != nil {
@@ -382,7 +341,6 @@ func merge(into, from shape) {
 	}
 }
 
-// dig walks v by keys.
 func dig(v any, keys ...string) any {
 	for _, k := range keys {
 		m, ok := v.(map[string]any)

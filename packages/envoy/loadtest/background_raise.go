@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 )
 
-// backgroundHows says how each loop's count at phase was made, the loops missing names skipped.
-// At the start with the counts before and held, it first raises every re-mark loop by
-// multiple × max(B, R) − R, all in one transaction: a raise the copy holds too little done work
-// for is an error naming its loop, and no loop is raised.
 func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple float64, before, held *backgroundFile, missing []string) ([]string, error) {
 	hows := make([]string, len(backgroundLoops))
 	var tx pgx.Tx
@@ -73,10 +69,6 @@ func backgroundHows(ctx context.Context, conn *pgx.Conn, phase string, multiple 
 	return hows, nil
 }
 
-// drainedLast says, of a re-mark loop whose drain is last, that R, its count at step 2, was read
-// after step 1's drain of it read its own count at 0 twice, and why the hold does not stop it; ""
-// for any other loop. The drain's count can be narrower than the loop's (phaseDrain.drained), so
-// R can be above 0.
 func (def backgroundLoopDef) drainedLast() string {
 	if def.drain == nil || !def.drain.last {
 		return ""
@@ -84,9 +76,6 @@ func (def backgroundLoopDef) drainedLast() string {
 	return "; R was read after step 1's drain of it, after every other loop's, read the work that drain counts at 0 and at 0 again a poll later, since " + def.why
 }
 
-// raiseBackgroundLoop raises def by multiple × max(B, R) − R, B and R its counts in before and
-// held, in tx, and says what it did. A copy that holds too little done work for the raise is an
-// error naming the loop.
 func raiseBackgroundLoop(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, multiple float64, before, held *backgroundFile) (string, error) {
 	b, err := before.owed(def.name)
 	if err != nil {
@@ -115,7 +104,6 @@ func raiseBackgroundLoop(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, 
 	return fmt.Sprintf("%s: from %d %s owed to %d, %s", how, owed, def.unit, owed+raised, formula), nil
 }
 
-// raiseShortError is a raise of loop def the copy holds too little done work for.
 type raiseShortError struct {
 	def     backgroundLoopDef
 	message string
@@ -123,9 +111,6 @@ type raiseShortError struct {
 
 func (e *raiseShortError) Error() string { return e.message }
 
-// raiseEmbeddings makes up to extra embedded rows, each holding its vector, pending again: their
-// embedded hash cleared and their retry state reset as a write's enqueue resets it, so the queue
-// claims and embeds each again through the copy's embedder; then wakes the queue.
 func raiseEmbeddings(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var raised int64
 	if err := tx.QueryRow(ctx, `
@@ -149,11 +134,6 @@ func raiseEmbeddings(ctx context.Context, tx pgx.Tx, extra int64) (int64, string
 	return raised, fmt.Sprintf("cleared the embedded hash of %d embedded rows, which the queue embeds again", raised), nil
 }
 
-// raiseKeywordFill moves the keyword fill's cursor back over up to extra events below it, as if
-// the fill had stopped there: it deletes the keyword rows of the events above the new cursor and
-// the spec vector pass's marks of those rows, sets the cursor to the last event left below, and
-// lowers the reach to that event's time, so the fill writes those events' rows again and no
-// search reads the reach as covering them.
 func raiseKeywordFill(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var cursor int64
 	if err := tx.QueryRow(ctx, `select event_id from search_text_versions_fill where id = 1 for update`).Scan(&cursor); errors.Is(err, pgx.ErrNoRows) {
@@ -194,10 +174,6 @@ func raiseKeywordFill(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 	return raised, fmt.Sprintf("moved the fill's cursor back from event %d to %d over %d events, deleting their %d keyword rows", cursor, newCursor, raised, rows), nil
 }
 
-// raiseSuggestionSweep moves the suggestion outcome sweep's cursor back over up to extra events at
-// or below it, so its passes judge those events again. Each of its rules settles only a suggestion
-// still pending (internal/dispatch/api/suggestion_outcomes.go), so a second read of an event
-// settles nothing twice (TestASecondReadOfTheSameEventsWritesTheSameOutcomes).
 func raiseSuggestionSweep(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var cursor *int64
 	if err := tx.QueryRow(ctx, `select event_id from suggestion_outcome_cursor for update`).Scan(&cursor); err != nil {
@@ -220,9 +196,6 @@ func raiseSuggestionSweep(ctx context.Context, tx pgx.Tx, extra int64) (int64, s
 	return raised, fmt.Sprintf("moved the sweep's cursor back from event %d to %d over %d events, which its passes judge again", *cursor, newCursor, raised), nil
 }
 
-// eventsBelow finds where a cursor at cursor moves to stand behind up to extra events at or below
-// it: lowest, the lowest of those events (nil where no event stands at or below the cursor), and
-// newCursor, the event just below lowest, or 0 where none is.
 func eventsBelow(ctx context.Context, tx pgx.Tx, cursor, extra int64) (lowest *int64, newCursor int64, err error) {
 	if err := tx.QueryRow(ctx, `select coalesce(
 			(select id from events where id <= $1 order by id desc offset $2 - 1 limit 1),
@@ -235,8 +208,6 @@ func eventsBelow(ctx context.Context, tx pgx.Tx, cursor, extra int64) (lowest *i
 	return lowest, newCursor, nil
 }
 
-// raiseSearchItems queues up to extra stored search items that no queue row names, which the
-// worker reads again from their sources and writes again.
 func raiseSearchItems(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	tag, err := tx.Exec(ctx, `
 		insert into search_items_queue (kind, item_id)
@@ -250,8 +221,6 @@ func raiseSearchItems(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 	return tag.RowsAffected(), fmt.Sprintf("queued %d stored search items again, which the worker reads again from their sources", tag.RowsAffected()), nil
 }
 
-// raiseReferenceExcerpts clears the excerpt version of up to extra stored excerpts of documents
-// that are not retired, the owe the reconciliation cuts each one again from, and wakes it.
 func raiseReferenceExcerpts(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var raised int64
 	if err := tx.QueryRow(ctx, `
@@ -277,17 +246,6 @@ func raiseReferenceExcerpts(ctx context.Context, tx pgx.Tx, extra int64) (int64,
 	return raised, fmt.Sprintf("cleared the excerpt version of %d stored mentions, which the reconciliation cuts again", raised), nil
 }
 
-// raiseCheckStates marks up to extra issues owed a settle, by issue key, through the server's own
-// check_states_owe, which wakes the settler: each issue no mark names that a trigger of
-// check_states_owed can mark (migration 20261206090012's functions), as the loop's count counts
-// every issue a trigger marked, whether or not its settle publishes a state. Those are the issues
-// holding check states; a check result's check's issue, which a retraction's trigger marks; an
-// issue whose Verification document, by the check block trigger's own test, holds a check block;
-// the issue of each pull_request_heads row; and an issue whose link names a pull request, which
-// the link's trigger marks and which holds every link holder the head's trigger reaches. The tree,
-// project and former head triggers mark only issues holding an open attributed head or a link
-// naming a pull request, which those already hold. The marks are made in a materialized CTE, so
-// each call is made once whatever the count reads of it.
 func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
 	var raised int64
 	if err := tx.QueryRow(ctx, `
@@ -318,17 +276,8 @@ func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 		"or one whose link names a pull request", raised), nil
 }
 
-// summaryIssues is how many issues a summary of the check states settler's owed marks names.
 const summaryIssues = 10
 
-// summarizeCheckStatesOwed says what the check states settler's count counted (check_states_owed):
-// its issues and marks; the issues due now, which the settler's next pass takes, and those due
-// later, each by the most failures their marks count, and when the later ones fall due; up to
-// summaryIssues issues as samples, the most failures first; and for up to summaryIssues issues
-// whose marks count failures, each head pull_request_heads attributes to it, with the keys the
-// copy's CI-record bucket holds of its pull request at that commit (headKeysListed). A failed read
-// of that bucket leaves only a count in the database (check_states_owed.failures), so the heads
-// and their keys are what the copy shows of its cause.
 func summarizeCheckStatesOwed(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext) []string {
 	var marks int64
 	var now, later [3]int64
@@ -458,10 +407,6 @@ func summarizeCheckStatesOwed(ctx context.Context, conn *pgx.Conn, js nats.JetSt
 	return lines
 }
 
-// headKeysListed says how many keys the CI-record bucket kv holds of pull request number at sha,
-// how many of them are repo's in any case, and how long the list took, listed as the settler's
-// lookup lists them (cistore's headKeys): one watch of the keys alone, *.*.pr<number>.<sha>,
-// within cistore.RecordWait, past which the settler's read fails and leaves a retry mark.
 func headKeysListed(ctx context.Context, kv nats.KeyValue, repo string, number int, sha string) string {
 	owner, name, _ := strings.Cut(repo, "/")
 	n := strconv.Itoa(number)

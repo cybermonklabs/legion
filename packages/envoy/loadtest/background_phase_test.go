@@ -1,15 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/api/route_*.go TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction parses the routes whose read queues a document's compaction
-//ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/cireconcile/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/delivery/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/docs/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/embedqueue/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/legionfacts/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/dispatch/mergewindow/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-//ci:reads packages/envoy/internal/mergestate/*.go TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound reads the period of a drain's server loop from the server's source
-
 import (
 	"context"
 	"encoding/json"
@@ -39,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// openBackgroundConn is a connection to c's database, as loadgen background opens one.
 func openBackgroundConn(t *testing.T, c backgroundCopy) *pgx.Conn {
 	t.Helper()
 	b, err := os.ReadFile(c.pgFile)
@@ -87,13 +76,9 @@ func loopDef(t *testing.T, name string) backgroundLoopDef {
 	return backgroundLoops[i]
 }
 
-// timeUnits are the time package's units a duration constant of the server is written in.
 var timeUnits = map[string]time.Duration{"Nanosecond": time.Nanosecond, "Microsecond": time.Microsecond, "Millisecond": time.Millisecond,
 	"Second": time.Second, "Minute": time.Minute, "Hour": time.Hour}
 
-// serverDuration is the value of the server's duration constant ref, <package path under the
-// module>.<name>, read from the package's non-test source: a constant written with numbers, time's
-// units, the package's other constants, conversions to time.Duration and arithmetic.
 func serverDuration(ref string) (time.Duration, error) {
 	cut := strings.LastIndex(ref, ".")
 	if cut < 0 {
@@ -208,8 +193,6 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 			others = max(others, drain.bound)
 		}
 		if drain.begin != 0 || drain.beginPeriod != "" {
-			// The server holds the work back until it is due, up to beginPeriod, and checks it first a
-			// period after step 0 queues it: the begin bound covers both.
 			hold, err := serverDuration(drain.beginPeriod)
 			var first time.Duration
 			if err == nil && drain.period != "" {
@@ -243,8 +226,6 @@ func TestEveryLoopThePhaseFeedsHasADrainWithinStepOnesBound(t *testing.T) {
 	}
 }
 
-// documentCompactionReads are the GET patterns of the server's routes whose read class names
-// docsCompactionNote: a read of a document's live text, whose cold read queues its compaction.
 func documentCompactionReads(t *testing.T) []string {
 	t.Helper()
 	matches, err := filepath.Glob(filepath.Join("..", "internal", "dispatch", "api", "route_*.go"))
@@ -327,7 +308,6 @@ func TestStepOneReadsEachOwedDocumentThroughARouteWhoseReadQueuesItsCompaction(t
 	}
 }
 
-// documents gives the copy n live documents of one issue of project and answers their ids.
 func (c backgroundCopy) documents(t *testing.T, project string, n int) []string {
 	t.Helper()
 	c.exec(t, `insert into people (email, member_kind) values ('alice', 'full') on conflict do nothing`)
@@ -348,10 +328,6 @@ func (c backgroundCopy) documents(t *testing.T, project string, n int) []string 
 	return ids
 }
 
-// clearTriggeredWork empties the work the fixture's rows owe, through the server's triggers, the
-// term statistics, the coverage counts and the backlink counts, which no server here drains, so a
-// drain owes only what its test makes. The backlink tables take a delete only from their worker's
-// transaction.
 func (c backgroundCopy) clearTriggeredWork(t *testing.T) {
 	t.Helper()
 	c.exec(t, `delete from search_term_queue`)
@@ -359,8 +335,6 @@ func (c backgroundCopy) clearTriggeredWork(t *testing.T) {
 	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; delete from backlink_marks; commit`)
 }
 
-// oweApart owes the compaction sweep a deleted document and an id with no document row, the two
-// owed documents no read through Dispatch queues.
 func (c backgroundCopy) oweApart(t *testing.T) {
 	t.Helper()
 	deleted := c.documents(t, "CMP", 1)[0]
@@ -369,8 +343,6 @@ func (c backgroundCopy) oweApart(t *testing.T) {
 	c.clearTriggeredWork(t)
 }
 
-// seesAllBut is the reader's credential as the copy's Dispatch answers it: it sees every project
-// but hidden, and counts its reads.
 func seesAllBut(reads *atomic.Int64, hidden ...string) projectsSeen {
 	return func(_ context.Context, projects []string) (map[string]bool, error) {
 		reads.Add(1)
@@ -382,7 +354,6 @@ func seesAllBut(reads *atomic.Int64, hidden ...string) projectsSeen {
 	}
 }
 
-// sortedSetApart is d's documents set apart by their reads, by id.
 func sortedSetApart(d []setApartRead) []setApartRead {
 	d = slices.Clone(d)
 	slices.SortFunc(d, func(a, b setApartRead) int { return strings.Compare(a.ID, b.ID) })
@@ -413,8 +384,6 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 		select g, 'loadtest.fixture', '{}'::jsonb, '{}'::jsonb, false from generate_series(1, 2) g`)
 	conn := openBackgroundConn(t, c)
 	js := c.js
-	// The server's compaction queue, which compacts a document read cold: here the read deletes its
-	// owed row, as the queue's fold does, unless Dispatch answers it otherwise.
 	var mu sync.Mutex
 	var read []string
 	answers := map[string]int{hidden: http.StatusNotFound, gone: http.StatusGone}
@@ -470,9 +439,6 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	if strings.Contains(err.Error(), "compaction sweep (") || strings.Contains(err.Error(), "edit notices (") {
 		t.Errorf("step 1 names a loop it drained, or one that owed nothing: %v", err)
 	}
-	// With no unpublished event and no issue owed its task count, which no server here counts, every
-	// loop drains and step 1 answers no error, though the deleted document, the id with no row and
-	// the two documents set apart by their reads are still owed.
 	c.exec(t, `update events set published_at = now()`)
 	c.exec(t, `insert into issue_facts_cursor (name, position) values ('events', (select max(id) from events))
 		on conflict (name) do update set position = excluded.position`)
@@ -486,8 +452,6 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 		!slices.Equal(sortedSetApart(d.SetApart), setApart) {
 		t.Errorf("step 1's drain of the compaction sweep is %+v (apart %s) after reads of %v, want the 2 documents set apart read again and set apart again, and 1 deleted and 1 with no row apart", d, apart(d), read)
 	}
-	// A live document whose read Dispatch refuses stays owed, and the stop names it: a 503, and a
-	// 404 for a document of a project the reader sees, which is the copy's fault.
 	refused, missing := c.documents(t, "CMP", 1)[0], c.documents(t, "CMP", 1)[0]
 	answers[refused], answers[missing] = http.StatusServiceUnavailable, http.StatusNotFound
 	c.exec(t, `insert into doc_compaction_owed (artifact_id) values ($1), ($2)`, refused, missing)
@@ -499,7 +463,6 @@ func TestStepOneDrainsEachLoopAndStopsNamingOneStillOwing(t *testing.T) {
 	if d := byLoop(drained)["compaction sweep"]; d.Read != 4 || d.ReadFailed != 2 || len(d.Refused) != 2 || d.SetApartCount != 2 {
 		t.Errorf("step 1's drain of the compaction sweep is %+v, want 4 reads, 2 refused and recorded by id, 2 set apart", d)
 	}
-	// Step 1 stops when it cannot read which projects the reader sees, naming that read.
 	unread := func(context.Context, []string) (map[string]bool, error) { return nil, errors.New("answered 500") }
 	if _, err := drainPhaseLoops(ctx, conn, js, drains, time.Minute, 50*time.Millisecond, reader, unread, wait); err == nil || !strings.Contains(err.Error(), "read which projects the reader sees: answered 500") {
 		t.Errorf("step 1 whose read of the projects the reader sees failed answered %v, want a stop naming that read", err)
@@ -518,7 +481,6 @@ func TestStepOneReadsAndWaitsWithinItsBounds(t *testing.T) {
 	owed := c.documents(t, "CMP", phaseDrainReaders+4)
 	c.exec(t, `insert into doc_compaction_owed (artifact_id) select unnest($1::uuid[])`, owed)
 	conn := openBackgroundConn(t, c)
-	// A Dispatch that answers no read before its caller gives up.
 	stalled := func(ctx context.Context, _ string) (int, error) {
 		select {
 		case <-ctx.Done():
@@ -585,9 +547,6 @@ func TestTheDrainsLogLinesGiveTheOwedDocumentsSetApart(t *testing.T) {
 func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
-	// The migrations that write plan_task's schema nodes (20261222135642, 20261222135742 and
-	// 20261222142100) leave kept backlink count changes pending, which no worker of this test turns
-	// into counts; the delete stands in for the worker, whose setting alone the table's guard admits.
 	c.exec(t, `begin; set local dispatch.backlink_counts_worker = 'on'; delete from backlink_pending; commit`)
 	c.exec(t, `insert into search_coverage_deltas (kind, model, matched, dead, items)
 		select 'issue', 'm', true, false, 1 from generate_series(1, 3)`)
@@ -596,7 +555,6 @@ func TestStepOneDrainsTheCoverageRowsAtOrBelowItsStartMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn := openBackgroundConn(t, c)
-	// Each poll's wait is a fold of every row there is, followed by one row the embedder writes.
 	foldAndWrite := func(ctx context.Context, _ time.Duration) bool {
 		if _, err := c.database.Pool.Exec(ctx, `delete from search_coverage_deltas`); err != nil {
 			t.Error(err)
@@ -649,9 +607,6 @@ func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
 		return n
 	}
 	const dueNow = `select count(distinct issue_key) from check_states_owed where due_at <= now()`
-	// The server, at each poll: while the outbox owes, it publishes one event, and the write marks
-	// an issue owed; then it settles one issue with a mark due now; and the first poll that finds
-	// none due now lands one more mark, a write that was still in flight.
 	marked, late := 0, false
 	serve := func(context.Context, time.Duration) bool {
 		switch {
@@ -677,7 +632,6 @@ func TestStepOneDrainsTheCheckStatesSettlerLastToNoMarkDueNow(t *testing.T) {
 	if d := drained[1]; d.OwedAtStart != 2 || d.Left != 0 {
 		t.Errorf("step 1's drain of the settler is %+v, want 2 issues owed at its start, the 2 the outbox's drain marked, and 0 left", d)
 	}
-	// The poll the drain's read back waited for, had it not waited.
 	serve(ctx, 0)
 	if n := count(dueNow); n != 0 || !late {
 		t.Errorf("a poll after the settler's drain ended, %d issues hold a mark due now (the late mark landed: %t), want 0: the drain reads its 0 back", n, late)
@@ -713,8 +667,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
-	// settle leaves no loop owing: the events published and the facts read, and no issue owed its
-	// task count, which no server here counts.
 	settle := func(ctx context.Context) error {
 		_, err := c.database.Pool.Exec(ctx, `with published as (update events set published_at = now() where published_at is null),
 			counted as (delete from task_progress_owed)
@@ -754,8 +706,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		return debts
 	}
 	drains := drainDefs(2 * time.Minute)
-	// The server's loops, on a clock of the test's: every poll moves the clock 5 s, then does the
-	// loops' work of that poll.
 	sleeps := 0
 	clocked := func(work func(ctx context.Context, poll int) error) (func() time.Time, func(context.Context, time.Duration) bool) {
 		at, poll := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC), 0
@@ -768,10 +718,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		}
 	}
 
-	// The compaction sweep begins 100 s in, as a read document waits compactTail, then drains a
-	// document every 5 s; the outbox and the facts consumer take both of two events at once, 100 s
-	// in, as a loop at a longer period's pass does, and the task progress loop the two issues the
-	// two set-apart documents owe their counts.
 	owe(10)
 	c.oweApart(t)
 	hidden, gone := c.documents(t, "HID", 1)[0], c.documents(t, "CMP", 1)[0]
@@ -807,8 +753,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		t.Errorf("the wait recorded %+v after %d reads and %d reads of the projects the reader sees, want %+v after 12 and 1", debts, reads.Load(), listed.Load(), want)
 	}
 
-	// A loop whose step 1 bound is longer than the time its first minute's rate gives its work
-	// keeps its step 1 bound.
 	slow := withBound(drains, "compaction sweep", 5*time.Minute)
 	owe(10)
 	now, sleep = clocked(func(ctx context.Context, poll int) error {
@@ -834,9 +778,6 @@ func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *tes
 		t.Errorf("a loop that stops draining after its first minute answered %v, want a stop naming what is left and the bound its rate gives", err)
 	}
 
-	// The seed's or the copy's documents written just before the wait are not due for up to
-	// compactMaxTailAge, so their first compaction comes 10 minutes in, past the 2-minute step 1
-	// bound and within the begin bound, and the wait drains them.
 	owe(10)
 	now, sleep = clocked(func(ctx context.Context, poll int) error {
 		if poll > 120 {

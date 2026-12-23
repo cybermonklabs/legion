@@ -26,17 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The run of a saved mix's replay (mix_replay.go): its requests, open loop at the entries' rates,
-// each GET of a person with that person's last validator; its live socket opens and its document
-// sockets; the messages addressed to one in twenty of its sessions; and its record in
-// summary.json's mix.
-
-// mixTags are the validators of the replay's people: per simulated person and per path with its
-// query, the ETag of their last 2xx answer, which their next request of that path sends in
-// If-None-Match, as a browser's HTTP cache does. Agents send none: neither envoy-client's Dispatch
-// client nor the daemon's sets If-None-Match, so the replay's agent reads are unconditional (the
-// draw's conditional). A 304 keeps the tag, a 2xx with another tag replaces it, and a 2xx with
-// none leaves the path unconditional.
 type mixTags struct {
 	mu   sync.Mutex
 	tags map[[2]string]string
@@ -44,14 +33,12 @@ type mixTags struct {
 
 func newMixTags() *mixTags { return &mixTags{tags: map[[2]string]string{}} }
 
-// ifNoneMatch is the tag reader last got on path, "" for none.
 func (t *mixTags) ifNoneMatch(reader, path string) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.tags[[2]string{reader, path}]
 }
 
-// observe keeps what an answer of status with etag tells reader's next request of path.
 func (t *mixTags) observe(reader, path string, status int, etag string) {
 	if status/100 != 2 {
 		return
@@ -66,72 +53,46 @@ func (t *mixTags) observe(reader, path string, status int, etag string) {
 	t.tags[key] = etag
 }
 
-// mixSuccess says an answer of the replay succeeded: a 2xx, a 304 to a conditional read, or the
-// 101 that opens a live socket. Any other 3xx is not.
 func mixSuccess(status int) bool {
 	return status/100 == 2 || status == http.StatusNotModified || status == http.StatusSwitchingProtocols
 }
 
-// mixEntryCounts are one entry's arrivals in the window and those the in-flight cap dropped.
 type mixEntryCounts struct {
 	offered, dropped atomic.Int64
 }
 
-// mixWrite is one write the replay sent: its marker, entry, status, project, primary event type,
-// when it was sent and its answer read, and whether it was in the window.
 type mixWrite struct {
-	marker   int64
-	entry    string
-	status   int
-	inWindow bool
-	// project is the project the write's body named (its target), "" for a write that names none.
-	project string
-	// eventType is the primary event the write's route appends with its marker (mixWriteEventType),
-	// the commit rows of which are the write's own copies; "" for a route with no known primary
-	// event, left out of lost and doubled.
-	eventType string
-	// sent is when the run began the write (callResult.start) and acked when it read the write's
-	// answer (callResult.end), Unix ns.
+	marker      int64
+	entry       string
+	status      int
+	inWindow    bool
+	project     string
+	eventType   string
 	sent, acked int64
 }
 
-// mixRun is a run's replay state.
 type mixRun struct {
-	setup *mixSetup
-	tags  *mixTags
-	// inflightCap is the requests the step holds open at once (maxRequestsInFlight); a request
-	// over it is dropped, never sent.
-	inflightCap int64
-	counts      map[string]*mixEntryCounts
-	// numbers are the issue numbers the run's creates were answered with, by project, for
-	// effects.number_gaps.
-	numbers  *collector[effectsNumber]
-	writes   *collector[mixWrite]
-	remapped atomic.Int64
-	// uploads and uploadBytes are the in-window uploads the run sent and their files' bytes.
-	uploads     atomic.Int64
-	uploadBytes atomic.Int64
-	docs        mixSocketCounts
-	docOpen     atomic.Int64
-	docReconn   atomic.Int64
-	messages    mixMessageCounts
-	msgSent     atomic.Int64
-	msgOK       atomic.Int64
-	// credentials are the in-window requests by what they presented (presented): a person's
-	// sign-in, no credential, or an agent credential by kind. Every key a draw gives is made by
-	// newMixRun, so the map is only read while the run sends.
-	credentials map[string]*atomic.Int64
-	// live are the dashboard's live sockets (startLiveOpens), nil where the run started none, and
-	// liveOpened and liveClosed the sockets the window's opens of them started and closed.
+	setup                  *mixSetup
+	tags                   *mixTags
+	inflightCap            int64
+	counts                 map[string]*mixEntryCounts
+	numbers                *collector[effectsNumber]
+	writes                 *collector[mixWrite]
+	remapped               atomic.Int64
+	uploads                atomic.Int64
+	uploadBytes            atomic.Int64
+	docs                   mixSocketCounts
+	docOpen                atomic.Int64
+	docReconn              atomic.Int64
+	messages               mixMessageCounts
+	msgSent                atomic.Int64
+	msgOK                  atomic.Int64
+	credentials            map[string]*atomic.Int64
 	live                   *liveSockets
 	liveOpened, liveClosed atomic.Int64
-	// deadline is -receipt-deadline: a live socket a newer one closed within it of a write's
-	// answer is not owed the write's frames, which may still have been on their way. The
-	// dashboard's sockets read for it past winEnd (step.framesUntil), the window's end in Unix ns,
-	// so a write answered at the window's last instant has it for its frames too.
-	deadline time.Duration
-	winEnd   int64
-	lg       *log.Logger
+	deadline               time.Duration
+	winEnd                 int64
+	lg                     *log.Logger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -148,8 +109,6 @@ func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
 	return mr
 }
 
-// presented is the counter of what req presents: its caller kind for a person or an anonymous
-// caller, else the kind of its credential. A request no draw made counts nowhere.
 func (mr *mixRun) presented(req mixRequest) *atomic.Int64 {
 	key := req.credential
 	if key == "" {
@@ -161,8 +120,6 @@ func (mr *mixRun) presented(req mixRequest) *atomic.Int64 {
 	return &atomic.Int64{}
 }
 
-// newMixStep lays out a mix run's one population: the sessions the mix registers, which follow no
-// issue topic, and no event generator, since the mix's writes are entries of its own.
 func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	s := cfg.mixReplay
 	p := &population{name: populationBaseline, mix: cfg.mix, routes: cfg.routes, requests: s.totalPerSecond(),
@@ -170,9 +127,6 @@ func newMixStep(cfg runConfig, lg *log.Logger, nonce int64) *step {
 	return &step{cfg: cfg, lg: lg, nonce: nonce, pops: []*population{p}, ids: s.sessionIDs()}
 }
 
-// prepareMix reads the copy's own pools the replay draws from (its ids, the question-map sources
-// of the issues the issue read's spread names, the words of its titles) and plans the replay over
-// them, before the window opens.
 func (st *step) prepareMix(ctx context.Context) error {
 	s := st.cfg.mixReplay
 	pools, err := loadMixPools(ctx, st.cfg.ep.pg, s)
@@ -202,11 +156,6 @@ func (st *step) prepareMix(ctx context.Context) error {
 	return nil
 }
 
-// runMix sends the replay's requests open loop at the entries' rates together, each arrival
-// drawing its entry and its request from the population's request stream; done closes once every
-// request has returned. An arrival over the in-flight cap is dropped and counted. In the
-// pre-window phase (-phase-copies M) each arrival is a write sent M times at its offset, copy k to
-// replica k of its item (drawCopies), and an arrival is dropped whole.
 func (st *step) runMix(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
 	mr := st.mix
 	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
@@ -247,8 +196,6 @@ func (st *step) runMix(ctx context.Context, a *api, p *population) (load *reques
 	return load, closed
 }
 
-// send sends one request with its reader's validator, keeps what its answer tells the next, and
-// records it when it is in the window.
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, recs *collector[reqRec]) {
 	credentialKey := req.credential
 	if req.daemonProject != "" {
@@ -294,7 +241,6 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, rec
 	})
 }
 
-// markers are the counters of the replay's writes in the window, whose commit rows the run reads.
 func (mr *mixRun) markers() []int64 {
 	var out []int64
 	for _, w := range mr.writes.snapshot() {
@@ -305,9 +251,6 @@ func (mr *mixRun) markers() []int64 {
 	return out
 }
 
-// createdIssue reads the project and issue number of a POST /api/v1/issues 2xx answer from the
-// created issue's key (e.g. "ACME-11" is project ACME, number 11); ok is false when the answer
-// names no key of that shape.
 func createdIssue(body []byte) (project string, number int, ok bool) {
 	var ans struct {
 		Key string `json:"key"`
@@ -326,94 +269,41 @@ func createdIssue(body []byte) (project string, number int, ok bool) {
 	return ans.Key[:i], n, true
 }
 
-// mixWriteEventType maps every mix write route (method and mount, the keys of mixBodyGens) to the
-// one event its handler appends that carries the write's marker, or "" for a route whose write
-// carries no marker into any committed event. Counting the commit rows of a write's own event type,
-// not every row of its marker, tells a lost write (none) from a doubled one (more than one) without
-// counting the other marker-carrying events a write may append (an issue create's spec artifact). A
-// "" route's writes are left out of lost and doubled. Every route mixBodyGens serves has an entry
-// (TestEveryMixWriteRouteHasAnEventTypeEntry), each citing the handler it was read from.
 var mixWriteEventType = map[string]string{
-	// createIssue appends issue.created, whose payload carries the title and spec the marker is in
-	// (internal/dispatch/api/issue_create.go:655).
-	"POST /api/v1/issues": evIssueCreated,
-	// writeComment appends comment.created, carrying the body the marker is in
-	// (internal/dispatch/api/comment_create.go:1423).
-	"POST /api/v1/issues/{key}/comments": evCommentCreated,
-	// openAsk appends ask.opened, carrying the question the marker is in
-	// (internal/dispatch/api/asks.go:404).
-	"POST /api/v1/issues/{key}/asks": evAskOpened,
-	// createMessage appends message.created for a message with no in_reply_to, carrying the body the
-	// marker is in; the agent and issue message routes share it (internal/dispatch/api/messages.go:473).
-	"POST /api/v1/agents/{session_id}/messages": evMessageCreated,
-	"POST /api/v1/issues/{key}/messages":        evMessageCreated,
-	// patchIssue appends issue.updated for a non-closing write, naming the issue the marker's title
-	// is in (internal/dispatch/api/issue_patch.go:917).
-	"PATCH /api/v1/issues/{key}": evIssueUpdated,
-	// storeUpload appends artifact.created for a newly uploaded document, which the replay always
-	// uploads (a document named for the marker), carrying its name and content
-	// (internal/dispatch/api/artifacts.go:1052).
-	"POST /api/v1/issues/{key}/artifacts":   evArtifactCreated,
-	"POST /api/v1/projects/{key}/artifacts": evArtifactCreated,
-	// recordHandoff appends handoff.recorded, carrying only the id of the handoff whose body the
-	// marker is in (internal/dispatch/api/handoffs.go:198); the commit trigger reads the marker from
-	// the handoff that id names (commit-trigger.sql).
+	"POST /api/v1/issues":                        evIssueCreated,
+	"POST /api/v1/issues/{key}/comments":         evCommentCreated,
+	"POST /api/v1/issues/{key}/asks":             evAskOpened,
+	"POST /api/v1/agents/{session_id}/messages":  evMessageCreated,
+	"POST /api/v1/issues/{key}/messages":         evMessageCreated,
+	"PATCH /api/v1/issues/{key}":                 evIssueUpdated,
+	"POST /api/v1/issues/{key}/artifacts":        evArtifactCreated,
+	"POST /api/v1/projects/{key}/artifacts":      evArtifactCreated,
 	"POST /api/v1/issues/{key}/handoffs/{phase}": "handoff.recorded",
-	// recordResult appends result.recorded, carrying the observed text the marker is in
-	// (internal/dispatch/api/results.go:653).
-	"POST /api/v1/issues/{key}/results": "result.recorded",
-	// retractResult appends result.retracted, carrying the reason the marker is in
-	// (internal/dispatch/api/results_retract.go:170).
-	"POST /api/v1/results/{id}/retract": "result.retracted",
-	// editComment appends comment.edited, carrying the new body the marker is in
-	// (internal/dispatch/api/comment_actions.go:360).
-	"PATCH /api/v1/comments/{id}": evCommentEdited,
-	// the ask.answered transition carries the answer text the marker is in
-	// (internal/dispatch/api/ask_transitions.go:86).
-	"POST /api/v1/asks/{id}/answer": evAskAnswered,
+	"POST /api/v1/issues/{key}/results":          "result.recorded",
+	"POST /api/v1/results/{id}/retract":          "result.retracted",
+	"PATCH /api/v1/comments/{id}":                evCommentEdited,
+	"POST /api/v1/asks/{id}/answer":              evAskAnswered,
 
-	// The routes whose write carries no marker into any committed event, left out of lost and doubled:
-	//   - genClaim, genDesignGates and genRoleHolders send an actor-only or empty body with no
-	//     marker (mix_replay.go), so the events they append carry none.
-	"POST /api/v1/issues/{key}/claim":       "",
-	"PUT /api/v1/issues/{key}/design-gates": "",
-	"PUT /api/v1/issues/{key}/role-holders": "",
-	//   - genPlanRecord and genPlanReview send a fixed body with no marker (mix_replay.go).
-	"PUT /api/v1/issues/{key}/plans/{id}":      "",
-	"POST /api/v1/artifacts/{id}/plan-reviews": "",
-	//   - steps.go appends no event at all, so a step record and its rating emit none, marker or not.
-	"PUT /api/v1/issues/{key}/steps/{id}":        "",
-	"PUT /api/v1/issues/{key}/steps/{id}/rating": "",
-	//   - a dry-run result records nothing (internal/dispatch/api/results.go), so it appends no event.
-	"POST /api/v1/issues/{key}/results/dry-run": "",
-	//   - an approval request's ask.opened event carries the fixed approval question, not the summary
-	//     the marker is in (internal/dispatch/api/reviews.go:40-47, asks.go:404).
+	"POST /api/v1/issues/{key}/claim":               "",
+	"PUT /api/v1/issues/{key}/design-gates":         "",
+	"PUT /api/v1/issues/{key}/role-holders":         "",
+	"PUT /api/v1/issues/{key}/plans/{id}":           "",
+	"POST /api/v1/artifacts/{id}/plan-reviews":      "",
+	"PUT /api/v1/issues/{key}/steps/{id}":           "",
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":    "",
+	"POST /api/v1/issues/{key}/results/dry-run":     "",
 	"POST /api/v1/artifacts/{id}/approval-requests": "",
-	//   - genArtifactEdit sends no ops, so the edit changes nothing and writes no artifact.version
-	//     event its summary could ride (internal/dispatch/api/artifacts.go:2024, mix_replay.go).
-	"POST /api/v1/artifacts/{id}/edits": "",
-	//   - genDeploy names a commit as a hex digest of the marker, not the marker itself (mix_replay.go).
-	"POST /api/v1/deploys": "",
-	//   - the markdown round-trips write nothing (mix_replay.go).
-	"POST /api/v1/markdown/round-trip":      "",
-	"POST /api/v1/markdown/file-round-trip": "",
-	//   - the me/* read marks and the inbox dismiss send a mark with no marker (mix_replay.go).
-	"PUT /api/v1/me/documents/{id}/read": "",
-	"PUT /api/v1/me/issues/{key}/state":  "",
-	"PUT /api/v1/me/threads/{id}/read":   "",
-	"POST /api/v1/me/inbox/dismiss":      "",
+	"POST /api/v1/artifacts/{id}/edits":             "",
+	"POST /api/v1/deploys":                          "",
+	"POST /api/v1/markdown/round-trip":              "",
+	"POST /api/v1/markdown/file-round-trip":         "",
+	"PUT /api/v1/me/documents/{id}/read":            "",
+	"PUT /api/v1/me/issues/{key}/state":             "",
+	"PUT /api/v1/me/threads/{id}/read":              "",
+	"POST /api/v1/me/inbox/dismiss":                 "",
 }
 
-// effects is the run's effects.json record (effectsInput): its acknowledged in-window writes whose
-// route appends a marker-carrying event (mixWriteEventType), each with the count of commit rows the
-// database holds of its marker and that event type (commits, read back by readCommits with no second
-// query); the issue numbers its creates were answered with; and the live subscribers' missed and
-// out-of-order frames (frames), with the events missed. A write whose route appends no such event
-// is left out, as its route's entry records. The replay creates no blocked_by link, so
-// effectsInput.Links is empty. nonce names the run's markers.
 func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) effectsInput {
-	// One write can append several events that all carry its marker, so a copy of the write is a
-	// commit row of its marker and its own primary event type, not any row of its marker.
 	type markerType struct {
 		marker int64
 		typ    string
@@ -433,11 +323,6 @@ func (mr *mixRun) effects(nonce int64, commits []commitRow, frames mixFrames) ef
 		FramesReadAfterWindowS: frames.ReadAfterWindowS}
 }
 
-// framesSubscribers re-expresses the run's live-frame tally (frames) as effectsInput subscribers so
-// loadgen effects and the judge read effects.missed_frames and effects.out_of_order from
-// effects.json alone: one owner owed the frames it missed and got the rest, and one owner per
-// out-of-order frame whose two got seqs stand out of order. A run whose sockets were owed no frame
-// at all (Expected 0) has no subscriber, so the two frame measures are unmeasured, not a pass.
 func framesSubscribers(f mixFrames) []effectsSubscriber {
 	if f.Expected == 0 {
 		return nil
@@ -455,10 +340,6 @@ func framesSubscribers(f mixFrames) []effectsSubscriber {
 	return []effectsSubscriber{s}
 }
 
-// readMissedEventRows reads, after the window, the copy's events rows (pgURL) of in's first
-// effectsFaultsListed missed events, the ones effects-faults.json lists, into each one's
-// InEventsTable and EventsRow. A read that fails names why in MissedEventsReadError and leaves
-// InEventsTable null.
 func (in *effectsInput) readMissedEventRows(ctx context.Context, pgURL string) {
 	listed := in.MissedEvents[:min(len(in.MissedEvents), effectsFaultsListed)]
 	if len(listed) == 0 {
@@ -482,7 +363,6 @@ func (in *effectsInput) readMissedEventRows(ctx context.Context, pgURL string) {
 	}
 }
 
-// readEventRows reads the events rows whose ids are ids over a direct Postgres connection, by id.
 func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]effectsEventRow, error) {
 	conn, err := pgx.Connect(ctx, pgURL)
 	if err != nil {
@@ -519,16 +399,8 @@ func readEventRows(ctx context.Context, pgURL string, ids []int64) (map[int64]ef
 	return out, nil
 }
 
-// mixLiveOpenStream is the stream the live socket's opens are drawn on (startLiveOpens).
 const mixLiveOpenStream = 0x6c6976
 
-// startLiveOpens opens live sockets of the dashboard d at the rate of the live socket's entry
-// (mixSetup.liveOpens), open loop on stream mixLiveOpenStream from the warm-up on. Each open is a
-// viewer reopening the dashboard, whose new socket closes the viewer's older one once its
-// subscription has started (liveSockets.replace), so the sockets open stay the standing count.
-// An open in the window is the entry's offered request, its dial a request record of the entry
-// in recs, and its socket and those it closed the window's opened and closed. done closes once
-// the schedule has ended. An SSE dashboard has no socket to open.
 func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collector[reqRec]) <-chan struct{} {
 	mr := st.mix
 	mr.live = d.sockets
@@ -568,9 +440,6 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, recs *collecto
 	return done
 }
 
-// startDocSockets opens the replay's document sockets on /ws/doc/{room}, each on a room the
-// mix's room spread draws (an artifact of the copy by K4's id rule), as person-doc-<i>, and
-// reopens each that ends until ctx does.
 func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	mr := st.mix
 	var wg sync.WaitGroup
@@ -605,8 +474,6 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 				}
 				opened = true
 				mr.docOpen.Add(1)
-				// The server keeps a socket that sends the editor's opening handshake; a reader
-				// that only reads is dropped (mixDocHandshake).
 				if err := mixDocHandshake(conn, room, schema); err != nil {
 					_ = conn.Close()
 					mr.docOpen.Add(-1)
@@ -629,10 +496,6 @@ func (st *step) startDocSockets(ctx context.Context) *sync.WaitGroup {
 	return &wg
 }
 
-// mixDocHandshake sends a document socket's opening frames the editor sends
-// (packages/dispatch/web/src/features/doc/connection.ts): the Hocuspocus auth token, the page's
-// schema version, and sync step 1, so the server admits the socket and answers the room's sync.
-// The socket is read-only: the replay observes the room and never writes an update to it.
 func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
 	auth := encoding.EncodeBytes(func(e *encoding.Encoder) {
 		e.WriteVarUint(hocuspocusAuthToken)
@@ -645,8 +508,6 @@ func mixDocHandshake(conn *websocket.Conn, room, schema string) error {
 	return conn.WriteMessage(websocket.BinaryMessage, hocuspocusFrame(room, hocuspocusSync, ygsync.EncodeSyncStep1(crdt.New())))
 }
 
-// docRooms are n rooms: the room hole's source values by its spread, each mapped to a replica,
-// else the copy's own ids of the room's table.
 func (s *mixSetup) docRooms(n int) []string {
 	r := rand.New(rand.NewPCG(s.opt.rngSeed, 0x646f63))
 	_, room := holeResolver(mixDocSocketRoute, "room")
@@ -681,8 +542,6 @@ func (s *mixSetup) docRooms(n int) []string {
 	return out
 }
 
-// startMessages addresses one message to one in twenty of the registered sessions, each at a time
-// of the window drawn from its own stream, as a person, so some answers polls answer non-empty.
 func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	mr := st.mix
 	var wg sync.WaitGroup
@@ -711,10 +570,6 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	return &wg
 }
 
-// mixSocketCounts are one socket route's sockets: those the run opens, those open at the window's
-// end, and the reopenings after a socket ended. Of the live sockets, WindowOpened are those the
-// window's GET /ws/live opens started (startLiveOpens) and WindowClosed the started sockets those
-// opens closed; the document sockets have neither.
 type mixSocketCounts struct {
 	Registered   int   `json:"registered"`
 	Open         int64 `json:"open"`
@@ -723,108 +578,71 @@ type mixSocketCounts struct {
 	WindowClosed int64 `json:"window_closed,omitempty"`
 }
 
-// mixMessageCounts are the messages addressed to sessions: the sessions, the messages sent and
-// those answered 2xx.
 type mixMessageCounts struct {
 	Sessions int   `json:"sessions"`
 	Sent     int64 `json:"sent"`
 	OK       int64 `json:"ok"`
 }
 
-// mixRecord is summary.json's mix: the base mix, the copy, the multiples and the changes, and per
-// entry what was offered, sent, answered and dropped, with the replay's 304 share beside the
-// mix's. The judge marks the run unmeasured when an entry sent less than
-// mixUnmeasuredBelow of what it was offered (Unmeasured). The planned entries, GET /ws/live's
-// opens among them, and Sockets, the other socket routes the run held sockets of, are what
-// judge-input judges the families and the routes over routeDailyJudged a day by.
 type mixRecord struct {
-	MixSHA256       string           `json:"mix_sha256"`
-	CopySHA256      string           `json:"copy_sha256"`
-	MixHour         string           `json:"mix_hour"`
-	RateMultiple    float64          `json:"rate_multiple"`
-	Tenfold         mixTenfold       `json:"tenfold"`
-	SessionMultiple float64          `json:"session_multiple"`
-	CorpusMultiple  int              `json:"corpus_multiple"`
-	Changes         []mixChange      `json:"changes,omitempty"`
-	Only            string           `json:"only,omitempty"`
-	Entries         []mixEntryRecord `json:"entries"`
-	Sockets         []mixSocketPlan  `json:"sockets,omitempty"`
-	Unmeasured      bool             `json:"unmeasured"`
-	// UnmeasuredEntries name the entries that sent less than mixUnmeasuredBelow of their offer.
-	UnmeasuredEntries []string `json:"unmeasured_entries,omitempty"`
-	// Remapped counts the in-window requests' keys the copy does not hold, drawn again from their
-	// project.
-	Remapped int64 `json:"remapped"`
-	// Presented are the in-window requests by what each presented: user for a person's sign-in,
-	// anonymous for none, else the kind of the agent credential (mix_credentials.go).
-	Presented map[string]int64 `json:"presented"`
-	// Uploads are the run's uploads beside the copy's uploads whose sizes they were drawn from.
-	Uploads        mixUploadCounts `json:"uploads"`
-	Sessions       int             `json:"sessions"`
-	PollsPerSecond float64         `json:"polls_per_second"`
-	// LiveSockets are the browser sockets the run held on /ws/live, the dashboard's own
-	// (startDashboard): registered, open at the window's end, reopened after an earlier connection
-	// ended, and those the window's opens started and closed; DocSockets the document sockets
-	// counted the same way.
-	LiveSockets mixSocketCounts  `json:"live_sockets"`
-	DocSockets  mixSocketCounts  `json:"doc_sockets"`
-	Messages    mixMessageCounts `json:"messages"`
-	// Writes are the marked writes of the window, Committed those whose event the commit rows
-	// hold, CommitTimes those rows with a commit time (none with track_commit_timestamp off).
-	Writes      int          `json:"writes"`
-	Committed   int          `json:"committed"`
-	CommitTimes int          `json:"commit_times"`
-	LeftOut     []mixLeftOut `json:"left_out,omitempty"`
-	Frames      mixFrames    `json:"frames"`
+	MixSHA256         string           `json:"mix_sha256"`
+	CopySHA256        string           `json:"copy_sha256"`
+	MixHour           string           `json:"mix_hour"`
+	RateMultiple      float64          `json:"rate_multiple"`
+	Tenfold           mixTenfold       `json:"tenfold"`
+	SessionMultiple   float64          `json:"session_multiple"`
+	CorpusMultiple    int              `json:"corpus_multiple"`
+	Changes           []mixChange      `json:"changes,omitempty"`
+	Only              string           `json:"only,omitempty"`
+	Entries           []mixEntryRecord `json:"entries"`
+	Sockets           []mixSocketPlan  `json:"sockets,omitempty"`
+	Unmeasured        bool             `json:"unmeasured"`
+	UnmeasuredEntries []string         `json:"unmeasured_entries,omitempty"`
+	Remapped          int64            `json:"remapped"`
+	Presented         map[string]int64 `json:"presented"`
+	Uploads           mixUploadCounts  `json:"uploads"`
+	Sessions          int              `json:"sessions"`
+	PollsPerSecond    float64          `json:"polls_per_second"`
+	LiveSockets       mixSocketCounts  `json:"live_sockets"`
+	DocSockets        mixSocketCounts  `json:"doc_sockets"`
+	Messages          mixMessageCounts `json:"messages"`
+	Writes            int              `json:"writes"`
+	Committed         int              `json:"committed"`
+	CommitTimes       int              `json:"commit_times"`
+	LeftOut           []mixLeftOut     `json:"left_out,omitempty"`
+	Frames            mixFrames        `json:"frames"`
 }
 
-// mixFrames are the live sockets' frames of the run's own committed marked writes: each socket
-// should get each such event it was owed once (Expected, liveOwed), Got those that came by the end
-// of the sockets' read, ReadAfterWindowS seconds after the window's end (step.framesUntil), Missed
-// the difference, and OutOfOrder those whose id was not above the previous frame's of the same
-// owner on the same connection. The run re-expresses Missed and OutOfOrder as effects.json's
-// subscribers (framesSubscribers), from which effects.missed_frames and effects.out_of_order are
-// judged.
 type mixFrames struct {
-	Events           int     `json:"events"`
-	Expected         int     `json:"expected"`
-	Got              int     `json:"got"`
-	Missed           int     `json:"missed"`
-	OutOfOrder       int     `json:"out_of_order"`
-	ReadAfterWindowS float64 `json:"read_after_window_s"`
-	// LastAt is when the last frame Got counts arrived, zero for none, and MissedEvents the events
-	// fewer sockets got than were owed them, in id order: effects-faults.json's, not summary.json's.
-	LastAt       time.Time            `json:"-"`
-	MissedEvents []effectsMissedEvent `json:"-"`
+	Events           int                  `json:"events"`
+	Expected         int                  `json:"expected"`
+	Got              int                  `json:"got"`
+	Missed           int                  `json:"missed"`
+	OutOfOrder       int                  `json:"out_of_order"`
+	ReadAfterWindowS float64              `json:"read_after_window_s"`
+	LastAt           time.Time            `json:"-"`
+	MissedEvents     []effectsMissedEvent `json:"-"`
 }
 
-// mixEntryRecord is one entry of the run.
 type mixEntryRecord struct {
-	Name      string      `json:"name"`
-	Method    string      `json:"method"`
-	Route     string      `json:"route"`
-	Family    routeFamily `json:"family"`
-	Kind      routeKind   `json:"kind"`
-	PerSecond float64     `json:"per_second"`
-	// RequestsPerDay is the requests a day of the named day the entry stands for after the
-	// changes (mixEntry.perDay).
-	RequestsPerDay float64 `json:"requests_per_day"`
-	Offered        int64   `json:"offered"`
-	Sent           int64   `json:"sent"`
-	Answered       int64   `json:"answered"`
-	Dropped        int64   `json:"dropped"`
-	OK             int64   `json:"ok"`
-	// NotModifiedShare is the replay's share of answered requests that were 304, MixNotModified
-	// the mix's.
-	NotModifiedShare    float64 `json:"not_modified_share"`
-	MixNotModifiedShare float64 `json:"mix_not_modified_share"`
-	Unmeasured          bool    `json:"unmeasured"`
-	// LatencyMs is the harness's own latency of the entry, a diagnostic beside the server's series
-	// of its route, which the entries that share a label share.
-	LatencyMs stat `json:"latency_ms"`
+	Name                string      `json:"name"`
+	Method              string      `json:"method"`
+	Route               string      `json:"route"`
+	Family              routeFamily `json:"family"`
+	Kind                routeKind   `json:"kind"`
+	PerSecond           float64     `json:"per_second"`
+	RequestsPerDay      float64     `json:"requests_per_day"`
+	Offered             int64       `json:"offered"`
+	Sent                int64       `json:"sent"`
+	Answered            int64       `json:"answered"`
+	Dropped             int64       `json:"dropped"`
+	OK                  int64       `json:"ok"`
+	NotModifiedShare    float64     `json:"not_modified_share"`
+	MixNotModifiedShare float64     `json:"mix_not_modified_share"`
+	Unmeasured          bool        `json:"unmeasured"`
+	LatencyMs           stat        `json:"latency_ms"`
 }
 
-// record is the run's mixRecord from its in-window request records and the commit rows read.
 func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame, live mixSocketCounts) *mixRecord {
 	s := mr.setup
 	live.WindowOpened, live.WindowClosed = mr.liveOpened.Load(), mr.liveClosed.Load()
@@ -902,13 +720,8 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	return out
 }
 
-// liveWrite is when the run sent a write and read its answer, Unix ns.
 type liveWrite struct{ sent, acked int64 }
 
-// framesOf tallies the live sockets' frames of the events of commits (mixFrames): standing is the
-// sockets the dashboard held (-live), and the lives of mr.live say when each socket, those the
-// window's opens started among them, subscribed and was closed. An event is missed where fewer of
-// the sockets owed it got a frame of it than were owed it.
 func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int) mixFrames {
 	byMarker := map[int64]mixWrite{}
 	for _, w := range mr.writes.snapshot() {
@@ -918,8 +731,6 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	for _, c := range commits {
 		written[c.EventID] = c
 	}
-	// The events in the order their writes were sent, bySent their writes in that order, and index
-	// each event's place in it.
 	ordered := slices.SortedFunc(maps.Values(written), func(a, b commitRow) int {
 		return cmp.Or(cmp.Compare(byMarker[a.Marker].sent, byMarker[b.Marker].sent), cmp.Compare(a.EventID, b.EventID))
 	})
@@ -940,8 +751,6 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	}
 	out := mixFrames{Events: len(ordered), ReadAfterWindowS: mr.deadline.Seconds()}
 	var last int64
-	// Each (event's place, socket) of a frame Got counts, so that a socket's second frame of one
-	// event counts it as got once.
 	var gotPairs []uint64
 	for _, f := range frames {
 		i, ok := index[f.id]
@@ -975,13 +784,6 @@ func (mr *mixRun) framesOf(commits []commitRow, frames []liveFrame, standing int
 	return out
 }
 
-// liveOwed says which events each live socket was owed. A standing socket is owed every one, as
-// one that never started is, and a socket an open started those whose write it had subscribed
-// before the write was sent; neither is owed one a newer socket of its viewer closed it before,
-// or within the receipt deadline after, the write was answered. An event written across either
-// edge is owed to no socket of that edge, whose frame may come or not with nothing wrong, as
-// sessionWindow.classify places a session's edges. A write answered at or after end, the window's
-// end, is not the window's, and no socket is owed its event.
 type liveOwed struct {
 	standing int
 	lives    []liveLife
@@ -1004,8 +806,6 @@ func (o liveOwed) owes(socket int, w liveWrite) bool {
 	return socket < o.standing || life.subscribed != 0 && w.sent >= life.subscribed
 }
 
-// tally adds one to owed[i] for each write bySent[i], the writes in the order they were sent, that
-// socket was owed.
 func (o liveOwed) tally(socket int, bySent []liveWrite, owed []int) {
 	life := o.life(socket)
 	from := 0
@@ -1026,11 +826,6 @@ func (o liveOwed) tally(socket int, bySent []liveWrite, owed []int) {
 	}
 }
 
-// mixUploadCounts are a run's uploads: the in-window uploads it sent and their files' bytes, and the
-// copy's uploads whose sizes it drew from, made from DayFrom to DayTo, their count and bytes, which
-// a reader holds beside production's file store's writes and bytes of the mix's day. Of says whose
-// uploads those are: the mix's day's, or on a copy of the seed, which holds none of that day, the
-// seed's own (mixSetup.uploadWindow).
 type mixUploadCounts struct {
 	Sent      int64     `json:"sent"`
 	SentBytes int64     `json:"sent_bytes"`
@@ -1041,7 +836,6 @@ type mixUploadCounts struct {
 	DayBytes  int64     `json:"day_bytes"`
 }
 
-// The uploads mixUploadCounts.Of names, and the words a refusal and the log name each by.
 const (
 	mixUploadsOfDay  = "mix_day"
 	mixUploadsOfSeed = "seed"
@@ -1049,15 +843,12 @@ const (
 
 var mixUploadsWords = map[string]string{mixUploadsOfDay: "the mix's day", mixUploadsOfSeed: "the seed"}
 
-// uploadCounts are the run's uploads, sent of them and their files' bytes, beside the copy's
-// uploads it drew their sizes from (uploadWindow).
 func (s *mixSetup) uploadCounts(sent, sentBytes int64) mixUploadCounts {
 	of, from, to := s.uploadWindow()
 	return mixUploadCounts{Sent: sent, SentBytes: sentBytes, Of: of, DayFrom: from, DayTo: to,
 		DayFiles: len(s.pools.uploadSizes), DayBytes: sumSizes(s.pools.uploadSizes)}
 }
 
-// sumSizes is the sum of sizes.
 func sumSizes(sizes []int) int64 {
 	var sum int64
 	for _, n := range sizes {

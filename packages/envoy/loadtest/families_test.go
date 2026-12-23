@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/cmd/dispatch/mounted_paths.go TestEveryMountedRouteHasOneFamily parses the process's routing.Mount declarations for the probes and /metrics
-
 import (
 	"cmp"
 	"go/ast"
@@ -120,8 +118,6 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	}
 }
 
-// notWorkload are the mounts that serve no work of Dispatch's clients, beside the test hooks: the
-// web app's files, dev sign-in mode's route, and the process's probes and /metrics.
 var notWorkload = map[string]bool{
 	"/":                     true,
 	"GET /auth/_dev/signin": true,
@@ -131,9 +127,6 @@ var notWorkload = map[string]bool{
 	"GET /metrics":          true,
 }
 
-// isWorkload is whether a mount serves the work of Dispatch's clients: a route of the API at
-// either version, a websocket, a sign-in route or the GitHub proxy. A test hook, which the server
-// declares one (api.MountedRoute.TestHook), and a mount notWorkload holds are no workload.
 func isWorkload(route dispatchapi.MountedRoute) bool {
 	return !route.TestHook() && !notWorkload[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})]
 }
@@ -165,11 +158,6 @@ func TestATestHookIsTheServersDeclarationNotItsPath(t *testing.T) {
 	}
 }
 
-// serverMounts is every mount of a Dispatch process, each once, sorted by pattern and then
-// method: api.DeclaredRoutes, which reads the route table and the routing declarations of the
-// packages this test links, the router's (internal/dispatch/routes/mounted_paths.go) among them,
-// and the process's own declarations (cmd/dispatch/mounted_paths.go), read from their source,
-// since no test links a package main.
 func serverMounts(t *testing.T) []dispatchapi.MountedRoute {
 	t.Helper()
 	mounts := dispatchapi.DeclaredRoutes()

@@ -26,8 +26,8 @@ import (
 func TestMixRecordReadsTheDocSocketOpenCountCapturedBeforeCancel(t *testing.T) {
 	t.Parallel()
 	mr := &mixRun{setup: &mixSetup{}, counts: map[string]*mixEntryCounts{}, writes: newCollector[mixWrite](1)}
-	mr.docOpen.Store(5) // the live atomic; a real run's would be 0 here, after cancel
-	mr.docs.Open = 3    // the count execute captured before cancel, while the sockets were open
+	mr.docOpen.Store(5)
+	mr.docs.Open = 3
 	rec := mr.record(nil, nil, nil, mixSocketCounts{})
 	if rec.DocSockets.Open != 3 {
 		t.Errorf("doc_sockets.open = %d, want the count captured before cancel (3), not the live atomic", rec.DocSockets.Open)
@@ -69,9 +69,6 @@ func TestDocRoomsDrawOnlyIdsTheCopyHolds(t *testing.T) {
 	}
 }
 
-// missedEventRun is a run of two events owed to two standing sockets in a window that ends at
-// 100 ns: deploy.recorded 501, of a POST /api/v1/deploys, which neither socket got, and
-// comment.created 502, which both got, the later at 51 ns.
 func missedEventRun() (*mixRun, []commitRow, []liveFrame) {
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
 	mr.winEnd = 100
@@ -208,18 +205,14 @@ func TestAWriteAnsweredAfterTheWindowsEndIsOwedToNoSocket(t *testing.T) {
 	st.openWindow(time.Unix(1_000, 0))
 	mr := st.mix
 	at := func(d time.Duration) int64 { return st.winEnd.Add(d).UnixNano() }
-	// Sockets 0 and 1 stand from before the window; socket 2 opens 8 s before its end, closing
-	// socket 0.
 	mr.live = &liveSockets{standing: 2, socks: []*liveSocket{
 		{life: liveLife{subscribed: at(-20 * time.Second), closed: at(-8 * time.Second)}},
 		{life: liveLife{subscribed: at(-20 * time.Second)}},
 		{life: liveLife{subscribed: at(-8 * time.Second)}}}}
-	// Marker 1 is answered 1 ms before the end, marker 2 1 ms after it and marker 3 at it.
 	for m, acked := range map[int64]time.Duration{1: -time.Millisecond, 2: time.Millisecond, 3: 0} {
 		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, sent: at(acked - 40*time.Millisecond), acked: at(acked)})
 	}
 	commits := []commitRow{{EventID: 501, Type: "comment.created", Marker: 1}, {EventID: 502, Type: "comment.created", Marker: 2}, {EventID: 503, Type: "comment.created", Marker: 3}}
-	// Sockets 1 and 2 get the frames of 501 and 502 50 ms after the end; no socket gets 503's.
 	var frames []liveFrame
 	for _, socket := range []int{1, 2} {
 		for _, id := range []int64{501, 502} {
@@ -242,7 +235,6 @@ func TestTheDashboardStopsCountingFramesAtTheReceiptDeadlineAfterTheWindow(t *te
 	st.mix = newMixRun(&mixSetup{}, st.lg)
 	st.mix.deadline = st.cfg.receiptDeadline
 	st.openWindow(time.Unix(1_000, 0))
-	// Without -live the dashboard opens no socket; its frame hook is the one every socket calls.
 	d := st.startDashboard(context.Background(), "", nil)
 	defer d.wait()
 	at := func(off time.Duration) int64 { return st.winEnd.Add(off).UnixNano() }

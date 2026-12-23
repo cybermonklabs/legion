@@ -15,53 +15,31 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// The reads mix-fetch and route-census make as this process's Google identity: Cloud Logging's
-// entries:list over the request-log view, Cloud Monitoring's time series of the container's log
-// entries and Managed Prometheus's PromQL of the listener's live sessions.
-
-// loggingBase is Cloud Logging's v2 API.
 const loggingBase = "https://logging.googleapis.com"
 
-// loggingPageSize is the most entries one entries:list page may hold.
 const loggingPageSize = 1000
 
-// loggingPerMinute bounds the harness's Logging requests a minute: half the project's quota of 60
-// (https://cloud.google.com/logging/quotas), so the reads keep room for everyone else's.
 const loggingPerMinute = 30
 
-// loggingAttempts is how many times one page is asked for before its read fails: an answer of 429
-// or 5xx, or a request that did not reach Logging, is asked again after a wait that doubles.
 const loggingAttempts = 4
 
-// loggingPacing is how far apart the reads go: every is the least time between two requests,
-// retry the first wait before a page is asked again. The commands read at loggingPerMinute; a
-// test reads with no wait.
 type loggingPacing struct {
 	every time.Duration
 	retry time.Duration
 }
 
-// loggingQuota is the pacing the commands read at.
 var loggingQuota = loggingPacing{every: time.Minute / loggingPerMinute, retry: 10 * time.Second}
 
-// requestFilter is the request lines of the view: the Dispatch container's lines whose message is
-// the request line's, matched whole (accesslog.Message).
 const requestFilter = `resource.type="k8s_container" resource.labels.namespace_name="dispatch" resource.labels.container_name="envoy-dispatch" textPayload:"msg=\"dispatch: request\""`
 
-// logEntryFilter selects the same container's log_entry_count series in Cloud Monitoring.
 const logEntryFilter = `metric.type="logging.googleapis.com/log_entry_count" AND resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND resource.labels.container_name="envoy-dispatch"`
 
-// logEntryMetric is the series mixTotals.LogEntries is read from.
 const logEntryMetric = "logging.googleapis.com/log_entry_count"
 
-// timeFilter is the filter's clause of the entries from from to to, [from, to).
 func timeFilter(from, to time.Time) string {
 	return fmt.Sprintf(`timestamp>=%q timestamp<%q`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 }
 
-// routeFilter is the filter's clause of one route's request lines: the line's method and route
-// side by side, as its fixed field order writes them (accesslog's write), and the route alone for
-// a mount that takes every method.
 func routeFilter(method, route string) string {
 	text := "route=" + route + " "
 	if method != "" {
@@ -70,16 +48,13 @@ func routeFilter(method, route string) string {
 	return "textPayload:" + strconv.Quote(text)
 }
 
-// loggingReader reads entries from the views at most once each pacing.every, and counts what it
-// read.
 type loggingReader struct {
-	client *http.Client
-	base   string
-	tokens oauth2.TokenSource
-	views  []string
-	pacing loggingPacing
-	last   time.Time
-	// requests, pages and lines are what every read so far asked for and read.
+	client                 *http.Client
+	base                   string
+	tokens                 oauth2.TokenSource
+	views                  []string
+	pacing                 loggingPacing
+	last                   time.Time
 	requests, pages, lines int64
 }
 
@@ -96,10 +71,6 @@ type entriesListPage struct {
 	NextPageToken string         `json:"nextPageToken"`
 }
 
-// read hands each page of the entries filter selects, oldest first, pageSize at most a page, to
-// each, and asks for the next page until the answer names none or each returns false. A page
-// that holds no entry and names a next one (Logging answers so while it searches) is asked on.
-// A page that cannot be read is an error naming filter.
 func (lr *loggingReader) read(ctx context.Context, filter string, pageSize int, each func([]loggingEntry) bool) error {
 	req := entriesListRequest{ResourceNames: lr.views, Filter: filter, OrderBy: "timestamp asc", PageSize: pageSize}
 	for {
@@ -116,7 +87,6 @@ func (lr *loggingReader) read(ctx context.Context, filter string, pageSize int, 
 	}
 }
 
-// page is one page of req, asked again (loggingAttempts) while Logging answers 429 or 5xx.
 func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entriesListPage, error) {
 	var lastErr error
 	wait := lr.pacing.retry
@@ -142,7 +112,6 @@ func (lr *loggingReader) page(ctx context.Context, req entriesListRequest) (entr
 	return entriesListPage{}, lastErr
 }
 
-// pace waits until pacing.every has passed since the last request.
 func (lr *loggingReader) pace(ctx context.Context) error {
 	if lr.pacing.every > 0 && !lr.last.IsZero() {
 		if !sleepUntil(ctx, lr.last.Add(lr.pacing.every)) {
@@ -153,7 +122,6 @@ func (lr *loggingReader) pace(ctx context.Context) error {
 	return nil
 }
 
-// once asks for one page; again is whether a failure is one to ask again after.
 func (lr *loggingReader) once(ctx context.Context, req entriesListRequest) (page entriesListPage, again bool, err error) {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -180,15 +148,12 @@ func (lr *loggingReader) once(ctx context.Context, req entriesListRequest) (page
 		again = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
 		return page, again, fmt.Errorf("the read of %s failed: Cloud Logging answered %d: %s", req.Filter, resp.StatusCode, trunc(b))
 	}
-	// The page is decoded from the answer as it streams: the reader keeps no page's bytes.
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		return entriesListPage{}, true, fmt.Errorf("the read of %s failed: Cloud Logging's answer did not decode as an entries page: %w", req.Filter, err)
 	}
 	return page, false, nil
 }
 
-// monitoringGet is the body of a GET of Cloud Monitoring's endpoint with query q, refused by name
-// on any status but 200.
 func monitoringGet(ctx context.Context, client *http.Client, tokens oauth2.TokenSource, endpoint string, q url.Values, what string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
 	if err != nil {
@@ -214,9 +179,6 @@ func monitoringGet(ctx context.Context, client *http.Client, tokens oauth2.Token
 	return b, nil
 }
 
-// readLogEntryCount is the container's log entries of every kind from from to to: the sum of
-// logEntryMetric's points over the span, summed across its series (each log and severity) and
-// aligned by the hour. A span with no point is refused: a count nobody read is no zero.
 func readLogEntryCount(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, project string, from, to time.Time) (int64, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/v3/projects/" + url.PathEscape(project) + "/timeSeries"
 	var total int64
@@ -265,13 +227,11 @@ func readLogEntryCount(ctx context.Context, client *http.Client, base string, to
 	return total, nil
 }
 
-// promPoint is one sample of a PromQL range answer.
 type promPoint struct {
 	At    time.Time
 	Value float64
 }
 
-// promRangeAnswer is Managed Prometheus's answer to query_range, in Prometheus's HTTP API shape.
 type promRangeAnswer struct {
 	Status string `json:"status"`
 	Error  string `json:"error"`
@@ -284,12 +244,6 @@ type promRangeAnswer struct {
 	} `json:"data"`
 }
 
-// readPromRange is the one series query answers from from to to, a sample each step, read from
-// Managed Prometheus's query_range. base is the Managed Prometheus query base the operator passes
-// (a required flag), down to its project path and .../location/global/prometheus; this appends only
-// api/v1/query_range, so no listener route is named by a literal of this package. An answer of no
-// series, or of more than one, is refused: the query must name the one series it means (sum(...)
-// for a series a process each).
 func readPromRange(ctx context.Context, client *http.Client, base string, tokens oauth2.TokenSource, query string, from, to time.Time, step time.Duration) ([]promPoint, error) {
 	endpoint := strings.TrimSuffix(base, "/") + "/api/v1/query_range"
 	q := url.Values{}

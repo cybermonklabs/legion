@@ -62,7 +62,6 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
-# Help comes before resolve_paths, which makes the root.
 for arg in "$@"; do
   case $arg in -h | --help) help_text ;; esac
 done

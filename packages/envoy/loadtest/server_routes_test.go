@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/api/*.go TestTheResultsAndDeployFamiliesAreTheServersRoutesByHandler and TestEveryIDHoleOfTheServerNamesATable parse the api package's route declarations, the handler each names, the kind of item its {id} names, and the calls each handler makes
-
 import (
 	"bytes"
 	"encoding/json"
@@ -24,13 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// The server's own reading of its routes, which the tests below hold the replay's and the judge's
-// lists to: its workload mounts (api.DeclaredRoutes), the OpenAPI documents it renders of each
-// version from its route rows (api.RenderOpenAPI), with each read's declared query and each write's
-// declared body, and its route declarations read from the api package's source, with the handler
-// each names.
-
-// serverWorkloadRoutes are the workload routes the server mounts, by method, sorted by pattern.
 func serverWorkloadRoutes(method string) []dispatchapi.MountedRoute {
 	var out []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
@@ -41,7 +32,6 @@ func serverWorkloadRoutes(method string) []dispatchapi.MountedRoute {
 	return out
 }
 
-// serverWrites are the workload routes the server mounts with a method that writes.
 func serverWrites() []dispatchapi.MountedRoute {
 	var out []dispatchapi.MountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
@@ -52,14 +42,12 @@ func serverWrites() []dispatchapi.MountedRoute {
 	return out
 }
 
-// openAPIDocument is one rendered OpenAPI document and the compiler its schemas compile with.
 type openAPIDocument struct {
 	location string
 	document map[string]any
 	compiler *jsonschema.Compiler
 }
 
-// serverOpenAPI are the documents the server renders, /api/v1's then /api/v2's.
 var serverOpenAPI = sync.OnceValues(func() ([]*openAPIDocument, error) {
 	files, err := dispatchapi.RenderOpenAPI()
 	if err != nil {
@@ -86,8 +74,6 @@ var serverOpenAPI = sync.OnceValues(func() ([]*openAPIDocument, error) {
 	return out, nil
 })
 
-// openAPIOperation is the operation of method at pattern in the document that holds it, and that
-// document; nil for a route neither document describes (a socket, a sign-in route).
 func openAPIOperation(t *testing.T, method, pattern string) (map[string]any, *openAPIDocument) {
 	t.Helper()
 	docs, err := serverOpenAPI()
@@ -104,7 +90,6 @@ func openAPIOperation(t *testing.T, method, pattern string) (map[string]any, *op
 	return nil, nil
 }
 
-// resolved is node with a "$ref" within doc followed.
 func (doc *openAPIDocument) resolved(node map[string]any) map[string]any {
 	for range 8 {
 		ref, ok := node["$ref"].(string)
@@ -122,8 +107,6 @@ func (doc *openAPIDocument) resolved(node map[string]any) map[string]any {
 	return node
 }
 
-// declaredQuery is each query field method at pattern declares, by name, with whether it is
-// required; the session field every operation carries is left out.
 func declaredQuery(t *testing.T, method, pattern string) map[string]bool {
 	t.Helper()
 	op, doc := openAPIOperation(t, method, pattern)
@@ -145,8 +128,6 @@ func declaredQuery(t *testing.T, method, pattern string) map[string]bool {
 	return out
 }
 
-// multipartFields are the fields of the multipart/form-data body method at pattern declares; nil
-// for a route that declares none.
 func multipartFields(t *testing.T, method, pattern string) []string {
 	t.Helper()
 	op, doc := openAPIOperation(t, method, pattern)
@@ -164,8 +145,6 @@ func multipartFields(t *testing.T, method, pattern string) []string {
 	return sortedKeys(properties)
 }
 
-// requestBody is the schema of the JSON body method at pattern declares, compiled, and the fields
-// it names; nil for a route that declares none.
 func requestBody(t *testing.T, method, pattern string) (*jsonschema.Schema, []string) {
 	t.Helper()
 	op, doc := openAPIOperation(t, method, pattern)
@@ -191,9 +170,6 @@ func requestBody(t *testing.T, method, pattern string) (*jsonschema.Schema, []st
 	return schema, sortedKeys(properties)
 }
 
-// apiDeclaration is one route declaration of the server's api package as its source reads: the
-// method, the patterns it is mounted at, the method of *server that answers it, and the kind of
-// item its {id} names where it states one (idRoute.Kind).
 type apiDeclaration struct {
 	method   string
 	patterns []string
@@ -202,22 +178,16 @@ type apiDeclaration struct {
 	at       string
 }
 
-// apiSource is the server's api package read from its source: each route declaration, each
-// method of *server with the methods of *server it calls on its own receiver, and the query keys
-// its decoder reads as a page, an order or a cut of a read, with what each is.
 type apiSource struct {
 	declarations []apiDeclaration
 	calls        map[string]map[string]bool
 	modifiers    map[string]string
 }
 
-// apiPackageDir is the server's api package, from this one.
 const apiPackageDir = "../internal/dispatch/api"
 
 var theAPISource = sync.OnceValues(readAPISource)
 
-// readAPISource reads every declareRoute (a /api/v1 route file or a test hook) and declareRow (a
-// row of /api/v2, and of /api/v1 too unless it is onlyV2) of the api package's non-test files.
 func readAPISource() (apiSource, error) {
 	fset := token.NewFileSet()
 	files, err := gosource.ParseDir(fset, apiPackageDir, gosource.AllNonTest)
@@ -334,7 +304,6 @@ func readAPISource() (apiSource, error) {
 	return src, nil
 }
 
-// serverReceiver is the name of decl's receiver where it is a method of *server, "" otherwise.
 func serverReceiver(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) != 1 || len(decl.Recv.List[0].Names) != 1 {
 		return ""
@@ -345,9 +314,6 @@ func serverReceiver(decl *ast.FuncDecl) string {
 	return ""
 }
 
-// readQueryModifiers adds to modifiers each query key spec's struct declares that the decoder reads
-// as a page or an order of a read: each key of pageQuery, which every list embeds, and the key of
-// each querySort field.
 func readQueryModifiers(spec *ast.TypeSpec, modifiers map[string]string) {
 	structure, ok := spec.Type.(*ast.StructType)
 	if !ok {
@@ -372,8 +338,6 @@ func readQueryModifiers(spec *ast.TypeSpec, modifiers map[string]string) {
 	}
 }
 
-// serverQueryModifiers are the query keys the server reads as a page, an order or a cut of a read
-// (apiSource.modifiers), none of which names what a read reads.
 func serverQueryModifiers(t *testing.T) map[string]string {
 	t.Helper()
 	src, err := theAPISource()
@@ -391,8 +355,6 @@ func isIdent(expr ast.Expr, name string) bool {
 	return ok && ident.Name == name
 }
 
-// handlerName is the method of *server a declaration's Handler names: (*server).X in a route file,
-// s.X in a row.
 func handlerName(expr ast.Expr) string {
 	if sel, ok := expr.(*ast.SelectorExpr); ok {
 		return sel.Sel.Name
@@ -400,7 +362,6 @@ func handlerName(expr ast.Expr) string {
 	return ""
 }
 
-// apiReader reads the values of a declaration's fields through the package's own declarations.
 type apiReader struct {
 	values map[string]ast.Expr
 	funcs  map[string]*ast.FuncDecl
@@ -433,8 +394,6 @@ func (read apiReader) method(expr ast.Expr) string {
 	return read.str(expr)
 }
 
-// idKind is the Kind of the idRoute expr names: a literal, a package value, or what a function of
-// the package returns.
 func (read apiReader) idKind(expr ast.Expr) string {
 	switch expr := expr.(type) {
 	case *ast.UnaryExpr:
@@ -463,9 +422,6 @@ func (read apiReader) idKind(expr ast.Expr) string {
 	return ""
 }
 
-// serverDeclarations are the api package's route declarations by "<method> <pattern>", each
-// workload route of the API read once: a route the reading misses or reads twice stops the test,
-// since what it then derives would not be the server's.
 func serverDeclarations(t *testing.T) map[string]apiDeclaration {
 	t.Helper()
 	src, err := theAPISource()
@@ -664,8 +620,6 @@ func TestEveryIDHoleOfTheServerNamesATable(t *testing.T) {
 			if hole == "id" && stated && table.Table != kindTable {
 				t.Errorf("%s states its {id} is an %s, which is a row of %s, and mixUUIDTables[%q] names %q", name, declarations[name].idKind, kindTable, prev, table.Table)
 			}
-			// A hole correlate fills is drawn with the item that holds it from the copy's own
-			// index of such items (a block from its document's), not from this table's ids.
 			correlated := mixCorrelationOf(route.Pattern, mixReadQueries[name]).fills(hole)
 			if table.Table != "" && hole != "room" && (hole != "id" || !stated) && !correlated {
 				if s := planServerMix(t, serverRoutesMix([]dispatchapi.MountedRoute{route}, 1)); s.entry(name) != nil {
@@ -741,9 +695,6 @@ func TestEverySocketRouteOfTheServerIsHeldOrLeftOut(t *testing.T) {
 			t.Errorf("the replay holds sockets of %s, a route it opens none of", name)
 		}
 	}
-	// A route the replay holds sockets of whose sockets round to none at the run's session
-	// multiple is left out by name, whatever its connections a day, and refuses no plan: the
-	// session multiple is the run's to choose.
 	held := 0
 	for _, route := range sockets {
 		if _, ok := (&mixSetup{}).heldSockets(route.Pattern); !ok {

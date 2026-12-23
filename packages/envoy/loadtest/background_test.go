@@ -26,9 +26,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// backgroundCopy is a copy loadgen background counts: its database, the file holding its URL, and
-// its NATS, with the notification stream, the buckets a listener copies and the merge-state bucket
-// a listener opens.
 type backgroundCopy struct {
 	database *store.Store
 	pgFile   string
@@ -76,7 +73,6 @@ func (c backgroundCopy) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// run is loadgen background at phase with args, its file read back by loop.
 func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string) (backgroundFile, map[string]backgroundLoop) {
 	t.Helper()
 	out := filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
@@ -102,14 +98,10 @@ func (c backgroundCopy) run(t *testing.T, phase, multiple string, args ...string
 	return f, loops
 }
 
-// file is where run wrote phase's file at multiple.
 func (c backgroundCopy) file(phase, multiple string) string {
 	return filepath.Join(c.dir, "background-"+phase+"-"+multiple+".json")
 }
 
-// phaseRecord writes what a pre-window phase at multiple leaves for its start count, phase.json
-// with one pod found gone 40 s after the phase's writes, and their meta.json, under c.dir; it
-// answers phase.json's path.
 func (c backgroundCopy) phaseRecord(t *testing.T, multiple int) string {
 	t.Helper()
 	dir := filepath.Join(c.dir, "phase-"+strconv.Itoa(multiple))
@@ -168,8 +160,6 @@ func TestBackgroundRaisesEachReMarkLoopByMTimesMaxBRMinusR(t *testing.T) {
 			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
 		c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ($1, 'acme/app', repeat('a', 40), 1)`, key)
 	}
-	// The issues' own triggers queue their embeddings, search items and settles; the fixture's
-	// counts below are the rows it writes itself.
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `delete from search_items_queue`)
 	c.exec(t, `delete from check_states_owed`)
@@ -360,8 +350,6 @@ func TestBackgroundSummarizesTheCheckStatesMarksAtARefusedRaise(t *testing.T) {
 	c.exec(t, `insert into check_states (issue_key, repo, head_sha, check_block_id, check_artifact_id, check_version, state, reason, ci_case, event_seq)
 		values ('BGW-5', 'acme/app', $1, 'block-1', gen_random_uuid(), 1, 'unknown', 'read_failed', 'read_failed', 1)`, c40)
 	c.exec(t, `insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ('BGW-6', 'acme/app', repeat('e', 40), 1)`)
-	// The writes above queue embeddings, search items and settles of their own; the counts below
-	// are the fixture's.
 	c.exec(t, `delete from embeddings`)
 	c.exec(t, `delete from search_items_queue`)
 	c.exec(t, `delete from check_states_owed`)
@@ -467,8 +455,6 @@ func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
 			values ($1, 'BGW', $2, $1, 'triage', '{"kind":"user","id":"alice"}'::jsonb, $3)`, key, n, rk)
 	}
 	sha := strings.Repeat("a", 40)
-	// checkBlock gives issue a document at slug, of role (nil for none), holding a check block,
-	// and answers its id.
 	checkBlock := func(issue, slug string, role any) string {
 		t.Helper()
 		var id string
@@ -494,8 +480,6 @@ func TestTheCheckStatesRaiseMarksEachIssueATriggerCanMark(t *testing.T) {
 
 	conn := openBackgroundConn(t, c)
 	var last int64
-	// raise runs the raise of extra in a transaction of its own and answers how many issues it
-	// says it marked and the issues of the marks it made, by issue key.
 	raise := func(extra int64) (int64, []string) {
 		t.Helper()
 		tx, err := conn.Begin(ctx)
@@ -684,8 +668,6 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 	}
 }
 
-// mergeStateGitHub answers each pull request it is asked of open and mergeable at a head of its
-// own, and keeps each number it was asked.
 type mergeStateGitHub struct{ asked []string }
 
 func (g *mergeStateGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {

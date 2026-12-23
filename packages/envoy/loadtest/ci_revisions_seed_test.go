@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// productionRevisionsRow is the row of topology.Declared that production's topology apply makes
-// the revisions stream and Dispatch's durable from.
 func productionRevisionsRow(t *testing.T) topology.Store {
 	t.Helper()
 	for _, s := range topology.Declared() {
@@ -65,8 +63,6 @@ func TestTheCopysRevisionsStreamIsProductionsRowWithTheCopysReplicasAndLimit(t *
 	}
 }
 
-// readRevisions binds Dispatch's durable as Dispatch's reader does, once the seed has declared
-// it, and decodes and acknowledges each revision until ctx ends.
 func readRevisions(ctx context.Context, t *testing.T, conn *natsgo.Conn) (func() []cievidence.Revision, func()) {
 	js, err := conn.JetStream()
 	if err != nil {

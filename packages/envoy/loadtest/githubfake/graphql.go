@@ -15,17 +15,6 @@ import (
 	"time"
 )
 
-// graphQL answers POST /graphql: the query's document is parsed (parseGraphQL) and answered field
-// by field from the objects of the fake's schema (queryRoot), with the request's variables. The
-// schema holds the facts the REST answers hold: a pull request is at the head the copy's heads
-// list for it (pullOf), a commit's rollup is the state of its check runs (headCheckRuns), a pull
-// request's reviews are drawn from its head (ReviewCount), a search of merged pull requests finds
-// the copy's merged heads and the merges the fake was told of (mergedSearch), a file is empty,
-// and there is no merge queue and no timeline event. A document the fake cannot read, a field its
-// schema does not hold, and a fragment on a type it does not hold or with a field that type does
-// not hold, are a query it cannot answer: ServeHTTP answers it 501 and counts it unhandled, as it
-// does a REST path no route names, so a query the fake does not know shows in a run as a count,
-// never as data that lacks what its reader needs.
 func (c *call) graphQL() answer {
 	var request struct {
 		Query     string         `json:"query"`
@@ -46,9 +35,6 @@ func (c *call) graphQL() answer {
 	return jsonAnswer(http.StatusOK, map[string]any{"data": data})
 }
 
-// selection is one selection of a GraphQL document: a field, under its alias where it has one,
-// with its arguments and its own selections, or an inline fragment (... on T) whose selections
-// apply to an object of type on alone.
 type selection struct {
 	alias, name string
 	arguments   map[string]any
@@ -56,39 +42,26 @@ type selection struct {
 	children    []selection
 }
 
-// variable is an argument's value that names a variable of the request ($name).
 type variable string
 
-// graphQLObject is one object of the fake's schema: its type's name and its fields. A field
-// answers a scalar, a *graphQLObject, a graphQLNull or a graphQLList from its arguments.
 type graphQLObject struct {
 	typename string
 	fields   map[string]func(arguments map[string]any) any
 }
 
-// graphQLNull is an object field's null, with an object of its type that the field's selection
-// is answered against and dropped, so a field the schema does not hold is refused where the answer
-// is null too.
 type graphQLNull struct{ of func() *graphQLObject }
 
-// graphQLList is a list field's items, with an item of its type that the selection of an empty
-// list is answered against and dropped, for the same reason, and, for a field whose items are of
-// a union, an item of each other type of it (also).
 type graphQLList struct {
 	items []*graphQLObject
 	of    func() *graphQLObject
 	also  []func() *graphQLObject
 }
 
-// graphQLQuery is one query being answered: the request's variables, and the schema's types.
 type graphQLQuery struct {
 	variables map[string]any
 	types     map[string]*graphQLObject
 }
 
-// answer is what set selects of object, each field under its alias or its name. A fragment on a
-// type object is not selects nothing of it, and is answered against an object of its type
-// (graphQLTypes) and dropped, so a field that type does not hold is refused as one of object's is.
 func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string]any, error) {
 	out := make(map[string]any, len(set))
 	for _, s := range set {
@@ -132,7 +105,6 @@ func (q graphQLQuery) answer(object *graphQLObject, set []selection) (map[string
 	return out, nil
 }
 
-// shape is value, the answer of s's field of an object of type parent, as s selects it.
 func (q graphQLQuery) shape(value any, s selection, parent string) (any, error) {
 	_, isObject := value.(*graphQLObject)
 	_, isNull := value.(graphQLNull)
@@ -169,8 +141,6 @@ func (q graphQLQuery) shape(value any, s selection, parent string) (any, error) 
 	}
 }
 
-// resolve is value with each variable it names replaced by the request's value of it, null where
-// the request gives none.
 func (q graphQLQuery) resolve(value any) any {
 	switch value := value.(type) {
 	case variable:
@@ -192,11 +162,6 @@ func (q graphQLQuery) resolve(value any) any {
 	}
 }
 
-// graphQLTypes is each type of the fake's schema by its name, an object of it, against which a
-// fragment on a type its object is not is checked (graphQLQuery.answer). They are found once by
-// walking the schema from its root: each field of each object answered with no argument, and each
-// object, null's object and list item (a union's members among them) it answers, so every type the
-// schema answers anywhere is a type a fragment may name.
 func (f *Fake) graphQLTypes() map[string]*graphQLObject {
 	f.typesOnce.Do(func() {
 		types := map[string]*graphQLObject{}
@@ -225,27 +190,20 @@ func (f *Fake) graphQLTypes() map[string]*graphQLObject {
 	return f.types
 }
 
-// fields are an object's fields by name.
 type fields = map[string]func(arguments map[string]any) any
 
-// scalar is a field that answers value whatever its arguments.
 func scalar(value any) func(map[string]any) any {
 	return func(map[string]any) any { return value }
 }
 
-// object is a field that answers the object made whatever its arguments.
 func object(made func() *graphQLObject) func(map[string]any) any {
 	return func(map[string]any) any { return made() }
 }
 
-// objectOf is an object of typename with fields.
 func objectOf(typename string, of fields) *graphQLObject {
 	return &graphQLObject{typename: typename, fields: of}
 }
 
-// connection is a connection field of the items nodes makes, of the type of, and of the types also
-// makes where its items are of a union: the page its arguments ask for (first, or last, after a
-// cursor the field gave), with more fields beside them.
 func connection(typename string, nodes func() []*graphQLObject, of func() *graphQLObject, more fields, also ...func() *graphQLObject) func(map[string]any) any {
 	return func(arguments map[string]any) any {
 		all := nodes()
@@ -280,19 +238,12 @@ func connection(typename string, nodes func() []*graphQLObject, of func() *graph
 	}
 }
 
-// cursorPrefix begins each cursor of the fake's connections, which names the place it ends at.
 const cursorPrefix = "fake:"
 
-// none is the items of a connection that holds none.
 func none() []*graphQLObject { return nil }
 
-// example is the repository an object of the schema that holds none (a null's, an empty list's
-// item) is made in.
 const example = "example/example"
 
-// queryRoot is the schema's root: a repository by its owner and name; the search, which finds the
-// merged pull requests the fake knows (mergedSearch); and the query's rate limit, whose cost is the
-// one point the fake charges each query (charge).
 func (f *Fake) queryRoot() *graphQLObject {
 	return objectOf("Query", fields{
 		"repository": func(arguments map[string]any) any {
@@ -311,14 +262,6 @@ func (f *Fake) queryRoot() *graphQLObject {
 	})
 }
 
-// mergedSearch answers a search of merged pull requests, in the form the server's delivery package
-// writes it (repo:OWNER/NAME for each repository, is:pr is:merged, merged:FROM..TO in RFC 3339,
-// and author:LOGIN for each author), with each merged pull request of each repository named whose
-// merge time is FROM or later and before TO. The window is half-open, so the halves of a window
-// that the server splits find each once. GitHub finds only pull requests of an author named: a
-// merge the fake was told of is found where the search names its author, or names none, and a
-// merged head of the copy, which names none, is the first author the search names. Any other
-// search finds nothing.
 func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	var repositories, authors []string
 	var from, to time.Time
@@ -363,9 +306,6 @@ func (f *Fake) mergedSearch(query string) []*graphQLObject {
 	return found
 }
 
-// repositoryObject is the repository full (owner/name), as its REST answer (repositoryPayload)
-// names it, with main its default branch at its tip (branchSHA), an empty merge queue, since the
-// fake holds no queue, and its open pull requests (openPulls), in the order of their numbers.
 func (f *Fake) repositoryObject(full string) *graphQLObject {
 	return objectOf("Repository", fields{
 		"nameWithOwner": scalar(full),
@@ -397,9 +337,6 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 			}
 			return f.pullRequestObject(full, number)
 		},
-		// A commit by its whole sha (oid), or by a ref (expression), which resolves as the REST
-		// read of a branch's commit does; an expression of a ref and a path (<ref>:<path>) is the
-		// file at that path, which, as the REST read of one is, is empty.
 		"object": func(arguments map[string]any) any {
 			sha := stringArgument(arguments, "oid")
 			if expression := stringArgument(arguments, "expression"); sha == "" && expression != "" {
@@ -419,14 +356,10 @@ func (f *Fake) repositoryObject(full string) *graphQLObject {
 	})
 }
 
-// blobObject is a file of a commit: empty, as the REST read of one is.
 func (f *Fake) blobObject() *graphQLObject {
 	return objectOf("Blob", fields{"byteSize": scalar(0), "isBinary": scalar(false), "isTruncated": scalar(false), "text": scalar("")})
 }
 
-// commitObject is the commit at sha of repository full: its rollup is SUCCESS where its head has
-// check runs (headCheckRuns, each of which succeeded) and null where it has none; each of its
-// files is empty (blobObject); and it has no check suite of an approval check's App.
 func (f *Fake) commitObject(full, sha string) *graphQLObject {
 	rollup := func() *graphQLObject { return objectOf("StatusCheckRollup", fields{"state": scalar("SUCCESS")}) }
 	file := func() *graphQLObject {
@@ -450,8 +383,6 @@ func (f *Fake) commitObject(full, sha string) *graphQLObject {
 	})
 }
 
-// checkSuiteObject is a check suite at sha, the item an empty list of a commit's suites is
-// answered against.
 func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 	return objectOf("CheckSuite", fields{
 		"app":    object(func() *graphQLObject { return objectOf("App", fields{"databaseId": scalar(actionsAppID)}) }),
@@ -465,8 +396,6 @@ func (f *Fake) checkSuiteObject(full, sha string) *graphQLObject {
 	})
 }
 
-// mergeQueueEntryObject is an entry of the merge queue of full, the item its empty list is
-// answered against.
 func (f *Fake) mergeQueueEntryObject(full string) *graphQLObject {
 	return objectOf("MergeQueueEntry", fields{
 		"headCommit":  object(func() *graphQLObject { return f.commitObject(full, f.branchSHA(full, defaultBranch)) }),
@@ -489,11 +418,6 @@ func ReviewCount(sha string) int {
 	return int(n % 3)
 }
 
-// pullRequestObject is pull request number of repository full as its REST read answers it (pullOf):
-// at its head; open, closed where the copy holds it closed, or merged at its merge time, by its
-// author and with its labels where the fake was told of the merge; with the reviews its head draws
-// (ReviewCount), no stack and no timeline event, of either of the two types the server reads a merge
-// queue's events as.
 func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	facts := f.pullOf(full, number)
 	head := facts.head
@@ -513,7 +437,6 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	actor := func(login string) func() *graphQLObject {
 		return func() *graphQLObject { return objectOf("User", fields{"login": scalar(login)}) }
 	}
-	// GitHub's decision follows the reviews the head draws: each is an approval.
 	decision := "REVIEW_REQUIRED"
 	if ReviewCount(head) > 0 {
 		decision = "APPROVED"
@@ -565,7 +488,6 @@ func (f *Fake) pullRequestObject(full string, number int) *graphQLObject {
 	})
 }
 
-// pullRequestCommitObject is a pull request's commit at head.
 func (f *Fake) pullRequestCommitObject(full, head string) *graphQLObject {
 	return objectOf("PullRequestCommit", fields{"commit": object(func() *graphQLObject { return f.commitObject(full, head) })})
 }
@@ -575,8 +497,6 @@ func stringArgument(arguments map[string]any, name string) string {
 	return text
 }
 
-// intArgument is the argument name as an integer: a variable's JSON number or the document's
-// own.
 func intArgument(arguments map[string]any, name string) (int, bool) {
 	number, ok := arguments[name].(float64)
 	if !ok || number != float64(int(number)) {

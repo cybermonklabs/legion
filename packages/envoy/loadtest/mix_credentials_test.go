@@ -50,8 +50,6 @@ func TestEveryCallerKindTheRequestLineNamesIsPresented(t *testing.T) {
 	}
 }
 
-// credentialTestMix is the mix fixture holding one route, the issue messages write, at one request a
-// second, by caller kinds and the credentials its session requests named their session under.
 func credentialTestMix(t *testing.T, kinds map[string]float64, credentials map[string]float64) mixDocument {
 	t.Helper()
 	doc, _, err := readMixFile(mixFixtureFile)
@@ -131,7 +129,6 @@ func TestTheReplayPresentsEachCallersCredentialAtTheDaysShares(t *testing.T) {
 	}
 }
 
-// pemOf is key in PEM, as SEC 1's EC PRIVATE KEY or PKCS #8's PRIVATE KEY.
 func pemOf(t *testing.T, key *ecdsa.PrivateKey, pkcs8 bool) []byte {
 	t.Helper()
 	if pkcs8 {
@@ -221,8 +218,6 @@ func TestARunIsRefusedACredentialItHoldsNoneOf(t *testing.T) {
 	}
 }
 
-// credentialLogLines are the lines a server's logger has written to b so far (stubchat_test.go's
-// lockedBuffer).
 func credentialLogLines(b *lockedBuffer) []string {
 	written := strings.TrimSpace(b.String())
 	if written == "" {
@@ -231,7 +226,6 @@ func credentialLogLines(b *lockedBuffer) []string {
 	return strings.Split(written, "\n")
 }
 
-// accessLineField is the value of field in a text handler's request line, "" where it has none.
 func accessLineField(line, field string) string {
 	m := regexp.MustCompile(`(?:^| )` + regexp.QuoteMeta(field) + `=("(?:[^"\\]|\\.)*"|\S*)`).FindStringSubmatch(line)
 	if m == nil {

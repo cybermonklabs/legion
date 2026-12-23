@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// runRouteCensusAgainst runs route-census over the 30 days before to against logging, with a mix
-// that gives GET /api/v1/issues/{key}/events 1,001 requests a day, and reads back its markdown.
 func runRouteCensusAgainst(t *testing.T, logging *fakeLogging, to time.Time) (string, error) {
 	t.Helper()
 	srv := httptest.NewServer(logging)
@@ -40,7 +38,6 @@ func runRouteCensusAgainst(t *testing.T, logging *fakeLogging, to time.Time) (st
 	return string(md), runErr
 }
 
-// atDay is the fixture's entry stamped at noon of day.
 func atDay(t *testing.T, name string, day time.Time) loggingEntry {
 	e := mixFixture(t, name)
 	e.Timestamp = day.Add(12 * time.Hour)
@@ -50,8 +47,6 @@ func atDay(t *testing.T, name string, day time.Time) loggingEntry {
 //nolint:paralleltest // it sends on http.DefaultTransport (the request-log reader's client), whose idle connections another test's httptest.Server.Close closes.
 func TestRouteCensusNamesARouteWithNoCall(t *testing.T) {
 	to := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
-	// key-hole.json is a GET /api/v1/issues/{key}/events and question-map.json a GET
-	// /api/v1/references/questions; no line of GET /api/v1/issues/{key}/references is held.
 	logging := &fakeLogging{entries: []loggingEntry{
 		atDay(t, "key-hole", time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)),
 		atDay(t, "question-map", time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)),
@@ -87,7 +82,6 @@ func TestRouteCensusNamesARouteWithNoCall(t *testing.T) {
 func TestRouteCensusNamesTheDaysItCovered(t *testing.T) {
 	to := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	day := func(d int) time.Time { return time.Date(2026, 11, d, 0, 0, 0, 0, time.UTC) }
-	// Lines on 2026-11-26, -27, -28 and -30; none on -29 or before -26.
 	logging := &fakeLogging{entries: []loggingEntry{
 		atDay(t, "key-hole", day(26)), atDay(t, "issue-read", day(27)),
 		atDay(t, "search", day(28)), atDay(t, "write-post", day(30)),

@@ -2,23 +2,6 @@
 
 package main
 
-// TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn is the live proof of the copy's
-// sign-in: it starts envoy-dispatch built from this checkout with production's sign-in settings
-// as the copy sets them (manifests/dispatch.yaml: Google's issuer, the run's client, secret and
-// domain), on a database of its own, and sends Google's host to loadgen stub-identity as each
-// Dispatch pod's host alias does, here through the proxy its HTTPS_PROXY names, which tunnels
-// accounts.google.com:443 to the stand-in, whose certificate its SSL_CERT_DIR trusts. The load
-// generator's people (signin.People, through setPerson) sign in at the server's own /auth/start and
-// /auth/callback, and a replayed read and write of a person are served on the session's cookies:
-// the server's code flow, its ID-token check against the stand-in's keys and its cookie check run
-// on them. Its negative control is a stand-in at the same host whose token endpoint signs with a
-// key its key set does not publish: the server refuses that sign-in, and its person is no one.
-//
-// It runs from packages/envoy, with DISPATCH_TEST_DATABASE_URL naming the Postgres server the test
-// makes its database on (storetest.Open):
-//
-//	go test -tags e2e -count=1 -run '^TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn$' ./loadtest/
-
 import (
 	"crypto/rand"
 	"crypto/tls"
@@ -44,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// serveGoogleStandIn serves a stand-in of Google's issuer over TLS on a loopback port with
-// certificate, signing its ID tokens with signer and publishing published's key set. It answers
-// the stand-in's address.
 func serveGoogleStandIn(t *testing.T, certificate tls.Certificate, signer, published *standInKey) string {
 	t.Helper()
 	stub := newStubIdentity(stubIdentityGoogleIssuer, testSignInClient, testSignInSecret, testSignInDomain, signer)
@@ -67,9 +47,6 @@ func serveGoogleStandIn(t *testing.T, certificate tls.Certificate, signer, publi
 	return ln.Addr().String()
 }
 
-// serveGoogleTunnel is an HTTP proxy that tunnels a CONNECT of accounts.google.com:443 to the
-// address *to holds and refuses every other, as the copy's Dispatch pods resolve that host to the
-// stand-in's Service and no other. It answers the proxy's URL.
 func serveGoogleTunnel(t *testing.T, to *atomic.Pointer[string]) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -101,10 +78,6 @@ func serveGoogleTunnel(t *testing.T, to *atomic.Pointer[string]) string {
 	return "http://" + ln.Addr().String()
 }
 
-// startSignInDispatch starts envoy-dispatch built from this checkout on databaseURL with
-// production's sign-in settings as the copy sets them, Google's host reached through proxy and the
-// stand-in's certificate in certDir trusted, on a loopback port the test holds; it answers its
-// base URL once /healthz answers 200.
 func startSignInDispatch(t *testing.T, databaseURL, proxy, certDir string) (string, *cmdtest.Process) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Target: "../cmd/dispatch"})
@@ -171,7 +144,6 @@ func TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn(t *testing.T) 
 	ctx := t.Context()
 	const email = "person-0@" + testSignInDomain
 
-	// The discovery the server runs in the background reaches the stand-in through the tunnel.
 	testwait.Until(t, "the server to sign a person in at the stand-in", func() (string, bool) {
 		res := a.callMix(ctx, http.MethodGet, "/api/v1/whoami", who{person: "person-0"}, nil, sendOptions{})
 		if res.err != nil {
@@ -192,8 +164,6 @@ func TestTheCopysPeopleSignInThroughTheServersOwnCodeAtTheStandIn(t *testing.T) 
 		return "no line naming " + email + " as a signed-in person", strings.Contains(out, "caller_kind=user caller="+email)
 	})
 
-	// The negative control: Google's host now answers with a token endpoint whose ID tokens no key
-	// of its published set verifies, and the server signs nobody in there.
 	forged := serveGoogleStandIn(t, certificate, other, key)
 	to.Store(&forged)
 	refused, err := signin.Through("https://"+forged, certPEM)

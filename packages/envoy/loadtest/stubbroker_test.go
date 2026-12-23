@@ -28,14 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// brokerPart is a path part a call builds rather than spells (an escaped id, an encoded query).
 const brokerPart = "{id}"
 
-// brokerPathPattern is a broker route with each named path part read as one: the stand-in's mux
-// names them, and a client builds them.
 var brokerPathPattern = regexp.MustCompile(`\{[^}]*\}`)
 
-// goPackage is a package's non-test files, parsed, and its string constants.
 type goPackage struct {
 	fset   *token.FileSet
 	files  []*ast.File
@@ -71,8 +67,6 @@ func readGoPackage(t *testing.T, dir string) goPackage {
 	return pkg
 }
 
-// brokerPath is the path expr builds: its literals and constants as they are, each part a call
-// builds as brokerPart, and no query.
 func (pkg goPackage) brokerPath(expr ast.Expr) (string, bool) {
 	switch e := expr.(type) {
 	case *ast.BasicLit:
@@ -91,7 +85,6 @@ func (pkg goPackage) brokerPath(expr ast.Expr) (string, bool) {
 	return "", false
 }
 
-// httpMethod is the method expr names, http.MethodX as X in capitals.
 func httpMethod(expr ast.Expr) (string, bool) {
 	sel, ok := expr.(*ast.SelectorExpr)
 	if !ok || !isIdent(sel.X, "http") || !strings.HasPrefix(sel.Sel.Name, "Method") {
@@ -100,15 +93,11 @@ func httpMethod(expr ast.Expr) (string, bool) {
 	return strings.ToUpper(strings.TrimPrefix(sel.Sel.Name, "Method")), true
 }
 
-// brokerRoute is "METHOD /path", its query cut off.
 func brokerRoute(method, path string) string {
 	path, _, _ = strings.Cut(path, "?")
 	return method + " " + path
 }
 
-// brokerClientRoutes reads Dispatch's broker client (internal/dispatch/cipher): each method of
-// *Client with the broker routes it calls through its own do and send, directly or through the
-// other methods of *Client it calls.
 func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 	t.Helper()
 	pkg := readGoPackage(t, filepath.Join("..", "internal", "dispatch", "cipher"))
@@ -171,12 +160,6 @@ func brokerClientRoutes(t *testing.T) map[string]map[string]bool {
 	return out
 }
 
-// brokerTokenCheckRoutes reads the token check Dispatch runs on a caller that presents a broker's
-// token (internal/ciphertoken): each request it builds on the broker's URL and one of its route
-// constants. Every request the package builds is read: its URL, or what a variable of its function
-// was assigned, is the broker's URL field plus a route constant, or a request to another host whose
-// base holds a package constant naming an absolute URL; one built any other way fails by name, as
-// does one sent through http.Get, Head, Post or PostForm.
 func brokerTokenCheckRoutes(t *testing.T) []string {
 	t.Helper()
 	pkg := readGoPackage(t, filepath.Join("..", "internal", "ciphertoken"))
@@ -243,9 +226,6 @@ func brokerTokenCheckRoutes(t *testing.T) []string {
 	return out
 }
 
-// requestTarget reads a request's URL: the broker's URL field plus a route constant, as that route
-// and true; or a URL whose leftmost operand holds a package constant naming an absolute URL, as
-// that URL and false. ok is false for any other expression.
 func (pkg goPackage) requestTarget(expr ast.Expr) (route string, toBroker, ok bool) {
 	if sum, isSum := expr.(*ast.BinaryExpr); isSum && sum.Op == token.ADD {
 		if sel, isSel := sum.X.(*ast.SelectorExpr); isSel && strings.Contains(strings.ToLower(sel.Sel.Name), "broker") {
@@ -315,12 +295,6 @@ func TestStubBrokerServesEveryRouteDispatchCalls(t *testing.T) {
 	}
 }
 
-// apiClientReach reads the server's api package: for each function and method of it, the methods
-// of a client of Deps (clientMethods) it calls or takes as a value, directly or through the api
-// functions and the methods of *server it calls. A method is the client's where its receiver is
-// s.deps.<field>, a parameter of the client's type (typeName, or a pointer to it), or a variable
-// assigned from either or from the result of that type of an api function or a method of *server
-// (s.readingBrokerCaller's second, say).
 func apiClientReach(t *testing.T, field, typeName string, clientMethods map[string]map[string]bool) func(handler string) map[string]bool {
 	t.Helper()
 	pkg := readGoPackage(t, apiPackageDir)
@@ -589,8 +563,6 @@ func TestDispatchsBrokerClientTakesTheStandInsAnswers(t *testing.T) {
 	}
 }
 
-// brokerRequestLine is one of Dispatch's request lines as a sample holds it: the fields of the line
-// its access log writes that a stand-in reads (stubRequestLineFields).
 func brokerRequestLine(at, method, route string, status, elapsed, db, dbWait, rosterWait int) string {
 	return "time=" + at + ` msg="dispatch: request" method=` + method + " route=" + route + " status=" + strconv.Itoa(status) +
 		" elapsed_ms=" + strconv.Itoa(elapsed) + " db_ms=" + strconv.Itoa(db) + " db_wait_ms=" + strconv.Itoa(dbWait) +
@@ -650,12 +622,8 @@ func TestStubBrokerDrawsItsAnswerTimesFromTheDaysRequestLines(t *testing.T) {
 	}
 }
 
-// brokerCallsFile is production's count of Dispatch's broker calls on the named day: the request
-// lines of each route that calls the broker, by status, and the requests of a broker token's
-// callers, each of which the token check asks the broker about at most once.
 const brokerCallsFile = "broker-calls-2026-11-30.json"
 
-// brokerCalls is brokerCallsFile.
 type brokerCalls struct {
 	Day                 string                    `json:"day"`
 	From                string                    `json:"from"`

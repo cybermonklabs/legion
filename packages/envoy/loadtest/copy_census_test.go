@@ -23,15 +23,12 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 	ctx := context.Background()
 	handler := newCopyTestServer(t, database)
 
-	// Create two projects: ACME (public) and PRIV (private).
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme Public"}`)
 	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIV","name":"Private Project"}`)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
 		t.Fatalf("mark PRIV private: %v", err)
 	}
 
-	// Create 9 issues in ACME and 1 issue in PRIV (90/10 split for write_targets!) through the
-	// real server API, so issue.created events carry only issue_key (no project_key) as in production.
 	titles := []string{
 		"Harbor bridge telemetry",
 		"Glacier routing ledger",
@@ -66,18 +63,15 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Move two ACME issues to done so project/status counts have multiple statuses.
 	if _, err := database.Pool.Exec(ctx, `update issues set status = 'done' where key in ($1, $2)`, acmeKeys[7], acmeKeys[8]); err != nil {
 		t.Fatalf("update statuses: %v", err)
 	}
 
-	// Add a comment, an ask, a verification doc + check result, and stored sessions.
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/comments", `{"body":"Comment citing dispatch://PRIV-1."}`)
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/asks", `{"question":"Ship census?","urgency":"low","options":[{"label":"Yes","description":"Ship"}]}`)
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/artifacts", `{"name":"verification.md","content":":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it.\"}\nCheck passes.\n:::\n"}`)
 	copyTestPost(t, handler, "/api/v1/issues/"+acmeKeys[0]+"/results", `{"check":"k1","surface":"cli","run":"go test ./...","observed":"PASS","commit":"0123456789abcdef0123456789abcdef01234567","negative_control":"FAIL when broken","verdict":"pass"}`)
 
-	// Plant 2 session_titles and 1 session_owners row, plus 2 embeddings window rows.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into session_titles (session_id, title, titled_at) values ('ses-1', 'Alpha session', now()), ('ses-2', 'Beta session', now());
 		insert into session_owners (session_id, login, first_at) values ('ses-1', 'alice', now());
@@ -88,14 +82,10 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Fatalf("seed sessions and embeddings: %v", err)
 	}
 
-	// Pin timestamps cleanly around a fixed recovery point so age bands and the named day window
-	// are 100% deterministic.
 	recoveryPoint := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
 	dayFrom := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
 	dayTo := recoveryPoint
 
-	// Put all events created so far into the named day [dayFrom, dayTo), and insert one older
-	// issue.created event before dayFrom that MUST NOT be counted in write_targets.
 	inDayAt := time.Date(2026, 11, 30, 12, 30, 0, 0, time.UTC)
 	beforeDayAt := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	if _, err := database.Pool.Exec(ctx, `update events set created_at = $1`, inDayAt); err != nil {
@@ -108,25 +98,23 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Fatalf("insert out-of-window event: %v", err)
 	}
 
-	// Set issue ages across distinct bands: 5 issues < 1d, 3 issues 1-7d, 1 issue 7-30d, 1 issue >= 365d.
 	for idx, key := range append(acmeKeys, privIssue.Key) {
 		var age time.Duration
 		switch {
 		case idx < 5:
-			age = 6 * time.Hour // < 1d
+			age = 6 * time.Hour
 		case idx < 8:
-			age = 3 * 24 * time.Hour // 1-7d
+			age = 3 * 24 * time.Hour
 		case idx == 8:
-			age = 15 * 24 * time.Hour // 7-30d
+			age = 15 * 24 * time.Hour
 		default:
-			age = 400 * 24 * time.Hour // >= 365d
+			age = 400 * 24 * time.Hour
 		}
 		if _, err := database.Pool.Exec(ctx, `update issues set created_at = $2 where key = $1`, key, recoveryPoint.Add(-age)); err != nil {
 			t.Fatalf("set issue created_at: %v", err)
 		}
 	}
 
-	// Read exact event count before copy runs so we compare against the exact DB population.
 	var wantEvents int64
 	if err := database.Pool.QueryRow(ctx, `select count(*)::bigint from events`).Scan(&wantEvents); err != nil {
 		t.Fatal(err)
@@ -146,14 +134,13 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 
-	// Assert exact kind counts.
 	gotKinds := map[string]int64{}
 	for _, k := range rec.Kinds {
 		gotKinds[k.Kind] = k.Clone
 	}
 	wantKinds := map[string]int64{
 		copyKindIssues:           10,
-		copyKindDocuments:        11, // 10 primary specs + 1 verification.md
+		copyKindDocuments:        11,
 		copyKindDocumentVersions: 11,
 		copyKindComments:         1,
 		copyKindEvents:           wantEvents,
@@ -168,7 +155,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		}
 	}
 
-	// Assert exact issues by project and status (private projects included).
 	gotProjStatus := map[string]int64{}
 	for _, ps := range rec.Census.IssuesByProjectStatus {
 		gotProjStatus[ps.Project+"/"+ps.Status] = ps.Clone
@@ -177,7 +163,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Errorf("issues_by_project_status = %+v, want ACME/triage=7 ACME/done=2 PRIV/triage=1", gotProjStatus)
 	}
 
-	// Assert exact search coverage window counts.
 	gotSearch := map[string]int64{}
 	for _, sw := range rec.Census.SearchWindows {
 		gotSearch[sw.Kind] = sw.Clone
@@ -186,7 +171,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Errorf("search_windows = %+v, want issue=10 document_block=1 comment_block=1 message_block=0 ask_part=0", gotSearch)
 	}
 
-	// Assert exact age band counts summing to 10.
 	gotBands := map[int]int64{}
 	var bandSum int64
 	for _, b := range rec.Census.Sizes.Clone.AgeBands {
@@ -197,7 +181,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Errorf("age_bands = %+v (sum=%d), want <1d:5, <7d:3, <30d:1, <90d:0, <365d:0, >=365d:1", gotBands, bandSum)
 	}
 
-	// Assert exact distribution counts and backlinks (PRIV-1 was cited twice: spec + comment).
 	if rec.Census.Sizes.Clone.IssueBytes.Count != 10 {
 		t.Errorf("issue_bytes.count = %d, want 10", rec.Census.Sizes.Clone.IssueBytes.Count)
 	}
@@ -208,7 +191,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 		t.Errorf("backlinks_per_issue = %+v, want count=10 max>=1", rec.Census.Sizes.Clone.BacklinksPerIssue)
 	}
 
-	// Assert exact write_targets for issue.created: 9 in ACME, 1 in PRIV (out-of-window event excluded).
 	wtMap := map[string]int64{}
 	for _, wt := range rec.WriteTargets.Targets {
 		wtMap[wt.EventType+"/"+wt.Project] = wt.Count
@@ -218,7 +200,6 @@ func TestCopyCensusCountsAndWriteTargetsExact(t *testing.T) {
 			wtMap["issue.created/ACME"], wtMap["issue.created/PRIV"], rec.WriteTargets.Targets)
 	}
 
-	// Verify copy.json and census-<recovery point>.md were written cleanly.
 	copyJSONBytes, err := os.ReadFile(filepath.Join(outDir, copyRecordFile))
 	if err != nil {
 		t.Fatalf("read copy.json: %v", err)

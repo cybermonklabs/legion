@@ -1,14 +1,5 @@
 package main
 
-// loadgen delivery-settings gives a copy that holds no delivery settings those of the repository
-// Dispatch is deployed from, through the copy's own route, PUT /api/v1/settings/delivery, as an
-// operator gives a Dispatch its settings. The route first has the GitHub App read the deploy
-// repository, and on the copy the App's GitHub is the fake, so the command runs once the copy's
-// Dispatch and the fake serve. The merges driver reads the settings (deliverySettingsOf), and a copy
-// holds none where its source, a seed or production's dump, holds none. Its record,
-// delivery-settings.json, is kept beside the copy, so each later run on the copy still says the
-// settings are the load test's (merges.json's settings_given, through loadgen run -merge-settings).
-
 import (
 	"context"
 	"encoding/json"
@@ -21,19 +12,12 @@ import (
 	"time"
 )
 
-// deliverySettingsTimeout bounds the whole of one delivery-settings run.
 const deliverySettingsTimeout = 5 * time.Minute
 
-// deliverySettingsPath is the settings route the command reads and writes.
 const deliverySettingsPath = "/api/v1/settings/delivery"
 
-// deliverySettingsSession is the session the command's write names: a bearer that proves no session
-// of its own, as the replay's personal token proves none, names one in the body.
 const deliverySettingsSession = "loadgen-delivery-settings"
 
-// deliverySettingsInput is the body of PUT /api/v1/settings/delivery in the route's own shape
-// (internal/dispatch/api/settings_delivery.go), with the members the load test's settings set;
-// the route stores null for each optional job name it is not sent.
 type deliverySettingsInput struct {
 	DeployRepo           string         `json:"deploy_repo"`
 	DeployWorkflowPath   string         `json:"deploy_workflow_path"`
@@ -43,12 +27,6 @@ type deliverySettingsInput struct {
 	Actor                map[string]any `json:"actor"`
 }
 
-// mergesDeliverySettings are the settings the command gives. Their deploy repository is
-// theorem-labs/agent-infra, the repository Dispatch is deployed from, with its deploy workflow,
-// envoy.yaml, whose push runs on main apply each program as a job named by the program's key,
-// dispatch's among them, and the workflow of its pull requests' checks; their population is the
-// authors of its pull requests merged on 2026-11-30, the mix's named day (a GitHub search of the
-// repository).
 var mergesDeliverySettings = deliverySettingsInput{
 	DeployRepo:           "theorem-labs/agent-infra",
 	DeployWorkflowPath:   ".github/workflows/envoy.yaml",
@@ -58,9 +36,6 @@ var mergesDeliverySettings = deliverySettingsInput{
 	Actor:                sessionActor(deliverySettingsSession),
 }
 
-// deliverySettingsRecord is delivery-settings.json: whether the load test gave the copy its
-// delivery settings, and when it gave them, or when it found the copy holding settings it had not
-// given.
 type deliverySettingsRecord struct {
 	Given bool      `json:"given"`
 	At    time.Time `json:"at"`
@@ -102,11 +77,6 @@ func runDeliverySettings(args []string) error {
 	return giveDeliverySettings(ctx, newAPI(*dispatchURL, token, 1), *out, newLogger("delivery-settings"))
 }
 
-// giveDeliverySettings gives the copy that a reaches mergesDeliverySettings where it holds no
-// delivery settings, and writes the record at out. A record at out that says the settings were
-// given is kept, and the copy is not read: the settings it holds are the ones the load test gave.
-// With no such record, settings the copy holds count as given where this command's own session
-// wrote them, as on a copy where an earlier run gave them and a new runner holds no record.
 func giveDeliverySettings(ctx context.Context, a *api, out string, lg *log.Logger) error {
 	b, err := os.ReadFile(out)
 	switch {

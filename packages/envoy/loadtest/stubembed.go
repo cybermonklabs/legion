@@ -1,30 +1,5 @@
 package main
 
-// loadgen stub-embed: the Azure AI Foundry embeddings endpoint, stood in for a deployment that
-// has no Azure resource, so meaning search embeds what the seed writes and a load step measures
-// a deployment whose search behaves like itself rather than one that embeds nothing.
-//
-// Dispatch's own client is the contract (internal/dispatch/embed/azure.go): the stub serves the
-// route and api-version that client posts to (azureEmbeddingsRoute, azureAPIVersion), answers one
-// vector per input text of embed.Dimension (1536) floats, and refuses what Azure refuses - a batch
-// past 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other
-// than 1536, and a request whose api-key header is not the key the stub was given. Each vector is
-// derived from its text alone (stubEmbedVectorOf), so the same text has the same vector in every
-// process and on every machine: a seed embedded twice ranks the same both times.
-//
-// It serves https with a certificate it generates, because Dispatch refuses an endpoint that is
-// not an absolute https URL with a host and no query or fragment
-// (cmd/dispatch/embedder.go:collectAzureEmbedder). The certificate is its own root, written as
-// PEM where -cert-out names, so whoever starts Dispatch points SSL_CERT_FILE at that file and
-// Dispatch trusts the stub with no other change.
-//
-// The pace is Dispatch's own, never the stub's: DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE, which is
-// 1,000,000 for the production deployment, bounds what Dispatch spends, and background work gets
-// two thirds of it (internal/dispatch/embed/azure.go:123). The stub answers as fast as it can
-// hash, which is faster than that pace, so a seed waits on Dispatch's queue rather than on this
-// server; -throttle-every makes it answer 429 on purpose, which is the one way to exercise the
-// queue's throttle path without a real quota.
-
 import (
 	"crypto/sha256"
 	"encoding/binary"
@@ -43,13 +18,6 @@ import (
 	"time"
 )
 
-// What Dispatch's Azure client sends and accepts, held here because the client holds them
-// unexported and the load test does not import the server: the route and api-version it posts to
-// (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
-// header it sets for the key form of credential (azure.go:211), the batch limits it is built with
-// (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every vector has
-// (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of embeddings.embedding and its
-// HNSW index), which TestStubEmbedAnswersDispatchsOwnAzureClient holds the stub's to.
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"
@@ -59,46 +27,29 @@ const (
 	stubEmbedDimension  = 1536
 )
 
-// stubEmbedRequestLimit bounds how much of a request body is read. A batch the client means
-// carries at most stubEmbedMaxBytes of text plus its JSON, so 16 MiB is generous for anything
-// Azure would be asked, and a body past it is refused rather than read without end.
 const stubEmbedRequestLimit = 16 << 20
 
-// stubEmbedRequest is what the stub reads of the body Dispatch's client sends: Azure's
-// embeddings request, which the decoder inventory holds to the client's own type
-// (embed.AzureEmbedRequest).
 type stubEmbedRequest struct {
 	Input      []string `json:"input"`
 	InputType  string   `json:"input_type"`
 	Dimensions int      `json:"dimensions"`
 }
 
-// stubEmbedVector is one answered vector: the index of the text it embeds, which the client
-// places the vector by rather than trusting the order (azure.go:placeAzureVectors).
 type stubEmbedVector struct {
 	Index     int       `json:"index"`
 	Embedding []float32 `json:"embedding"`
 }
 
-// stubEmbedResponse is the body of an answered batch (azure.go:azureEmbedResponse).
 type stubEmbedResponse struct {
 	Data []stubEmbedVector `json:"data"`
 }
 
-// stubEmbedRefusal is the body of a refusal: the shape the client reads an error code out of
-// (azure.go:azureErrorResponse, azureStatusError). The codes are the stub's own words; the
-// client quotes whatever code it is given in the error it returns.
 type stubEmbedRefusal struct {
 	Error struct {
 		Code string `json:"code"`
 	} `json:"error"`
 }
 
-// stubEmbedder answers the embeddings route. key is the api-key every request must carry;
-// throttleEvery makes every nth batch a 429, and 0 never does; batches counts the batches that
-// decoded, which is what throttleEvery counts. A query's call (input_type query) waits a time drawn
-// from draws, or latency where no sample was given; a document batch of the embedding queue
-// (input_type document) waits documentsLatency, since no record of production's times one.
 type stubEmbedder struct {
 	key              string
 	throttleEvery    int
@@ -109,8 +60,6 @@ type stubEmbedder struct {
 	lg               *log.Logger
 }
 
-// stubEmbedAnswer is one request's outcome: the status and body to write, and the batch the
-// request carried, which the log line reports, with its input_type where it decoded.
 type stubEmbedAnswer struct {
 	status    int
 	body      any
@@ -119,7 +68,6 @@ type stubEmbedAnswer struct {
 	inputType string
 }
 
-// stubEmbedRefuse is an answer that carries only an error code, as Azure refuses.
 func stubEmbedRefuse(status int, code string) stubEmbedAnswer {
 	var body stubEmbedRefusal
 	body.Error.Code = code
@@ -158,9 +106,6 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// answer is what the stub replies to one request, and what that request carried. It refuses in
-// the order Azure would notice: the route, the method and the api-version first, then the
-// credential, then the batch, so a wrong key never tells the caller anything about its texts.
 func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	switch {
 	case !strings.HasSuffix(r.URL.Path, stubEmbedRoute):
@@ -187,8 +132,6 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	for _, text := range request.Input {
 		bytesIn += len(text)
 	}
-	// Every answer from here on names the batch it saw, so one log line reports every request
-	// that carried one, refused or not, and the batch's input_type, which its count and wait take.
 	batch := func(answer stubEmbedAnswer) stubEmbedAnswer {
 		answer.texts, answer.bytes, answer.inputType = len(request.Input), bytesIn, request.InputType
 		return answer
@@ -215,13 +158,6 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	return batch(stubEmbedAnswer{status: http.StatusOK, body: stubEmbedResponse{Data: data}})
 }
 
-// stubEmbedVectorOf is text's vector: SHA-256 of the text, then of that digest with a block
-// counter, expanded to stubEmbedDimension floats in [-1, 1) and scaled to unit length. Nothing
-// here reads a clock, a map's order or a random source, and SHA-256 and IEEE floats are the same
-// everywhere, so one text has one vector in every process and on every machine - which is what
-// lets a search over a seed the stub embedded be compared with the same search tomorrow. Unit
-// length is what meaning search's cosine distance expects of a model's output; a vector of
-// different lengths would make distance depend on text length rather than on text.
 func stubEmbedVectorOf(text string) []float32 {
 	seed := sha256.Sum256([]byte(text))
 	vector := make([]float32, stubEmbedDimension)
@@ -238,8 +174,6 @@ func stubEmbedVectorOf(text string) []float32 {
 			square += float64(component) * float64(component)
 		}
 	}
-	// A zero vector would need 1,536 words to be exactly half of 2^32, which SHA-256 does not
-	// do; the guard is here so a scale by zero is impossible rather than improbable.
 	norm := math.Sqrt(square)
 	if norm == 0 {
 		vector[0] = 1
@@ -251,26 +185,14 @@ func stubEmbedVectorOf(text string) []float32 {
 	return vector
 }
 
-// stubEmbedDocumentsWhy is why a document batch's answer time is the stated fallback: no record of
-// production's holds one.
 const stubEmbedDocumentsWhy = "Dispatch logs no line per embedding call, and a meaning search's request line times its query's call alone, " +
 	"so production's record holds no time of the embedding queue's document batches: each waits the stated -documents-latency"
 
-// stubEmbedOptions is what `loadgen stub-embed` was given, as newStubEmbed takes it.
 type stubEmbedOptions struct {
-	// listen is the address to serve https on, and certOut where the certificate is written as
-	// PEM; an empty certOut writes none, which only a test does.
-	listen, certOut string
-	// key is the api-key every request must carry.
-	key string
-	// hosts are the names and IPs the certificate covers; empty means standInDefaultHosts.
-	hosts []string
-	// throttleEvery answers 429 to every nth batch; 0 never does.
-	throttleEvery int
-	// latency is how long a query's call waits where no sample was given, and documentsLatency how
-	// long a document batch waits; 0 answers at once, which a local stack takes and a run on the
-	// copy refuses. draws are the sample's answer times, and answerTime and documentsAnswerTime the
-	// records -describe prints.
+	listen, certOut     string
+	key                 string
+	hosts               []string
+	throttleEvery       int
 	latency             time.Duration
 	draws               *stubDraws[time.Duration]
 	answerTime          standIn
@@ -280,22 +202,16 @@ type stubEmbedOptions struct {
 	lg                  *log.Logger
 }
 
-// stubEmbedDescription is what -describe prints: the answer time of each kind of call, under the
-// key stand-ins.json names it by.
 type stubEmbedDescription struct {
 	Embed     standIn `json:"embed"`
 	Documents standIn `json:"embed_documents"`
 }
 
-// stubEmbed is a stub that is listening: the server and its listener.
 type stubEmbed struct {
 	server *http.Server
 	ln     net.Listener
 }
 
-// newStubEmbed takes the port and then writes the certificate (listenStandInTLS), so a port
-// already in use or a certificate path that cannot be written fails before anything is served, and
-// a certificate on disk means a stub that serves. It does not serve: the caller calls serve.
 func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 	if opts.key == "" {
 		return nil, errors.New("the stub needs the api-key it is to require")
@@ -314,10 +230,8 @@ func newStubEmbed(opts stubEmbedOptions) (*stubEmbed, error) {
 	return &stubEmbed{server: server, ln: ln}, nil
 }
 
-// addr is the address the stub listens on, with the port the kernel gave a :0 listen.
 func (s *stubEmbed) addr() string { return s.ln.Addr().String() }
 
-// serve answers until close; a closed server is how it ends, not a failure.
 func (s *stubEmbed) serve() error {
 	if err := s.server.ServeTLS(s.ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
@@ -327,11 +241,6 @@ func (s *stubEmbed) serve() error {
 
 func (s *stubEmbed) close() error { return s.server.Close() }
 
-// stubEmbedSample reads the embedder's answer times of a query's call from sample: every line must
-// be one of Dispatch's request lines of a meaning search (its search_shape starts "meaning"),
-// answered 2xx, of the sample's day, each read for its time outside Dispatch's waits
-// (stubRequestLines): the query's embedding call and the search's own work around it. Production
-// logs no line per embedding call, and a meaning search makes one for its query.
 func stubEmbedSample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
 	lines, err := stubRequestLines(sample, "search_shape")
 	if err != nil {
@@ -351,10 +260,6 @@ func stubEmbedSample(sample stubSample) (*stubDraws[time.Duration], standIn, err
 	return draws, answerTime, err
 }
 
-// stubEmbedArgs is what `loadgen stub-embed` was given, as options newStubEmbed takes: every
-// input checked, its sample read and the key read out of the file -key-file names, before the port
-// is taken. The caller sets lg. It is a function of its own so a test reads the options a command
-// line resolves to without serving on them.
 func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	fs := newCommandFlagSet("stub-embed", "", "")
 	listen := fs.String("listen", "127.0.0.1:8443", "address to serve https on")
@@ -380,10 +285,6 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	if err := parseCommandFlags(fs, args); err != nil {
 		return stubEmbedOptions{}, err
 	}
-	// The key is a credential, so it is read from its file before anything else is judged
-	// (readCredentials); -key, given at all, was refused by parseArgs: an api-key on a command
-	// line is in the argv of this process and of any ssh that carried it, for as long as the stub
-	// serves.
 	if err := readCredentials(credentialFile{"-key", "-key-file", *keyFile, &key}); err != nil {
 		return stubEmbedOptions{}, err
 	}

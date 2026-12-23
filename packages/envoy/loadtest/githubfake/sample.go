@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// The endpoint classes the sample holds reads of. Every other endpoint class waits as a
-// repository read, the smallest of them.
 const (
 	checkRunsClass   = "check_runs"
 	commitPullsClass = "commit_pulls"
@@ -24,16 +22,12 @@ const (
 
 // Read is one timed read of GitHub, as curl measured it.
 type Read struct {
-	// Endpoint is the read's endpoint class: check_runs, commit_pulls, repository, compare or
-	// pull_request.
 	Endpoint          string  `json:"endpoint"`
 	Status            int     `json:"status"`
 	TimeStartTransfer float64 `json:"time_starttransfer"`
-	// TimeTotal is the whole answer's time in seconds, the delay the fake answers with.
-	TimeTotal float64 `json:"time_total"`
-	Bytes     int64   `json:"bytes"`
-	// CheckRuns is a check-runs read's total_count: the check runs its head has.
-	CheckRuns *int `json:"check_runs,omitempty"`
+	TimeTotal         float64 `json:"time_total"`
+	Bytes             int64   `json:"bytes"`
+	CheckRuns         *int    `json:"check_runs,omitempty"`
 }
 
 // Sample is the latency sample: timed reads of GitHub, and when, from where and by which command
@@ -59,7 +53,6 @@ func DefaultSample() (*Sample, error) {
 	return &sample, nil
 }
 
-// delays are the sample's whole-answer times by endpoint class.
 func (s *Sample) delays() map[string][]time.Duration {
 	delays := map[string][]time.Duration{}
 	for _, read := range s.Reads {
@@ -68,7 +61,6 @@ func (s *Sample) delays() map[string][]time.Duration {
 	return delays
 }
 
-// checkRunCounts are the check-run counts of the sample's check-runs reads, in its order.
 func (s *Sample) checkRunCounts() []int {
 	var counts []int
 	for _, read := range s.Reads {
@@ -122,7 +114,6 @@ func HeadSHA(repository string, number int) string {
 	return shaOf(repository + "#" + strconv.Itoa(number))
 }
 
-// shaOf is a whole commit sha made of text, for an object the fake names by its path alone.
 func shaOf(text string) string {
 	sum := sha1.Sum([]byte(text))
 	return hex.EncodeToString(sum[:])

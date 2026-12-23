@@ -1,44 +1,17 @@
 # shellcheck shell=bash
-# prewindow.sh: cluster.sh's background work and its pre-window phase, sourced by cluster.sh, not
-# executable: the count of each background loop's owed work at the window's start and end, the
-# webhook sender and the pull request subscribers the phase and the window share, and the phase's
-# steps 0 to 7 that raise the owed work to --background-multiple before the window. cluster.sh's
-# help says what each flag does; the functions here use its globals and its common.sh.
 
-# Step 0's count holds the setup wait on the work the copy left owed, whose bounds are read from
-# that work and its first minute's rate, so the runner job's wait is longer than the other counts'
-# (BACKGROUND_SECONDS).
 BACKGROUND_BEFORE_SECONDS=14400
-# The pre-window phase's files in a step, as loadgen judge-input reads them (background_report.go):
-# the counts of steps 0 and 2, and phase.json.
 BACKGROUND_BEFORE_FILE=background-before.json
 BACKGROUND_HELD_FILE=background-held.json
 PREWINDOW_FILE=phase.json
-# loadgen pr-subscribers' record in a step (replay_pr_subscribers_start), which each webhook sender
-# reads, and how many 3 s polls the start waits for it: the job registers every session first.
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
-# The check states settler's failures in Dispatch's log, which a failed count of the pre-window
-# phase prints (replay_settler_log): each line Dispatch's text handler writes at WARN or ERROR whose
-# message names check states (internal/dispatch/api/check_states.go's), and among them the failed
-# reads of a head's CI record, which leave the issue owed with one more failure; and when the
-# phase began (replay_prewindow), the start of the logs it reads.
 SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
 SETTLER_CI_READ='msg="dispatch: read the CI record of a head whose check states are owed'
 PREWINDOW_SINCE=""
 
-# prewindow_check_opts CMD: the flags of the background work and the webhook sender of replay-mix
-# or tenfold (CMD), each refused by name before anything is made.
 prewindow_check_opts() {
   local cmd=$1 f
-  # The background work (loadgen background): counted at the window's start and end, and with
-  # --background-multiple raised by the pre-window phase (replay_prewindow). The pre-window phase's
-  # own flags: M, T, step 0's pending target, and the base of a multiple above 1. Step 0's floor
-  # (PHASE_EMBED_FLOOR, under the target) is 1,000 rows, or, beside a base, the larger of that and
-  # four times P, the pending rows the base's phase added to the embedding queue at multiple 1 for
-  # T, which the operator reads from the base measurement's step files (--phase-pending): the base
-  # file, background-start.json, holds the queue after that phase and after its raise, never at its
-  # step 2, so P cannot be read from it alone.
   PHASE_EMBED_FLOOR=1000
   if [ -n "${OPT[background-multiple]:-}" ]; then
     valid multiple "${OPT[background-multiple]}" || die "$cmd: --background-multiple '${OPT[background-multiple]}' is not a whole number from 1 to 100"
@@ -69,8 +42,6 @@ prewindow_check_opts() {
   if [ -n "${OPT[embed-pending]:-}" ] && { ! [[ ${OPT[embed-pending]} =~ ^[1-9][0-9]{3,8}$ ]] || ((OPT[embed-pending] <= PHASE_EMBED_FLOOR)); }; then
     die "$cmd: --embed-pending '${OPT[embed-pending]}' is not a whole number above $PHASE_EMBED_FLOOR, step 0's floor (1,000 rows, or beside --background-base the larger of that and four times --phase-pending): the raise of the embedding queue needs a standing backlog of that many rows, so that a long T cannot carry the raise, and step 0 reads the queue between that floor and this target"
   fi
-  # The webhook sender's rates (loadgen webhook-rates' file), or the words that state the named day
-  # holds no delivery; a run that stands for production's load takes one of them (webhook_rates_needed).
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     [ -z "${OPT[webhook-no-record]:-}" ] ||
       die "$cmd: --webhook-rates and --webhook-no-record were both given: the words of --webhook-no-record state that the named day holds no delivery, and --webhook-rates holds its deliveries"
@@ -82,12 +53,6 @@ prewindow_check_opts() {
     die "$cmd: --webhook-no-record '${OPT[webhook-no-record]}' is blank, holds a quote, a backslash, |, & or a control character, or is over 200 characters"
 }
 
-# webhook_rates_needed CMD FAKE LOAD WHOSE: the webhook sender is the only producer of what CI verify
-# and the intakes work on, so a run with the GitHub fake (FAKE, its latency, empty for none) that
-# stands for production's load (LOAD true: tenfold of production's data, and every run of the
-# pre-window phase) takes --webhook-rates FILE, the named day's deliveries, or --webhook-no-record
-# WHY, the words that state the day holds none; a control or a reduced run may leave both out.
-# Either flag beside no fake, whose heads a delivery names, is refused; WHOSE names the run.
 webhook_rates_needed() {
   local cmd=$1 fake=$2 load=$3 whose=$4 flag
   if [ -z "$fake" ]; then
@@ -101,20 +66,11 @@ webhook_rates_needed() {
   die "$cmd: a run with --github-fake that stands for production's load (tenfold of production's data, or the pre-window phase of --background-multiple) needs --webhook-rates FILE, the named day's deliveries to production's listener, or --webhook-no-record WHY, the words that state the day holds none: the webhook sender is the only producer of what CI verify and the intakes work on"
 }
 
-# background_multiple_fits CMD COPY WHERE: --background-multiple M is at most COPY, the multiple of
-# the copy WHERE names, since the pre-window phase writes each of its items to M replicas of the copy;
-# else CMD dies naming both.
 background_multiple_fits() {
   [ -z "${OPT[background-multiple]:-}" ] || ((OPT[background-multiple] <= $2)) ||
     die "$1: --background-multiple ${OPT[background-multiple]} is above the copy's multiple $2 ($3): the pre-window phase writes each of its items to that many replicas, and the copy holds $2 of each; nothing was started"
 }
 
-# replay_background NAME PHASE: loadgen background -phase PHASE (start or end) -multiple M (the
-# run's --background-multiple, else 1) in the runner on the copy's DSN (runner_start -C) and its
-# NATS, into <step>/background-PHASE.json: the count of every loop the load test covers, and each
-# loop it leaves out, with its reason. At the start it raises nothing: a run of a multiple counts its
-# start in the pre-window phase (replay_prewindow). A count that fails is said, and the report finds
-# that count missing.
 replay_background() {
   local name=$1 phase=$2 job=background-$2-$1 m=${OPT[background-multiple]:-1} rc
   endpoints "$job"
@@ -126,17 +82,6 @@ replay_background() {
   note "replay-mix $name: loadgen background -phase $phase ended with $rc, so the report has no $phase count; see $RUN_DIR/steps/$name/$job.log"
 }
 
-# replay_phase_count NAME PHASE: one count of the pre-window phase of replay-mix NAME, loadgen
-# background -phase PHASE -multiple M in the runner on the copy's DSN (runner_start -C, which also
-# gives the copy's Dispatch token) and its NATS, into <step>/background-PHASE.json: before (step 0:
-# the setup wait that drains the work the copy left owed, through the copy's Dispatch, its api pods
-# recorded, then once the embedding queue has come down to --embed-pending, above step 0's floor,
-# PHASE_EMBED_FLOOR; it reads the copy's copy.json, since loadgen refuses a multiple above the
-# copy's), drain (step 1, through the copy's Dispatch), held (step 2) or start (steps 5 and 6, the
-# raise from the before and held files, with phase.json, the phase's T, last write and pods'
-# stops). Any exit but 0 stops the run, naming the phase and its log's last lines, which name each
-# loop at fault (a refused raise logs what the loop's count counted first), after the check states
-# settler's failures in the Dispatch pods' logs (replay_settler_log).
 replay_phase_count() {
   local name=$1 phase=$2 job=background-$2-$1 step=/work/steps/$1 rc args=() wait=$BACKGROUND_SECONDS pods=0 d n replicas
   endpoints "$job"
@@ -161,14 +106,6 @@ replay_phase_count() {
   }
 }
 
-# replay_settler_log NAME: on standard error, the check states settler's failures (SETTLER_LOG_RE)
-# in the logs of replay-mix NAME's live Dispatch pods since its pre-window phase began
-# (PREWINDOW_SINCE), each line after kubectl's timestamp and its pod: every Dispatch process runs
-# the settler (api.Background.RunCheckStates), the api and rooms pods as the worker's. It prints
-# how many of them are failed reads of a head's CI record (SETTLER_CI_READ) and how many are
-# others, those reads counted by the first 120 characters of their error (the 10 most common), the
-# last 20 of those reads and the last 6 of the others, 40 lines at most; and names each pod whose
-# log kubectl could not read.
 replay_settler_log() {
   local name=$1 pods pod got lines="" reads others n_reads n_others n err
   pods=$(kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json "$LIVE_PODS" |
@@ -202,14 +139,6 @@ replay_settler_log() {
   fi
 }
 
-# replay_webhooks_start NAME JOB OUT HOUR DURATION FLAG...: loadgen webhooks as runner job JOB, its
-# deliveries signed with the listener's GitHub webhook secret (runner_start -w), posted to the
-# listener's GitHub route at the rates of --webhook-rates (in the runner as <step>/webhook-rates.json)
-# for HOUR, for DURATION, each naming a head of the copy's seeded-heads.json placed on its replica by
-# copy.json, those that owe a merge-state read at the named day's shares of the pull requests
-# loadgen pr-subscribers holds (-subscribed, its record in the step; --webhook-rates needs
-# --github-fake, under which replay_pr_subscribers_start runs), with FLAG... (-phase-copies M or
-# -rate-multiple R), its record at OUT.
 replay_webhooks_start() {
   local name=$1 job=$2 out=$3 hour=$4 duration=$5 secrets
   shift 5
@@ -220,13 +149,6 @@ replay_webhooks_start() {
     -copy "$COPY_DIR/copy.json" -mix "/work/steps/$name/${OPT[mix]##*/}" -subscribed "/work/steps/$name/$PR_SUBSCRIBERS_FILE" -hour "$hour" -duration "$duration" "$@" -out "$out"
 }
 
-# replay_pr_subscribers_start NAME: the copy's sessions subscribed to pull request topics for
-# replay-mix NAME: loadgen pr-subscribers in the runner pod as the job pr-subscribers-NAME, on the
-# listener's token by file (runner_start -C), holding the binary's reading of production's peak of
-# subscribed pull requests times --background-multiple (else the copy's multiple) on the seeded
-# heads until replay-mix stops it. It waits for the job's record <step>/pr-subscribers.json, which
-# the job writes once the listener has taken every session; a job that ends first, or writes none
-# within PR_SUBSCRIBERS_TRIES polls, stops the run, naming its log.
 replay_pr_subscribers_start() {
   local name=$1 job=pr-subscribers-$1 try rc="" multiple_flag=()
   [ -z "${OPT[background-multiple]:-}" ] || multiple_flag=(-multiple "${OPT[background-multiple]}")
@@ -249,10 +171,6 @@ replay_pr_subscribers_start() {
   die "replay-mix $name: loadgen pr-subscribers wrote no record of its sessions${rc:+ and ended with $rc}, so no pull request is subscribed; its log is /work/logs/$job.log in the runner pod"
 }
 
-# replay_phase_stop_pods NAME: step 4 of the pre-window phase: every Dispatch Deployment but
-# dispatch-worker (the api and rooms pods) scaled to 0 at once, each of their pods recorded with the
-# time its Deployment was scaled and the first poll (each second, for at most 180 s) that found it
-# gone, then each scaled back to its replicas and waited on. It prints the pods as a JSON array.
 replay_phase_stop_pods() {
   local name=$1 d n now listed pod deadline left=0 pods="" names=()
   local -A replicas=() scaled_at=() gone_at=() owner=()
@@ -299,14 +217,6 @@ replay_phase_stop_pods() {
   printf '%s' "$pods" | jq -sc .
 }
 
-# replay_prewindow NAME MIXBASE HOUR: the pre-window phase of replay-mix NAME (--background-multiple
-# M), the header's steps 0 to 7, before the window. Step 3 replays the mix's writes (the runner's
-# <step>/MIXBASE) at HOUR for --phase-duration, M copies of each, and with --webhook-rates sends each
-# delivery M times, into <step>/phase/. The Legion daemons' stand-in publishes nothing from step 2,
-# the day at multiple 1 with each message M times through step 3, and the run's multiple from step 7
-# (stub_legion_publishing). <step>/phase.json keeps M, T, step 0's target, state.json's record of
-# the stub embedder's answer time (stub_embed, null where state.json holds none) and each pod step
-# 4 stopped. Each step that fails stops the run, naming it.
 replay_prewindow() {
   local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker pods merges=()
@@ -321,8 +231,6 @@ replay_prewindow() {
   scale_to "$DISPATCH_WORKER" 0 "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
   replay_phase_count "$name" held
 
-  # Step 3: the mix's writes, M copies of each at its offset, with the merges driver, the sender and
-  # the Legion daemons' stand-in each sending each of its messages M times.
   endpoints "phase-$name"
   [ -z "${OPT[merges-per-day]:-}" ] ||
     merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://github-fake.$NS.svc:9022")

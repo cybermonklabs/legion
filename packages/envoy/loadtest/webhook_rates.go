@@ -1,12 +1,5 @@
 package main
 
-// loadgen webhook-rates reads production's record of a day's deliveries to the listener's GitHub
-// route, the route's own line for each delivery it read and verified (webhook.GitHubHandler's
-// `github delivery identity` line, one for every delivery, published, recorded or ignored), and
-// writes the day's deliveries by event and action, in all and in each UTC hour, which loadgen
-// webhooks sends at. The lines come from production's log, read with the reader's own access
-// (Cloud Logging, the listener's container), one line each, as the listener wrote it.
-
 import (
 	"bufio"
 	"errors"
@@ -21,15 +14,10 @@ import (
 	"time"
 )
 
-// webhookIdentityLine is what begins the listener's line for each delivery it verified.
 const webhookIdentityLine = "github delivery identity "
 
-// webhookLineTime is the time the listener's log line begins with (Go's log, in the container's
-// UTC).
 const webhookLineTime = "2006/01/02 15:04:05"
 
-// webhookDelivered is one delivery a listener's identity line names: when it came, its event and
-// its action; ok is false for a line that is no identity line.
 func webhookDelivered(line string) (at time.Time, event, action string, ok bool, err error) {
 	_, fields, found := strings.Cut(line, webhookIdentityLine)
 	if !found {
@@ -61,9 +49,6 @@ func webhookDelivered(line string) (at time.Time, event, action string, ok bool,
 	return at, event, values["action"], true, nil
 }
 
-// countWebhookRates counts the identity lines of in that fall in [from, to) by event and action
-// and hour. A line that is no identity line is passed over; one that is an identity line it
-// cannot read is refused, since a delivery it dropped would lower the day's rate.
 func countWebhookRates(in io.Reader, from, to time.Time, source string) (webhookRates, int, error) {
 	rates := webhookRates{From: from.UTC(), To: to.UTC(), Source: source}
 	counts := map[[2]string]*webhookRate{}
@@ -103,8 +88,6 @@ func countWebhookRates(in io.Reader, from, to time.Time, source string) (webhook
 	return rates, outside, nil
 }
 
-// relayVolume counts the relay's access times of in (one RFC3339 time a line, one line for each
-// delivery the relay passed to the listener's GitHub route) that fall in [from, to), by UTC hour.
 func relayVolume(in io.Reader, from, to time.Time) (hours mixHours, total, outside int, err error) {
 	scanner := bufio.NewScanner(in)
 	for n := 1; scanner.Scan(); n++ {
@@ -126,9 +109,6 @@ func relayVolume(in io.Reader, from, to time.Time) (hours mixHours, total, outsi
 	return hours, total, outside, scanner.Err()
 }
 
-// splitByDay is the named day's deliveries by event and action: each hour's volume, the relay's
-// count of that hour, split by the share each event and action holds of split's whole day, with
-// why the named day's own identity lines give no shares.
 func splitByDay(volume mixHours, total int, split webhookRates, from, to time.Time, source, why string) webhookRates {
 	rates := webhookRates{From: from.UTC(), To: to.UTC(), Source: source, Lines: total,
 		Split: &webhookSplit{From: split.From, To: split.To, Source: split.Source, Lines: split.Lines, Why: why}}

@@ -31,10 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The saved mix and copy record the replay's tests read. LOADTEST_MIX names the real mix of the
-// named day (mix-2026-11-30.json) and LOADTEST_COPY a real copy.json; without them the tests read
-// testdata/mix/, a mix written by hand in the shapes of testdata/requestlines/ and a copy record
-// beside it. The expected values below are those files' own fields, read by hand.
 const (
 	mixFixtureFile  = "testdata/mix/mix-fixture.json"
 	copyFixtureFile = "testdata/mix/copy.json"
@@ -54,7 +50,6 @@ func copyTestPath() string {
 	return copyFixtureFile
 }
 
-// mixTestSetup plans the fixture's replay under o's multiples, hour, changes and entry, on dry pools.
 func mixTestSetup(t *testing.T, o mixReplayOptions) *mixSetup {
 	t.Helper()
 	o.mixPath, o.copyPath = mixFixtureFile, copyFixtureFile
@@ -115,7 +110,6 @@ func TestEveryRouteOfTheMixHasAResolverAndAGenerator(t *testing.T) {
 	for _, gap := range mixRouteGaps(doc, rec) {
 		t.Errorf("%s", gap)
 	}
-	// The check fails a write whose body names its target once copy.json splits none of it.
 	for _, r := range doc.Routes {
 		if r.Method+" "+r.Route != "POST /api/v1/issues" || r.RequestsPerDay <= mixRefuseAbove {
 			continue
@@ -132,7 +126,6 @@ func TestEveryRouteOfTheMixHasAResolverAndAGenerator(t *testing.T) {
 // rate of the day times r, and a long dry plan offers each within 2% of that rate times its length.
 func TestTheReplayOffersEachRouteAtItsRateTimesTheMultiple(t *testing.T) {
 	t.Parallel()
-	// The fixture's requests a day, by hand.
 	perDay := map[string]float64{
 		"GET /api/v1/issues/{key}":            250000,
 		"GET /api/v1/issues/{key}/events":     125000,
@@ -184,7 +177,6 @@ func TestKeysFollowTheMixsSpread(t *testing.T) {
 	if n < 1000 {
 		t.Fatalf("the issue read drew %d keys", hole.Draws)
 	}
-	// The fixture's spread: FIXT-1 0.30, FIXT-2 0.10, FIXT-999 0.05, 300 distinct, the rest 0.55.
 	if sd := math.Sqrt(0.3 * 0.7 / n); hole.TopKey != "FIXT-1" || !within(hole.TopShare, 0.30, 4*sd) {
 		t.Errorf("top key %s at %.3f of %d draws, want FIXT-1 at 0.30 ± %.3f", hole.TopKey, hole.TopShare, hole.Draws, 4*sd)
 	}
@@ -193,11 +185,9 @@ func TestKeysFollowTheMixsSpread(t *testing.T) {
 	if !within(float64(hole.Distinct), want, 0.05*want) {
 		t.Errorf("%d distinct keys of %d draws, want %.0f within 5%%", hole.Distinct, hole.Draws, want)
 	}
-	// FIXT-999 is past FIXT's 400 issues: its 5% of the issue read's draws are remapped.
 	if sd := math.Sqrt(0.05 * 0.95 * n); float64(p.Remapped) < 0.05*n-4*sd {
 		t.Errorf("remapped %d of %d issue reads, want about %.0f", p.Remapped, hole.Draws, 0.05*n)
 	}
-	// Each key is one of its m = 2 replicas: FIXT-1 or FIXT-401.
 	r := rand.New(rand.NewPCG(1, 2))
 	seen := map[string]bool{}
 	for range 200 {
@@ -225,7 +215,6 @@ func TestTheThreeMultiplesAreIndependent(t *testing.T) {
 	base, bp := plan(1, 0.05)
 	rateX2, rp := plan(2, 0.05)
 	sessX2, sp := plan(1, 0.1)
-	// The fixture: the day's peak 2,289 sessions, hour 14's 38.4 polls a second, 40 and 12 sockets.
 	for _, c := range []struct {
 		name                    string
 		setup                   *mixSetup
@@ -339,7 +328,6 @@ func TestAChangeAddsARouteAtAShareOfAnother(t *testing.T) {
 	t.Parallel()
 	const change = "add GET /api/v2/issues/{key}?exclude=artifacts like GET /api/v1/issues/{key} callers=session share=1.0"
 	s := mixTestSetup(t, mixReplayOptions{changes: []string{change}})
-	// The fixture's issue read: 250,000 a day, 200,000 of them a session's.
 	v1 := setupEntry(t, s, "GET /api/v1/issues/{key}")
 	v2 := setupEntry(t, s, "GET /api/v2/issues/{key}?exclude=artifacts")
 	if !within(v1.total, 250000.0/86400, 1e-9) || !within(v2.total, 200000.0/86400, 1e-9) || v2.rates[mixPersonKind] != 0 {
@@ -372,7 +360,6 @@ func TestAChangeMovesAShareAndKeepsTheTotal(t *testing.T) {
 	s := mixTestSetup(t, mixReplayOptions{changes: []string{"move 0.5 GET /api/v1/issues/{key} -> GET /api/v2/issues/{key}?exclude=artifacts callers=session"}})
 	v1 := setupEntry(t, s, "GET /api/v1/issues/{key}")
 	v2 := setupEntry(t, s, "GET /api/v2/issues/{key}?exclude=artifacts")
-	// 50,000 a person's stay; half of the sessions' 200,000 move.
 	if !within(v1.total, 150000.0/86400, 1e-9) || !within(v2.total, 100000.0/86400, 1e-9) {
 		t.Errorf("v1 %g/s and v2 %g/s, want %g/s and %g/s", v1.total, v2.total, 150000.0/86400, 100000.0/86400)
 	}
@@ -413,7 +400,6 @@ func TestMixOnlyOnAPollRouteUsesThatRoutesRate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The real mix has two answer-poll routes; the fixture has one. Add a second like it.
 	var poll mixRoute
 	for _, r := range doc.Routes {
 		if r.Family == familyAnswersPoll {
@@ -463,7 +449,6 @@ func TestDryMixPoolsGivesEachTableDistinctIDs(t *testing.T) {
 	}
 }
 
-// answerFixture reads testdata/answers/<name> as the answer it is.
 func answerFixture(t *testing.T, name string) (int, http.Header, []byte) {
 	t.Helper()
 	f, err := os.Open(filepath.Join("testdata", "answers", name))
@@ -488,7 +473,6 @@ func answerFixture(t *testing.T, name string) (int, http.Header, []byte) {
 // stays unconditional; the answers poll takes no validator.
 func TestAPollSendsItsReadersLastTag(t *testing.T) {
 	t.Parallel()
-	// references-200.http's and references-304.http's ETag, read by hand.
 	const tagT = `"591b3884cec650b0fa8b02b8b1a05996254f7ea14cc335b75a1e240a27c6ea5b"`
 	const tagU = `"u-tag"`
 	okStatus, okHeader, okBody := answerFixture(t, "references-200.http")
@@ -549,23 +533,23 @@ func TestAPollSendsItsReadersLastTag(t *testing.T) {
 			t.Fatalf("%s %s: sent If-None-Match %q and got %d, want %q and %d, a success", reader, p, got, rec.status, wantAsked, wantStatus)
 		}
 	}
-	step(refs, "a", path, true, "", 200)   // no tag: unconditional, T stored
-	step(refs, "a", path, true, tagT, 304) // T sent, 304 a success, T kept
-	step(refs, "a", path, true, tagT, 304) // still T
-	step(refs, "b", path, true, "", 200)   // a second reader has no tag
-	step(refs, "a", path2, true, "", 200)  // a second path has no tag
+	step(refs, "a", path, true, "", 200)
+	step(refs, "a", path, true, tagT, 304)
+	step(refs, "a", path, true, tagT, 304)
+	step(refs, "b", path, true, "", 200)
+	step(refs, "a", path2, true, "", 200)
 	step(&mixEntry{Name: "qm"}, "a", "/api/v1/references/questions?kind=comment&id=x", true, "", 200)
-	step(&mixEntry{Name: "qm"}, "a", "/api/v1/references/questions?kind=comment&id=x", true, "", 200) // no tag stays unconditional
+	step(&mixEntry{Name: "qm"}, "a", "/api/v1/references/questions?kind=comment&id=x", true, "", 200)
 	mu.Lock()
 	serveU = true
 	mu.Unlock()
-	step(refs, "a", path, true, tagT, 200) // a 200 with U replaces T
+	step(refs, "a", path, true, tagT, 200)
 	mu.Lock()
 	serveU = false
 	mu.Unlock()
 	step(refs, "a", path, true, tagU, 200)
 	step(poll, "s1", "/api/v1/agents/s1/answers", false, "", 200)
-	step(poll, "s1", "/api/v1/agents/s1/answers", false, "", 200) // the poll takes no validator
+	step(poll, "s1", "/api/v1/agents/s1/answers", false, "", 200)
 	if !mixSuccess(http.StatusNotModified) || mixSuccess(http.StatusFound) {
 		t.Error("a 304 is a success and any other 3xx is not")
 	}
@@ -621,7 +605,6 @@ func TestReadCommitsWithTrackingOffCountsRowsWithNoTime(t *testing.T) {
 		markerTag(nonce, 1), markerTag(nonce, 2), markerTag(other, 1)); err != nil {
 		t.Fatal(err)
 	}
-	// The commit time itself cannot be read with tracking off.
 	var at *time.Time
 	if err := database.Pool.QueryRow(ctx, `select pg_xact_commit_timestamp(xmin) from public.loadtest_event_commits limit 1`).Scan(&at); err == nil {
 		t.Fatalf("pg_xact_commit_timestamp read %v with tracking off", at)
@@ -709,8 +692,6 @@ func TestAMixRunWithTrackingOffReachesTheJudge(t *testing.T) {
 		t.Fatal(err)
 	}
 	events, _ := deliveryJoin{commits: commits, watchers: map[string]int{}, durationS: 60}.join()
-	// Two live sockets: the first got the frames of events 201 and 202 of one issue, 202 first;
-	// the second got 201's. Each socket's frames are built as readLive builds them.
 	frame := func(fs *liveFrames, id int64) liveFrame {
 		return fs.frame(time.Now().UnixNano(), id, []byte(fmt.Sprintf(`{"id":%d,"issue_key":"ACME-1","type":"comment.created"}`, id)), false)
 	}
@@ -779,8 +760,6 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The fixture's 40 mean concurrent live sockets times s 0.1 stand 4, and its 2,500 opens a day
-	// times r 360 open 10.4 a second.
 	s := mixTestSetup(t, mixReplayOptions{rate: 360, sessions: 0.1})
 	const standing = 4
 	if s.liveSockets != standing || s.liveOpens == nil || !within(s.liveOpens.total, 2500.0/86400*360, 1e-9) {
@@ -831,8 +810,6 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 		t.Errorf("the record's sockets %+v hold GET /ws/live, a scheduled entry", rec.Sockets)
 	}
 
-	// Sockets 0 and 1 stand from before the window of 30 s; socket 2 opens at 10 s, closing socket
-	// 0, and socket 3 at 20 s, closing socket 1. Each frame arrives 50 ms after its write's answer.
 	at := func(seconds float64) int64 {
 		return st.winStart.Add(time.Duration(seconds * float64(time.Second))).UnixNano()
 	}
@@ -842,9 +819,6 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 	mr.live = &liveSockets{standing: 2, socks: []*liveSocket{
 		{life: liveLife{subscribed: at(-5), closed: at(10)}}, {life: liveLife{subscribed: at(-5), closed: at(20)}},
 		{life: liveLife{subscribed: at(10)}}, {life: liveLife{subscribed: at(20)}}}}
-	// Event 101 is written at 5 s, owed to sockets 0 and 1; 102 at 15 s, to 1 and 2; 103 at 25 s,
-	// to 2 and 3; 104 at 19.5 s to 2 alone, since socket 1 closed within the deadline of its answer
-	// and socket 3 subscribed after it was sent.
 	sent := map[int64]float64{1: 5, 2: 15, 3: 25, 4: 19.5}
 	var commits []commitRow
 	for m := int64(1); m <= 4; m++ {
@@ -854,8 +828,6 @@ func TestTheReplayOpensLiveSocketsInTheWindow(t *testing.T) {
 	frame := func(socket int, event int64) liveFrame {
 		return liveFrame{socket: socket, id: event, at: at(sent[event-100] + 0.15)}
 	}
-	// Each socket gets the frame of every event written while it was subscribed; socket 1 also
-	// gets 104's, inside its close's deadline, and socket 2 101's, from before its subscription.
 	frames := []liveFrame{frame(0, 101), frame(1, 101), frame(1, 102), frame(1, 104), frame(2, 101), frame(2, 102), frame(2, 103), frame(2, 104), frame(3, 103)}
 	last := time.Unix(0, frame(3, 103).at).UTC()
 	if got, want := mr.record(nil, commits, frames, mixSocketCounts{Registered: 2}).Frames, (mixFrames{Events: 4, Expected: 7, Got: 7, ReadAfterWindowS: 1, LastAt: last}); !reflect.DeepEqual(got, want) {
@@ -1063,7 +1035,6 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		issueKeys = append(issueKeys, issue.Key)
 	}
 	copyTestPost(t, handler, "/api/v1/projects/ACME/artifacts", `{"name":"charter.md","content":"# Charter\n\nProject text.\n"}`)
-	// A primary artifact to hang a block on, and handoffs and a repository the copy holds.
 	var primaryID string
 	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issueKeys[0]).Scan(&primaryID); err != nil {
 		t.Fatal(err)
@@ -1137,8 +1108,6 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Read every item each route can name once, so the draw loop checks membership in a map
-	// instead of a count(*) per draw.
 	loadKeys("doc", `select issue_key, slug from artifacts where issue_key is not null and kind = 'doc'`, 2)
 	loadKeys("ver", `select a.issue_key, a.slug, av.number::text from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key is not null`, 3)
 	loadKeys("pdoc", `select project_key, slug from artifacts where issue_key is null and kind = 'doc'`, 2)
@@ -1201,9 +1170,6 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	}
 }
 
-// effectsMeasuresByID reads the effects.json a run's effects record writes into a step directory
-// back through the judge's reader (readStepEffects), the path loadgen judge takes, and returns its
-// measures by id.
 func effectsMeasuresByID(t *testing.T, eff effectsInput) map[string]measure {
 	t.Helper()
 	dir := t.TempDir()
@@ -1219,7 +1185,6 @@ func effectsMeasuresByID(t *testing.T, eff effectsInput) map[string]measure {
 	return by
 }
 
-// wantEffect fails unless the measure id is a gated measure in the given state at the given value.
 func wantEffect(t *testing.T, by map[string]measure, id string, state measureState, value float64) {
 	t.Helper()
 	m, ok := by[id]
@@ -1247,8 +1212,6 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	}
 	const nonce = 7159
 	url := isolatedTestDatabaseURL(t, ctx, database)
-	// Three acknowledged in-window writes: marker 1 committed once (held), marker 2 never
-	// committed (lost), marker 3 committed twice (doubled), whose answer came after the window.
 	winEnd := winStart.Add(30 * time.Minute)
 	acked := map[int64]time.Time{1: winEnd.Add(-100 * time.Second), 2: winEnd.Add(-90250 * time.Millisecond), 3: winEnd.Add(500 * time.Millisecond)}
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
@@ -1268,9 +1231,7 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 	by := effectsMeasuresByID(t, mr.effects(nonce, commits, mixFrames{}))
 	wantEffect(t, by, measureEffectsLost, measureFail, 1)
 	wantEffect(t, by, measureEffectsDoubled, measureFail, 1)
-	// This run drove only writes, so the measures with no evidence are unmeasured, not a false pass.
 	wantEffectState(t, by, measureEffectsGaps, measureUnmeasured)
-	// The replay sends no blocked_by write, so the cycle line is reported ungated with its reason.
 	if m := by[measureEffectsCycles]; m.Gated || m.State != measureUnmeasured || !strings.Contains(m.Reason, "blocked_by") {
 		t.Errorf("%s = %+v, want an ungated unmeasured line naming blocked_by", measureEffectsCycles, m)
 	}
@@ -1330,7 +1291,6 @@ func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
 func TestAMixRunsFramesReachTheEffectsMeasures(t *testing.T) {
 	t.Parallel()
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
-	// One held write, so lost and doubled stay 0 whatever the frames.
 	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, eventType: evCommentCreated})
 	commits := []commitRow{{EventID: 10, Type: "comment.created", Marker: 1}}
 
@@ -1344,8 +1304,6 @@ func TestAMixRunsFramesReachTheEffectsMeasures(t *testing.T) {
 	wantEffect(t, reordered, measureEffectsMissed, measurePass, 0)
 
 	clean := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 2}))
-	// The write and the frames are judged; the run drove no issue or link, so gaps and cycles are
-	// unmeasured (TestEffectsWithNoEvidenceAreUnmeasured covers that).
 	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsOrder, measureEffectsMissed} {
 		wantEffect(t, clean, id, measurePass, 0)
 	}
@@ -1364,8 +1322,6 @@ func TestCreatedIssueReadsTheProjectAndNumber(t *testing.T) {
 	}
 }
 
-// wantEffectState fails unless the measure id is a gated measure in the given state; an unmeasured
-// measure's value may be absent.
 func wantEffectState(t *testing.T, by map[string]measure, id string, state measureState) {
 	t.Helper()
 	m, ok := by[id]
@@ -1390,9 +1346,9 @@ func TestEffectsCountsOnlyTheWritesOwnPrimaryEvent(t *testing.T) {
 	mr.writes.add(mixWrite{marker: 3, entry: "POST /api/v1/issues/{key}/claim", status: 200, inWindow: true})
 	commits := []commitRow{
 		{EventID: 10, Type: evIssueCreated, Marker: 1},
-		{EventID: 11, Type: evArtifactCreated, Marker: 1}, // the spec artifact of the same create
+		{EventID: 11, Type: evArtifactCreated, Marker: 1},
 		{EventID: 20, Type: evIssueCreated, Marker: 2},
-		{EventID: 21, Type: evIssueCreated, Marker: 2}, // the create committed twice
+		{EventID: 21, Type: evIssueCreated, Marker: 2},
 	}
 	eff := mr.effects(nonce, commits, mixFrames{})
 	if len(eff.Writes) != 2 {

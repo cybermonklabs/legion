@@ -24,24 +24,16 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// appJWT stands for the App's JSON Web Token: the fake reads a bearer with two dots as one and
-// checks no signature.
 const appJWT = "header.payload.signature"
 
-// userToken stands for a person's user access token, as a GitHub account link holds one: GitHub
-// begins it ghu_.
 const userToken = "ghu_notasecrettoken"
 
-// headSHA is a whole commit sha the server reads check runs and pull requests of.
 const headSHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 var wholeSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// repositories are the copy's repositories the tests serve: two owners, so two installations.
 var repositories = []string{"acme/widgets", "acme/gadgets", "globex/plant"}
 
-// sampleOf is a latency sample in which every read of each named endpoint class took the given
-// time, and each check-runs read found the given count of check runs.
 func sampleOf(times map[string]time.Duration, checkRuns ...int) *githubfake.Sample {
 	sample := &githubfake.Sample{CapturedAt: time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC), Source: "a test", Command: "none"}
 	for endpoint, took := range times {
@@ -53,7 +45,6 @@ func sampleOf(times map[string]time.Duration, checkRuns ...int) *githubfake.Samp
 	return sample
 }
 
-// serve starts a fake on options and returns its URL; it is closed when the test ends.
 func serve(t *testing.T, options githubfake.Options) string {
 	t.Helper()
 	if options.Repositories == nil {
@@ -68,13 +59,10 @@ func serve(t *testing.T, options githubfake.Options) string {
 	return server.URL
 }
 
-// testTransport is the tests' own: an httptest server's Close closes the idle connections of
-// http.DefaultTransport, which breaks a request a test beside it has in flight.
 var testTransport = http.DefaultTransport.(*http.Transport).Clone()
 
 var testClient = &http.Client{Transport: testTransport}
 
-// call sends one request with token as its bearer ("" sends none) and reads the whole answer.
 func call(t *testing.T, method, url, token string, body any, header http.Header) (*http.Response, []byte) {
 	t.Helper()
 	var reader io.Reader
@@ -107,7 +95,6 @@ func call(t *testing.T, method, url, token string, body any, header http.Header)
 	return response, read
 }
 
-// decode decodes a JSON answer into a value of T.
 func decode[T any](t *testing.T, body []byte) T {
 	t.Helper()
 	var value T
@@ -117,7 +104,6 @@ func decode[T any](t *testing.T, body []byte) T {
 	return value
 }
 
-// countsOf reads the fake's counts as the judge reads them, over HTTP.
 func countsOf(t *testing.T, base string) githubfake.Counts {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+githubfake.CountsPath, "", nil, nil)
@@ -127,8 +113,6 @@ func countsOf(t *testing.T, base string) githubfake.Counts {
 	return decode[githubfake.Counts](t, body)
 }
 
-// installationOf is the id of the installation the fake serves for owner/repo, as the server
-// finds it.
 func installationOf(t *testing.T, base, repository string) int64 {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+"/repos/"+repository+"/installation", appJWT, nil, nil)
@@ -140,7 +124,6 @@ func installationOf(t *testing.T, base, repository string) int64 {
 	}](t, body).ID
 }
 
-// mint mints an installation token of the installation covering repository, as the server does.
 func mint(t *testing.T, base, repository string) string {
 	t.Helper()
 	id := installationOf(t, base, repository)
@@ -154,15 +137,12 @@ func mint(t *testing.T, base, repository string) string {
 	}](t, body).Token
 }
 
-// endpointRow is one endpoint the server calls: the request, the token class it carries, the
-// class the fake counts it under, the status it answers and what of the answer the server reads.
-// bearer, where set, is the bearer the request carries in place of its token class's.
 type endpointRow struct {
 	name   string
 	class  string
 	method string
 	path   string
-	token  string // a token class: githubfake.TokenInstallation, TokenAppJWT, TokenUser, TokenUnknown or TokenNone
+	token  string
 	bearer string
 	body   any
 	header http.Header
@@ -418,7 +398,6 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 						SHA string `json:"sha"`
 					} `json:"head"`
 				}](t, body)
-				// The sha1 of "acme/widgets#7": the head the seed writes for that pull request.
 				if pull.Number != 7 || pull.State != "open" || pull.Head.SHA != "2f524d5b01f04f974a67d3036d6410e4aae8f2e4" {
 					t.Errorf("pull request 7 answered %+v; want open, at its seeded head", pull)
 				}
@@ -602,46 +581,27 @@ func TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt(t *testing.T) {
 	})
 }
 
-// notTheAPIBase are the functions of the server whose requests the reading of its code finds that
-// go to another origin than the API base the fake stands for, with why.
 var notTheAPIBase = map[string]string{
 	"internal/dispatch/githuboauth.Client.token": "the account link's token exchange goes to the GitHub web origin " +
 		"(DISPATCH_GITHUB_WEB_ORIGIN), which the load stack leaves at github.com",
 }
 
-// unreadSites are the functions of the server that send a request whose path the reading of its
-// code cannot read, with why the fake answers none of them.
 var unreadSites = map[string]string{
 	"internal/dispatch/githubapp.Client.ArtifactZip": "the artifact's download from the storage URL GitHub's redirect " +
 		"names, off the API base; the fake lists no artifact and answers each download 404, so it names no storage",
 }
 
-// wholeRepositoryHoles are the functions of the server that fill the hole after /repos/ of a
-// request's path with a repository's whole name, owner/name, with where it comes from. The
-// reading of the code reads each hole as one segment, so it reads such a path as /repos/{},
-// which the fake answers 501; the request sends the name as two segments, which the fake
-// answers. Any other request read as /repos/{} is answered as one segment, and fails the test by
-// its site.
 var wholeRepositoryHoles = map[string]string{
 	"cmd/dispatch.openMergeBotWriter": "each repository the merge bot writes to (DISPATCH_MERGE_BOT_MODES), whose " +
 		"whole name brokertokens.readRepository joins to /repos/ at GET /repos/{owner}/{name}",
 }
 
-// proxyREST is the function of the server that sends the path the web app asks for, which the
-// reading of its code cannot read: its paths are the reads the proxy's pattern allows
-// (serverReading.proxyReads).
 const proxyREST = "internal/dispatch/githubapi.proxyREST"
 
-// serverRequest is one request the server's code sends, made concrete: its method, a path of the
-// path the code makes with each segment it fills at run time 7, and the places that make it.
 type serverRequest struct {
 	method, path, sites string
 }
 
-// serverRequests is each request the server's code sends to the fake's origin (servercode_test.go
-// reads them), with the proxy's reads for proxyREST. It fails t where the reading met a request
-// whose method or path it cannot read and no table names, where a table names a function the
-// reading does not find, and where proxyREST sends no request.
 func serverRequests(t *testing.T) []serverRequest {
 	t.Helper()
 	reading := readingOf(t)
@@ -705,9 +665,6 @@ func serverRequests(t *testing.T) []serverRequest {
 	return requests
 }
 
-// answeredAs sends request to the fake at base with token, a body where its method takes one, and
-// a query GraphQL's path answers, and is the endpoint class the fake counted it under: "" where
-// it counted it unhandled.
 func answeredAs(t *testing.T, base string, request serverRequest, token string) string {
 	t.Helper()
 	var body any
@@ -746,11 +703,8 @@ func total(counts githubfake.Counts) int {
 	return sum
 }
 
-// linkPart is one link of a Link header: its URL and its rel.
 var linkPart = regexp.MustCompile(`<([^>]+)>; rel="([a-z]+)"`)
 
-// linkPages is the page each link of a Link header names, by its rel. Each URL must be under
-// base, as the server's client follows only a link under its own API base.
 func linkPages(t *testing.T, base, link string) map[string]string {
 	t.Helper()
 	pages := map[string]string{}
@@ -774,7 +728,6 @@ func emptyList(t *testing.T, _ http.Header, body []byte) {
 	}
 }
 
-// hasList is the check of an answer that holds the list member under key and its total_count.
 func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 	return func(t *testing.T, _ http.Header, body []byte) {
 		t.Helper()
@@ -793,9 +746,6 @@ func hasList(key string) func(t *testing.T, header http.Header, body []byte) {
 // fake's own handling of each request, timed without the network, takes no more than 50ms.
 func TestTheFakeDelaysByItsSample(t *testing.T) {
 	// Not parallel: it bounds the fake's answers on the wall clock (a read whose sample took no
-	// time under 1 s, and an answer with -latency 0 within 50 ms), time the load of tests running
-	// beside it could use up. paralleltest takes the -latency 0 subtest's t.Parallel for this
-	// test's, so a nolint:paralleltest directive here would be one nolintlint reports unused.
 	oneSecond := sampleOf(map[string]time.Duration{"repository": time.Second, "pull_request": 0}, 1)
 	waits := []struct {
 		name, path string

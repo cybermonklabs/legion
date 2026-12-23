@@ -21,11 +21,6 @@ func TestReplaySeedPreparationRefusesOtherSources(t *testing.T) {
 	}
 }
 
-// openReplaySeedOfItsSession answers a store on a database of t's own at replaySeedSchema holding
-// what the replay seed dump holds of its project: LINUX, created by replay-seed's own session as
-// Dispatch at that schema recorded the create (its project.created event, whose actor is the
-// session acting for nobody), an issue that nobody holds, and a person who has signed in, as each
-// user the seed wrote as through the identity header was, who holds no issue of the project.
 func openReplaySeedOfItsSession(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.OpenFrom(t, "the replay seed dump's schema, migration 114 (loadtest)", func(databaseURL string) error {

@@ -11,12 +11,6 @@ import (
 	"strings"
 )
 
-// The draws of a saved mix's replay: each hole of a path by the mix's spread, each item a key or
-// an id names mapped to a replica of the copy, and the holes a route's correlation fills together.
-
-// mixHoleDraw draws one hole's source values by the mix's spread: a top key by its weight, else a
-// value of the rest's pool, which holds as many values as the spread names beyond its top. An id
-// hole's table is the row it names and held how the copy holds that row (mixIDTable.held).
 type mixHoleDraw struct {
 	hole     string
 	resolver string
@@ -27,9 +21,6 @@ type mixHoleDraw struct {
 	rest     []string
 }
 
-// draw is one source value and whether it was drawn from the rest pool, "" for a hole whose spread
-// holds none. For an id hole the rest pool holds the copy's own ids, which must be sent as drawn;
-// a top key is a production id, which names one of its replicas where the copy replicates its row.
 func (h *mixHoleDraw) draw(r *rand.Rand) (value string, pooled bool) {
 	u := r.Float64()
 	for i, c := range h.cum {
@@ -67,7 +58,6 @@ func (s *mixSetup) planHoles() {
 	}
 }
 
-// holeSpread is the spread keys hold of hole, an empty one of that hole where they hold none.
 func holeSpread(keys []mixKeySpread, hole string) mixKeySpread {
 	spread := mixKeySpread{Hole: hole}
 	for _, k := range keys {
@@ -123,8 +113,6 @@ func (s *mixSetup) newHoleDraw(route string, spread mixKeySpread) *mixHoleDraw {
 	return h
 }
 
-// spreadRest is how many values beyond its top a hole's spread names that a draw takes from the
-// rest's pool, 0 where it names none or gives the rest no weight.
 func spreadRest(spread mixKeySpread) int {
 	if n := spread.Distinct - len(spread.Top); n > 0 && spread.RestWeight > 0 {
 		return n
@@ -132,8 +120,6 @@ func spreadRest(spread mixKeySpread) int {
 	return 0
 }
 
-// restKeys are n distinct issue keys of the copy's source issues (replica 0), none of top, drawn
-// by the projects' issues from a stream of their own.
 func (s *mixSetup) restKeys(n int, top []string) []string {
 	total := 0
 	if len(s.spanCum) > 0 {
@@ -159,14 +145,11 @@ func (s *mixSetup) restKeys(n int, top []string) []string {
 	return out
 }
 
-// sourceKey is a clone issue drawn by the projects' issues: a project by its N_P, an issue of it
-// evenly.
 func (s *mixSetup) sourceKey(r *rand.Rand) string {
 	p := s.project(r)
 	return p + "-" + strconv.Itoa(1+r.IntN(s.spans[p]))
 }
 
-// project draws a project by its issues.
 func (s *mixSetup) project(r *rand.Rand) string {
 	if len(s.projects) == 0 {
 		return ""
@@ -176,17 +159,11 @@ func (s *mixSetup) project(r *rand.Rand) string {
 	return s.projects[min(i, len(s.projects)-1)]
 }
 
-// replicaKey maps a source key to one of its m replicas evenly (K4's key rule):
-// replica r of P-n is P-(n + r*N_P). A key the copy does not hold (its project has no span, or n
-// is past it) draws an issue of the same project, or of the copy when its project is not held,
-// and is remapped.
 func (s *mixSetup) replicaKey(source string, r *rand.Rand) (key string, remapped bool) {
 	key, _, remapped = s.replicaKeyOf(source, r)
 	return key, remapped
 }
 
-// replicaKeyOf is replicaKey with the replica it drew, whose ids a row of the issue's carries
-// (copyReplicaID).
 func (s *mixSetup) replicaKeyOf(source string, r *rand.Rand) (key string, replica int, remapped bool) {
 	project, num, err := splitIssueKey(source)
 	span := s.spans[project]
@@ -205,8 +182,6 @@ func (s *mixSetup) replicaKeyOf(source string, r *rand.Rand) (key string, replic
 	return project + "-" + strconv.Itoa(num+replica*span), replica, remapped
 }
 
-// drawReplica draws a replica of an item, or answers the pinned one (pin), having drawn all the
-// same so that each copy of a phase write draws the rest of its request alike.
 func (s *mixSetup) drawReplica(r *rand.Rand) int {
 	replica := r.IntN(s.copy.Multiple)
 	if s.pin > 0 {
@@ -215,8 +190,6 @@ func (s *mixSetup) drawReplica(r *rand.Rand) int {
 	return replica
 }
 
-// copyReplicaID is replica r of a uuid (K4's id rule): md5(id || ':' || r)::uuid, the id itself for
-// replica 0.
 func copyReplicaID(id string, replica int) string {
 	if replica == 0 {
 		return id
@@ -226,11 +199,6 @@ func copyReplicaID(id string, replica int) string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-// remapIssueNumber draws an issue number in 1..span for a key the copy does not hold, by the
-// copy's issue sizes (K4's issue_bytes quantiles): a request is remapped more often to a larger
-// issue, as production reads larger issues more. K4 holds the aggregate quantiles, not each held
-// issue's bytes, so this models an issue's bytes by its rank through the quantile curve
-// (sizeWeightedRank).
 func (s *mixSetup) remapIssueNumber(span int, r *rand.Rand) int {
 	if span <= 1 || s.copy.Census.Sizes.Copy.IssueBytes.Max <= 0 {
 		return 1 + r.IntN(span)
@@ -239,10 +207,6 @@ func (s *mixSetup) remapIssueNumber(span int, r *rand.Rand) int {
 	return 1 + min(int(rank*float64(span)), span-1)
 }
 
-// sizeWeightedRank draws a rank in [0,1) from a density proportional to the issue size at that
-// rank: it models an issue's bytes at normalized rank x as sizeFrom(d, x), the quantile curve, and
-// draws x by inverse-transform over the area under that curve, piecewise linear between the
-// quantile points. A right-skewed size distribution draws a higher rank more often.
 func sizeWeightedRank(d copyDistribution, u float64) float64 {
 	pts := []struct{ q, v float64 }{{0, 0}, {0.5, d.P50}, {0.9, d.P90}, {0.95, d.P95}, {0.99, d.P99}, {1, d.Max}}
 	areas := make([]float64, len(pts)-1)
@@ -268,12 +232,6 @@ func sizeWeightedRank(d copyDistribution, u float64) float64 {
 	return u
 }
 
-// correlate draws the holes e's correlation fills (mixCorrelation), so its path points at an item
-// the copy holds, and the handoffs or the versions a read's query names with the item its path
-// names. It returns each hole's value and source value, each query draw's value by its draw
-// (mixQueryDraw), how many draws the copy could not pair (remapped), and the issue key the path
-// names; nil for a route of no correlation, or one the copy holds no item for, whose holes the
-// per-hole resolvers fill.
 func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]string, remapped int, issueKey string) {
 	s := d.s
 	switch e.correlation {
@@ -301,7 +259,6 @@ func (d *mixDrawer) correlate(r *rand.Rand, e *mixEntry) (vals, srcs map[string]
 	return nil, nil, 0, ""
 }
 
-// An id the copy holds no row of is redrawn from the rows it holds.
 func (d *mixDrawer) correlateOwned(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	var h *mixHoleDraw
@@ -334,13 +291,8 @@ func (d *mixDrawer) correlateOwned(r *rand.Rand, e *mixEntry) (map[string]string
 	return map[string]string{"key": key, "id": copyReplicaID(id, replica)}, map[string]string{"key": issue, "id": id}, remapped, key
 }
 
-// mixHandoffIDsMax is the most handoff ids one read of their bodies names
-// (GET /api/v1/issues/{key}/handoffs/bodies takes 1 to 20).
 const mixHandoffIDsMax = 20
 
-// correlateHandoffs draws the issue e's key spread names and the ids of its handoffs, those of the
-// replica the key names, redrawing a key the copy holds no handoff of from the issues that hold one
-// (remapped).
 func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	src := ""
@@ -373,8 +325,6 @@ func (d *mixDrawer) correlateHandoffs(r *rand.Rand, e *mixEntry) (map[string]str
 	return map[string]string{"key": key, string(drawHandoffIDs): strings.Join(named, ",")}, map[string]string{"key": src}, remapped, key
 }
 
-// drawChange draws a document of two versions or more the copy holds and its two newest version
-// numbers, older first; a made-up document in a dry plan.
 func (s *mixSetup) drawChange(r *rand.Rand) (id, from, to string) {
 	if !s.pools.dry && len(s.pools.changePairs) > 0 {
 		p := s.pools.changePairs[r.IntN(len(s.pools.changePairs))]
@@ -385,8 +335,6 @@ func (s *mixSetup) drawChange(r *rand.Rand) (id, from, to string) {
 	return fmt.Sprintf("00000000-0000-4000-8002-%012d", 1+r.IntN(1000)), "1", "2"
 }
 
-// deployRepo is a repository the copy's deploys name, as owner/repo; one drawRepo draws in a dry
-// plan or a copy with no deploy.
 func (s *mixSetup) deployRepo(r *rand.Rand) string {
 	if !s.pools.dry && len(s.pools.deployRepos) > 0 {
 		return s.pools.deployRepos[r.IntN(len(s.pools.deployRepos))]
@@ -395,7 +343,6 @@ func (s *mixSetup) deployRepo(r *rand.Rand) string {
 	return owner + "/" + repo
 }
 
-// keyHole is entry e's {key} hole draw, nil when it has none.
 func (s *mixSetup) keyHole(e *mixEntry) *mixHoleDraw {
 	for _, h := range s.holes[e.Name] {
 		if h.hole == "key" {
@@ -405,12 +352,6 @@ func (s *mixSetup) keyHole(e *mixEntry) *mixHoleDraw {
 	return nil
 }
 
-// correlateDoc draws a document of the owner e's key spread names (a project when its {key} is a
-// project, else an issue), and a version number when withNumber: an issue by its source key among
-// the issues that hold a document, then one of that issue's slugs, which a replica issue holds the
-// same; a project the same over its documents, whose slugs already hold the replica suffix. A key
-// the copy cannot pair with a document is redrawn from the owners that hold one, and counted
-// remapped.
 func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	res, _ := holeResolver(e.Route, "key")
@@ -477,8 +418,6 @@ func (d *mixDrawer) correlateDoc(r *rand.Rand, e *mixEntry, withNumber bool) (ma
 	return vals, srcs, remapped, key
 }
 
-// correlatePhase draws a handoff phase of the issue e's key spread names, redrawing a key the copy
-// holds no handoff of from the issues that hold one (remapped).
 func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string, map[string]string, int, string) {
 	s := d.s
 	src := ""
@@ -508,8 +447,6 @@ func (d *mixDrawer) correlatePhase(r *rand.Rand, e *mixEntry) (map[string]string
 	return map[string]string{"key": key, "phase": phase}, map[string]string{"key": src, "phase": phase}, remapped, key
 }
 
-// drawRepo draws a repository the copy holds as owner and repo; a made-up one in a dry plan or an
-// empty pool.
 func (s *mixSetup) drawRepo(r *rand.Rand) (owner, repo string) {
 	if !s.pools.dry && len(s.pools.repos) > 0 {
 		p := s.pools.repos[r.IntN(len(s.pools.repos))]
@@ -518,7 +455,6 @@ func (s *mixSetup) drawRepo(r *rand.Rand) (owner, repo string) {
 	return "owner-" + strconv.Itoa(1+r.IntN(4)), "repo-" + strconv.Itoa(1+r.IntN(20))
 }
 
-// drawBlock draws an artifact and one of its block ids the copy holds; a made-up pair otherwise.
 func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
 	if !s.pools.dry && len(s.pools.blockPairs) > 0 {
 		p := s.pools.blockPairs[r.IntN(len(s.pools.blockPairs))]
@@ -527,8 +463,6 @@ func (s *mixSetup) drawBlock(r *rand.Rand) (id, block string) {
 	return fmt.Sprintf("00000000-0000-4000-8001-%012d", 1+r.IntN(1000)), fmt.Sprintf("b%d", 1+r.IntN(50))
 }
 
-// drawVersion draws an artifact and one of its version numbers the copy holds; a made-up pair
-// otherwise.
 func (s *mixSetup) drawVersion(r *rand.Rand) (id, number string) {
 	if !s.pools.dry && len(s.pools.versionPairs) > 0 {
 		p := s.pools.versionPairs[r.IntN(len(s.pools.versionPairs))]

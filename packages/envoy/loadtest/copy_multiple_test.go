@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// copyTestSourceCounts is a source of production's size on 2026-12-18 (26,499 issues), at which
-// issues need the largest multiple: 163,710 / 26,499 is 6.18, so 7.
 func copyTestSourceCounts() map[string]int64 {
 	return map[string]int64{
 		copyKindIssues: 26499, copyKindDocuments: 40000, copyKindDocumentVersions: 900000, copyKindComments: 500000,
@@ -39,8 +37,6 @@ func TestTheCopyChoosesTheSmallestWholeMultipleAtWhichEveryKindReachesItsFloor(t
 			t.Errorf("at multiple %d, %s holds %d, below its floor %d", m, kind, int64(m)*source[kind], floor)
 		}
 	}
-	// A kind that reaches its floor only at a larger multiple decides it, and a kind exactly at
-	// its floor needs no more.
 	source[copyKindAsks] = 6000
 	if m, err := chooseCopyMultiple(floors, source); err != nil || m != 10 {
 		t.Errorf("with asks at their count of 2026-12-01 the copy chose %d (%v), want 10", m, err)
@@ -105,7 +101,6 @@ func TestTheCopyOfARestoredDumpRecordsItsSourceItsBuildStartAndItsReadyTimeOnce(
 	start := snapshot.Add(24 * time.Hour)
 	dump := writeRestoreTestDump(t, snapshot)
 	admin, _ := restoreTestServer(t)
-	// The storetest copy target's guard takes a database named dispatch_test_*.
 	target := testdb.DatabaseOn(t, admin, "", "dispatch_test_restore")
 	ctx := context.Background()
 	if _, err := restoreDump(ctx, target, restoreOptions{Dir: dump.dir, DumpPrefix: "dumps/test/", Start: start, Jobs: 2}, newLogger("restore")); err != nil {

@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// brokerIntrospection is the broker's answer to an introspection of one token, as the broker
-// stand-in serves it from introspections.json: the fields of oauthwire.Introspection the mint
-// sets, under their JSON names. The load test may import no Cipher package (dispatch-modules'
-// dispatch-cipher-published-only), so TestTheMintedCredentialsAreTheBrokersEncoding holds these
-// and the names below to oauthwire's.
 type brokerIntrospection struct {
 	Active       bool     `json:"active"`
 	Session      string   `json:"session,omitempty"`
@@ -46,8 +41,6 @@ const (
 	brokerScopeLegionStatus         = "legion-status"
 )
 
-// mixPersonalTokenScopes are the scopes of the replay's personal token: person, approve, p0 and
-// issue-create.
 var mixPersonalTokenScopes = []string{"person", "approve", "p0", "issue-create"}
 
 func runMixCredentialsCommand(args []string) error {
@@ -167,7 +160,6 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		}
 		files[name] = string(b)
 	}
-	// A failed file write must not leave a usable database token whose plaintext was never saved.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -194,8 +186,6 @@ func newMixOpaqueToken(prefix string) (string, error) {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
-// jwkThumbprint is RFC 7638's thumbprint of pub, base64url without padding: the cnf.jkt a broker
-// token is bound to. It is computed here because loadtest may import no Cipher package.
 func jwkThumbprint(pub *ecdsa.PublicKey) (string, error) {
 	jwk := jose.JSONWebKey{Key: pub}
 	sum, err := jwk.Thumbprint(crypto.SHA256)

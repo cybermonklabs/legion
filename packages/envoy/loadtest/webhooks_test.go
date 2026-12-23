@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/contracts/*.go TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes parses the events the listener's GitHub route publishes and the CI lane's
-
 import (
 	"bytes"
 	"context"
@@ -35,14 +33,8 @@ import (
 	"github.com/sjawhar/envoy/internal/webhook"
 )
 
-// listenerContracts is the package whose tables say which GitHub events the listener's route
-// takes: githubEventKinds, each event it publishes on the GitHub lane (check runs and suites
-// among them, which it records in the CI store), and the CI lane's events (IsCILaneEvent).
 const listenerContracts = "../internal/contracts"
 
-// listenerRouteEvents reads the events the listener's GitHub route takes from its code: each key
-// of contracts' githubEventKinds, a string or one of the package's string constants, and each of
-// the package's string constants the CI lane carries.
 func listenerRouteEvents(t *testing.T) []string {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -140,8 +132,6 @@ func TestTheSenderClassesEveryEventTheListenersGitHubRouteTakes(t *testing.T) {
 	}
 }
 
-// routeSpy is what the listener's GitHub route did with each delivery: the topics it published on
-// the GitHub lane, the CI observations it recorded, and the CI lane's envelopes.
 type routeSpy struct {
 	mu        sync.Mutex
 	published []string
@@ -190,8 +180,6 @@ func (s *routeSpy) take() (published []string, recorded int, lane []string) {
 	return published, recorded, lane
 }
 
-// listenerRoute serves the listener's own GitHub route under secret, as cmd/listener mounts it
-// with the CI lane on and opts, its effects recorded by the spy.
 func listenerRoute(t *testing.T, secret string, opts ...webhook.GitHubOption) (*httptest.Server, *routeSpy) {
 	t.Helper()
 	spy := &routeSpy{}
@@ -201,9 +189,6 @@ func listenerRoute(t *testing.T, secret string, opts ...webhook.GitHubOption) (*
 	return srv, spy
 }
 
-// webhookActions are an action of each event the sender sends, as GitHub sends it, and what the
-// listener's route does with it: records it in the CI store, publishes it on the GitHub lane, or
-// stores it on the CI lane.
 var webhookActions = map[string]struct{ action, effect string }{
 	"check_run":                   {"completed", "recorded"},
 	"check_suite":                 {"completed", "recorded"},
@@ -219,7 +204,6 @@ var webhookActions = map[string]struct{ action, effect string }{
 	"sub_issues":                  {"sub_issue_added", "published"},
 }
 
-// testHead is an open head whose sha its number alone makes.
 func testHead(repo string, number int) prHead {
 	return prHead{Repo: repo, Number: number, SHA: fmt.Sprintf("%040d", number), State: "open"}
 }
@@ -253,7 +237,6 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 			t.Errorf("the route published the sender's merge group on %s, not the repository's merge_group topic", published[0])
 		}
 	}
-	// A delivery signed with another secret is refused, as GitHub's would be.
 	other := webhookPoster{client: srv.Client(), listener: srv.URL, secret: "another secret"}
 	d := webhookDraw{event: "check_run", action: "completed", head: testHead("acme/widgets", 7), at: time.Now(), run: 1, seq: 99}
 	if got := other.post(context.Background(), d); got != "401" {
@@ -261,8 +244,6 @@ func TestTheListenersGitHubRouteTakesEachDeliveryTheSenderSigns(t *testing.T) {
 	}
 }
 
-// sentDelivery is what identifies one delivery the listener took: its GUID, each object id and
-// merge group head its body holds, and the head it names.
 type sentDelivery struct {
 	guid, event string
 	ids         []string
@@ -342,8 +323,6 @@ func TestEachDeliveryThePhaseSendsHasItsOwnIDs(t *testing.T) {
 			ids[id] = true
 		}
 	}
-	// Each arrival's copies name one head of each replica, of the same source head: so the
-	// deliveries naming replica k's j-th head are as many for every k.
 	byReplica := map[string][2]int{}
 	for k, heads := range replicas {
 		for j, h := range heads {
@@ -376,7 +355,6 @@ func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
 		{Repo: "acme/widgets", Number: 5, State: "open", IssueKey: "ACME-14"},
 		{Repo: "acme/widgets", Number: 6, State: "merged", IssueKey: "ACME-5"},
 		{Repo: "acme/widgets", Number: 7, State: "open"},
-		// The last issue of replica 0 and of replica 1: P-N_P and P-2N_P.
 		{Repo: "acme/widgets", Number: 8, State: "open", IssueKey: "ACME-10"},
 		{Repo: "acme/widgets", Number: 9, State: "open", IssueKey: "ACME-20"},
 	}
@@ -399,7 +377,6 @@ func TestTheSenderPlacesEachHeadOnItsReplica(t *testing.T) {
 	}
 }
 
-// mergeStateNATS is a test's NATS as mergestate.Connection.
 type mergeStateNATS struct {
 	conn *natsgo.Conn
 	js   natsgo.JetStreamContext
@@ -408,8 +385,6 @@ type mergeStateNATS struct {
 func (n mergeStateNATS) Connection() *natsgo.Conn    { return n.conn }
 func (n mergeStateNATS) JS() natsgo.JetStreamContext { return n.js }
 
-// subscribedPulls answers mergestate's question from the pull requests a record of loadgen
-// pr-subscribers subscribes, each by one session.
 type subscribedPulls map[string]bool
 
 func (s subscribedPulls) Sessions(p mergestate.PullRequest) []string {
@@ -484,10 +459,6 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 		return n
 	}
 	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	// Each arrival 60 ms after the one before, as the day's are spread: one pull request's
-	// deliveries all at once would be more writers of its record than the listener's
-	// compare-and-swap takes, which no day's deliveries are, and the copies of a push to the base
-	// go one after another.
 	spaced := func(context.Context, time.Time) bool { time.Sleep(60 * time.Millisecond); return true }
 	send := func(event, action string, copies int, trigger, base float64) *webhooksRecord {
 		t.Helper()
@@ -540,8 +511,6 @@ func TestTheSendersDeliveriesOweTheSubscribedPullRequestsReadsAtTheMultiple(t *t
 	if n := due(); n != 2*copies {
 		t.Fatalf("pushes to the base owe %d reads, want every one of the %d subscribed pull requests on it", n, 2*copies)
 	}
-	// The same arrivals at each copy count: each push to the base goes once for each copy, as
-	// every delivery of the phase does, so the intakes count M times the multiple-1 phase's.
 	if all.MergeState.BasePushes != copies*one.MergeState.BasePushes || all.Deliveries != copies*one.Deliveries {
 		t.Errorf("%d copies sent %d pushes to the base (%d deliveries), and 1 copy sent %d (%d): want %d times as many",
 			copies, all.MergeState.BasePushes, all.Deliveries, one.MergeState.BasePushes, one.Deliveries, copies)
@@ -669,7 +638,6 @@ func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t 
 	for _, r := range rates.Deliveries {
 		got[r.Event] = r
 	}
-	// 03Z is hour 23 of the named day's 04Z start; 10Z is its hour 6.
 	if r := got["check_run"]; r.Hours[3] != 30 || r.Hours[10] != 6 || r.Count != 36 {
 		t.Errorf("check_run's hours are %v (count %d), want 30 at 03Z and 6 at 10Z: three quarters of the relay's 40 and 8", r.Hours, r.Count)
 	}
@@ -684,7 +652,6 @@ func TestTheRatesTakeTheVolumeByHourFromTheRelayAndTheSplitFromTheIdentityDay(t 
 		"-split", filepath.Join(dir, "none.json"), "-split-why", "no identity line", "-out", filepath.Join(dir, "out.json")}); err == nil {
 		t.Error("a -split that is no file was taken")
 	}
-	// The named day takes another day's shares only with the reason its own lines give none.
 	if err := runWebhookRates([]string{"-from", day.Format(time.RFC3339), "-to", day.Add(24 * time.Hour).Format(time.RFC3339), "-source", "x",
 		"-split", splitPath, "-out", filepath.Join(dir, "out.json")}); err == nil || !strings.Contains(err.Error(), "-split-why") {
 		t.Errorf("a -split with no -split-why was taken, or refused without naming it: %v", err)

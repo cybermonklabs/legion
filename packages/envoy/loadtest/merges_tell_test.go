@@ -88,7 +88,6 @@ func TestTheMergesDriverTellsTheFakeOfEachMergeBeforeItPublishesIt(t *testing.T)
 func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
-	// More open heads than the minute's merges, so each merge closes a head of its own.
 	var open []prHead
 	var heads []githubfake.Head
 	for number := 101; number <= 400; number++ {

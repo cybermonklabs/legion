@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// A mix of the given routes at requestsPerDay each, every one a session's, with sessions that poll.
 func serverRoutesMix(routes []dispatchapi.MountedRoute, requestsPerDay float64) mixDocument {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion}
 	doc.Sessions.Day = mixSessionStat{Peak: 4, AnswersPollsPerSecond: 1}
@@ -42,7 +41,6 @@ func serverRoutesMix(routes []dispatchapi.MountedRoute, requestsPerDay float64) 
 	return doc
 }
 
-// planServerMix plans the replay of doc on the fixture's copy record over dry pools.
 func planServerMix(t *testing.T, doc mixDocument) *mixSetup {
 	t.Helper()
 	rec, _, err := readCopyRecordPath(copyFixtureFile)
@@ -56,7 +54,6 @@ func planServerMix(t *testing.T, doc mixDocument) *mixSetup {
 	return s
 }
 
-// leftOutWhy is why the plan left the route named out, "" where it did not.
 func leftOutWhy(s *mixSetup, name string) string {
 	for _, out := range s.leftOut {
 		if out.Name == name {
@@ -204,8 +201,6 @@ func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
 	if !hasMeasure(measures, fmt.Sprintf(measureRouteIDFormat, "GET", "/api/v2/issues/{key}", "p95")) {
 		t.Errorf("the judge has no p95 line for GET /api/v2/issues/{key}, a route of 25,000 a day the run sent")
 	}
-	// The replay's own per-entry counts (replay.<entry>.*) still name the emptied entry, at 0; the
-	// route and family lines are the judged ones.
 	for _, m := range measures {
 		if strings.HasPrefix(m.ID, "route.GET /api/v1/issues/{key}/references.") || strings.HasPrefix(m.ID, "family."+string(familyReferences)+".") {
 			t.Errorf("the judge judges %s (%s), which the run sent nothing of", m.ID, m.State)
@@ -213,9 +208,6 @@ func TestTheJudgeJudgesTheRoutesTheRunPlanned(t *testing.T) {
 	}
 }
 
-// copyWithIssues is a database a server at the head made, which takes the stack's shared agent
-// token (newAgentTestServer), holding the project ACME and n issues of it; the server; and the
-// issues' keys.
 func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -238,7 +230,6 @@ func copyWithIssues(t *testing.T, n int) (*store.Store, http.Handler, []string) 
 	return database, handler, keys
 }
 
-// spreadOf is a hole's spread over values, each of one weight, with no rest.
 func spreadOf(hole string, values []string) mixKeySpread {
 	top := make([]mixKeyWeight, len(values))
 	for i, v := range values {
@@ -247,8 +238,6 @@ func spreadOf(hole string, values []string) mixKeySpread {
 	return mixKeySpread{Hole: hole, Top: top, Distinct: len(values)}
 }
 
-// planAsTheRunDoes plans doc on rec as loadgen run does: once with no pools of the copy, before
-// any connection, and again by the step over the pools it reads from database (prepareMix).
 func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) *mixSetup {
 	t.Helper()
 	s, err := prepareAsTheRunDoes(t, database, doc, rec)
@@ -258,7 +247,6 @@ func planAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec 
 	return s
 }
 
-// prepareAsTheRunDoes is planAsTheRunDoes, answering the step's refusal.
 func prepareAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, rec copyRecord) (*mixSetup, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -274,7 +262,6 @@ func prepareAsTheRunDoes(t *testing.T, database *store.Store, doc mixDocument, r
 	return st.mix.setup, nil
 }
 
-// readRoute is a mix route of a session's reads, at perDay a day, its holes spread over keys.
 func readRoute(method, route string, perDay float64, keys ...mixKeySpread) mixRoute {
 	class := classifyRoute(method, route)
 	return mixRoute{Method: method, Route: route, Family: class.Family, Kind: class.Kind, RequestsPerDay: perDay, Basis: mixBasisExact,
@@ -444,8 +431,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	if len(owner) != copies*len(keys)*3 {
 		t.Fatalf("the copy holds %d workflow records, want %d plans, steps and retros across all replicas", len(owner), copies*len(keys)*3)
 	}
-	// The mix's key spread is the issues in another order than the records', as production's
-	// request lines count each hole apart.
 	others := slices.Clone(keys)
 	slices.Reverse(others)
 	write := func(method, route string, ids []string) mixRoute {
@@ -456,7 +441,6 @@ func TestAPlanOrAStepIsWrittenUnderItsOwnIssue(t *testing.T) {
 	doc := mixDocument{Schema: mixSchema, FamiliesVersion: familiesVersion, Routes: []mixRoute{
 		write(http.MethodPut, "/api/v1/issues/{key}/plans/{id}", plans),
 		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}", steps),
-		// The day can name a missing run or a non-retro id; the copy's eligible pool must replace it.
 		write(http.MethodPut, "/api/v1/issues/{key}/steps/{id}/rating", append(slices.Clone(retros), steps[0], "ffffffff-ffff-4fff-8fff-ffffffffffff")),
 	}}
 	rec := copyRecord{Multiple: copies, ProjectSpans: []copyProjectSpan{{Project: "ACME", Issues: len(keys)}}}
@@ -610,13 +594,8 @@ func TestAnUploadOfTheMixIsStoredAtASizeOfTheDaysUploads(t *testing.T) {
 	}
 }
 
-// seedTestProjects are a seed small enough for a test, of which three issues hold the work of an
-// issue Legion worked (seedWorkEvery).
 var seedTestProjects = []seedProject{{"LGA", 8}, {"LGB", 4}}
 
-// seedTestDatabase seeds seedTestProjects, two comments an issue, through the head's server over a
-// fresh database (newAgentTestServer), served over HTTP as loadgen seed writes under the shared
-// agent token; it answers the database, the server, and when the seed started and ended.
 func seedTestDatabase(t *testing.T) (*store.Store, http.Handler, time.Time, time.Time) {
 	t.Helper()
 	database := storetest.Open(t)

@@ -35,9 +35,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// legionReadLine is one of Dispatch's whole read lines as a sample holds it: the fields the
-// stand-in reads of the textPayload production's log keeps, ok with stateSeq and stateId, or a read
-// the daemon's state failed, naming none.
 func legionReadLine(at, project string, seq, stateID string, size int, took string) string {
 	ok := seq != "none"
 	line := fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=%s stateId=%s bytes=%d duration=%s ok=%t`,
@@ -48,13 +45,11 @@ func legionReadLine(at, project string, seq, stateID string, size int, took stri
 	return line
 }
 
-// legionFailedReadLine is a sample's whole read line of a read that failed with failure.
 func legionFailedReadLine(at, project, failure string, size int, took string) string {
 	return fmt.Sprintf(`time=%s msg="legion intake: whole read" project=%s stateSeq=none stateId=none bytes=%d duration=%s ok=false error=%q`,
 		at, project, size, took, failure)
 }
 
-// writeLegionTokens writes the run's tokens file, project key to bearer, and returns its path.
 func writeLegionTokens(t *testing.T, tokens map[string]string) string {
 	t.Helper()
 	b, err := json.Marshal(tokens)
@@ -68,8 +63,6 @@ func writeLegionTokens(t *testing.T, tokens map[string]string) string {
 	return path
 }
 
-// writeLegionSample writes a sample of the named day 2026-11-30, its window from 04:00Z to 04:00Z
-// the next day, holding lines, and returns its path.
 func writeLegionSample(t *testing.T, lines ...any) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]any{"day": "2026-11-30", "from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z",
@@ -388,7 +381,6 @@ func TestStubLegionFeedsDispatchsOwnLegionIntake(t *testing.T) {
 	}
 }
 
-// syncBuffer is a buffer the intake's goroutines write to while the test reads it.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -406,16 +398,12 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-// legionPhaseSample is a sample of one project, LGA, whose day holds 1,000 events a second at
-// multiple 1 and the issues of a 200,000-byte state, so a phase of a fraction of a second publishes.
 func legionPhaseSample(t *testing.T) string {
 	return writeStubSample(t, "2026-11-30", "a test",
 		legionReadLine("2026-11-30T08:00:00Z", "LGA", "1000", "s1", 200000, "1ms"),
 		legionReadLine("2026-11-30T09:00:00Z", "LGA", "3601000", "s1", 200000, "1ms"))
 }
 
-// legionPublished is the state messages a stand-in publishes, read back as Dispatch reads them,
-// each with its Nats-Msg-Id.
 type legionPublished struct {
 	mu       sync.Mutex
 	messages []stubLegionMessage
@@ -450,9 +438,6 @@ func (p *legionPublished) since(n int) ([]stubLegionMessage, []string) {
 	return slices.Clone(p.messages[n:]), slices.Clone(p.ids[n:])
 }
 
-// legionPublishing starts stand's publisher into published until the test ends, and is the
-// function that sets how it publishes through its route, as cluster.sh does, with its answer's
-// status.
 func legionPublishing(t *testing.T, stand *stubLegion, published *legionPublished) func(query string) int {
 	server := httptest.NewServer(stand.handler())
 	t.Cleanup(server.Close)

@@ -8,10 +8,6 @@ import (
 	"strings"
 )
 
-// parseGraphQL parses document, one query operation, into its selections: an anonymous query or
-// one named, whose variable definitions it skips, since the request's variables give their values.
-// It reads the GraphQL the server writes and refuses the rest of the language (a mutation, a
-// subscription, a named fragment, a directive), which the fake does not answer.
 func parseGraphQL(document string) ([]selection, error) {
 	p := &graphQLParser{source: document}
 	if err := p.advance(); err != nil {
@@ -70,7 +66,6 @@ func (p *graphQLParser) is(punctuator string) bool {
 	return p.token.kind == tokenPunctuator && p.token.text == punctuator
 }
 
-// expect reads punctuator, the token the document must hold here.
 func (p *graphQLParser) expect(punctuator string) error {
 	if !p.is(punctuator) {
 		return fmt.Errorf("%q where %q belongs", p.token.text, punctuator)
@@ -78,7 +73,6 @@ func (p *graphQLParser) expect(punctuator string) error {
 	return p.advance()
 }
 
-// name reads a name, the token the document must hold here.
 func (p *graphQLParser) name() (string, error) {
 	if p.token.kind != tokenName {
 		return "", fmt.Errorf("%q where a name belongs", p.token.text)
@@ -87,7 +81,6 @@ func (p *graphQLParser) name() (string, error) {
 	return name, p.advance()
 }
 
-// advance reads the next token, past white space, commas and comments, which GraphQL ignores.
 func (p *graphQLParser) advance() error {
 	for p.at < len(p.source) {
 		switch p.source[p.at] {
@@ -151,7 +144,6 @@ func isNameByte(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// skipVariables reads past the operation's variable definitions, from its ( to its ).
 func (p *graphQLParser) skipVariables() error {
 	for depth := 0; ; {
 		switch {
@@ -255,8 +247,6 @@ func (p *graphQLParser) selection() (selection, error) {
 	return s, nil
 }
 
-// value reads an argument's value: a variable, a list, an input object, a string, a number, true,
-// false, null or an enum's name, which it holds as a string.
 func (p *graphQLParser) value() (any, error) {
 	token := p.token
 	switch {

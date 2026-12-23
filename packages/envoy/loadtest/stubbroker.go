@@ -1,27 +1,5 @@
 package main
 
-// loadgen stub-broker: the secrets broker, as Dispatch calls it, stood in for a copy of production.
-// Production's Dispatch calls the broker for the credential pages a person reads (the pending
-// requests, the grants, the machine logins and sign-ins, and the broker's metadata) and to
-// introspect each access token a caller presents (DISPATCH_AGENT_SECRETS_URL); the copy may reach no
-// broker of production's, so without the stand-in those routes answer at once with the feature off.
-//
-// Dispatch's own clients are the contract: internal/dispatch/cipher's Client, whose routes and
-// bodies the stand-in serves as the broker's own wire types (internal/cipher/wire) encode them, and
-// internal/ciphertoken's introspection (IntrospectPath, oauthwire.Introspection).
-// TestStubBrokerServesEveryRouteDispatchCalls reads those routes from Dispatch's code and fails by
-// name on one this stand-in does not serve. Every call must carry, as its bearer, the token the
-// stand-in was given (-token-file), which the copy's Dispatch presents as its own account token
-// (DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE). The stand-in holds no credential request, grant,
-// machine login or sign-in: each list answers empty, a decision on a record answers the broker's
-// 404 NOT_FOUND, a machine-login lookup NO_SUCH_CODE, and an introspection inactive, unless
-// -introspections names the token.
-//
-// Each answer waits a time drawn from a sample of Dispatch's own request lines of one named day
-// (-sample): the lines of the routes that call the broker, each read for its time outside
-// Dispatch's database and roster waits (stubRequestLines), drawn by the broker route the Dispatch
-// route calls. With no sample each answer waits -latency, the stated fallback.
-
 import (
 	"encoding/json"
 	"errors"
@@ -37,8 +15,6 @@ import (
 	"time"
 )
 
-// The broker routes the stand-in serves, as http.ServeMux patterns: each one Dispatch's broker
-// client (internal/dispatch/cipher) or its token check (internal/ciphertoken) calls.
 const (
 	stubBrokerPending           = "GET /v1/pending"
 	stubBrokerGrants            = "GET /v1/grants"
@@ -59,7 +35,6 @@ const (
 	stubBrokerAnswerTimeWhyNone = "no sample of Dispatch's request lines of the routes that call the broker was given (-sample), so each call waits the stated -latency"
 )
 
-// stubBrokerRoutes is each route the stand-in serves and what it answers there.
 var stubBrokerRoutes = map[string]func(s *stubBroker, r *http.Request) (int, any){
 	stubBrokerPending:   stubBrokerEmpty("pending"),
 	stubBrokerGrants:    stubBrokerEmpty("grants"),
@@ -80,9 +55,6 @@ var stubBrokerRoutes = map[string]func(s *stubBroker, r *http.Request) (int, any
 	},
 }
 
-// stubBrokerDispatchRoutes is, for each of Dispatch's routes that calls the broker, the broker
-// route it calls, which a sample's line of that Dispatch route draws for; the test holds it to the
-// Dispatch routes whose handlers reach the broker client.
 var stubBrokerDispatchRoutes = map[string]string{
 	"GET /api/v1/credential-requests":                 stubBrokerPending,
 	"GET /api/v2/credential-requests":                 stubBrokerPending,
@@ -108,8 +80,6 @@ var stubBrokerDispatchRoutes = map[string]string{
 	"GET /api/v2/settings/credential-broker":          stubBrokerMetadata,
 }
 
-// stubBrokerRefusal is the broker's refusal body, {"code","error"}, which Dispatch relays
-// (cipher.Error).
 type stubBrokerRefusal struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -119,19 +89,12 @@ func stubBrokerNoRecord(*stubBroker, *http.Request) (int, any) {
 	return http.StatusNotFound, stubBrokerRefusal{Code: "NOT_FOUND", Error: "the stand-in holds no credential request, grant, machine login or sign-in"}
 }
 
-// stubBrokerEmpty answers a list route with its one key, named as the broker's wire types name it,
-// holding an empty list. The load test may not import those types (dispatch-modules'
-// dispatch-cipher-published-only), so TestDispatchsBrokerClientTakesTheStandInsAnswers holds each
-// answer to their encoding.
 func stubBrokerEmpty(key string) func(*stubBroker, *http.Request) (int, any) {
 	return func(*stubBroker, *http.Request) (int, any) {
 		return http.StatusOK, map[string][]struct{}{key: {}}
 	}
 }
 
-// stubBroker answers the broker's routes: token is the bearer every call but the metadata's must
-// carry; introspections the answer for each token -introspections names; each answer waits a time
-// drawn from draws, or latency where no sample was given.
 type stubBroker struct {
 	token          string
 	introspections map[string]json.RawMessage
@@ -140,8 +103,6 @@ type stubBroker struct {
 	lg             *log.Logger
 }
 
-// handler is the mux of every route of stubBrokerRoutes, each behind the bearer check and the
-// answer's wait.
 func (s *stubBroker) handler() http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range slices.Sorted(maps.Keys(stubBrokerRoutes)) {
@@ -169,8 +130,6 @@ func (s *stubBroker) handler() http.Handler {
 	return countStandIn(mux, s.lg, func(*http.Request) string { return stubBrokerKey }, stubBrokerKey)
 }
 
-// introspect answers RFC 7662's form, token=<the presented token>, with the answer
-// -introspections names for it, or inactive: the stand-in issued no token.
 func (s *stubBroker) introspect(r *http.Request) (int, any) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, stubBrokerRequestLimit))
 	if err != nil {
@@ -186,9 +145,6 @@ func (s *stubBroker) introspect(r *http.Request) (int, any) {
 	return http.StatusOK, json.RawMessage(`{"active":false}`)
 }
 
-// stubBrokerSample reads the broker's answer times from sample: every line must be one of
-// Dispatch's request lines of a route that calls the broker (stubBrokerDispatchRoutes), answered
-// 2xx, of the sample's day.
 func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
 	lines, err := stubRequestLines(sample)
 	if err != nil {
@@ -209,7 +165,6 @@ func stubBrokerSample(sample stubSample) (*stubDraws[time.Duration], standIn, er
 	return draws, answerTime, err
 }
 
-// stubBrokerOptions is what `loadgen stub-broker` was given.
 type stubBrokerOptions struct {
 	listen         string
 	token          string
@@ -220,8 +175,6 @@ type stubBrokerOptions struct {
 	describe       bool
 }
 
-// stubBrokerArgs is what `loadgen stub-broker` was given, its files read, so a test reads what a
-// command line resolves to.
 func stubBrokerArgs(args []string) (stubBrokerOptions, error) {
 	fs := newCommandFlagSet("stub-broker", "", "")
 	listen := fs.String("listen", "127.0.0.1:8781", "address to serve http on, the address DISPATCH_AGENT_SECRETS_URL names")

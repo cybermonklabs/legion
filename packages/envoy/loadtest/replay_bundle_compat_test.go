@@ -17,7 +17,6 @@ import (
 	"time"
 )
 
-// oldShapeBundle is a bundle replay-fetch wrote at 4a5720f4 with its raw cache (testdata/bundle-4a5720f4/README.md).
 const oldShapeBundle = "testdata/bundle-4a5720f4"
 
 // A bundle replay-fetch wrote at 4a5720f4 still reads, and this build reconstructs the same bundle
@@ -38,9 +37,6 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 	if err := os.CopyFS(filepath.Join(out, bundleRawDir), os.DirFS(filepath.Join(oldShapeBundle, bundleRawDir))); err != nil {
 		t.Fatal(err)
 	}
-	// This build reads a cached version only as <n>.document.json, since a <n>.json may hold a
-	// stored file's bytes (docText); every version the fixture caches is a document's, so the copy
-	// names each as this build would have.
 	cached, err := filepath.Glob(filepath.Join(out, bundleRawDir, "versions", "*", "*.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +96,6 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 		t.Error(miss)
 	}
 
-	// The old shape decodes into the server's types with what the replay reads of it: the plan
-	// either bundle gives is the same plan.
 	mix, err := parseReadMix(defaultReplayReadMix)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +119,6 @@ func TestABundleOfTheOldShapeStillDecodes(t *testing.T) {
 	}
 }
 
-// bundleFileNames is every key of the maps, each once.
 func bundleFileNames(maps ...map[string]string) func(func(string) bool) {
 	return func(yield func(string) bool) {
 		seen := map[string]bool{}
@@ -140,11 +133,6 @@ func bundleFileNames(maps ...map[string]string) func(func(string) bool) {
 	}
 }
 
-// carries names, by path, each value of want that got does not hold: every key of an object of
-// want with its value (null standing for absent), every element of an array in order. got may hold
-// more. Two values a bundle of 4a5720f4 kept under its own names are read where the server's ask
-// keeps them (replayAsk.UnmarshalJSON): block_artifact_id as block_artifact.id, and a
-// resolution's by as its actor.
 func carries(path string, want, got any) []string {
 	switch w := want.(type) {
 	case map[string]any:

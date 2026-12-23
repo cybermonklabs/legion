@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 )
 
-// namedChangeRepo is a git repository of the test's own: a base commit, a change commit on it, a
-// build commit on the change, which holds it, and a build commit on the base beside it, which
-// lacks it. The test process's GIT_* variables are taken out first, and the machine's and the
-// user's configuration with them, so neither the fixture's git nor the judge's reads a pod's
-// repository or its settings.
 func namedChangeRepo(t *testing.T) (dir, change, holds, lacks string) {
 	t.Helper()
 	for _, kv := range os.Environ() {
@@ -53,17 +48,11 @@ func namedChangeRepo(t *testing.T) (dir, change, holds, lacks string) {
 	return dir, change, holds, lacks
 }
 
-// issueCreateChange is a named change of the issue create route, with no commit yet.
 var issueCreateChange = namedChange{Name: "example/dispatch#1", Link: "https://example.com/dispatch/pull/1",
 	Summary: "adds a row trigger on issues.", Routes: []string{"POST /api/v1/issues"}}
 
-// issueCreateLacked is what each line of the issue create route says where the build lacks
-// issueCreateChange.
 const issueCreateLacked = "the build's commit lacks example/dispatch#1 (https://example.com/dispatch/pull/1): adds a row trigger on issues."
 
-// namedChangeWindow is a window of three routes over 1,000 a day, each of a family and kind of its
-// own: the issue create route (other, write), the issue read (issue-read, read) and an issue's
-// comment write (comments, write), with each family's request lines.
 func namedChangeWindow() judgeInput {
 	delta := map[string]float64{}
 	for _, r := range []struct{ method, route string }{{"POST", "/api/v1/issues"}, {"GET", "/api/v1/issues/{key}"}, {"POST", "/api/v1/issues/{key}/comments"}} {
@@ -77,7 +66,6 @@ func namedChangeWindow() judgeInput {
 	}
 }
 
-// namingChange are the ids of the measures whose reason names the change name.
 func namingChange(measures []measure, name string) []string {
 	var ids []string
 	for _, m := range measures {

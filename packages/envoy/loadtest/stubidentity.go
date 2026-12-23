@@ -1,34 +1,5 @@
 package main
 
-// loadgen stub-identity: Google's sign-in, stood in for on a cluster copy of production.
-// Production's Dispatch signs people in with Google (DISPATCH_SIGNIN_ISSUER https://accounts.google.com,
-// beside its client and its Workspace domain), and boot refuses a domain under any other issuer,
-// so no setting points the copy's sign-in elsewhere. The copy sets production's values as they
-// are, and its Dispatch pods resolve accounts.google.com to this stand-in's Service (their
-// hostAliases, manifests/dispatch.yaml), whose certificate the run makes and their SSL_CERT_DIR
-// trusts. So the server's own code runs against it: the code flow of a sign-in (discovery, the
-// authorization endpoint, the code exchange at the token endpoint, the ID token checked against
-// the key set), the session cookie each request carries, and the hourly confirmation that
-// refreshes the sign-in at the token endpoint.
-//
-// The stand-in serves the endpoints Dispatch's code flow reads from Google's discovery document,
-// each on the issuer's own host: the authorization endpoint signs in the account its login_hint
-// names, as a person picks an account at Google's (the load generator's people, signin.People),
-// and redirects to the client's redirect_uri with a code; the token endpoint exchanges that code
-// once, for the client's own secret, and refreshes a refresh token it issued, each answer an ID
-// token signed with the run's own key, naming the account, its Workspace domain (hd), a verified
-// email and a subject that is the same for one email at every sign-in, as a Google account's is;
-// and the revocation endpoint forgets a refresh token. The signing key and the certificate's key
-// are made when the stand-in starts and live in its memory alone; it writes only the
-// certificate, which is public.
-//
-// Each answer of the token endpoint waits a time drawn from a sample of production's sign-ins on
-// one named day (-sample): the request lines of Dispatch's /auth/callback that completed a sign-in,
-// each read for its time outside Dispatch's database and roster waits (stubRequestLines), which
-// holds the code exchange at Google's token endpoint beside the server's own work, so a sampled time
-// is an upper bound of Google's. Where that record lacks the day (-no-record WHY), each answer waits
-// -latency, the fallback, and the stand-in says why.
-
 import (
 	"crypto"
 	"crypto/ecdsa"
@@ -56,12 +27,8 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// stubIdentityGoogleIssuer is the issuer production's sign-in names (DISPATCH_SIGNIN_ISSUER), the
-// one issuer boot takes a Workspace domain under.
 const stubIdentityGoogleIssuer = "https://accounts.google.com"
 
-// The paths of Google's endpoints, each served on the issuer's host: the stand-in's discovery
-// document names them under the issuer, so one host serves the whole sign-in.
 const (
 	stubIdentityDiscoveryPath = "/.well-known/openid-configuration"
 	stubIdentityAuthorizePath = "/o/oauth2/v2/auth"
@@ -70,31 +37,20 @@ const (
 	stubIdentityRevokePath    = "/revoke"
 )
 
-// stubIdentityLatencyDefault is the fallback answer time of the token endpoint, for a stand-in
-// given no sample: the stated one second.
 const stubIdentityLatencyDefault = time.Second
 
-// stubIdentityCodeLife is how long an authorization code may wait for its exchange, as long as
-// the server's sign-in in flight may take (its state cookie's ten minutes).
 const stubIdentityCodeLife = 10 * time.Minute
 
-// stubIdentityTokenLife is the life of each ID token and access token, Google's hour.
 const stubIdentityTokenLife = time.Hour
 
-// stubIdentityCallbackRoute is the route of the request line a sample's lines are: the server's
-// /auth/callback, which a completed sign-in answers with a redirect.
 const stubIdentityCallbackRoute = "/auth/callback"
 
-// standInKey is a signing key a stand-in issuer makes for its run: an RSA key it signs with RS256,
-// as Google signs its ID tokens, or a P-256 key it signs with ES256. Its id is the RFC 7638
-// thumbprint of its public half.
 type standInKey struct {
 	id      string
 	alg     jose.SignatureAlgorithm
 	private crypto.Signer
 }
 
-// newStandInKey makes a key for alg, RS256 or ES256.
 func newStandInKey(alg jose.SignatureAlgorithm) (*standInKey, error) {
 	var private crypto.Signer
 	var err error
@@ -116,12 +72,10 @@ func newStandInKey(alg jose.SignatureAlgorithm) (*standInKey, error) {
 	return &standInKey{id: base64.RawURLEncoding.EncodeToString(thumbprint), alg: alg, private: private}, nil
 }
 
-// set is the key set that publishes the key's public half.
 func (k *standInKey) set() jose.JSONWebKeySet {
 	return jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: k.private.Public(), KeyID: k.id, Algorithm: string(k.alg), Use: "sig"}}}
 }
 
-// sign is claims as a compact JWT signed with the key, naming it by its id.
 func (k *standInKey) sign(claims map[string]any) (string, error) {
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: k.alg, Key: jose.JSONWebKey{Key: k.private, KeyID: k.id}},
 		(&jose.SignerOptions{}).WithType("JWT"))
@@ -139,14 +93,11 @@ func (k *standInKey) sign(claims map[string]any) (string, error) {
 	return signed.CompactSerialize()
 }
 
-// stubIdentityGrant is an authorization code's sign-in: the account, the nonce the ID token must
-// carry, the redirect_uri the exchange must name, and when the code lapses.
 type stubIdentityGrant struct {
 	email, nonce, redirectURI string
 	expires                   time.Time
 }
 
-// stubIdentity serves the sign-in for one client of one Workspace domain, under issuer.
 type stubIdentity struct {
 	issuer, clientID, clientSecret, domain string
 	key                                    *standInKey
@@ -180,8 +131,6 @@ func (s *stubIdentity) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// discovery is the issuer's discovery document, in the shape of Google's, each endpoint under the
-// issuer.
 func (s *stubIdentity) discovery(w http.ResponseWriter) {
 	stubIdentityJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                s.issuer,
@@ -199,10 +148,6 @@ func (s *stubIdentity) discovery(w http.ResponseWriter) {
 	})
 }
 
-// authorize signs in the account login_hint names for this client, and redirects to the client's
-// redirect_uri with a code and the request's state. A request of another client, of no code, with
-// no openid scope, no absolute redirect_uri or no account is refused 400, sending the browser
-// nowhere, as Google refuses one.
 func (s *stubIdentity) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	redirect, err := url.Parse(q.Get("redirect_uri"))
@@ -235,9 +180,6 @@ func (s *stubIdentity) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, redirect.String(), http.StatusFound)
 }
 
-// token answers the token endpoint's two grants for the client authenticated by its secret, by
-// HTTP Basic or in the form: an authorization code, once, for the redirect_uri it was issued to,
-// and a refresh token the stand-in issued. Each answer waits the stand-in's answer time.
 func (s *stubIdentity) token(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		stubIdentityOAuthError(w, http.StatusBadRequest, "invalid_request")
@@ -310,8 +252,6 @@ func (s *stubIdentity) token(w http.ResponseWriter, r *http.Request) {
 	stubIdentityJSON(w, http.StatusOK, answer)
 }
 
-// revoke forgets a refresh token the stand-in issued (RFC 7009), and refuses one it holds none of
-// as Google does.
 func (s *stubIdentity) revoke(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		stubIdentityOAuthError(w, http.StatusBadRequest, "invalid_request")
@@ -329,8 +269,6 @@ func (s *stubIdentity) revoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-// wait holds a token endpoint's answer for its answer time, and reports false where its caller
-// hangs up first (standInWait).
 func (s *stubIdentity) wait(r *http.Request) bool {
 	took := s.latency
 	if s.delays != nil {
@@ -339,9 +277,6 @@ func (s *stubIdentity) wait(r *http.Request) bool {
 	return standInWait(r, took)
 }
 
-// stubIdentitySubject is the Google account's subject of email: the same at every sign-in of it,
-// as a Google account's is, so a later sign-in of one person ends none of their sessions; digits,
-// as Google's are.
 func stubIdentitySubject(email string) string {
 	sum := sha256.Sum256([]byte(email))
 	return new(big.Int).SetBytes(sum[:10]).String()
@@ -357,9 +292,6 @@ func stubIdentityOAuthError(w http.ResponseWriter, status int, code string) {
 	stubIdentityJSON(w, status, map[string]string{"error": code})
 }
 
-// stubIdentitySample reads the sign-ins' times from sample: every line must be Dispatch's request
-// line of a /auth/callback that redirected, of the sample's day, its time outside Dispatch's waits
-// (stubRequestLines) the time.
 func stubIdentitySample(sample stubSample) (*stubDraws[time.Duration], standIn, error) {
 	lines, err := stubRequestLines(sample)
 	if err != nil {
@@ -377,7 +309,6 @@ func stubIdentitySample(sample stubSample) (*stubDraws[time.Duration], standIn, 
 	return delays, answerTime, err
 }
 
-// stubIdentityOptions is what `loadgen stub-identity` was given.
 type stubIdentityOptions struct {
 	listen, issuer, clientID, clientSecret, domain, certOut string
 	hosts                                                   []string
@@ -387,9 +318,6 @@ type stubIdentityOptions struct {
 	describe                                                bool
 }
 
-// stubIdentityArgs is what `loadgen stub-identity` was given, its sample and its client's secret
-// read, before the port is taken. It is a function of its own so a test reads what a command line
-// resolves to.
 func stubIdentityArgs(args []string) (stubIdentityOptions, error) {
 	fs := newCommandFlagSet("stub-identity", "", "")
 	listen := fs.String("listen", "127.0.0.1:8445", "address to serve https on")

@@ -11,22 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
-// The pre-window phase's record in a step, which judge-input carries into the report's Background
-// work section: phase.json, which cluster.sh replay-mix writes once the phase's step 4 is done; the
-// counts loadgen background wrote at steps 0, 1 and 2; the directory of step 3's writes (loadgen
-// run's meta.json and summary.json, its merges.json, and loadgen webhooks' record); and
-// background-base.json, the start counts of the same phase run at multiple 1, which are each loop's
-// base and which replay-mix --background-base puts there. The window's own webhook sender writes
-// webhooks.json in the step itself.
 const (
 	prewindowFile      = "phase.json"
 	prewindowWritesDir = "phase"
 	backgroundBaseFile = "background-base.json"
 )
 
-// prewindowRecord is phase.json: the multiple M, the stated time T of step 3's writes, step 0's
-// pending target, state.json's record of the stub embedder's answer time (nil where state.json held
-// none), and each api and rooms pod step 4 stopped.
 type prewindowRecord struct {
 	Multiple     int            `json:"multiple"`
 	Duration     string         `json:"duration"`
@@ -35,8 +25,6 @@ type prewindowRecord struct {
 	Pods         []prewindowPod `json:"pods"`
 }
 
-// prewindowPod is one pod step 4 stopped: its Deployment, when that Deployment was scaled to 0, and
-// the first poll (each second) that found the pod gone, which is no earlier than its stop.
 type prewindowPod struct {
 	Pod        string    `json:"pod"`
 	Deployment string    `json:"deployment"`
@@ -44,10 +32,6 @@ type prewindowPod struct {
 	GoneAt     time.Time `json:"gone_at"`
 }
 
-// webhooksSummary is what the report gives of a loadgen webhooks record: the sender, the day and
-// source of its rates, the day and source of their split by event and action where it is another
-// day's, the multiple or copies it sent at, its deliveries and their answers, the arrivals it
-// dropped at its in-flight cap, and each event of the day it sent none of, with why.
 type webhooksSummary struct {
 	From         time.Time      `json:"from"`
 	To           time.Time      `json:"to"`
@@ -66,46 +50,31 @@ type webhooksSummary struct {
 	Answered     map[string]int `json:"answered"`
 }
 
-// backgroundPrewindow is what the start file of a pre-window phase records of it: its stated T, its
-// last write (phaseWrites) and each pod step 4 stopped, with its stop's seconds after that write.
-// A base made of the file carries them, so the judge holds a run to a base of the same T and
-// compares the two runs' latest stops.
 type backgroundPrewindow struct {
 	Duration  string               `json:"duration"`
 	LastWrite time.Time            `json:"last_write"`
 	Pods      []reportPrewindowPod `json:"pods"`
 }
 
-// reportPrewindow is the report's pre-window phase: phase.json's multiple, T, pending target and
-// stub embedder's record; T as step 3's writes measured it and the phase's rate (loadgen run's
-// writes, each copy counted, the sender's deliveries and the merges); the phase's last write;
-// loadgen background's counts at steps 0, 1 and 2 and the base; each pod's stop measured from the
-// last write; and what of the window's measures came from events committed before it.
 type reportPrewindow struct {
-	Multiple      int      `json:"multiple"`
-	Duration      string   `json:"duration"`
-	WritesSeconds float64  `json:"writes_seconds"`
-	EmbedPending  int64    `json:"embed_pending"`
-	StubEmbed     *standIn `json:"stub_embed,omitempty"`
-	// Writes is loadgen run's writes offered over the phase, every copy counted, and
-	// WritesPerSecond the same over WritesSeconds.
-	Writes          int64            `json:"writes"`
-	WritesPerSecond float64          `json:"writes_per_second"`
-	Webhooks        *webhooksSummary `json:"webhooks,omitempty"`
-	Merges          *mergesRecord    `json:"merges,omitempty"`
-	// LastWrite is the end of the writes' arrivals or the sender's last delivery, whichever is later:
-	// no later than the phase's last write, so each pod's time from it is no shorter than its own.
-	LastWrite time.Time            `json:"last_write"`
-	Before    *backgroundFile      `json:"before,omitempty"`
-	Drain     *backgroundFile      `json:"drain,omitempty"`
-	Held      *backgroundFile      `json:"held,omitempty"`
-	Base      *backgroundFile      `json:"base,omitempty"`
-	Pods      []reportPrewindowPod `json:"pods"`
-	Readings  prewindowReadings    `json:"readings"`
+	Multiple        int                  `json:"multiple"`
+	Duration        string               `json:"duration"`
+	WritesSeconds   float64              `json:"writes_seconds"`
+	EmbedPending    int64                `json:"embed_pending"`
+	StubEmbed       *standIn             `json:"stub_embed,omitempty"`
+	Writes          int64                `json:"writes"`
+	WritesPerSecond float64              `json:"writes_per_second"`
+	Webhooks        *webhooksSummary     `json:"webhooks,omitempty"`
+	Merges          *mergesRecord        `json:"merges,omitempty"`
+	LastWrite       time.Time            `json:"last_write"`
+	Before          *backgroundFile      `json:"before,omitempty"`
+	Drain           *backgroundFile      `json:"drain,omitempty"`
+	Held            *backgroundFile      `json:"held,omitempty"`
+	Base            *backgroundFile      `json:"base,omitempty"`
+	Pods            []reportPrewindowPod `json:"pods"`
+	Readings        prewindowReadings    `json:"readings"`
 }
 
-// reportPrewindowPod is one pod step 4 stopped, with its stop's seconds after the phase's last
-// write.
 type reportPrewindowPod struct {
 	Pod                   string    `json:"pod"`
 	Deployment            string    `json:"deployment"`
@@ -113,12 +82,6 @@ type reportPrewindowPod struct {
 	SecondsAfterLastWrite float64   `json:"seconds_after_last_write"`
 }
 
-// prewindowReadings names the window's readings that come from events committed before it: each
-// outbox oldest-unsent reading in the window older than the time since the window's start, the
-// largest of them and the last scrape that took one (Until); and, by path, the live deliveries of
-// events committed before the process that delivered them started (liveDeliveryBeforeStartMetric's
-// window delta, every Dispatch process having started after the phase's writes), or why the window
-// holds no whole delta (FramesUnmeasured).
 type prewindowReadings struct {
 	OldestUnsent           int                `json:"oldest_unsent"`
 	OldestUnsentMaxSeconds float64            `json:"oldest_unsent_max_seconds"`
@@ -127,7 +90,6 @@ type prewindowReadings struct {
 	FramesUnmeasured       string             `json:"frames_unmeasured,omitempty"`
 }
 
-// readStepWebhooks reads a loadgen webhooks record, nil when the step holds none.
 func readStepWebhooks(path string) (*webhooksSummary, error) {
 	w, found, err := readStepFile[webhooksSummary](path, "webhook sender's record", "a webhook sender's record", true)
 	if err != nil || !found {
@@ -136,9 +98,6 @@ func readStepWebhooks(path string) (*webhooksSummary, error) {
 	return &w, nil
 }
 
-// readPhaseRun reads the pre-window phase's record at path, phase.json, and its step 3 writes'
-// directory beside it, for the start file of a run at multiple: a record of another multiple or of
-// no T, and a pod with no time it was found gone, are refused by name.
 func readPhaseRun(path string, multiple float64) (*backgroundPrewindow, error) {
 	rec, _, err := readStepFile[prewindowRecord](path, "-phase-record", "a pre-window phase file", false)
 	if err != nil {
@@ -161,10 +120,6 @@ func readPhaseRun(path string, multiple float64) (*backgroundPrewindow, error) {
 	return &backgroundPrewindow{Duration: rec.Duration, LastWrite: writes.last, Pods: pods}, nil
 }
 
-// phaseWrites is what step 3's directory records of the phase's writes: when their arrivals began
-// and ended, the webhook sender's record, nil where it holds none, and the phase's last write, the
-// later of the arrivals' end and the sender's last delivery: no later than the phase's last write,
-// so each pod's time from it is no shorter than its own.
 type phaseWrites struct {
 	from, to, last time.Time
 	sender         *webhooksSummary
@@ -189,8 +144,6 @@ func readPhaseWrites(writes string) (phaseWrites, error) {
 	return w, nil
 }
 
-// podStops is each pod of path's record step 4 stopped, with its stop's seconds after last; a pod
-// with no time it was found gone is refused by name.
 func podStops(path string, pods []prewindowPod, last time.Time) ([]reportPrewindowPod, error) {
 	out := make([]reportPrewindowPod, 0, len(pods))
 	for _, pod := range pods {
@@ -202,11 +155,6 @@ func podStops(path string, pods []prewindowPod, last time.Time) ([]reportPrewind
 	return out, nil
 }
 
-// readStepPrewindow reads the pre-window phase's record of a step: nil for a step without
-// phase.json, a run with no phase. A step with phase.json must hold the phase's counts at steps 0,
-// 1 and 2 and its writes' meta.json and summary.json, each refused by name when missing; a base file
-// must hold start counts at multiple 1, and a stub embedder's record an answer time a run applied.
-// window is the window's per-process deltas (sampleWindow).
 func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries, ws, we time.Time) (*reportPrewindow, error) {
 	path := filepath.Join(step, prewindowFile)
 	rec, found, err := readStepFile[prewindowRecord](path, "pre-window phase", "a pre-window phase file", true)
@@ -277,12 +225,6 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 	return p, nil
 }
 
-// readingsBeforeWindow finds the readings of [ws, we] that come from events committed before ws.
-// An oldest-unsent reading v taken at t is of an event committed at t − v, before the window when
-// that is before ws. Each process counts in liveDeliveryBeforeStartMetric, once its StampWait has
-// passed, each delivery of an event committed before it started; the window's delta of it reaches
-// each process's final lines, written after the step's drain, so it holds every such delivery of
-// the window.
 func readingsBeforeWindow(procs []dispatchProcess, window windowSeries, ws, we time.Time) prewindowReadings {
 	var r prewindowReadings
 	for _, p := range procs {
@@ -316,7 +258,6 @@ func readingsBeforeWindow(procs []dispatchProcess, window windowSeries, ws, we t
 	return r
 }
 
-// setupOf is step 0's setup wait as the before file records it, or nil.
 func setupOf(before *backgroundFile) *backgroundSetup {
 	if before == nil {
 		return nil
@@ -324,9 +265,6 @@ func setupOf(before *backgroundFile) *backgroundSetup {
 	return before.Setup
 }
 
-// renderSetupMarkdown gives step 0's setup wait: each loop it found owing work or setting owed
-// documents apart, with what it owed, the documents read, its rate, the time it took and its bound,
-// the owed documents it set apart at its start and by their reads, and the reads Dispatch refused.
 func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	switch {
 	case s == nil:
@@ -364,8 +302,6 @@ func renderSetupMarkdown(b *strings.Builder, s *backgroundSetup) {
 	fmt.Fprint(b, "\n")
 }
 
-// setApartText says how many owed documents a drain set apart at its start, "" for a drain that
-// sets none apart. It gives both counts, 0 too, so a reader sees the drain counted them.
 func setApartText(deleted, noRow *int64) string {
 	if deleted == nil || noRow == nil {
 		return ""
@@ -373,8 +309,6 @@ func setApartText(deleted, noRow *int64) string {
 	return fmt.Sprintf("%d owed documents were set apart as deleted and %d as having no document row, left to the hourly sweep", *deleted, *noRow)
 }
 
-// setApartReadsText names the owed documents a drain's reads set apart, each by id, answer and
-// project, "" where they set none apart.
 func setApartReadsText(count int, kept []setApartRead) string {
 	if count == 0 {
 		return ""
@@ -394,13 +328,6 @@ func setApartReadsText(count int, kept []setApartRead) string {
 	return fmt.Sprintf("%d owed documents were set apart by their reads, left to the hourly sweep%s: %s", count, first, strings.Join(named, ", "))
 }
 
-// renderPrewindowMarkdown appends the pre-window phase to the Background work section: M, T and the
-// phase's rate, step 0's setup wait on the work the copy left owed, its target and the embedding
-// queue at steps 0 and 5, the stub embedder's answer time, each loop's B, R, start and end counts
-// with its base and its start over its base, step 1's drains with each mark, the owed documents set
-// apart and the reads Dispatch refused, each pod's stop after the phase's last write, and the
-// readings of events committed before the window; or, with no phase record, why those readings
-// are unmeasured.
 func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	p := bg.Prewindow
 	fmt.Fprint(b, "\n### Pre-window phase\n\n")
@@ -534,7 +461,6 @@ func renderBackgroundPartsMarkdown(b *strings.Builder, bg reportBackground, p *r
 	}
 }
 
-// stubEmbedSentence is the stub embedder's answer time as state.json recorded it for the phase.
 func stubEmbedSentence(in *standIn) string {
 	switch {
 	case in == nil:
@@ -546,8 +472,6 @@ func stubEmbedSentence(in *standIn) string {
 	return fmt.Sprintf("The stub embedder's answer time, as state.json records it: the fallback, %s (%s).", in.Latency, in.Why)
 }
 
-// renderWebhooksMarkdown appends what a webhook sender sent and where its rates came from, or
-// nothing for a run with no such sender.
 func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary) {
 	if w == nil {
 		return
@@ -583,9 +507,6 @@ func renderWebhooksMarkdown(b *strings.Builder, title string, w *webhooksSummary
 	}
 }
 
-// prewindowBase is the counts each loop's start is held to and where they came from: the base file,
-// the start counts of the same phase at multiple 1, or a run's own start counts at multiple 1 where
-// the step holds no base file; nil where a run above multiple 1 has none.
 func prewindowBase(bg reportBackground) (*backgroundFile, string) {
 	p := bg.Prewindow
 	switch {
@@ -599,8 +520,6 @@ func prewindowBase(bg reportBackground) (*backgroundFile, string) {
 	return nil, ""
 }
 
-// loopsInOrder is every loop the phase's files and the window's count, in the order the step-0 file
-// lists them, then each the start file adds.
 func (bg reportBackground) loopsInOrder(p *reportPrewindow) []string {
 	var names []string
 	for _, f := range []*backgroundFile{p.Before, p.Held, bg.Start, bg.End} {
@@ -616,7 +535,6 @@ func (bg reportBackground) loopsInOrder(p *reportPrewindow) []string {
 	return names
 }
 
-// classOf is the loop's class as the first file that names it gives it.
 func classOf(bg reportBackground, p *reportPrewindow, loop string) string {
 	for _, f := range []*backgroundFile{bg.Start, p.Before, p.Held, bg.End} {
 		if l := loopOf(f, loop); l != nil && l.Class != "" {
@@ -626,7 +544,6 @@ func classOf(bg reportBackground, p *reportPrewindow, loop string) string {
 	return "—"
 }
 
-// loopOf is f's count of loop, nil when f is nil or holds none.
 func loopOf(f *backgroundFile, loop string) *backgroundLoop {
 	if f == nil {
 		return nil
@@ -639,7 +556,6 @@ func loopOf(f *backgroundFile, loop string) *backgroundLoop {
 	return nil
 }
 
-// owedOf is f's owed work of loop, false when f holds no measured count of it.
 func owedOf(f *backgroundFile, loop string) (int64, bool) {
 	l := loopOf(f, loop)
 	if l == nil || l.Unmeasured != "" {
@@ -648,7 +564,6 @@ func owedOf(f *backgroundFile, loop string) (int64, bool) {
 	return l.Owed, true
 }
 
-// countOf is f's count of loop as a cell: the count, "unmeasured", or "—" where f holds none.
 func countOf(f *backgroundFile, loop string) string {
 	l := loopOf(f, loop)
 	switch {

@@ -24,29 +24,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The restore loads a dump of production's dispatch database, as its writer left it under one
-// prefix of the dump's bucket (manifest.json and its parts), into an empty database, and records
-// the dump as the copy's source, with the restore's start as the start of the copy's build. It
-// refuses before it loads anything: a manifest that lacks a field, has another format or names
-// other masked columns than the masking decision's; a part whose SHA-256 or size differs; a dump
-// whose snapshot is more than buildMaxAge before the restore's start; and an extension the dump
-// creates that the target's server does not offer.
-//
-// The dump's extensions load first, from its custom-format parts' own entries, so the masked
-// tables' structure and every later part can use their types whatever the target's template1
-// holds. An extension's comment is left out: only the extension's owner may set it, and where the
-// target's template1 already holds the extension, the restore's login need not own it.
-
-// restoreManifestFile is the manifest's name under the dump's prefix, which the writer writes last.
 const restoreManifestFile = "manifest.json"
 
-// restoreFormat is the one manifest format the restore reads.
 const restoreFormat = 1
 
-// buildMaxAge is the oldest a source's snapshot may be when the copy's build starts.
 const buildMaxAge = 24 * time.Hour
 
-// restoreMaskedColumns are the credential columns the masking decision masks in every dump, sorted.
 var restoreMaskedColumns = []string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
@@ -55,23 +38,15 @@ var restoreMaskedColumns = []string{
 	"people.refresh_token",
 }
 
-// restoreTableMaskedColumns are, by masked table, the masked columns a dump holds once a migration
-// creates the table, which it names exactly when it holds that table's rows: push_deliveries is
-// dumped as structure with no rows, so its endpoint comes with push_subscriptions'.
 var restoreTableMaskedColumns = map[string][]string{
 	"passkey_links":      {"passkey_links.token_sha256"},
 	"push_subscriptions": {"push_deliveries.endpoint", "push_subscriptions.auth", "push_subscriptions.endpoint", "push_subscriptions.p256dh"},
 }
 
-// restoreSections are the pg_restore sections a load step may name.
 var restoreSections = []string{"pre-data", "data", "post-data"}
 
-// restoreSourceSchema holds the restore's record of the dump in the database it loaded, outside
-// public, so the copy, in another pod, reads where its source came from in the database itself.
 const restoreSourceSchema = "loadtest_restore"
 
-// dumpManifest is manifest.json. The numbers are pointers so a field the manifest lacks is told
-// from a 0.
 type dumpManifest struct {
 	Format        *int           `json:"format"`
 	SnapshotTime  string         `json:"snapshot_time"`
@@ -103,8 +78,6 @@ type dumpPart struct {
 	Bytes  *int64 `json:"bytes"`
 }
 
-// dumpLoadStep is one step of the manifest's load order: a pg_restore section of a custom-format
-// part, a .sql part for psql, or a .copy part's rows into table's columns.
 type dumpLoadStep struct {
 	Part    string   `json:"part"`
 	Section string   `json:"section,omitempty"`
@@ -117,10 +90,6 @@ var (
 	restoreIdentPattern  = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 )
 
-// readDumpManifest reads dir's manifest.json and refuses one that lacks a field or holds one
-// empty, has another format, names a part twice or outside the prefix, or holds a load step that
-// names no listed part, an unknown section or a .copy part without its table and columns, or
-// that leaves a part unloaded. It returns the manifest and the bytes it read.
 func readDumpManifest(dir string) (*dumpManifest, []byte, error) {
 	raw, err := os.ReadFile(filepath.Join(dir, restoreManifestFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -203,7 +172,6 @@ func readDumpManifest(dir string) (*dumpManifest, []byte, error) {
 	return &m, raw, nil
 }
 
-// check refuses a load step that names no listed part or that the restore has no way to load.
 func (s dumpLoadStep) check(parts map[string]bool) error {
 	if s.Part == "" {
 		return errors.New("lacks part")
@@ -238,16 +206,12 @@ func (s dumpLoadStep) check(parts map[string]bool) error {
 	return nil
 }
 
-// holdsTable is whether the dump holds a masked table's rows: a .copy load step names it.
 func (m *dumpManifest) holdsTable(table string) bool {
 	return slices.ContainsFunc(m.Load, func(s dumpLoadStep) bool {
 		return strings.HasSuffix(s.Part, ".copy") && s.Table == table
 	})
 }
 
-// checkMaskedColumns refuses masked columns other than the masking decision's set:
-// restoreMaskedColumns, and each table's restoreTableMaskedColumns exactly when the dump holds
-// that table.
 func (m *dumpManifest) checkMaskedColumns() error {
 	want := slices.Clone(restoreMaskedColumns)
 	for table, columns := range restoreTableMaskedColumns {
@@ -265,8 +229,6 @@ func (m *dumpManifest) checkMaskedColumns() error {
 	return nil
 }
 
-// checkBuildFresh refuses a copy's build that starts more than buildMaxAge after its source's
-// snapshot.
 func checkBuildFresh(snapshot, buildStart time.Time) error {
 	if age := buildStart.Sub(snapshot); age > buildMaxAge {
 		return fmt.Errorf("the source's snapshot (%s) is %s before the copy's build started (%s), more than %s",
@@ -275,8 +237,6 @@ func checkBuildFresh(snapshot, buildStart time.Time) error {
 	return nil
 }
 
-// verifyDumpParts refuses, naming it, a part whose file is missing or whose size or SHA-256
-// differs from the manifest's, and a file of the prefix the manifest does not list.
 func verifyDumpParts(dir string, m *dumpManifest) error {
 	for _, p := range m.Parts {
 		f, err := os.Open(filepath.Join(dir, filepath.FromSlash(p.Name)))
@@ -312,14 +272,11 @@ func verifyDumpParts(dir string, m *dumpManifest) error {
 	})
 }
 
-// restoreTarget is the database the restore loads, and the libpq settings its psql and pg_restore
-// take: its address and login go in the environment, so no password is on a command line.
 type restoreTarget struct {
 	database string
 	env      []string
 }
 
-// newRestoreTarget parses dsn (a URL or keyword/value DSN) into the environment of a libpq child.
 func newRestoreTarget(dsn string) (restoreTarget, error) {
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
@@ -335,7 +292,6 @@ func newRestoreTarget(dsn string) (restoreTarget, error) {
 
 var keywordSSLMode = regexp.MustCompile(`(?:^|\s)sslmode\s*=\s*'?([a-z-]+)`)
 
-// dsnSSLMode is the sslmode dsn names, or libpq's default, prefer, where it names none.
 func dsnSSLMode(dsn string) string {
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		if u, err := url.Parse(dsn); err == nil && u.Query().Get("sslmode") != "" {
@@ -349,7 +305,6 @@ func dsnSSLMode(dsn string) string {
 	return "prefer"
 }
 
-// run runs a libpq program against the target with its output in logger's sink.
 func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program string, args ...string) error {
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = append(os.Environ(), t.env...)
@@ -365,8 +320,6 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	return nil
 }
 
-// restoreOptions configures restoreDump. Start is the restore's start, which starts the copy's
-// build.
 type restoreOptions struct {
 	Dir        string
 	DumpPrefix string
@@ -374,11 +327,6 @@ type restoreOptions struct {
 	Jobs       int
 }
 
-// restoreDump checks dir's dump (readDumpManifest, checkMaskedColumns, checkBuildFresh,
-// verifyDumpParts), refuses a target that holds a table in public or whose server does not offer
-// an extension the dump creates, then creates the dump's extensions, loads the parts in the
-// manifest's order into the target and records the source there. Nothing loads before every
-// check has passed.
 func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.Logger) (copySource, error) {
 	m, raw, err := readDumpManifest(opts.Dir)
 	if err != nil {
@@ -465,8 +413,6 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 		}
 		logger.Printf("loaded step %d: %s%s in %s", i, step.Part, sectionSuffix(step.Section), time.Since(started).Round(time.Millisecond))
 	}
-	// pg_restore leaves the planner no statistics, and the copy's census and multiply read every
-	// table.
 	if _, err := conn.Exec(ctx, `analyze`); err != nil {
 		return copySource{}, fmt.Errorf("analyze the restored database: %w", err)
 	}
@@ -489,23 +435,16 @@ func sectionSuffix(section string) string {
 	return " --section=" + section
 }
 
-// tocExtension and tocExtensionComment match a custom-format part's table-of-contents lines
-// (pg_restore --list) of an extension and of its comment.
 var (
 	tocExtension        = regexp.MustCompile(`^\d+; \d+ \d+ EXTENSION - (\S+)`)
 	tocExtensionComment = regexp.MustCompile(`^\d+; \d+ \d+ COMMENT - EXTENSION \S+`)
 )
 
-// dumpTOC is one custom-format part's table of contents split for the restore: extensionList, a
-// pg_restore --use-list file of its extensions alone, restList, one of every other entry but the
-// extensions' comments, and the extensions' names.
 type dumpTOC struct {
 	extensionList, restList string
 	extensions              []string
 }
 
-// readDumpTOCs reads the table of contents of each custom-format part that the load order
-// restores by section, and writes its two lists under listDir.
 func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir string) (map[string]dumpTOC, error) {
 	tocs := map[string]dumpTOC{}
 	for _, step := range m.Load {
@@ -541,7 +480,6 @@ func readDumpTOCs(ctx context.Context, dir string, m *dumpManifest, listDir stri
 	return tocs, nil
 }
 
-// missingExtensions is each of names that the target's server does not offer.
 func missingExtensions(ctx context.Context, conn *pgx.Conn, names []string) ([]string, error) {
 	rows, err := conn.Query(ctx, `select n from unnest($1::text[]) n
 		where not exists (select from pg_available_extensions a where a.name = n) order by n`, names)
@@ -555,7 +493,6 @@ func missingExtensions(ctx context.Context, conn *pgx.Conn, names []string) ([]s
 	return missing, nil
 }
 
-// copyPartInto streams a .copy part, COPY text format, into its table's named columns.
 func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoadStep) error {
 	f, err := os.Open(path)
 	if err != nil {
@@ -571,7 +508,6 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 	return err
 }
 
-// writeRestoreSource records src as the restored database's one source row.
 func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) error {
 	record, err := json.Marshal(src)
 	if err != nil {
@@ -593,8 +529,6 @@ func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src copySource) err
 	return nil
 }
 
-// readRestoreSource is the source the restore recorded in the database q reads, and false where
-// no restore loaded it.
 func readRestoreSource(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (copySource, bool, error) {

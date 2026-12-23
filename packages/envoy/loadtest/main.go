@@ -111,7 +111,6 @@ func main() {
 	os.Exit(code)
 }
 
-// runGitHubFake runs the fake until SIGINT or SIGTERM.
 func runGitHubFake(args []string) error {
 	fs := newCommandFlagSet("github-fake", githubfake.Synopsis, githubfake.Description)
 	flags := githubfake.RegisterFlags(fs)
@@ -138,7 +137,6 @@ func printLoadgenUsage(w io.Writer) {
 	_, _ = fmt.Fprintln(w, "the server's /auth/start and /auth/callback at that issuer once and sends the session's cookies.")
 }
 
-// runLoadgen returns the exit status and, for subcommand help, the flag set it printed.
 func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	if len(args) == 0 {
 		printLoadgenUsage(stderr)
@@ -181,9 +179,6 @@ func runLoadgen(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	return 2, nil
 }
 
-// newCommandFlagSet installs usage from a synopsis and description.
-// An empty synopsis prints only the command name on the usage line.
-// Commands that set their own fs.Usage can pass empty strings for both.
 func newCommandFlagSet(name, synopsis, description string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.Usage = func() {
@@ -203,12 +198,8 @@ type commandHelp struct{ flags *flag.FlagSet }
 func (commandHelp) Error() string { return flag.ErrHelp.Error() }
 func (commandHelp) Unwrap() error { return flag.ErrHelp }
 
-// commandFlagError retains the parser's diagnostic for callers but never
-// sends it to stderr unfiltered: Go's flag errors can quote arbitrary input.
 type commandFlagError struct{ error }
 
-// exitStatusError is an error a command ends with under a status of its own, which its help
-// names: loadgen judge's, whose 1 and 2 are its verdict's.
 type exitStatusError struct {
 	status int
 	err    error
@@ -220,12 +211,10 @@ func (e exitStatusError) Unwrap() error { return e.err }
 func safeFlagDiagnostic(text string) string {
 	switch {
 	case strings.HasPrefix(text, "flag needs an argument: -"):
-		return text // The parser names only the registered flag.
+		return text
 	case strings.HasPrefix(text, "flag provided but not defined: -"):
 		return "flag provided but not defined (argument not printed); see -h"
 	}
-	// Go words a bad value "invalid value %q for flag -NAME: ..." and a bad boolean
-	// "invalid boolean value %q for -NAME: ...".
 	for _, form := range []struct{ prefix, before string }{
 		{"invalid value ", " for flag -"},
 		{"invalid boolean value ", " for -"},
@@ -238,8 +227,6 @@ func safeFlagDiagnostic(text string) string {
 		if err != nil {
 			break
 		}
-		// The quoted value ends before the registered flag's name. The
-		// setters must not include raw argument values in their reasons.
 		tail, ok := strings.CutPrefix(value[len(quoted):], form.before)
 		if name, reason, found := strings.Cut(tail, ": "); ok && found {
 			return "invalid value for -" + name + " (value not printed): " + reason + "; see -h"
@@ -250,8 +237,6 @@ func safeFlagDiagnostic(text string) string {
 
 func parseCommandFlags(fs *flag.FlagSet, args []string) error {
 	out, usage := fs.Output(), fs.Usage
-	// The flag package prints errors itself, and can quote raw input. Leave
-	// printing to the dispatcher, which sends help and errors to separate streams.
 	var badFlags bool
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() { badFlags = true }
@@ -265,7 +250,7 @@ func parseCommandFlags(fs *flag.FlagSet, args []string) error {
 	case badFlags:
 		return commandFlagError{err}
 	default:
-		return err // Includes credential refusals from parseArgs, which omit the value.
+		return err
 	}
 }
 

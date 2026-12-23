@@ -14,45 +14,33 @@ import (
 	"testing"
 )
 
-// copySettingExceptions are the settings production's Dispatch renders that no run of the copy
-// sets, each with its reason. Every other setting production renders (infra/gcp's app container,
-// read by productionDispatchSettings) a run of the copy sets (copyRenders).
 var copySettingExceptions = map[string]string{
-	// Who a caller is: production's people sign in with Google (DISPATCH_SIGNIN_*, which the copy
-	// sets, cluster_signin_test.go), and these are the identity settings production's render can
-	// set that its stack does not.
-	"DISPATCH_IDENTITY":                   "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
-	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":   "production's stack sets no signInWorkspaceDomains, so production renders none",
-	"DISPATCH_IAP_AUDIENCE":               "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
-	"DISPATCH_SERVED_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_FORMER_ORIGINS":             "the copy's callers reach it at its Service alone, from no browser origin",
-	"DISPATCH_TRUSTED_PROXY_RANGES":       "the copy's callers reach it at its Service alone, through no proxy",
-	"DISPATCH_CONVERSATION_FRAME_ORIGINS": "the copy's callers reach it at its Service alone, framed by no page",
-	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":  "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	"DISPATCH_GITHUB_LINK_CALLBACK_URL":   "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
-	// Production's services, which no copy may reach.
-	"DISPATCH_BROKER_URL":                 "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
-	"DISPATCH_BROKER_PROXY_URL":           "production's secrets broker, which no copy may reach",
-	"DISPATCH_BROKER_CA_FILE":             "production's secrets broker, which no copy may reach",
-	"DISPATCH_AZURE_TENANT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_CLIENT_ID":            "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
-	"DISPATCH_AZURE_EMBED_DEPLOYMENT":     "the stub embedder serves one embeddings route, which a deployment name would only select",
-	"DISPATCH_AZURE_EMBED_KEY_FILE":       "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
-	// The copy's NATS and listener are its own.
-	"NATS_SERVICE_TOKEN_FILE": "the copy's NATS runs without auth",
-	"NATS_NKEY_SEED_FILE":     "the copy's NATS runs without auth",
-	"ENVOY_NATS_SOCKS5_PROXY": "the copy's NATS is a Service of its own namespace, reached through no proxy",
-	// Production's stack gives none of these inputs (agentInfra's dispatch/Pulumi.prod.yaml), so
-	// production renders none.
-	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "production's stack sets no queue cap, so production renders none",
-	"DISPATCH_MERGE_BOT_STACKS":        "production's stack proves no stack route, so production renders none",
-	"DISPATCH_ISSUE_CREATE_SCOPE":      "production's stack sets issueCreateScope false, so production renders none",
-	"ENVOY_CONSUMER_NAMES":             "production's stack sets no consumerNames, so production renders none",
-	"DISPATCH_PROJECT_OWNER_FALLBACK":  "production's stack sets no projectOwnerFallback, so production renders none",
-	"DISPATCH_API_V1_END":              "production's stack sets no apiV1End, so production renders none",
-	// Production's stack, of 2026-12-19, is older than the inputs that render these, so production
-	// renders none.
+	"DISPATCH_IDENTITY":                     "production's render sets it only for an IAP door (iap), which production's stack (" + agentInfra + "dispatch/Pulumi.prod.yaml: entrance tailnet, signIn) has not: unset is cookie identity, production's, which the copy runs too",
+	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS":     "production's stack sets no signInWorkspaceDomains, so production renders none",
+	"DISPATCH_IAP_AUDIENCE":                 "a stated difference: production's stack has no IAP door, so no request of its day carries an IAP assertion, and one Dispatch takes one identity mode, cookie in production and the copy; IAP's key set is at a fixed address no setting moves (oidc.IAPKeySetURL), and TestTheServersIAPCheckVerifiesAnAssertionOfTheStandInsKey shows the server's IAP check verifying a stand-in key's assertion",
+	"DISPATCH_SERVED_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_FORMER_ORIGINS":               "the copy's callers reach it at its Service alone, from no browser origin",
+	"DISPATCH_TRUSTED_PROXY_RANGES":         "the copy's callers reach it at its Service alone, through no proxy",
+	"DISPATCH_CONVERSATION_FRAME_ORIGINS":   "the copy's callers reach it at its Service alone, framed by no page",
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET":    "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL":     "a person links a GitHub account in a browser's OAuth flow, which no copy runs",
+	"DISPATCH_BROKER_URL":                   "production's secrets broker, which no copy may reach; the merge bot needs it only in stage, drain or land mode, which production runs for no repository",
+	"DISPATCH_BROKER_PROXY_URL":             "production's secrets broker, which no copy may reach",
+	"DISPATCH_BROKER_CA_FILE":               "production's secrets broker, which no copy may reach",
+	"DISPATCH_AZURE_TENANT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_CLIENT_ID":              "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":   "Azure's keyless sign-in at Microsoft Entra, a host no setting points elsewhere; the copy's stub embedder takes a key (DISPATCH_AZURE_EMBED_KEY) and its model groups are anthropic, each with its key file, and the server refuses the sign-in where neither reads it",
+	"DISPATCH_AZURE_EMBED_DEPLOYMENT":       "the stub embedder serves one embeddings route, which a deployment name would only select",
+	"DISPATCH_AZURE_EMBED_KEY_FILE":         "the copy gives its stub embedder's throwaway key as DISPATCH_AZURE_EMBED_KEY from the run's Secret",
+	"NATS_SERVICE_TOKEN_FILE":               "the copy's NATS runs without auth",
+	"NATS_NKEY_SEED_FILE":                   "the copy's NATS runs without auth",
+	"ENVOY_NATS_SOCKS5_PROXY":               "the copy's NATS is a Service of its own namespace, reached through no proxy",
+	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":      "production's stack sets no queue cap, so production renders none",
+	"DISPATCH_MERGE_BOT_STACKS":             "production's stack proves no stack route, so production renders none",
+	"DISPATCH_ISSUE_CREATE_SCOPE":           "production's stack sets issueCreateScope false, so production renders none",
+	"ENVOY_CONSUMER_NAMES":                  "production's stack sets no consumerNames, so production renders none",
+	"DISPATCH_PROJECT_OWNER_FALLBACK":       "production's stack sets no projectOwnerFallback, so production renders none",
+	"DISPATCH_API_V1_END":                   "production's stack sets no apiV1End, so production renders none",
 	"DISPATCH_PARENT_STATUS_RULE_PROJECTS":  "production's stack has no parentStatusRuleProjects, so production renders none",
 	"DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS": "production's stack has no issueCreateOutageProjects, so production renders none",
 	"DISPATCH_ANSWERER":                     retiredAnswererSetting,
@@ -68,9 +56,6 @@ var copySettingExceptions = map[string]string{
 
 const retiredAnswererSetting = "the server reads it no more than to warn that it is retired (cmd/dispatch's retiredSettings): the command bar's card calls its own model group, whose DISPATCH_COMMAND_BAR_MODEL_* settings the copy sets (copyCommandBarSettings)"
 
-// The ClickHouse event store's settings are added here rather than in the literals of the tables:
-// the leak guard (packages/daemon/internal/leakguard) refuses a literal shaped like a credential,
-// a name ending in PASSWORD followed by a quoted value, whatever the value says.
 func init() {
 	for _, name := range []string{"DISPATCH_CLICKHOUSE_URL", "DISPATCH_CLICKHOUSE_SCHEMA_USER", "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"} {
 		copySettingExceptions[name] = "production's stack has no eventStore, so production renders none, and the copy has no ClickHouse event store either"
@@ -80,12 +65,6 @@ func init() {
 	}
 }
 
-// copyCommandBarSettings are the settings by which the copy's command bar's card calls loadgen
-// stub-chat (manifests/stub-chat.yaml), each value the copy's Dispatch and its migrate Job set and
-// why, and the certificate that stand-in serves on. Production's stack names no command bar group:
-// the card names the deployment it answers with (agentInfra's dispatch/Pulumi.prod.yaml:469,
-// azureChatDeployment grok-4.7) at that deployment's quota (:480, azureChatTokensPerMinute
-// 1000000), which DISPATCH_MODEL_DEPLOYMENT_QUOTAS also gives (copyUnrenderedSettings).
 var copyCommandBarSettings = []struct{ name, value, why string }{
 	{"DISPATCH_COMMAND_BAR_MODEL_KIND", "anthropic", "the one kind the server takes for the group, Anthropic Messages, which the stand-in serves"},
 	{"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT", "https://stub-chat.__NAMESPACE__.svc:8444/command-bar", "the stand-in's Service, under the base by which it tells the card's calls from Rewrite and Define's (stubChatBase)"},
@@ -101,7 +80,6 @@ var (
 	manifestEnvSecret = regexp.MustCompile(`(?m)^\s+- name: ([A-Z][A-Z0-9_]*)\n\s+valueFrom:\n\s+secretKeyRef:\n\s+name: (\S+)\n\s+key: (\S+)$`)
 )
 
-// manifestValues are the values the copy's manifest name sets, as its file holds them (envValues).
 func manifestValues(t *testing.T, name string) map[string]string {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("cluster", "manifests", name))
@@ -111,9 +89,6 @@ func manifestValues(t *testing.T, name string) map[string]string {
 	return envValues(string(body))
 }
 
-// envValues are the values a manifest's env lines set, by setting: a plain value as the string it
-// sets, YAML's quotes, which a number's value needs, taken off; a value from a Secret as
-// "secretKeyRef <secret>/<key>".
 func envValues(body string) map[string]string {
 	values := map[string]string{}
 	for _, m := range manifestEnvValue.FindAllStringSubmatch(body, -1) {
@@ -158,10 +133,6 @@ func TestTheCopysModelGroupsCallTheStandIn(t *testing.T) {
 	}
 }
 
-// copyStandInSettings are the settings by which the copy's Dispatch and its migrate Job reach the
-// Legion daemons' and the file store's stand-ins, each value the manifests give and why. Two of
-// them production's infra/gcp render sets, and two are the Google client library's own, which the
-// server's settings table does not hold; DISPATCH_FILE_STORE_BUCKET is copyOtherRenderedSettings'.
 var copyStandInSettings = []struct{ name, value, why string }{
 	{"DISPATCH_LEGION_STATE_TOKEN_DIR", "/var/run/secrets/legion-state", "the run's throwaway bearer of each project the Legion sample names, a file of Secret stub-legion-tokens, which loadgen stub-legion holds too"},
 	{"DISPATCH_LEGION_STATE_TOKEN_URLS", "__LEGION_STATE_TOKEN_URLS__", "each such project's bearer bound to the stand-in's URL alone, which cluster.sh renders from the sample's projects (and leaves out with no sample); a project's setting that names production's daemon then fails before any request"},
@@ -169,7 +140,6 @@ var copyStandInSettings = []struct{ name, value, why string }{
 	{"GOOGLE_APPLICATION_CREDENTIALS", "/var/run/secrets/stub-file-store/account.json", "the run's throwaway service account of that universe, from Secret stub-file-store-account, with which the client signs its own token and calls no token endpoint"},
 }
 
-// manifestFlowValue is an env line in flow form, - {name: NAME, value: "VALUE"}.
 var manifestFlowValue = regexp.MustCompile(`(?m)^\s+- \{name: ([A-Z][A-Z0-9_]*), value: "([^"]*)"\}$`)
 
 // TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns: the copy's Dispatch and its migrate Job set
@@ -212,7 +182,6 @@ func TestTheCopysLegionDaemonsAndFileStoreAreTheStandIns(t *testing.T) {
 
 var manifestEnvName = regexp.MustCompile(`(?m)^\s+- \{?name: ([A-Z][A-Z0-9_]*)\b`)
 
-// envNames is every setting a manifest's env lines name.
 func envNames(body string) map[string]bool {
 	names := map[string]bool{}
 	for _, m := range manifestEnvName.FindAllStringSubmatch(body, -1) {
@@ -221,13 +190,8 @@ func envNames(body string) map[string]bool {
 	return names
 }
 
-// copyUpShape is the shape every run of the copy starts from: up's, on the copy's Postgres pod,
-// with no GitHub fake and no stub embedder.
 const copyUpShape = "up"
 
-// copyRunShapes are up's shape and each condition of a run that changes what render_manifest
-// renders of the copy's Dispatch and listener (a # @cloudsql, # @githubfake or # @stubembed block,
-// and the optional placeholders a run fills), each as the change it makes to up's state.json.
 var copyRunShapes = []struct{ name, change string }{
 	{copyUpShape, "."},
 	{"--database cloudsql", `.database = "cloudsql" | .cloudsql = {host: "10.20.0.5", port: "5432", login_secret: "dispatch-db-login", instance: "dispatch-copy"}`},
@@ -241,11 +205,8 @@ var copyRunShapes = []struct{ name, change string }{
 	{"migrate step", `.migrate_step = true`},
 }
 
-// copyTestNamespace is the namespace the run shapes render in; a classified value's
-// __NAMESPACE__ reads as it.
 const copyTestNamespace = "loadtest"
 
-// copyUpState is up's state.json for copyRunShapes, of the fields manifest_values reads.
 func copyUpState(image, hex string) string {
 	return fmt.Sprintf(`{"namespace": %[3]q, "run": "lt-20261220t000000-abcd", "storage_class": "premium-rwo",
   "oidc_issuer": "http://oidc-issuer.%[3]s.svc:8080", "database": "incluster", "migrate_step": false, "session": null, "sign_in_issuer_ip": "10.96.0.77",
@@ -259,19 +220,13 @@ func copyUpState(image, hex string) string {
 		image, hex, copyTestNamespace, strings.Repeat("k", 43))
 }
 
-// copyRendered is what one run shape renders of the copy's manifests, by manifest: each setting
-// its env lines name, and their values (envValues).
 type copyRendered map[string]struct {
 	names  map[string]bool
 	values map[string]string
 }
 
-// copyRenderedManifests are the manifests copyRenders renders: the copy's Dispatch, its migrate
-// Job and its listener.
 var copyRenderedManifests = []string{"dispatch.yaml", "dispatch-migrate.yaml", "listener.yaml"}
 
-// copyRenders renders copyRenderedManifests in each run shape as cluster.sh does
-// (manifest_values and render_manifest of a state.json of that shape), by shape.
 var copyRenders = sync.OnceValues(func() (map[string]copyRendered, error) {
 	dir, err := os.MkdirTemp("", "copy-renders")
 	if err != nil {
@@ -313,7 +268,6 @@ done`
 	return out, nil
 })
 
-// copyShapesOf are the run shapes whose render of manifest names setting, in copyRunShapes' order.
 func copyShapesOf(t *testing.T, manifest, setting string) []string {
 	t.Helper()
 	renders, err := copyRenders()
@@ -329,22 +283,16 @@ func copyShapesOf(t *testing.T, manifest, setting string) []string {
 	return shapes
 }
 
-// copyConditional is a setting the copy renders in some run shapes and not in others: the shapes
-// it renders in, in copyRunShapes' order, and why it renders only there.
 type copyConditional struct {
 	shapes []string
 	why    string
 }
 
-// The reasons several conditional settings share.
 const (
 	whenFake  = "the copy's GitHub is the fake, which runs only under --github-fake: with its throwaway App and production's merge window for production's repositories the fake serves, read once it serves them (cluster.sh github_fake_start); without it the copy has no GitHub App and calls no GitHub"
 	whenEmbed = "every replay-mix starts the stub embedder from its own start and rolls Dispatch to it (cluster.sh stub_embed_start), so the window and the pre-window phase embed in production's form; up, seed and copy run with no embedder, so meaning search there reads keywords alone"
 )
 
-// copyConditionalSettings are the settings production renders, or that the server reads and the
-// copy sets (copyOtherRenderedSettings, copyUnrenderedSettings, the listener's tables), which some
-// run shapes of the copy render and others do not: each with the shapes it renders in and why.
 var copyConditionalSettings = map[string]copyConditional{
 	"DATABASE_URL": {[]string{copyUpShape, "--github-fake", "replay-mix", "--legion-sample", "migrate step"},
 		"the copy's Postgres pod's URL, from the run's Secret; under --database cloudsql the container's command composes it from DSN_HOST, DSN_PORT, DSN_USER and DSN_PASSWORD before envoy-dispatch starts, so no env line names it"},
@@ -378,15 +326,10 @@ var copyConditionalSettings = map[string]copyConditional{
 	"ENVOY_CI_LANE":                          {[]string{"--github-fake"}, whenFake},
 }
 
-// copyClassifiedValue is a classified copy value as a render of copyTestNamespace holds it.
 func copyClassifiedValue(value string) string {
 	return strings.ReplaceAll(value, "__NAMESPACE__", copyTestNamespace)
 }
 
-// checkCopyRenders holds each manifest of manifests, in every run shape, to the classified copy
-// values of want ("" for a setting no shape may render), and each setting a shape renders but
-// another does not to its copyConditionalSettings entry. It answers the settings it found
-// conditional.
 func checkCopyRenders(t *testing.T, manifests []string, want map[string]struct{ copy, why string }) map[string]bool {
 	t.Helper()
 	renders, err := copyRenders()
@@ -579,34 +522,19 @@ func TestTheCopySetsTheSettingsOutsideProductionsInfraGCPRenderAsClassified(t *t
 	checkCopyRenders(t, []string{"dispatch.yaml", "dispatch-migrate.yaml"}, want)
 }
 
-// otherRendered holds production's setting value and source, and the copy's value and reason.
-// Deployment-specific endpoints and identifiers stay at the source pointer, not in this public
-// test; "" as the copy's value means the copy leaves the setting unset.
 type otherRendered struct{ production, source, copy, why string }
 
-// agentInfraCommit is the one commit of agent-infra at which production's values are read: its
-// main of 2026-12-19. productionListenerFile is the listener's render at it.
 const agentInfraCommit = "d20bd5f8"
 
-// agentInfra is where production's values of the copy's Dispatch are read. Its Dispatch program's
-// stackTransforms (dispatch/main.go:2022-2137) add each setting of copyOtherRenderedSettings to the
-// app container infra/gcp renders, where infra/gcp has no input for it, and its stack file
-// (dispatch/Pulumi.prod.yaml) gives infra/gcp's inputs.
 const agentInfra = "theorem-labs/agent-infra@" + agentInfraCommit + " "
 
-// infraGCP is where production's Dispatch is rendered from its inputs: this module's infra/gcp,
-// which agent-infra's Dispatch program runs.
 const infraGCP = "packages/envoy/infra/gcp/dispatch_kube.go:"
 
-// The reasons several settings production renders share.
 const (
 	whyProductions = "production's"
 	whyRunsOwn     = "the run's own, random, from the run's Secret"
 )
 
-// copyProductionSettings are the settings production's infra/gcp render can set that a run of the
-// copy sets, each with the value production renders (read at agentInfra), its source, and the
-// copy's value and why.
 var copyProductionSettings = map[string]otherRendered{
 	"HOME":                 {"/home/envoy", infraGCP + "890", "/home/envoy", whyProductions},
 	"DATABASE_URL":         {"the Cloud SQL proxy's address, from production's Secret", infraGCP + "890", "secretKeyRef dispatch-credentials/DATABASE_URL", "the copy's own database, on its Postgres pod (copyConditionalSettings says why not under --database cloudsql)"},
@@ -673,8 +601,6 @@ var copyProductionSettings = map[string]otherRendered{
 	"DISPATCH_PPROF_PORT":                    {"6060", agentInfra + "dispatch/Pulumi.prod.yaml:381; " + infraGCP + "1119-1122", "6060", whyProductions},
 }
 
-// copyOtherRenderedSettings are the settings production's Dispatch takes from agent-infra's own
-// program, each with production's value, its source, and the copy's value and why.
 var copyOtherRenderedSettings = map[string]otherRendered{
 	"DISPATCH_FILE_STORE_BUCKET": {"an external Google Cloud Storage bucket (URI at source)", agentInfra + "dispatch/Pulumi.prod.yaml:493, dispatch/main.go:853-856,2030-2032,2301-2323",
 		"gs://dispatch-copy-files", "the bucket of loadgen stub-file-store, which the copy's own Cloud Storage client reaches (copyStandInSettings): each upload's bytes go to it, and each version whose row holds no bytes, given generated bytes of its recorded size by loadgen file-store-rewrite, is read from it, every call after the stated fallback, since production's record of the bucket holds no answer time"},
@@ -707,25 +633,16 @@ var copyOtherRenderedSettings = map[string]otherRendered{
 		"200000", "production's ceiling on the group's share, so the pacer is no kinder than production's"},
 }
 
-// unrendered is a setting production sets nowhere: the copy's value, "" where it sets none, and
-// why.
 type unrendered struct{ copy, why string }
 
-// The reasons many settings production sets nowhere share.
 const (
-	whyDefault = "production sets none, so the server's default applies, in production and in the copy alike"
-	whyTest    = "a test process's setting, which production sets none of"
-	whyLocal   = "a local harness's setting, which no deployment sets"
-	// whyCommandBar is why the copy sets each setting of the command bar's model group, which
-	// production's stack names none of (agentInfra's dispatch/Pulumi.prod.yaml and dispatch/main.go).
+	whyDefault    = "production sets none, so the server's default applies, in production and in the copy alike"
+	whyTest       = "a test process's setting, which production sets none of"
+	whyLocal      = "a local harness's setting, which no deployment sets"
 	whyCommandBar = "production's stack names no command bar group; the copy's card calls loadgen stub-chat, at the value and for the reason copyCommandBarSettings gives"
-	// whyNewer is why the copy sets none of the settings the server took after the production
-	// render this file reads.
-	whyNewer = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
+	whyNewer      = "production's infra/gcp render has no input for it, and agentInfra's program, of 2026-12-19, is older than the setting, so production sets none and the server's default applies, in production and in the copy alike"
 )
 
-// copyUnrenderedSettings are the settings the server reads that neither production's infra/gcp
-// render nor another of production's renderers sets.
 var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_ACCESS_ACCOUNTS":                     {"", whyNewer},
 	"DISPATCH_ADMINS":                              {"", whyNewer},

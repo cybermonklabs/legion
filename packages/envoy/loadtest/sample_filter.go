@@ -39,9 +39,6 @@ func sampleFilterRequired(kind string, fields []string, present map[string]bool)
 	return nil
 }
 
-// filterStandInSample keeps only the fields its stand-in reads before a sample enters a ConfigMap.
-// The readers validate the resulting lines, so filtering cannot turn malformed timing into a
-// measured answer or silently supply a field the production record lacks.
 func filterStandInSample(kind, path string) (stubSample, error) {
 	keep, err := sampleFilterFields(kind)
 	if err != nil {

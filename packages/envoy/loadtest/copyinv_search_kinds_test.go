@@ -25,8 +25,6 @@ func TestTheCensusCountsEverySearchCoverageKind(t *testing.T) {
 	sameKinds(t, "copySearchCoverageKinds", copySearchCoverageKinds, "model.SearchCoverageKinds", report)
 }
 
-// sameKinds fails the test naming each kind of theirs that ours lacks and each kind of ours that
-// theirs lacks.
 func sameKinds(t *testing.T, oursName string, ours []string, theirsName string, theirs []string) {
 	t.Helper()
 	if len(theirs) == 0 {

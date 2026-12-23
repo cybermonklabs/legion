@@ -19,40 +19,16 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// payloadEventWord is what the server names an event's id by: events.id is an event's, refs and
-// the graph call it a source_seq or a source_event, and a per-owner position is a seq. Every
-// column of the schema that holds an event's id (eventIDColumns) has one of the two words in its
-// name.
 var payloadEventWord = regexp.MustCompile(`(?i)event|seq`)
 
-// payloadFieldName is the form of a JSON field's name; a map key with a space or a slash is a
-// route's or a message's text.
 var payloadFieldName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var (
-	// sqlJSONPath is a jsonb path literal, as jsonb_set and #> take it: '{key}' or '{key,key}'.
-	sqlJSONPath = regexp.MustCompile(`'\{([a-z_][a-z0-9_,]*)\}'`)
-	// sqlJSONObjectKey is a key of json_build_object or jsonb_build_object: a quoted name followed
-	// by its value.
+	sqlJSONPath      = regexp.MustCompile(`'\{([a-z_][a-z0-9_,]*)\}'`)
 	sqlJSONObjectKey = regexp.MustCompile(`'([a-z_][a-z0-9_]*)'\s*,`)
 	sqlBuildObject   = regexp.MustCompile(`jsonb?_build_object\s*\(`)
 )
 
-// payloadKeyCandidates reads every JSON key the Dispatch server's code can write that may hold
-// an event's id, with the places that write it. An event's payload is the JSON of the Go value its
-// writer gives the broker (events.Broker), with keys the broker's own SQL adds, as a migration may
-// rewrite it; so its keys are struct fields' JSON names, string keys of Go maps, and keys of the
-// SQL's jsonb_set and json_build_object, which the code reads from:
-//   - each struct field of an integer type, or a pointer, slice or array of one, by its JSON name
-//     (its tag's, else its own);
-//   - each string, of a field name's form, that a map literal or an index assignment keys a value
-//     by: a literal, or a string constant of the server's code that the key names;
-//   - each jsonb path literal and each json_build_object key of a string literal of the code, and
-//     of each SQL file a package embeds (its migrations);
-//
-// whose key names an event or a sequence (payloadEventWord). It reads the non-test Go of
-// cmd/dispatch and of every package of the module it imports, directly or through another, each
-// file as go build compiles it for this platform (go/build's MatchFile).
 func payloadKeyCandidates(t *testing.T) map[string][]string {
 	t.Helper()
 	module := strings.TrimSuffix(reflect.TypeFor[store.Pool]().PkgPath(), "/internal/dispatch/store")
@@ -75,8 +51,6 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 			}
 		}
 	}
-	// consts are the string constants of the server's code, by package and name; refs, each map
-	// key that names a constant, resolved once every package is read.
 	consts := map[string]string{}
 	type keyRef struct{ name, site string }
 	var refs []keyRef
@@ -112,7 +86,6 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 			site := func(n ast.Node) string {
 				return fmt.Sprintf("%s/%s:%d", rel, name, fset.Position(n.Pos()).Line)
 			}
-			// key adds a map key: a literal at once, a named constant once every package is read.
 			key := func(e ast.Expr, at ast.Node) {
 				switch e := e.(type) {
 				case *ast.BasicLit:
@@ -225,8 +198,6 @@ func payloadKeyCandidates(t *testing.T) map[string][]string {
 	return found
 }
 
-// integerType reports whether a field's type is an integer, or a pointer, slice or array of one:
-// the types that marshal to a JSON number or to an array of numbers.
 func integerType(e ast.Expr) bool {
 	switch e := e.(type) {
 	case *ast.StarExpr:
@@ -251,8 +222,6 @@ func stringLiteral(e ast.Expr) (string, bool) {
 	return s, err == nil
 }
 
-// copyPayloadKeysNotEventIDs are the keys payloadKeyCandidates reads that hold no event's id,
-// each with what it holds instead.
 var copyPayloadKeysNotEventIDs = map[string]string{
 	"AccountedSeq":       "a native context's retention watermark, a sequence of its mailbox stream (listenerwire/native)",
 	"AckFloorStreamSeq":  "the stream sequence below which a NATS consumer has every delivered message acknowledged (internal/bus/ci_pull.go)",
@@ -313,8 +282,6 @@ var copyPayloadKeysNotEventIDs = map[string]string{
 	"stateSeq":           "the Legion daemon's state sequence (legion/state.go)",
 }
 
-// derivedPayloadEventIDKeys are the keys payloadKeyCandidates reads from the server's code that
-// copyPayloadKeysNotEventIDs does not say hold something else: the keys the copy must map.
 func derivedPayloadEventIDKeys(t *testing.T) []string {
 	t.Helper()
 	var keys []string

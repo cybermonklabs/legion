@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// prodLatencySelectorRoute reads the "<METHOD> <pattern>" a bucket-rate selector names from its
-// method and route labels, or the pattern alone when it names no method (a path-only mount).
 var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpDurationMetric) + `_bucket\{(.*?)\}\[`)
 
 // TestProdLatencyQueryCoversTheFamilysRoutes: for every readable family the PromQL the prod-latency
@@ -23,8 +21,6 @@ var prodLatencySelectorRe = regexp.MustCompile(`rate\(` + regexp.QuoteMeta(httpD
 // builder under test.
 func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
 	t.Parallel()
-	// everyRoute maps each "<METHOD> <pattern>" (or path-only pattern) to its one family, so a
-	// family's query is checked to name none of another family's.
 	everyRoute := map[string]routeFamily{}
 	for _, group := range familyTable {
 		for _, route := range group.routes {
@@ -65,8 +61,6 @@ func TestProdLatencyQueryCoversTheFamilysRoutes(t *testing.T) {
 	}
 }
 
-// routeOfLabels reconstructs "<METHOD> <pattern>" (or the pattern alone) from a selector's label
-// text, method="GET",route="/a" or route="/a".
 func routeOfLabels(t *testing.T, labels string) string {
 	t.Helper()
 	method := labelValue(labels, "method")
@@ -80,7 +74,6 @@ func routeOfLabels(t *testing.T, labels string) string {
 	return method + " " + route
 }
 
-// labelValue reads the value of label name from a selector's label text, "" when absent.
 func labelValue(labels, name string) string {
 	re := regexp.MustCompile(name + `="((?:[^"\\]|\\.)*)"`)
 	m := re.FindStringSubmatch(labels)

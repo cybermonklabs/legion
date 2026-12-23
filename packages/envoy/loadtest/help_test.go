@@ -66,8 +66,6 @@ func checkCommandHelp(t *testing.T, fs *flag.FlagSet, stdout string) {
 		t.Errorf("loadgen %s has no descriptive usage header: %q", fs.Name(), header)
 	}
 
-	// Go prints a stanza starting with two spaces and the flag name. Compare
-	// the displayed usage (without backticks) after ignoring Go's indentation.
 	stanzas := strings.Split(stdout, "\n  -")[1:]
 	fs.VisitAll(func(f *flag.Flag) {
 		if strings.TrimSpace(f.Usage) == "" {

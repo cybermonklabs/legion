@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// serverCode is the non-test Go of the Dispatch server: cmd/dispatch and every package of the
-// module it imports, directly or through another, each file as go build compiles it for this
-// platform with no tag of its own (go/build's MatchFile), so a file only a tagged build holds is
-// left out. Its GitHub clients, each package whose client flag is set, are the packages that build
-// requests on the API base the server reads (apiBase): every request the server sends to GitHub's
-// API is one a function of theirs builds, through net/http or go-github.
 type serverCode struct {
 	fset    *token.FileSet
 	module  string
@@ -57,8 +51,6 @@ type codeFile struct {
 	imports map[string]string
 }
 
-// codeFunc is one function or method: its key (the package under the module, the receiver's type
-// and the name), its parameters, and each local name's assignments.
 type codeFunc struct {
 	key      string
 	pkg      *codePackage
@@ -76,18 +68,12 @@ type param struct {
 	typ  ast.Expr
 }
 
-// local is one value a local name is given: an expression, or one value of a multi-value call or
-// a range (opaque), which only the names it reads say anything of.
 type local struct {
 	expr   ast.Expr
 	opaque bool
 	index  int
 }
 
-// theServerCode is the reading of the server's code that every test of the binary shares, made
-// once: the code itself, each request it sends, each site whose path it cannot read, each request
-// whose method it cannot read, each place it makes a GraphQL query, and each path the GitHub proxy
-// forwards.
 var theServerCode = sync.OnceValue(func() serverReading {
 	code, err := readServerCode()
 	if err != nil {
@@ -101,13 +87,8 @@ var theServerCode = sync.OnceValue(func() serverReading {
 	return serverReading{code: code, calls: calls, unread: unread, problems: problems, queries: serverQueries(code), proxyReads: reads}
 })
 
-// proxyPackage is the server's GitHub proxy, which forwards the web app's reads to GitHub.
 const proxyPackage = "internal/dispatch/githubapi"
 
-// proxyReads is a path of each read the GitHub proxy forwards, made from the proxy's own pattern,
-// readable (internal/dispatch/githubapi/proxy.go): one path for each way through the pattern's
-// alternatives, with the pattern's first two groups acme and widgets, its group checks the head
-// headSHA, and each number 7.
 func proxyReads(code *serverCode) ([]string, error) {
 	const patternVar = "readable"
 	pkg := code.pkgs[code.module+"/"+proxyPackage]
@@ -138,10 +119,6 @@ func proxyReads(code *serverCode) ([]string, error) {
 	return reads, nil
 }
 
-// patternExamples is one string re matches for each way through its alternatives: a group's text
-// where groups names it, by its name or its number, and otherwise each literal, one character of
-// each class (7 where it holds digits, a where it holds lower-case letters), a for any character,
-// and each repeated part as often as its least count, or both not at all and once where that is 0.
 func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 	switch re.Op {
 	case syntax.OpLiteral:
@@ -199,7 +176,6 @@ func patternExamples(re *syntax.Regexp, groups map[string]string) []string {
 	}
 }
 
-// followedBy is each of prefixes followed by each of parts.
 func followedBy(prefixes, parts []string) []string {
 	var out []string
 	for _, prefix := range prefixes {
@@ -220,7 +196,6 @@ type serverReading struct {
 	proxyReads []string
 }
 
-// readingOf is the shared reading of the server's code, which t cannot run without.
 func readingOf(t *testing.T) serverReading {
 	t.Helper()
 	reading := theServerCode()
@@ -230,8 +205,6 @@ func readingOf(t *testing.T) serverReading {
 	return reading
 }
 
-// readServerCode parses the server's code from the module's directory, two levels up: the
-// checkout under go test, the go_tree of packages/envoy under Bazel.
 func readServerCode() (*serverCode, error) {
 	module := strings.TrimSuffix(reflect.TypeFor[githubfake.Fake]().PkgPath(), "/loadtest/githubfake")
 	code := &serverCode{fset: token.NewFileSet(), module: module, pkgs: map[string]*codePackage{}, methods: map[string][]*codeFunc{}}
@@ -281,7 +254,6 @@ func readServerCode() (*serverCode, error) {
 	return code, nil
 }
 
-// index names file's imports, as its package names them, and holds its declarations.
 func (code *serverCode) index(file *codeFile) {
 	for _, spec := range file.file.Imports {
 		path, _ := strconv.Unquote(spec.Path.Value)
@@ -362,8 +334,6 @@ func paramsOf(fn *ast.FuncType) []param {
 	return params
 }
 
-// collectLocals holds each value body gives a name, in every function literal of it too: one
-// name in two scopes is read as one, which can only add alternatives.
 func collectLocals(fn *codeFunc, body ast.Node) {
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -405,9 +375,6 @@ func collectLocals(fn *codeFunc, body ast.Node) {
 	})
 }
 
-// part is a piece of what an expression's text can be: literal text, a hole the code fills at run
-// time, or the value of a string parameter (owner's parameter at index param), which the
-// function's callers give.
 type part struct {
 	text  string
 	hole  bool
@@ -415,23 +382,17 @@ type part struct {
 	param int
 }
 
-// alt is one text an expression can be.
 type alt []part
 
-// maxAlts bounds the texts one expression is read as, where assignments multiply them.
 const maxAlts = 64
 
 var holeAlt = []alt{{{hole: true}}}
 
-// frame is a function or function literal whose body is being read: its parameters.
 type frame struct {
 	owner  *ast.FuncType
 	params []param
 }
 
-// reader reads expressions of one function, inside the function literals of frames, or of a
-// package's declarations where fn is nil. bound holds the values an inlined function's parameters
-// were given.
 type reader struct {
 	code   *serverCode
 	fn     *codeFunc
@@ -447,7 +408,6 @@ func (r *reader) enter(lit *ast.FuncLit) *reader {
 	return &inner
 }
 
-// paramOf is the frame and index of the parameter name, the innermost that names it.
 func (r *reader) paramOf(name string) (frame, int, bool) {
 	for i := len(r.frames) - 1; i >= 0; i-- {
 		for j, p := range r.frames[i].params {
@@ -459,7 +419,6 @@ func (r *reader) paramOf(name string) (frame, int, bool) {
 	return frame{}, 0, false
 }
 
-// isLocal is whether name is a value of the function rather than a package's name.
 func (r *reader) isLocal(name string) bool {
 	if _, _, ok := r.paramOf(name); ok {
 		return true
@@ -487,7 +446,6 @@ func cross(left, right []alt) []alt {
 	return out
 }
 
-// eval is each text expr can be.
 func (r *reader) eval(expr ast.Expr, visiting map[ast.Node]bool) []alt {
 	switch expr := expr.(type) {
 	case *ast.BasicLit:
@@ -529,8 +487,6 @@ func (r *reader) eval(expr ast.Expr, visiting map[ast.Node]bool) []alt {
 	return holeAlt
 }
 
-// ident is each text the name can be: a bound parameter's value, a string parameter, each value
-// the function gives a local name, or a package's constant or variable.
 func (r *reader) ident(name string, visiting map[ast.Node]bool) []alt {
 	if alts, ok := r.bound[name]; ok {
 		return alts
@@ -580,10 +536,6 @@ func (r *reader) ident(name string, visiting map[ast.Node]bool) []alt {
 	return holeAlt
 }
 
-// call is each text result index of a call can be, where the reader can say: fmt.Sprintf's;
-// url.Parse's, which is its argument's; a String method's, which is its receiver's text; and that
-// of a function of the server, each of its returns read with its parameters bound to the call's
-// arguments.
 func (r *reader) call(call *ast.CallExpr, index int, visiting map[ast.Node]bool) ([]alt, bool) {
 	if fun, ok := call.Fun.(*ast.SelectorExpr); ok && fun.Sel.Name == "String" && len(call.Args) == 0 && index == 0 {
 		return r.eval(fun.X, visiting), true
@@ -633,8 +585,6 @@ func (r *reader) call(call *ast.CallExpr, index int, visiting map[ast.Node]bool)
 	return out, true
 }
 
-// sprintf reads fmt.Sprintf's text: its format, each %s and %v the text of its argument, and each
-// other verb a hole.
 func (r *reader) sprintf(call *ast.CallExpr, visiting map[ast.Node]bool) ([]alt, bool) {
 	formats := r.eval(call.Args[0], visiting)
 	if len(formats) != 1 || len(formats[0]) != 1 || formats[0][0].hole || formats[0][0].owner != nil {
@@ -670,12 +620,8 @@ func (r *reader) sprintf(call *ast.CallExpr, visiting map[ast.Node]bool) ([]alt,
 	return out, true
 }
 
-// typeRef is a named type: its package's import path and its name; empty where the reader cannot
-// say.
 type typeRef struct{ pkg, name string }
 
-// typeOf is the named type of expr where its declarations say it: a receiver, a parameter, a local
-// with a declared type or a composite literal, a struct's field, or a function's first result.
 func (r *reader) typeOf(expr ast.Expr, visiting map[ast.Node]bool) typeRef {
 	switch expr := expr.(type) {
 	case *ast.ParenExpr:
@@ -748,7 +694,6 @@ func typeIn(file *codeFile, expr ast.Expr) typeRef {
 	return typeRef{}
 }
 
-// fieldType is the type of the field name of the struct base, or of a struct it embeds.
 func (code *serverCode) fieldType(base typeRef, name string) typeRef {
 	pkg := code.pkgs[base.pkg]
 	if pkg == nil {
@@ -779,10 +724,6 @@ func (code *serverCode) fieldType(base typeRef, name string) typeRef {
 	return typeRef{}
 }
 
-// callees is what a call calls: the server's functions it can be, or the key of a function or
-// method outside the server's code (its package's import path, the receiver's type, the name). A
-// method whose receiver's type the declarations do not say, or say is an interface, can be each
-// method of the server of its name that takes as many arguments.
 func (r *reader) callees(call *ast.CallExpr, visiting map[ast.Node]bool) ([]*codeFunc, string) {
 	switch fun := call.Fun.(type) {
 	case *ast.Ident:
@@ -821,7 +762,6 @@ func (r *reader) callees(call *ast.CallExpr, visiting map[ast.Node]bool) ([]*cod
 		}
 		var funcs []*codeFunc
 		for _, fn := range r.code.methods[fun.Sel.Name] {
-			// An unexported method is called from its own package alone.
 			if takes(fn, len(call.Args)) && (token.IsExported(fun.Sel.Name) || fn.pkg == r.file.pkg) {
 				funcs = append(funcs, fn)
 			}
@@ -841,9 +781,6 @@ func takes(fn *codeFunc, args int) bool {
 	return args == n
 }
 
-// carrier is a function that sends a request whose text (URL, or GraphQL query) holds its own
-// parameters, which each caller fills with what it gives them: sent with method, or the method its
-// parameter methodArg gives.
 type carrier struct {
 	text      alt
 	method    string
@@ -854,8 +791,6 @@ func (c carrier) id() string {
 	return fmt.Sprintf("%s %q %d", templateText(c.text), c.method, c.methodArg)
 }
 
-// callback is a function that calls its function parameter param with argument arg made of its
-// own parameters (text), as walkPages hands each page's URL to the read its caller gives it.
 type callback struct {
 	param, arg int
 	text       alt
@@ -863,14 +798,11 @@ type callback struct {
 
 func (c callback) id() string { return fmt.Sprintf("%d %d %s", c.param, c.arg, templateText(c.text)) }
 
-// flow is a request a function literal sends whose text holds the literal's parameters.
 type flow struct {
 	text   alt
 	method string
 }
 
-// use is one request a call sends: each text it can be, sent with method or the method methodExpr
-// gives, through the function via.
 type use struct {
 	texts      []alt
 	method     string
@@ -878,13 +810,6 @@ type use struct {
 	via        string
 }
 
-// derivation reads, from the server's code, each request it sends to GitHub (kind url: its method
-// and path) or each GraphQL query it sends (kind query: its text). It starts at the requests the
-// client packages build, net/http's and go-github's (url), and the "query" member of the GraphQL
-// payload they encode (query), and follows each text back through every function that sends one
-// made of its parameters (carriers), and every function that hands its parameters to a function
-// literal it is given which sends them (callbacks), filling each parameter with what each caller
-// gives, until the text holds no parameter: a site.
 type derivation struct {
 	code      *serverCode
 	kind      string
@@ -894,8 +819,6 @@ type derivation struct {
 	problems  []string
 }
 
-// site is one request whose text the server's code makes whole: where, in which function, through
-// which function it is sent, its method (url) and each text it can be.
 type site struct {
 	fn     *codeFunc
 	at     string
@@ -931,7 +854,6 @@ func (d *derivation) state() string {
 	return b.String()
 }
 
-// read reads fn's body: the carriers and callbacks it is, and the sites it holds.
 func (d *derivation) read(fn *codeFunc) {
 	base := &reader{code: d.code, fn: fn, file: fn.file, frames: []frame{{owner: fn.decl.Type, params: fn.params}}}
 	flows := map[*ast.FuncType][]flow{}
@@ -972,13 +894,10 @@ func (d *derivation) read(fn *codeFunc) {
 	}
 }
 
-// walkBody visits every node of fn's body with the reader of the function literals around it.
 func walkBody(fn *codeFunc, base *reader, visit func(ast.Node, *reader)) {
 	walkFrom(fn.decl.Body, base, visit)
 }
 
-// walkFrom visits every node of root, and of each function literal in it with the reader that
-// enters the literal.
 func walkFrom(root ast.Node, r *reader, visit func(ast.Node, *reader)) {
 	ast.Inspect(root, func(node ast.Node) bool {
 		if lit, ok := node.(*ast.FuncLit); ok && node != root {
@@ -992,9 +911,6 @@ func walkFrom(root ast.Node, r *reader, visit func(ast.Node, *reader)) {
 	})
 }
 
-// requestURLArg is the argument that names the URL of a request external, a function outside the
-// server's code, makes: net/http's request makers' and go-github's, each with the method in the
-// argument before it; -1 where external makes none.
 func requestURLArg(external string) int {
 	switch {
 	case external == "net/http.NewRequestWithContext":
@@ -1007,8 +923,6 @@ func requestURLArg(external string) int {
 	return -1
 }
 
-// callback holds fn as a callback where call calls one of fn's function parameters with an
-// argument made of fn's parameters.
 func (d *derivation) callback(fn *codeFunc, call *ast.CallExpr, r *reader) {
 	id, ok := call.Fun.(*ast.Ident)
 	if !ok {
@@ -1030,10 +944,6 @@ func (d *derivation) callback(fn *codeFunc, call *ast.CallExpr, r *reader) {
 	}
 }
 
-// usesOf is each request call sends: through net/http's and go-github's request makers, where
-// fn is a client package's; through a carrier it calls, its text filled with call's arguments;
-// and through each flow of a function literal call hands a callback, its text filled with what
-// the callback hands the literal.
 func (d *derivation) usesOf(call *ast.CallExpr, r *reader, flows map[*ast.FuncType][]flow) []use {
 	funcs, external := r.callees(call, map[ast.Node]bool{})
 	arg := func(i int) ast.Expr {
@@ -1085,7 +995,6 @@ func (d *derivation) usesOf(call *ast.CallExpr, r *reader, flows map[*ast.FuncTy
 	return uses
 }
 
-// fill is each text that text can be once the parameters of owner in it are given values.
 func fill(text alt, owner *ast.FuncType, value func(int) []alt) []alt {
 	out := []alt{{}}
 	for _, p := range text {
@@ -1098,13 +1007,10 @@ func fill(text alt, owner *ast.FuncType, value func(int) []alt) []alt {
 	return out
 }
 
-// holds is whether text holds a parameter of owner.
 func holds(text alt, owner *ast.FuncType) bool {
 	return slices.ContainsFunc(text, func(p part) bool { return p.owner == owner })
 }
 
-// place reads a request u sends: a text that holds a function literal's parameters is a flow of
-// that literal; one that holds fn's makes fn a carrier; and one that holds neither is a site.
 func (d *derivation) place(fn *codeFunc, at ast.Node, u use, r *reader, flows map[*ast.FuncType][]flow) {
 	method, methodArg := u.method, -1
 	if d.kind == "url" && method == "" {
@@ -1174,7 +1080,6 @@ func (code *serverCode) position(node ast.Node) string {
 	return file + ":" + strconv.Itoa(position.Line)
 }
 
-// hole is how a text shows a part the code fills at run time.
 const hole = "\x00"
 
 func altText(text alt) string {
@@ -1189,7 +1094,6 @@ func altText(text alt) string {
 	return b.String()
 }
 
-// templateText is text with each parameter named by its place, to tell two carriers apart.
 func templateText(text alt) string {
 	var b strings.Builder
 	for _, p := range text {
@@ -1205,8 +1109,6 @@ func templateText(text alt) string {
 	return b.String()
 }
 
-// requestPath is text as a path of the fake's routes: the API base and the query left out, and
-// each segment that holds a hole "{}"; false where text is no path under the API base.
 func requestPath(text alt) (string, bool) {
 	path := altText(text)
 	if i := strings.IndexAny(path, "?#"); i >= 0 {
@@ -1225,15 +1127,11 @@ func requestPath(text alt) (string, bool) {
 	return "/" + strings.Join(segments, "/"), true
 }
 
-// serverCall is one request the server's code sends to GitHub: its method and path, and each
-// function that makes it whole with where ("function at file:line").
 type serverCall struct {
 	method, path string
 	sites        []string
 }
 
-// serverCalls is each request the server's code sends, sorted by path; each site whose path this
-// reading cannot read, by its function's key; and each request whose method it cannot read.
 func serverCalls(code *serverCode) (calls []serverCall, unread map[string][]string, problems []string) {
 	d := derive(code, "url")
 	unread = map[string][]string{}
@@ -1266,14 +1164,11 @@ func serverCalls(code *serverCode) (calls []serverCall, unread map[string][]stri
 	return calls, unread, d.problems
 }
 
-// serverQuery is one place the server's code makes a GraphQL query's text: its function, where,
-// and each text it can be, with hole where the code fills it at run time.
 type serverQuery struct {
 	fn, at string
 	texts  []string
 }
 
-// serverQueries is each place the server's code makes a GraphQL query's text, sorted by place.
 func serverQueries(code *serverCode) []serverQuery {
 	d := derive(code, "query")
 	var queries []serverQuery

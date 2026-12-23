@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// The heads of acme/widgets the tests of this file serve: #3 open, #4 merged and #8 closed, each at
-// a commit of its own that is no HeadSHA, as a clone's head of production is, and #6 open at no
-// listed commit.
 var (
 	openHead   = githubfake.Head{Repository: "acme/widgets", Number: 3, SHA: "3333333333333333333333333333333333333333", State: "open"}
 	mergedHead = githubfake.Head{Repository: "acme/widgets", Number: 4, SHA: "4444444444444444444444444444444444444444", State: "merged"}
@@ -27,7 +24,6 @@ var (
 	bareHead   = githubfake.Head{Repository: "acme/widgets", Number: 6, State: "open"}
 )
 
-// pullAnswer is what the server reads of GET /repos/{owner}/{repo}/pulls/{number}.
 type pullAnswer struct {
 	State          string     `json:"state"`
 	Merged         bool       `json:"merged"`
@@ -44,7 +40,6 @@ type pullAnswer struct {
 	} `json:"head"`
 }
 
-// pullOf is the fake's REST answer for pull request number of acme/widgets.
 func pullOf(t *testing.T, base, token string, number int) pullAnswer {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+"/repos/acme/widgets/pulls/"+strconv.Itoa(number), token, nil, nil)
@@ -54,7 +49,6 @@ func pullOf(t *testing.T, base, token string, number int) pullAnswer {
 	return decode[pullAnswer](t, body)
 }
 
-// graphQLData is the data of the fake's answer to query, which must be answered.
 func graphQLData[T any](t *testing.T, base, token, query string) T {
 	t.Helper()
 	response, body := call(t, http.MethodPost, base+"/graphql", token, map[string]string{"query": query}, nil)

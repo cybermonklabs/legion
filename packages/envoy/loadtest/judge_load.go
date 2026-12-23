@@ -6,11 +6,6 @@ import (
 	"time"
 )
 
-// The load lines of a run (C3 of the load test's contracts): how long after its source's snapshot
-// the copy's build started and how long after the copy was ready the run started, what the
-// schedule offered at its peak and what it sent of that, the day's rate at the run's rate
-// multiple, and the live sessions the run held. `loadgen judge -floors tenfold` holds them to the
-// root's ten-times load; without it they are reported and not gated.
 const (
 	measureCopySnapshotToBuild   = "copy.snapshot_to_build_hours"
 	measureRunReadyToStart       = "run.ready_to_start_hours"
@@ -34,11 +29,6 @@ const (
 	floorsReportedReason         = "reported; held to its limit under loadgen judge -floors tenfold"
 )
 
-// loadFacts are what the load lines are read from: the run's start, the requests the schedule
-// offered and the run sent in the measured window and its length, the kept mix's daily total, the
-// run's rate multiple and -mix-hour, R2's rate multiple of the kept mix (tenfoldRateMultipleOf) with
-// the busiest hour it was read at and that hour's rate at multiple 1, and the live sessions the
-// listener held at the window's end beside those the run's schedule named.
 type loadFacts struct {
 	RunStart            time.Time `json:"run_start"`
 	Offered             int64     `json:"offered"`
@@ -50,25 +40,13 @@ type loadFacts struct {
 	TenfoldRateMultiple float64   `json:"tenfold_rate_multiple,omitempty"`
 	BusiestHour         int       `json:"busiest_hour"`
 	BusiestHourRPS      float64   `json:"busiest_hour_rps,omitempty"`
-	// SessionsHeld is the listener's envoy_active_sessions at the window's end, the count
-	// production's mix reads its live sessions from; nil where it was not read, and
-	// SessionsHeldReason says why.
-	SessionsHeld       *int64 `json:"sessions_held,omitempty"`
-	SessionsHeldReason string `json:"sessions_held_reason,omitempty"`
-	SessionsScheduled  int    `json:"sessions_scheduled"`
-	// Subscribers are loadgen pr-subscribers' sessions the listener held at the window's end
-	// (prSubscribersHeld), which the live-sessions lines take from SessionsHeld: the mix's sessions
-	// stand for production's whole population, its subscribing sessions among them, so these are
-	// sessions over it. SubscribersReason says why a run that ran them has no such count, which
-	// leaves both lines unmeasured.
-	Subscribers       *int64 `json:"subscribers,omitempty"`
-	SubscribersReason string `json:"subscribers_reason,omitempty"`
+	SessionsHeld        *int64    `json:"sessions_held,omitempty"`
+	SessionsHeldReason  string    `json:"sessions_held_reason,omitempty"`
+	SessionsScheduled   int       `json:"sessions_scheduled"`
+	Subscribers         *int64    `json:"subscribers,omitempty"`
+	SubscribersReason   string    `json:"subscribers_reason,omitempty"`
 }
 
-// prSubscribersHeld is how many of loadgen pr-subscribers' sessions rec says the listener held at
-// the window's end we: every session it registered, where it ran past we, the last registration of
-// each was answered consumer delivery and the listener refused none of its heartbeats. Otherwise it
-// is nil and why rec cannot say.
 func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
 	n := len(rec.Sessions)
 	switch {
@@ -84,8 +62,6 @@ func prSubscribersHeld(rec prSubscribersRecord, we time.Time) (*int64, string) {
 	return new(int64(n)), ""
 }
 
-// loadMeasures are the load lines of a run that drove a saved mix, gated under floors tenfold
-// alone; a run that drove none has none.
 func loadMeasures(in judgeInput) []measure {
 	if in.Load == nil {
 		return nil
@@ -167,8 +143,6 @@ func loadMeasures(in judgeInput) []measure {
 	return out
 }
 
-// rateMultipleLine is load.rate_multiple: the run's rate multiple held at least to R2's of the kept
-// mix, which its record states, or unmeasured where the record states none.
 func rateMultipleLine(f *loadFacts, line func(id, unit string, comparison measureComparison, limit float64, value *float64, reason string) measure) measure {
 	if f.TenfoldRateMultiple <= 0 {
 		return line(measureLoadRateMultiple, unitMultiple, compareAtLeast, 0, nil, "the run's record states no rate multiple of the kept mix")
@@ -178,12 +152,8 @@ func rateMultipleLine(f *loadFacts, line func(id, unit string, comparison measur
 			f.BusiestHour, f.BusiestHourRPS, tenfoldPeakOfferedRPS, f.TenfoldRateMultiple))
 }
 
-// seedHoldsNoDump is why neither bound is measured on a copy of a seed: the bounds keep a copy of
-// production's data fresh, and a seed's data is made, not copied, so a seed's run cannot earn them.
 const seedHoldsNoDump = "the copy is of a seed, which holds no dump of production, so the copy's freshness bounds do not apply"
 
-// snapshotToBuildHours is the start of the copy's build minus its source's snapshot time, in
-// hours, or nil and why when the source is a seed or copy.json lacks either time.
 func snapshotToBuildHours(c *copyFacts) (*float64, string) {
 	switch {
 	case c == nil:
@@ -200,9 +170,6 @@ func snapshotToBuildHours(c *copyFacts) (*float64, string) {
 		c.SnapshotTime.UTC().Format(time.RFC3339), c.BuildStartedAt.UTC().Format(time.RFC3339))
 }
 
-// readyToStartHours is the run's start, when its replay began to send load, minus the time its
-// copy was ready, in hours, or nil and why when the source is a seed, copy.json names no ready
-// time or the run no start.
 func readyToStartHours(c *copyFacts, start time.Time) (*float64, string) {
 	switch {
 	case c == nil:
@@ -218,7 +185,6 @@ func readyToStartHours(c *copyFacts, start time.Time) (*float64, string) {
 	return &hours, fmt.Sprintf("the copy ready at %s, the run's start at %s", c.ReadyAt.UTC().Format(time.RFC3339), start.UTC().Format(time.RFC3339))
 }
 
-// joinReasons is the reasons that are not empty, in order, joined by "; ".
 func joinReasons(reasons ...string) string {
 	out := ""
 	for _, r := range reasons {
@@ -233,8 +199,6 @@ func joinReasons(reasons ...string) string {
 	return out
 }
 
-// The route the root's response-time requirement judges only with its family: its p95, p99 and
-// largest answer are reported on lines of their own that judge nothing.
 const (
 	artifactsRouteMethod  = "GET"
 	artifactsRoutePattern = "/api/v1/projects/{key}/artifacts"
@@ -245,8 +209,6 @@ func isArtifactsRoute(method, pattern string) bool {
 	return method == artifactsRouteMethod && pattern == artifactsRoutePattern
 }
 
-// artifactsRouteMeasures are the artifacts listing's p95 and p99 over the window and the largest
-// answer the copy's request lines gave it, each ungated; none for a run that served it nothing.
 func artifactsRouteMeasures(in judgeInput) []measure {
 	if in.Window.Unmeasured {
 		return nil
@@ -275,7 +237,6 @@ func artifactsRouteMeasures(in judgeInput) []measure {
 	return out
 }
 
-// cpuJudgesPod and cpuJudgesCloudSQL say what each source's CPU lines judge.
 const (
 	cpuJudgesPod = "The CPU lines judge Dispatch on a database of its own at production's tier: the case of the root's " +
 		"database requirement where the instance's other databases are moved to an instance of their own. The database is " +
@@ -284,7 +245,6 @@ const (
 	cpuJudgesCloudSQL = "The CPU lines judge the Cloud SQL instance the run named, from Cloud Monitoring."
 )
 
-// reportCPUOf is the report's account of the CPU lines' source, nil when no CPU file was read.
 func reportCPUOf(cpu *cloudsqlCPUFile, file string) *reportCPU {
 	if cpu == nil {
 		return nil
@@ -296,8 +256,6 @@ func reportCPUOf(cpu *cloudsqlCPUFile, file string) *reportCPU {
 	return r
 }
 
-// renderCPUMarkdown appends the section that says where the database's CPU lines came from and
-// what they judge; nothing for a report with no CPU file.
 func renderCPUMarkdown(b *strings.Builder, c *reportCPU) {
 	if c == nil {
 		return
@@ -306,8 +264,6 @@ func renderCPUMarkdown(b *strings.Builder, c *reportCPU) {
 		measureDBCPUP95, measureDBCPUMax, c.File, c.Source, c.Instance, c.Metric, c.Judges)
 }
 
-// renderArtifactsMarkdown appends the one line of the artifacts listing's p95, p99 and largest
-// answer, which judges nothing; nothing for a report without them.
 func renderArtifactsMarkdown(b *strings.Builder, measures []measure) {
 	base := fmt.Sprintf("route.%s %s.", artifactsRouteMethod, artifactsRoutePattern)
 	var parts []string

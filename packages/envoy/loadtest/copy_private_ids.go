@@ -19,64 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The id rule (scrubPrivateIDs) is how the copy meets the ruling that no id, key or meta-text
-// column of a table with private rows keeps a private project's text. It reads each column whose
-// rule names it as holding no prose (every text-capable column of a kept table but its TextCols,
-// which the prose rule replaces, and its RepoCols, which the repository rule renames), word by
-// word (copyWords), outside its UUIDs and times (copyIDNoWord). It replaces each word that a
-// private row of a table that holds private rows (copyIDSchema.holdsPrivateRows) holds in such a
-// column and that is no one of these:
-//   - a word a row of such a table that is not private holds in such a column: the copy keeps
-//     that row as it is, so the word is in the copy already and no private project's text, and
-//     keeping it keeps every join between that row and a private one;
-//   - a word of the server's own values (copyServerVocabulary), of a check constraint's literals
-//     or of an enum's labels: the server compares the column with it, and its code, which is
-//     public, holds it;
-//   - 'author', the visibility by which a row is private;
-//   - a word of a made-up repository name, or a number, or a word of one letter.
-// It replaces such a word in every row of every kept table whose such a column holds it, a table
-// no project owns among them, as renameWholeNames renames a private key or repository: a commit,
-// a login or a group a private row names stands in a table of no owner too (pull_request_window_
-// checks, access_groups), whose rows join the private ones by it.
-// The replacement is a function of the word alone, the same in every row of every table, so
-// every join still matches, and keeps its form: a letter stays a letter of its case, a digit a
-// digit, a hex digest hex, and a word of capitals and digits its first letter (a Slack channel's
-// C or G). A private project's key is no such word: where no public row names it, it gets a
-// made-up key of its form in every row of every kept table, its issues' keys with it, and the
-// copy's record names it by that key (copyPrivateIDs.renameRecord).
-//
-// It runs on every copy of production, whose author-only interaction nodes are private rows.
-// Its cost, in reads of the id, key and meta-text values of the kept tables (the columns above):
-//   - the distinct values of the private rows, read into the process;
-//   - every other row of each table that holds private rows, read inside Postgres for the words
-//     it keeps;
-//   - every row of every kept table, read inside Postgres for the made-up words some row holds
-//     already (avoidHeld): once, and once more for each round in which a made-up word is one some
-//     row holds, 8 rounds at most;
-//   - every row of each table that holds no private row, read inside Postgres for the rows that
-//     hold a replaced word;
-//   - the private rows and those rows, read into the process in batches of copyScrubBatchRows, of
-//     which it writes the ones it changes, in one statement.
-// Let B be the bytes in those columns, P the bytes in private rows and R the bytes in matching
-// rows of tables with no private rows. With one collision-check round the scans read at most
-// 2B + P + R bytes, at most 3B; with all 8 rounds the bound is 10B. This excludes the separate
-// project-key rename and database costs of the ownership predicates, sorting, indexes and
-// triggers. Process memory holds the distinct private words and their replacements, plus one
-// batch of at most copyScrubBatchRows rewritten rows; PostgreSQL stores staged changed rows.
-
-// copyIDNoWord is a UUID or a time, which the id rule reads no word of: neither holds text, and a
-// time a reader parses (an interaction's ends_at, which the census casts to timestamptz) would be
-// none once its words were replaced.
 var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?`)
 
-// copyIDHex is a word the id rule replaces with hex: a hex digest or a commit, at least 7 digits.
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
-// copyIDTable is a kept table as the id rule reads it: its columns that hold no prose, whether it
-// holds private rows (copyIDSchema.holdsPrivateRows), and the selections, over row t, of its
-// private rows and its public ones, where it holds private rows, and of the rows the rule
-// rewrites: its private rows, or, in a table that holds none, each row that holds a word the rule
-// replaces. A selection of a table that holds private rows names $1, the private projects.
 type copyIDTable struct {
 	name                     string
 	columns                  []copyRepoColumn
@@ -84,8 +30,6 @@ type copyIDTable struct {
 	private, public, rewrite string
 }
 
-// copyPrivateIDs is one run of the id rule: the words it keeps, the made-up word of each word it
-// replaces, and the made-up key of each private project it renames.
 type copyPrivateIDs struct {
 	seed  uint64
 	keep  map[string]bool
@@ -94,16 +38,11 @@ type copyPrivateIDs struct {
 	taken map[string]bool
 }
 
-// copyForeignKey is one foreign key: table's cols name ref's refs, pair by pair.
 type copyForeignKey struct {
 	table, ref string
 	cols, refs []string
 }
 
-// copyIDSchema reads which kept tables hold private rows (holdsPrivateRows) and how their private
-// and public rows are selected: the columns that name a row's project (project, project_key, its
-// rule's ProjectKeyCol; projects' key) or its issue (issue_key, its rule's IssueKeyCol), the
-// foreign keys, the partitions, and the tuple table of each node table (nodeTuples).
 type copyIDSchema struct {
 	projectCols, issueCols map[string][]string
 	fks                    map[string][]copyForeignKey
@@ -173,10 +112,6 @@ func readCopyIDSchema(ctx context.Context, pool *store.Pool) (*copyIDSchema, err
 	return s, nil
 }
 
-// holdsPrivateRows reports whether table holds private rows, the one definition the id rule and
-// TestNoTextOfAPrivateProjectSurvivesTheCopy share: a column names a row's project or issue, it
-// is a node table whose private nodes privateNodeWhere selects or the tuple table of one (its
-// rule's ValueTuplesOf), or a foreign key names a table that holds private rows.
 func (s *copyIDSchema) holdsPrivateRows(table string, seen map[string]bool) bool {
 	if len(s.projectCols[table])+len(s.issueCols[table]) > 0 || s.nodes[table] != "" || copyRules[table].ValueTuplesOf != "" {
 		return true
@@ -193,22 +128,14 @@ func (s *copyIDSchema) holdsPrivateRows(table string, seen map[string]bool) bool
 	return false
 }
 
-// withTable is seen and table, a set of its own.
 func withTable(seen map[string]bool, table string) map[string]bool {
 	out := map[string]bool{table: true}
 	maps.Copy(out, seen)
 	return out
 }
 
-// copyIDDepth bounds how many foreign keys a selection of a table's rows follows to its owner: a
-// table a project owns through foreign keys alone hangs off an owner's row within two.
 const copyIDDepth = 2
 
-// private is the selection of table's private rows, over alias with $1 the private projects: one
-// of a private project, of an issue of one or of an author-only issue, an author-only node or one
-// part of a private issue (privateNodeWhere), a tuple of a private node, one its rule's
-// PrivateScrubWhere selects, or one whose foreign key names a private row. Every other row the
-// copy keeps as it is, a row of no owner among them.
 func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]bool) string {
 	seen = withTable(seen, table)
 	var privates []string
@@ -252,8 +179,6 @@ func (s *copyIDSchema) private(table, alias string, depth int, seen map[string]b
 	return "(" + strings.Join(privates, " or ") + ")"
 }
 
-// copyIDTables is each kept table with its columns that hold no prose (copyIDTable), partitions
-// aside, which their partitioned table's statements reach.
 func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyIDTable {
 	var out []copyIDTable
 	for _, table := range slices.Sorted(maps.Keys(byTable)) {
@@ -283,7 +208,6 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 	return out
 }
 
-// text is the text of row t's columns, one after another, the id rule reads the words of.
 func (t copyIDTable) text() string {
 	parts := make([]string, len(t.columns))
 	for i, c := range t.columns {
@@ -292,7 +216,6 @@ func (t copyIDTable) text() string {
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
 }
 
-// copyIDText is column c of row t as the text the id rule reads its words from.
 func copyIDText(c copyRepoColumn, alias string) string {
 	col := alias + "." + quoteIdent(c.name)
 	if c.typ == "bytea" && !c.array {
@@ -301,7 +224,6 @@ func copyIDText(c copyRepoColumn, alias string) string {
 	return col + "::text"
 }
 
-// eachWord calls fn with each word of s outside its UUIDs and times (copyIDNoWord).
 func eachWord(s string, fn func(word string)) {
 	last := 0
 	for _, m := range append(copyIDNoWord.FindAllStringIndex(s, -1), []int{len(s), len(s)}) {
@@ -312,8 +234,6 @@ func eachWord(s string, fn func(word string)) {
 	}
 }
 
-// keptWord reports whether the id rule keeps word whatever rows hold it: a number, a word of one
-// letter, which holds no text, or a word of the server's values or the schema's literals.
 func (x *copyPrivateIDs) keptWord(word string) bool {
 	if utf8.RuneCountInString(word) < 2 || x.keep[word] {
 		return true
@@ -321,9 +241,6 @@ func (x *copyPrivateIDs) keptWord(word string) bool {
 	return !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsDigit(r) })
 }
 
-// scrubPrivateIDs runs the id rule (above) over a database whose prose and repositories the copy
-// already replaced, with privateProjects the private projects and repoNames the repository rule's
-// made-up names. It answers the rule, whose renameRecord gives the copy's record the same names.
 func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects, repoNames []string, seed uint64) (*copyPrivateIDs, error) {
 	pool := database.Pool
 	byTable, err := keptTextColumns(ctx, pool)
@@ -366,7 +283,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		privateKeys[key] = true
 	}
 
-	// The words of the private rows, less the ones kept whatever holds them.
 	words := map[string]bool{}
 	for _, t := range tables {
 		if !t.holds {
@@ -407,7 +323,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	})); err != nil {
 		return nil, fmt.Errorf("write the private words: %w", err)
 	}
-	// Each word a public row of a table that holds private rows holds stays.
 	for _, t := range tables {
 		if len(words) == 0 {
 			break
@@ -442,18 +357,10 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		return nil, err
 	}
 
-	// The private projects' keys first, in every row of every kept table, then the words the rule
-	// replaces, in the rows it rewrites, which name the keys by their new keys.
 	restore, err := pauseKeptByTriggers(ctx, tx, len(keyRenames) > 0)
 	if err != nil {
 		return nil, err
 	}
-	// A trigger left on records the rename under the old key as it fires (a change log such as
-	// delivery_rank_issue_revisions writes a row for the key that went away), so once each pass's
-	// deferred events fire, a row whose key column still names an old key describes a project or an
-	// issue the database no longer holds and is dropped, and the rename runs again over any other
-	// place a trigger wrote an old key. A table whose trigger events wait for the commit cannot be
-	// altered, so the events fire before the triggers are turned back on.
 	var reseed []string
 	for range 2 {
 		docs, err := renameWholeNames(ctx, tx, byTable, keyRenames, copyKeyNameForm)
@@ -491,7 +398,6 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	return x, reseedDocuments(ctx, database, reseed)
 }
 
-// image is word's made-up word (the id rule's form), one no other word takes.
 func (x *copyPrivateIDs) image(word string) string {
 	upper := !strings.ContainsFunc(word, func(r rune) bool { return !unicode.IsUpper(r) && !unicode.IsDigit(r) }) && unicode.IsUpper([]rune(word)[0])
 	hex := copyIDHex.MatchString(word)
@@ -521,8 +427,6 @@ func (x *copyPrivateIDs) image(word string) string {
 	}
 }
 
-// avoidHeld makes a word again, until none does, where its made-up word is a word some row of the
-// id rule's columns or a project's key already holds, so no replacement joins a row it did not.
 func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copyIDTable) error {
 	for range 8 {
 		images := map[string]string{}
@@ -580,7 +484,6 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 	return fmt.Errorf("the id rule found no made-up word that no row holds for some words after 8 rounds")
 }
 
-// renamedKeys is keys with each private project's key the rule renames given its new key.
 func (x *copyPrivateIDs) renamedKeys(keys []string) []string {
 	out := make([]string, len(keys))
 	for i, key := range keys {
@@ -589,7 +492,6 @@ func (x *copyPrivateIDs) renamedKeys(keys []string) []string {
 	return out
 }
 
-// key is a project's key as the copy names it.
 func (x *copyPrivateIDs) key(key string) string {
 	if renamed, ok := x.keys[key]; ok {
 		return renamed
@@ -597,7 +499,6 @@ func (x *copyPrivateIDs) key(key string) string {
 	return key
 }
 
-// text is s with each word the rule replaces given its made-up word.
 func (x *copyPrivateIDs) text(s string) string {
 	if len(x.words) == 0 {
 		return s
@@ -637,8 +538,6 @@ func (x *copyPrivateIDs) text(s string) string {
 	return b.String()
 }
 
-// json is raw, a JSON value, with the rule applied to each of its strings and object keys, and
-// whether that changed any; raw as it is where it changed none.
 func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
@@ -679,8 +578,6 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	return string(out), true, err
 }
 
-// value is one value of column c (text, a JSON's text, an array's elements as text, or bytea) with
-// the rule applied, and whether that changed it.
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	one := func(s string) (string, bool, error) {
 		if c.typ == "json" || c.typ == "jsonb" {
@@ -722,11 +619,6 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	return nil, false, fmt.Errorf("the id rule reads no value of type %T", v)
 }
 
-// rewriteRows writes, in tx, each row of each table the rule rewrites (copyIDTable.rewrite) with
-// its columns' words replaced (x.text), every table in one statement, so a foreign key between two
-// of them is checked once both hold the new words. A row is read through a cursor and found again
-// by its table and its place (tableoid, ctid), which nothing in tx moves between the read and the
-// write.
 func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string) error {
 	if len(x.words) == 0 {
 		return nil
@@ -769,8 +661,6 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 		}
 		changed := false
 		for {
-			// Each table's cursor answers columns of its own, so the fetch is sent unprepared: a
-			// statement prepared for one table's columns would not fit the next's.
 			rows, err := tx.Query(ctx, fmt.Sprintf("fetch forward %d from loadtest_id_cursor", copyScrubBatchRows), pgx.QueryExecModeSimpleProtocol)
 			if err != nil {
 				return fmt.Errorf("read the rows of %s the id rule rewrites: %w", t.name, err)
@@ -830,10 +720,6 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 	return nil
 }
 
-// renameRecord gives the copy's record the names the rule gave the database: each private
-// project's key, and each word it replaced in a status or an event type the census names. A word it
-// replaced stands in no row that is not private, so a public project's status or type keeps every
-// word.
 func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	for i := range rec.ProjectSpans {
 		rec.ProjectSpans[i].Project = x.key(rec.ProjectSpans[i].Project)
@@ -850,12 +736,6 @@ func (x *copyPrivateIDs) renameRecord(rec *copyRecord) {
 	rec.PrivateProjects = x.renamedKeys(rec.PrivateProjects)
 }
 
-// pauseKeptByTriggers turns off, in tx, the triggers that keep a table's rows (each rule's KeptBy)
-// and every trigger of such a kept table, its guards among them, and answers the function that
-// turns each back to its own setting (pg_trigger.tgenabled). The key rename writes a kept table's
-// rows with the rows they hang off, in one statement; a keeping trigger would mark the old key
-// again, and a guard refuses a row that moves to another key (comment_watermarks_guard). It does
-// nothing where pause is false.
 func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() error, error) {
 	if !pause {
 		return func() error { return nil }, nil
@@ -905,10 +785,6 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 	}, nil
 }
 
-// dropOldKeyRows deletes, in tx, each row of a kept table whose key column (its rule's KeyCols,
-// ProjectKeyCol or IssueKeyCol) names a project key renames renamed, or one of its issues: once
-// the rename has moved every row that names one to its new key, such a row is one a trigger wrote
-// for the key that went away.
 func dropOldKeyRows(ctx context.Context, tx pgx.Tx, renames []copyRename) error {
 	if len(renames) == 0 {
 		return nil

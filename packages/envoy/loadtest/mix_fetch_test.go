@@ -21,11 +21,9 @@ import (
 const (
 	mixTestView          = "projects/example-project/locations/global/buckets/example-bucket/views/example-view"
 	mixTestSessionsQuery = `sum(envoy_active_sessions{job="example-listener"})`
-	// mixTestLogEntries is each hour's log_entry_count point the test Monitoring answers.
-	mixTestLogEntries = 1000
-	// mixTestSessions is the live sessions at every minute but mixTestPeakAt's, mixTestPeak.
-	mixTestSessions = 120
-	mixTestPeak     = 1650
+	mixTestLogEntries    = 1000
+	mixTestSessions      = 120
+	mixTestPeak          = 1650
 )
 
 var (
@@ -35,21 +33,16 @@ var (
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
-// mixTestFixtures are the fixtures of testdata/requestlines, one entry each.
 var mixTestFixtures = []string{
 	"key-hole", "issue-read", "question-map", "events-304", "answers-poll", "ws-live", "ws-doc",
 	"status-5xx", "status-499", "write-post", "search", "unmatched", "priorities-summary",
 	"priorities-full", "issue-create", "host-service", "host-tailnet",
 }
 
-// fakeLogging is Cloud Logging's entries:list over the entries it holds: it reads the filter's
-// timestamp bounds and its textPayload substrings, as the view's own query language does for the
-// filters mix-fetch and route-census write, and pages by pageSize, at most maxPage a page.
 type fakeLogging struct {
 	entries []loggingEntry
 	maxPage int
-	// fail is whether to answer 500 to the page (from 1) of the read of filter.
-	fail func(filter string, page int) bool
+	fail    func(filter string, page int) bool
 
 	mu       sync.Mutex
 	requests int
@@ -137,8 +130,6 @@ func (f *fakeLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(page)
 }
 
-// fakeMonitoring answers the container's log_entry_count, mixTestLogEntries an hour, and the live
-// sessions' PromQL, mixTestSessions at every step but mixTestPeakAt's.
 func fakeMonitoring() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer "+cloudsqlTestToken {
@@ -181,7 +172,6 @@ func fakeMonitoring() http.Handler {
 	})
 }
 
-// mixFixture is testdata/requestlines/<name>.json's one entry.
 func mixFixture(t *testing.T, name string) loggingEntry {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("testdata", "requestlines", name+".json"))
@@ -198,14 +188,12 @@ func mixFixture(t *testing.T, name string) loggingEntry {
 	return page[0]
 }
 
-// inSampleWindow is the fixture's entry stamped 10 s into the sample's window i.
 func inSampleWindow(t *testing.T, name string, i int) loggingEntry {
 	e := mixFixture(t, name)
 	e.Timestamp = mixSampleStarts(mixTestFrom)[i].Add(10 * time.Second)
 	return e
 }
 
-// mixFetchRun is what one run of mix-fetch wrote and returned.
 type mixFetchRun struct {
 	doc  mixDocument
 	json string
@@ -213,8 +201,6 @@ type mixFetchRun struct {
 	err  error
 }
 
-// runMixFetchAgainst runs mix-fetch over the day from mixTestFrom against logging and the test
-// Monitoring, with no wait between reads, and reads back what it wrote.
 func runMixFetchAgainst(t *testing.T, logging *fakeLogging) mixFetchRun {
 	t.Helper()
 	logSrv := httptest.NewServer(logging)
@@ -258,7 +244,6 @@ func (run mixFetchRun) route(t *testing.T, method, route string) mixRoute {
 
 //nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchParsesEveryLineShape(t *testing.T) {
-	// Each fixture's fields, read by hand from testdata/requestlines/<name>.json.
 	type want struct {
 		method, route, path, callerKind, host string
 		status                                int
@@ -325,14 +310,12 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 	if sum, _ := mixCanonicalSHA256(doc); sum != doc.Source.SHA256 {
 		t.Errorf("the document's sha256 is %s, its canonical JSON's %s", doc.Source.SHA256, sum)
 	}
-	// 17 lines, each in a sampled window, at the sample's weight of 15.
 	if doc.Source.Sample.Weight != 15 || doc.Totals.RequestLines != 17*15 {
 		t.Errorf("weight %g, request lines %g; want 15 and 255", doc.Source.Sample.Weight, doc.Totals.RequestLines)
 	}
 	if doc.Totals.LogEntries != 24*mixTestLogEntries || doc.Totals.LogEntriesMetric != "logging.googleapis.com/log_entry_count" {
 		t.Errorf("log entries %d of %q; want %d", doc.Totals.LogEntries, doc.Totals.LogEntriesMetric, 24*mixTestLogEntries)
 	}
-	// Fixture i is in window 5i, of slot 5i, so of UTC hour 4 + 5i/4.
 	var hours mixHours
 	for i := range mixTestFixtures {
 		hours[(4+5*i/4)%24] += 15
@@ -341,8 +324,6 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		t.Errorf("hours %v, want %v", doc.Hours, hours)
 	}
 
-	// Every route of a fixture is a mounted workload route under 3,000 a day, so each is counted
-	// exactly; the unmatched path is no mounted route and keeps the sample's weight.
 	type routeWant struct {
 		method, route string
 		family        routeFamily
@@ -398,7 +379,6 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		t.Errorf("a search's modeled facts %v, want [query search_text]", got)
 	}
 
-	// The two sockets' lines: lifetimes of 1,454.765 s and 8,927.713 s.
 	wantSockets := []mixSocket{
 		{Route: "/ws/live", EndedPerDay: 1, MeanConcurrent: 1454.765 / 86400, LifetimeP50Seconds: 1454.765, LifetimeP95Seconds: 1454.765},
 		{Route: "/ws/doc/{room}", EndedPerDay: 1, MeanConcurrent: 8927.713 / 86400, LifetimeP50Seconds: 8927.713, LifetimeP95Seconds: 8927.713},
@@ -419,8 +399,6 @@ func TestMixFetchParsesEveryLineShape(t *testing.T) {
 		}
 	}
 
-	// The sessions: 120 at each of the day's 1,440 minutes but 15:00Z's 1,650; the answers polls
-	// are the answers route's 2 lines, one in hour 4 + 20/4 = 9 and one in hour 4 + 40/4 = 14.
 	s := doc.Sessions
 	if s.Metric != mixTestSessionsQuery || s.Day.Peak != mixTestPeak || !near(s.Day.Mean, (1439*120+1650)/1440.0) ||
 		s.Hours[15].Peak != mixTestPeak || !near(s.Hours[15].Mean, (59*120+1650)/60.0) || s.Hours[3].Peak != mixTestSessions {
@@ -551,8 +529,6 @@ func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 	if run.err != nil {
 		t.Fatal(run.err)
 	}
-	// answers-poll.json: pi-envoy/21.41.1 under the shared token; status-499.json: Bun/1.4.4 under
-	// a person's own token.
 	answers := run.route(t, "GET", "/api/v1/agents/{session_id}/answers")
 	wantAgents := []mixAgent{{Product: "Bun", Version: "1.4.4", Requests: 1, Callers: 1}, {Product: "pi-envoy", Version: "21.41.1", Requests: 1, Callers: 1}}
 	if !slices.Equal(answers.Peers.Agents, wantAgents) {
@@ -562,8 +538,6 @@ func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 	if fmt.Sprint(answers.Peers.CallerKinds) != fmt.Sprint(wantKinds) || len(answers.Peers.Credentials) != 0 {
 		t.Errorf("answers poll's caller kinds %v and credentials %v, want %v and none", answers.Peers.CallerKinds, answers.Peers.Credentials, wantKinds)
 	}
-	// write-post.json and issue-create.json: a session under the shared token, by the CLI pi-envoy
-	// runs.
 	for _, route := range []string{"/api/v1/issues/{key}/comments", "/api/v1/issues"} {
 		r := run.route(t, "POST", route)
 		if fmt.Sprint(r.Peers.Credentials) != fmt.Sprint(map[string]mixCount{"shared-token": {Requests: 1, Callers: 1}}) {
@@ -574,12 +548,10 @@ func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 			t.Errorf("POST %s's peers %+v, want %+v", route, r.Peers.Agents, want)
 		}
 	}
-	// question-map.json: a browser, which is a user agent of the route and no peer.
 	questions := run.route(t, "GET", "/api/v1/references/questions")
 	if len(questions.Peers.Agents) != 0 || !slices.Equal(questions.UserAgents, []mixAgent{{Product: "Chrome", Version: "155", Requests: 1, Callers: 1}}) {
 		t.Errorf("question map's peers %+v and user agents %+v, want none and Chrome 155", questions.Peers.Agents, questions.UserAgents)
 	}
-	// No source of the day records the room clients' schema or a credential's issuer.
 	for _, r := range run.doc.Routes {
 		if r.Peers.RoomSchema != mixUnavailable || r.Peers.Issuer != mixUnavailable {
 			t.Errorf("%s %s: room schema %q, issuer %q, want both %q", r.Method, r.Route, r.Peers.RoomSchema, r.Peers.Issuer, mixUnavailable)
@@ -589,8 +561,6 @@ func TestMixFetchCountsPeersByAgentIssuerAndRoomBuild(t *testing.T) {
 
 //nolint:paralleltest // it sends on http.DefaultTransport (mixFetchCommand's client), whose idle connections another test's httptest.Server.Close closes.
 func TestMixFetchCountsEachFormByItsAnswerBytes(t *testing.T) {
-	// priorities-summary.json answered 151 bytes (under 1 KiB), priorities-full.json 20,751; the
-	// first is in window 0 (hour 04Z), the second in window 40 (hour 04Z + 40/4 = 14Z).
 	logging := &fakeLogging{entries: []loggingEntry{inSampleWindow(t, "priorities-summary", 0), inSampleWindow(t, "priorities-full", 40)}}
 	run := runMixFetchAgainst(t, logging)
 	if run.err != nil {

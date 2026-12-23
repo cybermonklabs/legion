@@ -67,9 +67,6 @@ const (
 	TokenNone         = "none"
 )
 
-// userTokenPrefixes begin each token GitHub gives a person: a GitHub App's user access token
-// (ghu_), the one a GitHub account link holds, an OAuth App's (gho_) and a personal access token
-// (ghp_, github_pat_). Each spends its user's budget, never an installation's.
 var userTokenPrefixes = []string{"ghu_", "gho_", "ghp_", "github_pat_"}
 
 // The limits of each installation's counters in an hour: those of production's installation, as
@@ -80,13 +77,11 @@ const (
 	GraphQLLimit = 12500
 )
 
-// The counters GitHub's X-RateLimit-Resource names, as githubrate reads them.
 const (
 	core    = "core"
 	graphql = "graphql"
 )
 
-// window is how long each installation's counters run before they reset: GitHub's hour.
 const window = time.Hour
 
 // Latency is how long the fake waits before it answers.
@@ -101,19 +96,11 @@ const (
 
 // Options is what a fake serves.
 type Options struct {
-	// Repositories are the copy's repositories, owner/name: the fake serves one installation for
-	// each owner they name.
 	Repositories []string
 	Latency      Latency
-	// Sample is the latency sample; nil is the capture the package holds (DefaultSample).
-	Sample *Sample
-	// Log takes a line for each unhandled request; nil discards them.
-	Log io.Writer
-	// Heads are the copy's open, closed and merged pull request heads, as the copy's database
-	// holds them (ReadHeads): the fake lists each open one among its repository's open pull
-	// requests, answers each closed one closed, finds each merged one in a search of its
-	// repository's merged pull requests, and answers each at its sha.
-	Heads []Head
+	Sample       *Sample
+	Log          io.Writer
+	Heads        []Head
 }
 
 // Head is one pull request head of the copy: its repository (owner/name), its number, its head
@@ -132,17 +119,12 @@ type Fake struct {
 	installations []*installation
 	byOwner       map[string]*installation
 	byID          map[int64]*installation
-	// delays are the sample's times by endpoint class, nil when the fake answers at once.
-	delays    map[string][]time.Duration
-	checkRuns []int
-	// types are the schema's types by name (graphQLTypes), found once.
-	typesOnce sync.Once
-	types     map[string]*graphQLObject
-	// heads is what the fake knows of each repository's pull requests, by the repository's
-	// lower-cased name (repositoryHeads). headsMu guards it, since a merge the fake is told of
-	// changes it while reads read it.
-	headsMu sync.RWMutex
-	heads   map[string]*repositoryHeads
+	delays        map[string][]time.Duration
+	checkRuns     []int
+	typesOnce     sync.Once
+	types         map[string]*graphQLObject
+	headsMu       sync.RWMutex
+	heads         map[string]*repositoryHeads
 
 	mu        sync.Mutex
 	draws     *rand.Rand
@@ -150,22 +132,17 @@ type Fake struct {
 	requests  map[string]map[string]int
 	unhandled int
 	created   int64
-	// users are the counters of each user a user access token acts for, by the user's login.
-	users map[string]budgets
-	// tokenApps is the App that minted each installation token, by the token: its JWT's issuer.
-	// apps counts each answered request by the App it is made as.
+	users     map[string]budgets
 	tokenApps map[string]string
 	apps      map[string]int
 }
 
-// budgets are one holder's counters by the resource GitHub names: an installation's, or a user's.
 type budgets map[string]*budget
 
 func newBudgets() budgets {
 	return budgets{core: {limit: CoreLimit}, graphql: {limit: GraphQLLimit}}
 }
 
-// installation is one installation the fake serves: an owner's, labelled inst-<n> in the counts.
 type installation struct {
 	id           int64
 	label        string
@@ -174,15 +151,12 @@ type installation struct {
 	budgets      budgets
 }
 
-// budget is one counter of one installation or user: its limit, every call charged to it since
-// the fake started, and the calls of each hour that held one.
 type budget struct {
 	limit   int
 	charged int
 	windows []Window
 }
 
-// drawSeed is the fixed seed of the delay draws, so two runs of one sample draw the same delays.
 const drawSeed = 1
 
 // New makes a fake of options. A sample it waits by must hold a repository read, the read every
@@ -248,7 +222,6 @@ func New(options Options) (*Fake, error) {
 	return fake, nil
 }
 
-// ownerOf is the owner of repository, which must be owner/name.
 func ownerOf(repository string) (string, error) {
 	owner, name, ok := strings.Cut(repository, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
@@ -280,8 +253,6 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.refuse(w, r, answer.unhandled)
 		return
 	}
-	// The server reads some paths conditionally (the branch rules, the GitHub proxy). GitHub
-	// answers an unchanged one 304 and charges it nothing, so the budgets count as GitHub's do.
 	if r.Method == http.MethodGet && answer.status == http.StatusOK {
 		sum := sha256.Sum256(answer.body)
 		etag := `W/"` + hex.EncodeToString(sum[:16]) + `"`
@@ -292,7 +263,6 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if spends != nil {
 		resource := cmp.Or(matched.resource, core)
-		// GitHub charges no call to GET /rate_limit and no 304 an authenticated read is answered.
 		charged := !matched.free && answer.status != http.StatusNotModified
 		used, limit, reset := f.charge(spends, resource, charged)
 		answer.header.Set("X-RateLimit-Limit", strconv.Itoa(limit))
@@ -314,8 +284,6 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	writeAnswer(w, answer)
 }
 
-// refuse answers r 501 and counts it unhandled: a request no route names, or one its route cannot
-// answer, for the reason why gives.
 func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	f.mu.Lock()
 	f.unhandled++
@@ -328,9 +296,6 @@ func (f *Fake) refuse(w http.ResponseWriter, r *http.Request, why string) {
 	writeAnswer(w, jsonAnswer(http.StatusNotImplemented, map[string]string{"message": "githubfake: no handler"}))
 }
 
-// tokenOf is the class of r's bearer, the installation it is a token of when the fake minted it,
-// and the counters it spends: its installation's, or, for a user access token, its user's. GitHub
-// takes a token under the scheme "Bearer" or "token".
 func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	if !ok || token == "" || (!strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token")) {
@@ -355,15 +320,11 @@ func (f *Fake) tokenOf(r *http.Request) (string, *installation, budgets) {
 	}
 }
 
-// windowAt is the start and reset of the installation window that holds now: each runs an hour,
-// the first from the fake's start.
 func (f *Fake) windowAt(now time.Time) (start, reset time.Time) {
 	start = f.started.Add(now.Sub(f.started) / window * window)
 	return start, start.Add(window)
 }
 
-// charge charges one call to the resource counter of spends when charged, and answers the
-// counter's used count in the window that holds now, its limit and the window's reset.
 func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limit int, reset time.Time) {
 	start, reset := f.windowAt(time.Now())
 	f.mu.Lock()
@@ -384,8 +345,6 @@ func (f *Fake) charge(spends budgets, resource string, charged bool) (used, limi
 	return used, counter.limit, reset
 }
 
-// wait waits as long as a draw from the sample of class took, or of the repository class where
-// class has no sample, or until ctx ends. A fake that answers at once has no delays.
 func (f *Fake) wait(ctx context.Context, class string) {
 	if f.delays == nil {
 		return
@@ -410,18 +369,10 @@ func (f *Fake) wait(ctx context.Context, class string) {
 
 // Counts is what the fake has counted since it started.
 type Counts struct {
-	Started time.Time `json:"started"`
-	// Requests is each answered request by endpoint class (the route's method and path pattern,
-	// such as "GET /repos/{owner}/{repo}/commits/{sha}/check-runs"), then by token class.
-	Requests map[string]map[string]int `json:"requests"`
-	// Apps is each answered request by the App it is made as, by the App's issuer in its JSON Web
-	// Token (the server's App or the merge-group cancel's, each by its client id): a request under
-	// the App's token, or under an installation token that token minted.
-	Apps map[string]int `json:"apps,omitempty"`
-	// Unhandled is each request the fake answered 501: one no route named, and a GraphQL query of
-	// a field the fake does not hold.
-	Unhandled int `json:"unhandled"`
-	// Installations is each installation's counters by its label, inst-<n>.
+	Started       time.Time                     `json:"started"`
+	Requests      map[string]map[string]int     `json:"requests"`
+	Apps          map[string]int                `json:"apps,omitempty"`
+	Unhandled     int                           `json:"unhandled"`
 	Installations map[string]InstallationCounts `json:"installations"`
 }
 
@@ -470,8 +421,6 @@ func (f *Fake) Counts() Counts {
 	return counts
 }
 
-// answer is one answer: its status, body and headers; or, where unhandled is set, no answer, as
-// the route cannot answer the request, and why.
 type answer struct {
 	status    int
 	body      []byte
@@ -479,14 +428,10 @@ type answer struct {
 	unhandled string
 }
 
-// unhandledAnswer is the answer of a route that cannot answer its request, for the reason why.
 func unhandledAnswer(why string) answer { return answer{unhandled: why} }
 
-// noContent is GitHub's answer that holds no body.
 func noContent() answer { return answer{status: http.StatusNoContent, header: http.Header{}} }
 
-// jsonAnswer is value as GitHub's JSON answer at status. Every value is the package's own maps
-// and structs of strings, numbers and times, which always encode.
 func jsonAnswer(status int, value any) answer {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -495,7 +440,6 @@ func jsonAnswer(status int, value any) answer {
 	return answer{status: status, body: body, header: http.Header{"Content-Type": {"application/json; charset=utf-8"}}}
 }
 
-// notFound is GitHub's answer for a thing it does not hold.
 func notFound() answer {
 	return jsonAnswer(http.StatusNotFound, map[string]string{"message": "Not Found"})
 }

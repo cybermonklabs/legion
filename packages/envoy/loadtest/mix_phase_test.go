@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// issueKeyIn finds the issue keys a request names in its path or body.
 var issueKeyIn = regexp.MustCompile(`\b(FIXT2?)-([0-9]+)\b`)
 
 func TestThePhaseSendsEachWriteToEachReplicaWithItsOwnMarker(t *testing.T) {

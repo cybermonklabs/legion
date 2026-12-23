@@ -1,18 +1,5 @@
 package main
 
-// The sizing report (R21 of dispatch://INFRA-7159): with the roles apart (layout split), each
-// role's readings over the measured window, and from them and a stated rule the replica counts,
-// pod sizes, pool sizes and autoscaler bounds for production, and whether the worst roll at those
-// counts and sizes fits the database instance's connections.
-//
-// judge-input reads the readings in the run's Job (sizingReadingsOf): each role's CPU and memory
-// from the Dispatch containers' cgroup samples (cgroup.jsonl, by their deployment), each pool's
-// connections in use and its pool size from the pool gauges of the per-process scrapes, each
-// pool's acquire wait from the processes' acquire histograms over the window, the connections each
-// pod demands and the pool sizes it opened from its `dispatch: roles` boot line in its log, and
-// the database's connections at their highest from the run's pg_stat_activity samples. The judge
-// applies the rule to them (sizingOf) beside its family results, and the report renders both.
-
 import (
 	"bufio"
 	"cmp"
@@ -27,19 +14,11 @@ import (
 	"time"
 )
 
-// The sizing rule's terms (R21 and INFRA-7585's Design): each role's p95 minute of CPU at most 60%
-// of its pods' CPU requests, and an autoscaler maximum whose pods, one lost, hold the highest
-// minute at their requests; a roll starts one surge pod beside the new and the old pods (the infra
-// component's default maxSurge).
 const (
 	sizingCPUShare = 0.6
 	sizingMaxSurge = 1
 )
 
-// The instance's connection account by INFRA-7287's rule (packages/envoy/infra/README.md,
-// "connectionBudget"), at production's values: max_connections 800, less the 165 the instance's
-// other databases keep, the 3 PostgreSQL reserves for a superuser, and the 4 of the other
-// Dispatch processes (the migration runner's lock watch, versions and the operator's read login).
 const (
 	instanceMaxConnections = 800
 	otherDatabasesReserve  = 165
@@ -48,31 +27,17 @@ const (
 	instanceDispatchBudget = instanceMaxConnections - otherDatabasesReserve - postgresReservedConns - otherDispatchProcConns
 )
 
-// cgroupDispatchContainer is the container of a Dispatch pod whose samples are the role's CPU and
-// memory; the pod's other containers (the profiler's) are not the server's.
 const cgroupDispatchContainer = "envoy-dispatch"
 
-// rolesBootMessage is the line each Dispatch process logs at boot with its roles, the size of each
-// pool it opens by the pool's log key, and connections, the most connections it opens to Postgres
-// (cmd/dispatch's logProcessRoles).
 const rolesBootMessage = "dispatch: roles"
 
-// rolesBootPoolKeys are the keys the `dispatch: roles` line names a pool's size by, the LogKey of
-// each configurable row of the pool table (sizing_test.go's dispatchPoolTable). The line holds
-// other whole numbers beside them, its connections and lease callers among them, so a field is a
-// pool's size only by its key. TestTheBootLineCountsEachPoolOfThePoolTableAndNoOtherField holds
-// these keys to the pool table.
 var rolesBootPoolKeys = []string{"shared", "rooms", "room_appends", "compaction", "event_horizon", "outbox", "text_trees", "leases"}
 
-// sizingMemoryShare is the memory share rule's bound (R21's rule as the plan states it): a role's
-// largest pod's highest minute of working set at most 80% of its pods' memory limit. A pod size the
-// rule gives is a whole number of sizingMemoryStep.
 const (
 	sizingMemoryShare = 0.8
 	sizingMemoryStep  = 256 << 20
 )
 
-// sizingRule is the rule the report prints beside the counts it gives.
 var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold the role's p95 minute of CPU at %.0f%% of them, "+
 	"ceil(p95 cores / (%.1f × the pod's CPU request)). Autoscaler: the minimum is those replicas, the target %.0f%% CPU, and the maximum "+
 	"the fewest pods that hold the role's highest minute at their requests with one pod lost, ceil(highest cores / request) + 1, never "+
@@ -90,42 +55,26 @@ var sizingRule = fmt.Sprintf("Replicas: the fewest pods whose CPU requests hold 
 	rolesBootMessage, sizingMaxSurge, sizingMaxSurge,
 	instanceMaxConnections, otherDatabasesReserve, postgresReservedConns, otherDispatchProcConns, instanceDispatchBudget)
 
-// sizingReadings are the readings judge-input writes into judge-input.json for the sizing: one per
-// role Deployment of the layout, and the database's connections at their highest.
 type sizingReadings struct {
 	Roles                  []sizingRoleReading `json:"roles"`
 	DatabaseConnectionsMax *float64            `json:"database_connections_max"`
 }
 
-// sizingRoleReading is one role Deployment's readings over the window: its layout (roles, the
-// run's replicas and pod size), its whole minutes with every pod read beside those the window
-// holds, its CPU (its pods' cores together) and memory (its largest pod's working set) at p95 and
-// at the highest minute, its pods' memory limit, its server containers' restarts and those killed
-// for memory, its pods' open pool connections together at their highest, the connections one pod
-// opens and the pool sizes it opened (its boot line), each pool's readings, and what of these
-// could not be read.
 type sizingRoleReading struct {
-	Deployment      string   `json:"deployment"`
-	Roles           []string `json:"roles"`
-	Replicas        int      `json:"replicas"`
-	CPU             string   `json:"cpu"`
-	Memory          string   `json:"memory"`
-	Minutes         int      `json:"minutes"`
-	MinutesExpected int      `json:"minutes_expected"`
-	CPUCoresP95     *float64 `json:"cpu_cores_p95"`
-	CPUCoresMax     *float64 `json:"cpu_cores_max"`
-	MemoryBytesP95  *float64 `json:"memory_bytes_p95"`
-	MemoryBytesMax  *float64 `json:"memory_bytes_max"`
-	// MemoryLimitBytes is the largest memory.max of the role's server containers in the window
-	// (cgroup.jsonl), nil where no sample states a limit.
-	MemoryLimitBytes *float64 `json:"memory_limit_bytes"`
-	// Restarts and OOMKills are the role's server containers' restarts in the window and those of
-	// them whose run ended OOMKilled (the run's pod listings, podRestartsOf), nil where the run read
-	// no listing.
-	Restarts *int `json:"restarts"`
-	OOMKills *int `json:"oom_kills"`
-	// ConnectionsMax is the role's pods' open pool connections together at their highest
-	// (dispatch_db_pool_open_conns), which counts no connection outside the pools.
+	Deployment        string              `json:"deployment"`
+	Roles             []string            `json:"roles"`
+	Replicas          int                 `json:"replicas"`
+	CPU               string              `json:"cpu"`
+	Memory            string              `json:"memory"`
+	Minutes           int                 `json:"minutes"`
+	MinutesExpected   int                 `json:"minutes_expected"`
+	CPUCoresP95       *float64            `json:"cpu_cores_p95"`
+	CPUCoresMax       *float64            `json:"cpu_cores_max"`
+	MemoryBytesP95    *float64            `json:"memory_bytes_p95"`
+	MemoryBytesMax    *float64            `json:"memory_bytes_max"`
+	MemoryLimitBytes  *float64            `json:"memory_limit_bytes"`
+	Restarts          *int                `json:"restarts"`
+	OOMKills          *int                `json:"oom_kills"`
 	ConnectionsMax    *float64            `json:"connections_max"`
 	ConnectionsPerPod *int                `json:"connections_per_pod"`
 	PoolSizes         map[string]int      `json:"pool_sizes,omitempty"`
@@ -133,11 +82,6 @@ type sizingRoleReading struct {
 	Gaps              []string            `json:"gaps,omitempty"`
 }
 
-// sizingPoolReading is one pool of a role's pods, by the pool label of the server's series: its
-// size (the pods' highest dispatch_db_pool_max_conns), its connections in use at p99 and highest
-// over every scrape of every pod, and its acquire wait at p99 (interpolated) and at its highest,
-// the upper bound of the highest bucket that holds a wait (AcquireAboveLast: a wait past the last
-// finite bound, which AcquireMax then names).
 type sizingPoolReading struct {
 	Pool             string   `json:"pool"`
 	Size             *float64 `json:"size"`
@@ -148,10 +92,6 @@ type sizingPoolReading struct {
 	AcquireAboveLast bool     `json:"acquire_above_last_bucket,omitempty"`
 }
 
-// sizingReadingsOf reads each role Deployment's readings for a run of layout split, nil for any
-// other run. procs are the run's processes (readEnvoyProcesses), each with its pod; the cgroup
-// samples are the step's cgroup.jsonl, the boot lines each pod's final-metrics-<pod>.log, and the
-// restarts the run's pod listings (nil where the run read none).
 func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, sum summary, ws, we time.Time, restarts *podRestarts) (*sizingReadings, error) {
 	if layout == nil || layout.Layout != layoutSplit {
 		return nil, nil
@@ -207,10 +147,6 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 	return out, nil
 }
 
-// readRoleCgroup reads a role's CPU and memory from its pods' samples (keyed deployment NUL pod):
-// for each whole minute of the window, the cores of every pod together and the largest pod's mean
-// working set. A minute counts where every pod sampled in it spans it without a gap
-// (cgroupMinutes); a pod with no sample in a minute, not yet started or gone, adds nothing to it.
 func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, deployment string, ws, we time.Time) {
 	type podMinutes struct {
 		minutes []*cgroupMinute
@@ -271,9 +207,6 @@ func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, de
 	role.MemoryBytesP95, role.MemoryBytesMax = new(nearestRank(memory, 0.95)), new(memory[len(memory)-1])
 }
 
-// readRoleRestarts reads the restarts of the role's server containers in the window, and those of
-// them killed for memory, from restarts, the run's pod listings; a run that read none leaves both
-// nil, named in the role's gaps.
 func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []layoutPod) {
 	role.Restarts, role.OOMKills = nil, nil
 	if restarts == nil || restarts.Unread != "" {
@@ -299,10 +232,6 @@ func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []lay
 	role.Restarts, role.OOMKills = new(n), new(oom)
 }
 
-// readRolePools reads a role's pools from its processes: each pool's in-use gauge at every scrape
-// in the window, its size, the role's open connections together at each scrape (each pod's latest
-// scrape at that moment, none older than two intervals), and each pool's acquire wait from the
-// role's histogram over the window (sampleWindow of its processes).
 func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time.Time) {
 	inUse := map[string][]float64{}
 	size := map[string]float64{}
@@ -388,8 +317,6 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 	}
 }
 
-// highestWaitBound is the upper bound of the highest bucket of h that holds an observation, and,
-// where that bucket is +Inf, the last finite bound with above true.
 func highestWaitBound(h seriesHist) (*float64, bool) {
 	below, lastFinite := 0.0, math.NaN()
 	top, above, found := 0.0, false, false
@@ -412,9 +339,6 @@ func highestWaitBound(h seriesHist) (*float64, bool) {
 	return new(top), above
 }
 
-// readRoleBootLines reads the role's pods' `dispatch: roles` boot lines from their logs: the
-// connections one pod demands (the highest any pod named) and the pool sizes the first pod with a
-// line opened. A pod whose log holds no such line is named in the role's gaps.
 func readRoleBootLines(role *sizingRoleReading, step string, pods []layoutPod) error {
 	var missing []string
 	for _, p := range pods {
@@ -442,9 +366,6 @@ func readRoleBootLines(role *sizingRoleReading, step string, pods []layoutPod) e
 	return nil
 }
 
-// readRolesBootLine reads a pod's log for its `dispatch: roles` line: its connections and each
-// pool size it names by log key. A log the step does not hold, or that holds no such line, is not
-// found; a line without a whole connections count is an error naming the log.
 func readRolesBootLine(path string) (connections int, sizes map[string]int, found bool, err error) {
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -486,10 +407,6 @@ func readRolesBootLine(path string) (connections int, sizes map[string]int, foun
 	return 0, nil, false, sc.Err()
 }
 
-// reportSizing is the report's sizing section: the rule, the run's multiples and whether its
-// counts are for production, the named changes the run was judged against, each role's readings
-// and the counts the rule gives, the database's connections at their highest, each API family's
-// result, and the worst roll at the counts and sizes given; or the reason there is none.
 type reportSizing struct {
 	Reason                 string             `json:"reason,omitempty"`
 	Rule                   string             `json:"rule,omitempty"`
@@ -502,8 +419,6 @@ type reportSizing struct {
 	WorstRoll              *sizingWorstRoll   `json:"worst_roll,omitempty"`
 }
 
-// sizingRun is what the sizing records of the run its readings came from, and each condition of
-// R21's run it was held to: the counts are for production only where every one is met.
 type sizingRun struct {
 	CopyMultiple        int               `json:"copy_multiple"`
 	CopyMultipleRule    string            `json:"copy_multiple_rule,omitempty"`
@@ -517,18 +432,12 @@ type sizingRun struct {
 	ForProduction       bool              `json:"for_production"`
 }
 
-// sizingCondition is one condition of R21's run, whether the run met it, and what it read.
 type sizingCondition struct {
 	Condition string `json:"condition"`
 	Met       bool   `json:"met"`
 	Detail    string `json:"detail"`
 }
 
-// reportSizingRole is a role's readings with what the rule gives of them: the pod's CPU request
-// read from the layout's quantity, the p95 minute's share of the run's pods' requests, the replicas
-// and the autoscaler's bounds, the memory share and whether the role fits its memory, the pod size
-// the rule gives where it does not or why it gives none, and its pods and connections at its worst
-// roll; nil where a reading or a quantity is missing.
 type reportSizingRole struct {
 	sizingRoleReading
 	CPURequestCores  *float64 `json:"cpu_request_cores"`
@@ -544,17 +453,12 @@ type reportSizingRole struct {
 	RollConnections  *int     `json:"roll_connections"`
 }
 
-// sizingFamily is one of the judge's family measures, its state and its reason.
 type sizingFamily struct {
 	ID     string       `json:"id"`
 	State  measureState `json:"state"`
 	Reason string       `json:"reason,omitempty"`
 }
 
-// sizingWorstRoll is the connections of the worst roll at the report's counts: each role's term
-// (its pods during a roll at its autoscaler maximum, times the connections one pod opens), their
-// sum, the instance's budget for them, and whether the sum fits it; Missing names a role whose
-// term could not be made, for which Fits is false.
 type sizingWorstRoll struct {
 	Terms       []sizingRollTerm `json:"terms"`
 	Connections int              `json:"connections"`
@@ -570,9 +474,6 @@ type sizingRollTerm struct {
 	Connections       int    `json:"connections"`
 }
 
-// sizingOf applies the rule to the readings of a run of layout split beside the judge's family
-// measures, and holds the run to R21's conditions; for any other run it gives only the reason it
-// has no sizing.
 func sizingOf(in judgeInput, measures []measure) *reportSizing {
 	switch {
 	case in.Layout == nil:
@@ -599,7 +500,6 @@ func sizingOf(in judgeInput, measures []measure) *reportSizing {
 	return s
 }
 
-// The conditions of R21's run, each a run's facts must meet for its counts to be for production.
 const (
 	sizingDataTenfold       = "the data at ten times"
 	sizingLoadTenfold       = "R2's load at ten times"
@@ -607,11 +507,6 @@ const (
 	sizingBackgroundTenfold = "the background work at ten times"
 )
 
-// sizingRunOf is the run's multiples and window, held to each condition of R21's run: the copy at
-// multiple 10 or at the smallest multiple at which every kind reaches its floor (R1's copy, at the
-// multiple c-copy chose); the run's rate multiple at least R2's of the kept mix; a window of at
-// least an hour at the busiest hour of the lines the replay offers; and loadgen background's
-// multiple 10.
 func sizingRunOf(in judgeInput) *sizingRun {
 	r := &sizingRun{Window: in.Measured}
 	add := func(condition string, met bool, detail string) {
@@ -654,7 +549,6 @@ func sizingRunOf(in judgeInput) *sizingRun {
 	return r
 }
 
-// sizeRole applies the rule to one role's readings.
 func sizeRole(r sizingRoleReading) reportSizingRole {
 	out := reportSizingRole{sizingRoleReading: r}
 	if cores, err := parseCPUQuantity(r.CPU); err == nil && cores > 0 {
@@ -678,8 +572,6 @@ func sizeRole(r sizingRoleReading) reportSizingRole {
 	return out
 }
 
-// sizeMemory applies the memory share rule to a role: its share, whether it fits, and the pod size
-// the rule gives where the share alone is over, or why the readings give none.
 func sizeMemory(r *reportSizingRole) {
 	switch {
 	case r.MemoryBytesMax == nil:
@@ -710,14 +602,10 @@ func sizeMemory(r *reportSizingRole) {
 	}
 }
 
-// memoryQuantity is bytes as a Kubernetes quantity in mebibytes, rounded up.
 func memoryQuantity(bytes float64) string {
 	return fmt.Sprintf("%.0fMi", math.Ceil(bytes/(1<<20)))
 }
 
-// worstRoll is the connections of every role's worst roll at its autoscaler maximum: its roll's
-// pods, each at the connections its boot line names (reportSizingRole.RollConnections), against the
-// instance's budget.
 func worstRoll(roles []reportSizingRole) *sizingWorstRoll {
 	w := &sizingWorstRoll{Budget: instanceDispatchBudget}
 	for _, r := range roles {
@@ -733,8 +621,6 @@ func worstRoll(roles []reportSizingRole) *sizingWorstRoll {
 	return w
 }
 
-// parseCPUQuantity reads a Kubernetes CPU quantity in cores: a number, or a number of millicores
-// ending in m.
 func parseCPUQuantity(q string) (float64, error) {
 	q = strings.TrimSpace(q)
 	if milli, ok := strings.CutSuffix(q, "m"); ok {
@@ -744,11 +630,6 @@ func parseCPUQuantity(q string) (float64, error) {
 	return strconv.ParseFloat(q, 64)
 }
 
-// renderSizingMarkdown appends the Sizing section: the rule, the run's multiples and each condition
-// of R21's run with whether the counts are for production, the named changes the run was judged
-// against, each role's readings and counts with its memory share and connections at the roll, its
-// pool sizes and pools, the database's connections, the families with their reasons and the worst
-// roll; or the reason there is none.
 func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 	fmt.Fprint(b, "\n## Sizing\n\n")
 	if s == nil {

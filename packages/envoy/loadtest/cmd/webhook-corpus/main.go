@@ -68,8 +68,6 @@ func fail(stderr io.Writer, me string, err error) int {
 	return 1
 }
 
-// runGenerate, runMix and runScan define their form's flags on flags, whose name is the form's, and
-// run it.
 func runGenerate(flags *flag.FlagSet, args []string, stdout, stderr io.Writer) int {
 	me := flags.Name()
 	flags.SetOutput(stderr)

@@ -241,8 +241,6 @@ BASH
       *) fail "unexpected loadgen command: $*" ;;
     esac
   }
-  # replay-prepare runs the creator SQL on its new template and reads the preparation record it
-  # answers.
   psql_db() {
     [[ $1 == "dispatch_replay_${sha:0:16}" && ${*: -1} == 'select loadtest_fixture_preparation()' ]] || fail "unexpected psql_db: $*"
     echo '{"ran":true,"seed_dump_sha256":"fake-dump","project":"LINUX","person":"person-seed","events_changed":1}'

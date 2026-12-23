@@ -85,8 +85,6 @@ rm -rf -- "${dir:?}/run"
 mkdir -p "$dir/run/home" "$dir/run/web" "$dir/run/nats" "$dir/step"
 run=$dir/run step=$dir/step
 
-# Ports no process listens on now, below the machine's ephemeral range, which an outbound
-# connection of any process may take a port from between the check and the bind.
 read -r ephemeral_low _ </proc/sys/net/ipv4/ip_local_port_range
 [ "$ephemeral_low" -gt 3024 ] || die "the ephemeral port range starts at $ephemeral_low, leaving no ports below it"
 in_use() { for p in "$@"; do ss -Htln "sport = :$p" | grep -q . && return 0; done; return 1; }
@@ -113,7 +111,6 @@ cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/n
 trap cleanup EXIT
 "$bin/nats-server" -js -a 127.0.0.1 -p "$nats_port" -m "$nats_mon" -sd "$run/nats" >"$run/nats.log" 2>&1 &
 pids+=($!)
-# The buckets a listener copies, which no listener creates (stack.sh's start_nats).
 provisioned=false
 for _ in $(seq 1 30); do
   if "$bin/fixturebuckets" -url "nats://127.0.0.1:$nats_port" >"$run/fixturebuckets.log" 2>&1; then provisioned=true; break; fi
@@ -153,8 +150,6 @@ for _ in $(seq 1 240); do
   sleep 1
 done
 curl -fsS "http://127.0.0.1:$dispatch_port/healthz" >/dev/null || die "Dispatch never served (see $run/dispatch.log)"
-# loadgen run's guard reads the listener's session list, which answers 503 while it refills after
-# a start. The token goes to curl on standard input, so no process list shows it.
 listener_sessions() {
   printf 'Authorization: Bearer %s' "$(cat "$run/listener-token")" |
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$listener_port/v1/sessions"
@@ -176,8 +171,6 @@ for n in $(seq 1 $((10 * multiple))); do
   call POST "/api/v1/issues/$key/artifacts" "$(jq -nc --arg c "$verification" '{name: "verification.md", content: $c}')" >/dev/null ||
     die "could not write $key's Verification document"
 done
-# The clone's heads are the rows intake's writer stores; a build that has the column
-# attribution_complete gets it true, as that writer sets it.
 complete=$(psql "$pg_url" -qAtc "select count(*) from information_schema.columns where table_name = 'pull_request_heads' and column_name = 'attribution_complete'")
 for n in $(seq 1 9); do
   state=open
@@ -190,11 +183,7 @@ for n in $(seq 1 9); do
     die "could not write the head of E2E-$n"
 done
 
-# The hand-written copy record: the multiple and the one project's clone issues, all the replay
-# and the head seed read of it.
 jq -n --argjson m "$multiple" '{schema: 1, multiple: $m, project_spans: [{project: "E2E", issues: 10}]}' >"$run/copy.json"
-# The results route alone, at 432,000 requests a day, with two live sessions, which loadgen run
-# needs to register at the listener.
 jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = "other" | .requests_per_day = 432000
       | .requests_per_hour = ([range(24)] | map(18000)) | .statuses = {"2xx": 432000} | .not_modified_share = 0 | .conditional = false
       | .caller_kinds = {"user": 432000} | .peers.caller_kinds = {"user": {"requests": 432000, "callers": 7}}
@@ -205,9 +194,6 @@ jq '.routes = [.routes[0] | .route = "/api/v1/issues/{key}/results" | .family = 
   "$here/testdata/mix/mix-fixture.json" >"$step/mix-2026-11-30.json" || die "could not write the mix"
 
 "$loadgen" pr-heads -pg-file "$run/pg-url" -copy "$run/copy.json" -out "$run/seeded-heads.json" || die "loadgen pr-heads failed"
-# The fake reads each repository's open and merged heads from the database at its start
-# (-pg-file), and the heads were written after Dispatch first called it: start it again on its port
-# now, before the replay's window, whose counts it reads at the window's start and end.
 kill "$fake_pid" && wait "$fake_pid" 2>/dev/null || true
 "$loadgen" github-fake -listen "127.0.0.1:$fake_port" -latency "$latency" -repos acme/widgets -pg-file "$run/pg-url" >>"$run/fake.log" 2>&1 &
 fake_pid=$!
@@ -223,9 +209,6 @@ if [ "$seed_intake" = true ]; then
     -out "$run/ci-revisions-seed.json" || die "loadgen ci-revisions-seed failed"
 fi
 
-# The server serves /metrics on its own port, beside its API. Its one Dispatch process is this
-# script's child, which nothing restarts, so the run names no pod_restarts part; it names the
-# statements it reads, whose missing file the judge then finds unmeasured.
 "$loadgen" scrape-processes -targets "127.0.0.1:$dispatch_port" -interval 5s -meta "$step/meta.json" -out "$step/envoy-processes.jsonl" >"$run/scrape.log" 2>&1 &
 scrape=$!
 "$loadgen" pg-statements -step "$step" -meta "$step/meta.json" -pg-file "$run/pg-url" >"$run/pg-statements.log" 2>&1 &

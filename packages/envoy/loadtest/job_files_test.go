@@ -15,9 +15,6 @@ import (
 	"time"
 )
 
-// fakeJobLogging is Cloud Logging's entries:list over the framed lines it holds: it returns them
-// in the order they were given (so a test can hold them out of order), pageSize at most maxPage a
-// page, each as a textPayload at the one timestamp.
 type fakeJobLogging struct {
 	lines   []string
 	maxPage int
@@ -58,7 +55,6 @@ func (f *fakeJobLogging) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(page)
 }
 
-// frameToLines frames each named file of step as job-files does and returns the framed lines.
 func frameToLines(t *testing.T, step, run string, names ...string) []string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -70,8 +66,6 @@ func frameToLines(t *testing.T, step, run string, names ...string) []string {
 	return strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
 }
 
-// jobFilesFetchLines runs job-files-fetch against a fake Cloud Logging holding lines (paged by
-// maxPage) into a fresh out directory, and returns it and the command's error.
 func jobFilesFetchLines(t *testing.T, lines []string, maxPage int) (string, error) {
 	t.Helper()
 	at := winStart.Add(30 * time.Minute)
@@ -86,8 +80,6 @@ func jobFilesFetchLines(t *testing.T, lines []string, maxPage int) (string, erro
 	return out, jobFilesFetchCommand(context.Background(), args, cloudsqlTestTokens, loggingPacing{})
 }
 
-// jobFilesStep writes a step directory with two files to ship: a large judge-input.json (several
-// chunks) and a short final metrics log.
 func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
 	t.Helper()
 	dir = t.TempDir()
@@ -114,7 +106,7 @@ func jobFilesStep(t *testing.T) (dir string, want map[string][]byte) {
 func TestJobFilesRoundTripsThroughCloudLogging(t *testing.T) {
 	step, want := jobFilesStep(t)
 	lines := frameToLines(t, step, "run-7", "judge-input.json", "final-metrics-10.0.0.1.log")
-	slices.Reverse(lines) // out of order: ends and chunks before their begins
+	slices.Reverse(lines)
 
 	out, err := jobFilesFetchLines(t, lines, 3)
 	if err != nil {

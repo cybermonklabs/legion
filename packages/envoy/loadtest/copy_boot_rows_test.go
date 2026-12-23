@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// migratedTableRows counts the rows of every base table of public that holds any.
 func migratedTableRows(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select table_name from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE' order by table_name`)
@@ -73,19 +72,13 @@ func TestEveryRowAMigrationInsertsSurvivesTheCopy(t *testing.T) {
 	}
 }
 
-// copyBootWorkRun is how TestTheServersFillsRunOnTheCopy treats one Work of bootwork.Works: run, the
-// server's own code that does it, on the copy, or skip, why the test runs none.
 type copyBootWorkRun struct {
 	run  func(t *testing.T, ctx context.Context, database *store.Store) error
 	skip string
 }
 
-// copyQueueOfALoop is why the test runs no drain of a queue or a debt: a running server's loop
-// drains it as the copy's writes feed it, and it is no record a migration inserted, which is what
-// a copy that empties one would stop the server's boot or its fill on.
 const copyQueueOfALoop = "a queue or debt a running server's loop drains, which reads no record a migration inserted"
 
-// copyFill runs fill, one of the store's boot fills.
 func copyFill(fill func(*store.Store) func(context.Context) (int64, error)) copyBootWorkRun {
 	return copyBootWorkRun{run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
 		_, err := fill(database)(ctx)
@@ -93,8 +86,6 @@ func copyFill(fill func(*store.Store) func(context.Context) (int64, error)) copy
 	}}
 }
 
-// copyBootWork is, for each Work of bootwork.Works, the server code TestTheServersFillsRunOnTheCopy
-// runs on the copy, or why it runs none; the test fails naming a Work with neither.
 var copyBootWork = map[string]copyBootWorkRun{
 	"document_search_backfill": copyFill(func(s *store.Store) func(context.Context) (int64, error) {
 		return func(ctx context.Context) (int64, error) { return s.FillDocumentSearch(ctx, versions.HeadForm) }
@@ -165,8 +156,6 @@ var copyBootWork = map[string]copyBootWorkRun{
 	"meaning_vectors_owner_repairs":  {skip: copyQueueOfALoop},
 }
 
-// runCopyDisplayTreeFill records the build, as each process does before it serves, and runs the
-// display tree fill (texttreefill.Run) until the copy owes no pass of it.
 func runCopyDisplayTreeFill(t *testing.T, ctx context.Context, database *store.Store) error {
 	if err := texttreefill.RecordBuild(ctx, database.Pool, "copy-test"); err != nil {
 		return err
@@ -181,8 +170,6 @@ func runCopyDisplayTreeFill(t *testing.T, ctx context.Context, database *store.S
 	return awaitCopyWorkSettled(t, ctx, database, "text_tree_rebuild")
 }
 
-// runCopyKeywordFill runs the keyword fill as a serving process runs it (textversions.Run, on the
-// lease pool it reserves) until the copy owes it no event.
 func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store) error {
 	callers, err := database.Pool.Leases()
 	if err != nil {
@@ -209,7 +196,6 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 	return settled
 }
 
-// awaitCopyWorkSettled waits until the copy owes none of the Work named.
 func awaitCopyWorkSettled(t *testing.T, ctx context.Context, database *store.Store, name string) error {
 	work, ok := bootWorkNamed(name)
 	if !ok {

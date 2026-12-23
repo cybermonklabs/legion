@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// copyVersionForm is the form row of a delta version as the test reads it.
 type copyVersionForm struct {
 	versionID string
 	delta     string
@@ -255,9 +254,6 @@ func TestTheScrubRecordsEveryVersionOfAPrivateDocumentWhoseLaterVersionIsADelta(
 	}
 }
 
-// writeEditedSpec writes project with one issue whose spec has the line opening, then a line
-// holding words, then edits that second line away, so the spec's document holds two versions,
-// and answers the document's id.
 func writeEditedSpec(t *testing.T, ctx context.Context, handler http.Handler, pool *store.Pool, project, opening, words string) string {
 	t.Helper()
 	line := "The older line holds " + words + "."
@@ -279,7 +275,6 @@ func writeEditedSpec(t *testing.T, ctx context.Context, handler http.Handler, po
 	return spec
 }
 
-// readDeltaForm reads the form row of version number of artifactID, which must be a delta row.
 func readDeltaForm(t *testing.T, ctx context.Context, pool *store.Pool, artifactID string, number int) copyVersionForm {
 	t.Helper()
 	var f copyVersionForm
@@ -292,8 +287,6 @@ func readDeltaForm(t *testing.T, ctx context.Context, pool *store.Pool, artifact
 	return f
 }
 
-// readDeltaVersion reads version 1 of artifactID through the server's accessor, which refuses a
-// delta whose rebuilt text does not match its recorded length and SHA-256.
 func readDeltaVersion(t *testing.T, ctx context.Context, pool *store.Pool, artifactID string) string {
 	t.Helper()
 	stored, err := versions.Text(ctx, pool, artifactID, 1)
@@ -306,7 +299,6 @@ func readDeltaVersion(t *testing.T, ctx context.Context, pool *store.Pool, artif
 	return stored.Text
 }
 
-// replicaOf is the id replica 1 gives the row whose id is id.
 func replicaOf(t *testing.T, ctx context.Context, pool *store.Pool, id string) string {
 	t.Helper()
 	var replica string
@@ -316,9 +308,6 @@ func replicaOf(t *testing.T, ctx context.Context, pool *store.Pool, id string) s
 	return replica
 }
 
-// compareReplicaForm fails unless replica, the delta form row of a replica's version, names the
-// replica of source's version, as the copy names the replica of each version row, and holds
-// source's delta, base, SHA-256 and text length.
 func compareReplicaForm(t *testing.T, ctx context.Context, pool *store.Pool, source, replica copyVersionForm) {
 	t.Helper()
 	want := replicaOf(t, ctx, pool, source.versionID)
@@ -328,7 +317,6 @@ func compareReplicaForm(t *testing.T, ctx context.Context, pool *store.Pool, sou
 	}
 }
 
-// countDeltaOps counts the copies and the inserts of a stored delta.
 func countDeltaOps(t *testing.T, delta string) (copies, inserts int) {
 	t.Helper()
 	for _, op := range deltaOps(t, delta) {
@@ -350,8 +338,6 @@ func deltaOps(t *testing.T, delta string) []json.RawMessage {
 	return ops
 }
 
-// compareScrubbedDelta fails unless after holds before's operations in before's order: each
-// copy as it was, and each insert as a string of the same byte length, other than before's.
 func compareScrubbedDelta(t *testing.T, before, after string) {
 	t.Helper()
 	was, is := deltaOps(t, before), deltaOps(t, after)

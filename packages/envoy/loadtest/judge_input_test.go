@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/docs/compaction_sweep.go TestTheSweepReadingReadsTheLineTheServersSweepLogs parses the line each pass of the server's compaction sweep logs
-
 import (
 	"cmp"
 	"encoding/json"
@@ -19,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// judgeInputFixture writes a whole step directory loadgen judge-input can assemble: a measured
-// window of one pre-existing process, the mix the run drove, its summary, meta, statements,
-// restarts, probe lines and the copy's request lines. It returns the directory.
 func judgeInputFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -42,8 +37,6 @@ func judgeInputFixture(t *testing.T) string {
 		DispatchCommit: "servercommit", BuildCommit: "harnesscommit", DispatchBinarySHA256: "sha256:digest",
 	})
 
-	// One pre-existing Dispatch process: 100 issue-read observations in the window, and a 3 s
-	// outbox-oldest-unsent gauge on its last scrape.
 	first := map[string]float64{}
 	httpObs(first, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	last := map[string]float64{}
@@ -97,7 +90,6 @@ func judgeInputFixture(t *testing.T) string {
 	return dir
 }
 
-// readAssembledInput runs judge-input over dir and reads back judge-input.json.
 func readAssembledInput(t *testing.T, dir string) judgeInputJSON {
 	t.Helper()
 	if err := runJudgeInput([]string{"-step", dir}); err != nil {
@@ -171,15 +163,11 @@ func TestJudgeInputAssemblesEveryField(t *testing.T) {
 	}
 }
 
-// The digests of two Dispatch images: the one a run's Dispatch pods ran, and another.
 var (
 	digestRan   = "sha256:" + strings.Repeat("a", 64)
 	digestOther = "sha256:" + strings.Repeat("b", 64)
 )
 
-// podOfImage is one pod of a run as the Kubernetes API lists it, with its role label and the
-// imageID the kubelet reports for its envoy-dispatch container: imageID, else the registry's
-// repository at digest.
 func podOfImage(name, role, digest, imageID string) map[string]any {
 	return map[string]any{
 		"metadata": map[string]any{"name": name, "uid": name + "-uid",
@@ -190,9 +178,6 @@ func podOfImage(name, role, digest, imageID string) map[string]any {
 	}
 }
 
-// writeClusterBuild makes dir a cluster step's: its meta.json names the build commit cluster.sh
-// passes and no Dispatch build record; its pod listings at the window's start and end are start
-// and end, each absent where nil; and its images.json is images, absent where nil.
 func writeClusterBuild(t *testing.T, dir, buildCommit string, start, end []map[string]any, images map[string]string) {
 	t.Helper()
 	meta, err := readStepMeta(dir)
@@ -546,12 +531,10 @@ func TestJudgeInputMarksAMixThatHoldsAResultsRoute(t *testing.T) {
 	}
 }
 
-// issueReadPlanned is the planned entry a run of the fixture's mix writes for its issue read.
 var issueReadPlanned = mixEntryRecord{Name: "GET /api/v1/issues/{key}", Method: "GET", Route: "/api/v1/issues/{key}",
 	Family: familyIssueRead, Kind: kindRead, PerSecond: 5000.0 / 86400, RequestsPerDay: 5000,
 	Offered: 100, Sent: 98, Answered: 97, Dropped: 2}
 
-// writeJudgeStepJSON writes v as JSON to the step directory's file name.
 func writeJudgeStepJSON(t *testing.T, dir, name string, v any) {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -797,8 +780,6 @@ func TestReadEnvoyProcessesReadsALineOverTheScannerCap(t *testing.T) {
 	}
 }
 
-// disturbedPodsSection is the Disturbed pods section of the report judge-input and the judge make
-// of dir.
 func disturbedPodsSection(t *testing.T, dir string) string {
 	t.Helper()
 	readAssembledInput(t, dir)

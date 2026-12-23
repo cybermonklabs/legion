@@ -13,9 +13,6 @@ import (
 	"time"
 )
 
-// fakeJudgeMonitoring answers the five series judge -job reads over its window: the CPU (0.5), the
-// memory and its quota, and the disk read and write operations, whose two points sum to 250 and
-// 110 over the window.
 func fakeJudgeMonitoring() http.Handler {
 	pts := func(a, b float64) []cloudsqlPoint {
 		return []cloudsqlPoint{{At: winStart.Add(time.Minute), Value: a}, {At: winStart.Add(2 * time.Minute), Value: b}}
@@ -51,8 +48,6 @@ func fakeJudgeMonitoring() http.Handler {
 func TestJudgeJobFetchesReadsCPUAndDiskAndJudges(t *testing.T) {
 	windowEnd := winStart.Add(2 * time.Minute)
 
-	// An all-pass window: issue-read 2xx requests, socket and bus live deliveries under their
-	// limits, no family or route judged alone, no restart.
 	delta := map[string]float64{}
 	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	histObs(delta, liveDeliveryMetric, map[string]string{"path": "socket"}, slices.Repeat([]float64{0.1}, 10)...)

@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// toldNothing is a tell of a mergesDriver that takes every merge and keeps none.
 func toldNothing(context.Context, githubfake.Merge) error { return nil }
 
-// ackedFuture is a publish the stream acknowledged at once.
 type ackedFuture struct {
 	msg *nats.Msg
 	ok  chan *nats.PubAck
@@ -31,8 +29,6 @@ func (f ackedFuture) Ok() <-chan *nats.PubAck { return f.ok }
 func (f ackedFuture) Err() <-chan error       { return f.err }
 func (f ackedFuture) Msg() *nats.Msg          { return f.msg }
 
-// capturedPublishes is a publish of a mergesDriver that keeps each message it is given and
-// acknowledges it at once.
 func capturedPublishes() (*[]*nats.Msg, func(*nats.Msg) (nats.PubAckFuture, error)) {
 	var msgs []*nats.Msg
 	return &msgs, func(msg *nats.Msg) (nats.PubAckFuture, error) {
@@ -43,7 +39,6 @@ func capturedPublishes() (*[]*nats.Msg, func(*nats.Msg) (nats.PubAckFuture, erro
 	}
 }
 
-// mergeTestHeads are three open heads of acme/widgets.
 var mergeTestHeads = []prHead{
 	{Repo: "acme/widgets", Number: 101, SHA: strings.Repeat("1", 40), State: "open"},
 	{Repo: "acme/widgets", Number: 102, SHA: strings.Repeat("2", 40), State: "open"},
@@ -88,7 +83,6 @@ func TestTheMergesDriverPublishesAtItsRate(t *testing.T) {
 	}
 }
 
-// silentFuture is a publish the stream never answers.
 type silentFuture struct{ msg *nats.Msg }
 
 func (f silentFuture) Ok() <-chan *nats.PubAck { return nil }
@@ -143,7 +137,6 @@ func TestTheMergesDriverCountsEachEnvelopeTheStreamNeverAnswers(t *testing.T) {
 	}
 }
 
-// mergePayload is the payload of a published merge envelope, as Dispatch's intake reads it.
 func mergePayload(t *testing.T, msg *nats.Msg) (contracts.Envelope, map[string]string) {
 	t.Helper()
 	var envelope contracts.Envelope

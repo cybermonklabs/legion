@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// schemaColumn describes one column from information_schema.columns.
 type schemaColumn struct {
 	Table    string
 	Name     string
@@ -35,8 +34,6 @@ type schemaColumn struct {
 	UDTName  string
 }
 
-// isTextBearingType reports whether a Postgres column type can carry text as defined in Part B
-// step 3: text, varchar, char, citext, json, jsonb, bytea, tsvector, or an array of any of them.
 func isTextBearingType(dataType, udtName string) bool {
 	switch strings.ToLower(dataType) {
 	case "text", "character varying", "character", "json", "jsonb", "bytea", "tsvector":
@@ -51,7 +48,6 @@ func isTextBearingType(dataType, udtName string) bool {
 	return false
 }
 
-// isUUIDType reports whether a Postgres column is uuid or uuid[].
 func isUUIDType(dataType, udtName string) bool {
 	if strings.EqualFold(dataType, "uuid") {
 		return true
@@ -60,13 +56,11 @@ func isUUIDType(dataType, udtName string) bool {
 	return u == "uuid"
 }
 
-// isKeyNamedColumn reports whether a column's name indicates an issue/project/entity key.
 func isKeyNamedColumn(name string) bool {
 	n := strings.ToLower(name)
 	return n == "key" || strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_keys")
 }
 
-// isVectorType reports whether a column is one of pgvector's vector types.
 func isVectorType(udtName string) bool {
 	switch strings.ToLower(udtName) {
 	case "vector", "halfvec", "sparsevec":
@@ -131,8 +125,6 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 		t.Fatalf("iterate public columns: %v", err)
 	}
 
-	// A partition with no rule of its own takes its partitioned table's, as the copy's own check
-	// does (copyTablesWithNoRule).
 	rootOf := map[string]string{}
 	rootRows, err := database.Pool.Query(ctx, `
 		select c.relname::text, root.relname::text
@@ -218,7 +210,6 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 				}
 			}
 		case copyRuleGlobal, copyRuleCache:
-			// Valid.
 		case copyRuleOmit:
 			if strings.TrimSpace(rule.Why) == "" {
 				failures = append(failures, fmt.Sprintf("omit table %q has empty Why", table))
@@ -244,8 +235,6 @@ func TestEveryTableOfTheSchemaHasACopyRule(t *testing.T) {
 	}
 }
 
-// newCopyTestServer registers an in-process Dispatch API server over database with trusted header
-// identity, shutting down background workers and docs.Service on test cleanup.
 func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -283,19 +272,11 @@ func newCopyTestServer(t *testing.T, database *store.Store) http.Handler {
 // the table.
 func TestCacheTablesRebuildOnRead(t *testing.T) {
 	t.Parallel()
-	// search_term_stats and search_term_totals are both rebuilt by one GET
-	// /api/v1/projects/{key}/related, so set the related check up once and let each table's
-	// subtest check its own rows.
 	termDB := storetest.Open(t)
 	termCtx := context.Background()
 	termHandler := newCopyTestServer(t, termDB)
 	copyTestPost(t, termHandler, "/api/v1/projects", `{"key":"TRM","name":"Term counts"}`)
 	copyTestPost(t, termHandler, "/api/v1/issues", `{"project":"TRM","title":"Calibrate the harbour crane","spec":"# Spec\n\nThe harbour crane needs calibration.\n"}`)
-	// The create's related-item check starts a term refresh in the background (ensureSearchTermStats,
-	// api/related_terms.go), which may still run here. It locks the project's search_term_totals row
-	// before it writes search_term_stats. TRUNCATE takes its locks in the order it names the tables,
-	// so it names them in that same order: the reverse order deadlocks with the running refresh
-	// (SQLSTATE 40P01).
 	if _, err := termDB.Pool.Exec(termCtx, `truncate table search_term_totals, search_term_stats`); err != nil {
 		t.Fatalf("empty the term counts: %v", err)
 	}
@@ -350,7 +331,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, created.Key).Scan(&artID); err != nil {
 				t.Fatalf("find primary artifact for %s: %v", created.Key, err)
 			}
-			// Empty text_trees as the copy does for cache tables.
 			if _, err := database.Pool.Exec(ctx, `truncate table text_trees`); err != nil {
 				t.Fatalf("truncate text_trees: %v", err)
 			}
@@ -362,7 +342,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 				t.Fatalf("text_trees count after truncate = %d, want 0", countBefore)
 			}
 
-			// Read the version with Dispatch-Trees: 1; the server must rebuild text_trees on read.
 			req = httptest.NewRequest(http.MethodGet, "/api/v1/artifacts/"+artID+"/versions/1", nil)
 			req.Header.Set("X-Dispatch-User", "alice")
 			req.Header.Set("Dispatch-Trees", "1")
@@ -371,7 +350,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("get version with Dispatch-Trees: %d %s", rec.Code, rec.Body.String())
 			}
-			// The server stores rebuilt display trees on its background goroutine (api/text_trees.go).
 			testwait.Until(t, "text_trees to be rebuilt on read", func() (int, bool) {
 				var countAfter int
 				if err := database.Pool.QueryRow(ctx, `select count(*) from text_trees`).Scan(&countAfter); err != nil {
@@ -403,7 +381,6 @@ func TestCacheTablesRebuildOnRead(t *testing.T) {
 	}
 }
 
-// copyTestPost sends body to path as alice and returns the answer, failing on any but 200 or 201.
 func copyTestPost(t *testing.T, handler http.Handler, path, body string) []byte {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -431,8 +408,6 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 		copyTestPost(t, handler, "/api/v1/issues", `{"project":"DRV","title":"Rebuild the keyword rows","spec":"# Spec\n\nKeyword rows come back.\n"}`)
 		copyTestPost(t, handler, "/api/v1/issues/DRV-1/comments", `{"body":"A comment the keyword fill reads."}`)
 	})
-	// Populate search_text_versions (and its fill cursor) from the server writes, as the running
-	// server would, so the copy has source rows to replicate.
 	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
@@ -444,8 +419,6 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
-	// search_text_versions is replicated per key, so it holds keyword rows for the source issue and
-	// its replica after the copy; this fails if the keyword rows are not rebuilt.
 	for _, key := range []string{"DRV-1", "DRV-2"} {
 		var n int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions where issue_key = $1`, key).Scan(&n); err != nil {
@@ -455,8 +428,6 @@ func TestDerivedTablesRebuildAfterTheCopy(t *testing.T) {
 			t.Errorf("search_text_versions holds no row for %s after the copy", key)
 		}
 	}
-	// search_text_versions_fill is the fill's single cursor row with no key column, so check it once,
-	// outside the per-key loop: the copy keeps it and moves it to the copy's newest event.
 	var fill int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from search_text_versions_fill`).Scan(&fill); err != nil {
 		t.Fatalf("count search_text_versions_fill: %v", err)
@@ -479,9 +450,6 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	writeResumeCopySource(t, database)
-	// Fill search_items for the source as the running server does: its triggers queued every item as
-	// it was written, and the worker drains the queue into search_items. The migration recorded the
-	// fill done on the empty database, so a production clone holds search_items full with done true.
 	for {
 		n, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
 		if err != nil {
@@ -511,11 +479,9 @@ func TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt(t *testing.T) {
 	if emptied := countTable(t, ctx, database.Pool, "search_items"); emptied != 0 {
 		t.Fatalf("search_items holds %d rows after the copy, want 0 until the server's fill reruns", emptied)
 	}
-	// The server boots on the copy and fills again over the multiplied items.
 	if _, err := database.FillSearchItems(ctx); err != nil {
 		t.Fatalf("fill search_items over the copy: %v", err)
 	}
-	// seed-finish's wait ends once the copy owes neither the fill nor the queue.
 	requireBootWorkSettled(t, ctx, database.Pool, "search_items_fill", "search_items_queue")
 	after := searchItemsByKind(t, ctx, database.Pool)
 	for _, kind := range searchKinds {
@@ -667,7 +633,6 @@ func TestCopyKeepsPriorityMembersAcrossReplicas(t *testing.T) {
 	requireBootWorkSettled(t, ctx, database.Pool, "priority_members_fill")
 }
 
-// searchItemsByKind counts search_items rows by kind.
 func searchItemsByKind(t *testing.T, ctx context.Context, pool *store.Pool) map[string]int64 {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select kind, count(*) from search_items group by kind`)

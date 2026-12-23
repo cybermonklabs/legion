@@ -17,24 +17,17 @@ import (
 	"time"
 )
 
-// route is one endpoint the server calls: its method and path pattern, the sample its answer
-// waits by, the counter it is charged to, and its answer. A pattern's {name} is one path
-// segment, and a last {name...} is the rest of the path, for a branch or a file path that holds
-// slashes.
 type route struct {
 	method   string
 	pattern  string
 	sample   string
 	resource string
-	// free is a call GitHub charges no counter for.
 	free     bool
 	answer   func(c *call) answer
 	class    string
 	segments []string
 }
 
-// call is one request a route answers: its path's parameters, the installation of its token, and
-// the counters its token spends (an installation's or a user's), nil for a token that spends none.
 type call struct {
 	fake         *Fake
 	request      *http.Request
@@ -43,34 +36,23 @@ type call struct {
 	budgets      budgets
 }
 
-// The App the fake is, as GET /app and each installation name it.
 const (
 	appID   = 1
 	appSlug = "githubfake"
 )
 
-// actionsAppID and actionsAppSlug are GitHub Actions' App, which the check runs of a head are of.
 const (
 	actionsAppID   = 15368
 	actionsAppSlug = "github-actions"
 )
 
-// permissions are what each installation grants: what Dispatch's reads and writes ask for, the
-// check runs, comments, closes and cancels it writes included.
 var permissions = map[string]string{
 	"actions": "write", "checks": "write", "contents": "read", "issues": "write", "metadata": "read",
 	"pull_requests": "write", "statuses": "read",
 }
 
-// recorded is the time every object the fake makes up was created at.
 var recorded = time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-// routes are the REST paths and GraphQL's path that the Dispatch server sends: every request its
-// GitHub clients send (the packages that build requests on DISPATCH_GITHUB_API_BASE), the paths
-// their own methods build and the paths the server's other packages build and hand to githubapp's
-// generic reads. TestTheFakeAnswersEachEndpointTheServerCallsAndCountsIt reads them from the
-// server's code. A path the server comes to call that no route names shows in a run's counts as
-// unhandled.
 var routes = compile([]route{
 	{method: "GET", pattern: "/app", answer: func(*call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"id": appID, "slug": appSlug, "name": appSlug, "owner": map[string]string{"login": appSlug}})
@@ -115,8 +97,6 @@ var routes = compile([]route{
 	}},
 	{method: "POST", pattern: "/graphql", resource: graphql, answer: (*call).graphQL},
 	{method: "GET", pattern: "/rate_limit", free: true, answer: (*call).rateLimit},
-	// A user access token's account (githuboauth), which the fake makes of the token, and the
-	// revocation of the token, which the App's OAuth client sends with basic authentication.
 	{method: "GET", pattern: "/user", answer: (*call).user},
 	{method: "DELETE", pattern: "/applications/{client_id}/token", answer: func(*call) answer { return noContent() }},
 	{method: "GET", pattern: "/repos/{owner}/{repo}", sample: repositoryClass, answer: func(c *call) answer {
@@ -141,8 +121,6 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/commits/{sha}/pulls", sample: commitPullsClass, answer: emptyListAnswer},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/compare/{basehead}", sample: compareClass, answer: func(c *call) answer {
-		// Dispatch reads page 2 of one commit a page, which carries the comparison's status and
-		// no file list.
 		base, head, _ := strings.Cut(c.params["basehead"], "...")
 		status := c.fake.compare(c.repository(), base, head)
 		ahead, behind := 0, 0
@@ -199,8 +177,6 @@ var routes = compile([]route{
 		_ = json.NewDecoder(io.LimitReader(c.request.Body, 1<<20)).Decode(&change)
 		return c.pullRequest(change.State)
 	}},
-	// A merge, at once or in the background: the merge commit is the one a merged head's read
-	// answers (pullRequest), and a background merge has merged when it is read.
 	{method: "PUT", pattern: "/repos/{owner}/{repo}/pulls/{number}/merge", answer: func(c *call) answer {
 		commit, ok := c.mergeCommit()
 		if !ok {
@@ -266,7 +242,6 @@ var routes = compile([]route{
 			"status": "completed", "conclusion": "success", "app": map[string]int{"id": appID},
 		})
 	}},
-	// The fake's runs succeed, so none has an annotation.
 	{method: "GET", pattern: "/repos/{owner}/{repo}/check-runs/{id}/annotations", answer: emptyListAnswer},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/check-runs", answer: func(c *call) answer {
 		var run struct {
@@ -297,12 +272,10 @@ var routes = compile([]route{
 	}},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/attempts/{attempt}/jobs", answer: emptyListOf("jobs")},
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/artifacts", answer: emptyListOf("artifacts")},
-	// The fake lists no artifact, so the download of one is of an artifact it does not hold.
 	{method: "GET", pattern: "/repos/{owner}/{repo}/actions/artifacts/{artifact}/zip", answer: func(*call) answer { return notFound() }},
 	{method: "POST", pattern: "/repos/{owner}/{repo}/actions/runs/{run}/force-cancel", answer: acceptedAnswer},
 })
 
-// compile names each route's class, its method and pattern, and splits its pattern.
 func compile(table []route) []route {
 	for i := range table {
 		table[i].class = table[i].method + " " + strings.ReplaceAll(table[i].pattern, "...}", "}")
@@ -311,8 +284,6 @@ func compile(table []route) []route {
 	return table
 }
 
-// match is the route that answers r and its path's parameters, each unescaped, so a branch
-// escaped as one segment (release%2Fv1) and one sent as two (release/v1) read alike.
 func match(r *http.Request) (route, map[string]string, bool) {
 	segments := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
 	for _, candidate := range routes {
@@ -366,9 +337,6 @@ func matchSegments(pattern, segments []string) (map[string]string, bool) {
 
 var wholeSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// paginate is the items [from, to) of a listing of total that r's per_page and page ask for
-// (GitHub's default 30 and largest 100), and the Link header GitHub sends with it: next and last
-// on a page before the last, first and prev on a page after the first.
 func paginate(r *http.Request, total int) (from, to int, link string) {
 	query := r.URL.Query()
 	perPage, err := strconv.Atoi(query.Get("per_page"))
@@ -412,15 +380,12 @@ func emptyListAnswer(*call) answer { return jsonAnswer(http.StatusOK, []any{}) }
 
 func acceptedAnswer(*call) answer { return jsonAnswer(http.StatusAccepted, map[string]any{}) }
 
-// emptyListOf is the answer of a listing GitHub wraps under key with its total_count, holding
-// nothing.
 func emptyListOf(key string) func(*call) answer {
 	return func(*call) answer {
 		return jsonAnswer(http.StatusOK, map[string]any{"total_count": 0, key: []any{}})
 	}
 }
 
-// repository is the call's owner/name.
 func (c *call) repository() string { return c.params["owner"] + "/" + c.params["repo"] }
 
 func (f *Fake) installationByID(id string) *installation {
@@ -431,7 +396,6 @@ func (f *Fake) installationByID(id string) *installation {
 	return f.byID[n]
 }
 
-// newID is an id for an object the fake makes, its own among the fake's.
 func (f *Fake) newID() int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -455,7 +419,6 @@ func repositoryPayload(full string) map[string]any {
 	}
 }
 
-// repositoryID is the id the fake gives full_name full, the same on each read and mint.
 func repositoryID(full string) int64 {
 	sum := sha256.Sum256([]byte(full))
 	return int64(binary.BigEndian.Uint32(sum[:4]))
@@ -466,12 +429,6 @@ func commitPayload(sha string) map[string]any {
 	return map[string]any{"sha": sha, "commit": map[string]any{"author": signature, "committer": signature, "message": "Commit " + sha[:7]}}
 }
 
-// mint mints an installation token with the permissions the request asks for, or the
-// installation's whole grant where it asks for none, as GitHub does: the server refuses a token
-// wider than it asked. A request that names repositories, by name or by id, gets GitHub's answer
-// for a token of those alone, a selected selection that lists them, and one that names a
-// repository the installation does not hold gets GitHub's refusal; the server refuses a token of
-// an unrestricted selection where it asked for one repository.
 func (c *call) mint() answer {
 	held := c.fake.installationByID(c.params["installation"])
 	if held == nil {
@@ -517,9 +474,6 @@ func (c *call) mint() answer {
 	return jsonAnswer(http.StatusCreated, minted)
 }
 
-// selected is the installation's repositories that names (each a repository's name under the
-// installation's owner, as GitHub's mint takes it) and ids name, in the installation's order: nil
-// where the request names none, and false where it names one the installation does not hold.
 func (held *installation) selected(names []string, ids []int64) ([]string, bool) {
 	if len(names) == 0 && len(ids) == 0 {
 		return nil, true
@@ -559,8 +513,6 @@ func (held *installation) selected(names []string, ids []int64) ([]string, bool)
 	return picked, true
 }
 
-// rateLimit is GET /rate_limit: the counters the token spends as they stand (its installation's or
-// its user's), which the call does not charge.
 func (c *call) rateLimit() answer {
 	start, reset := c.fake.windowAt(time.Now())
 	resources := map[string]any{}
@@ -582,9 +534,6 @@ func (c *call) rateLimit() answer {
 	return jsonAnswer(http.StatusOK, map[string]any{"resources": resources, "rate": resources[core]})
 }
 
-// headCheckRuns are the check runs of the head at sha of repository: as many as counts draws for
-// that sha (drawCount), each made of the sha and its place, so every read of a head answers the
-// same runs.
 func headCheckRuns(counts []int, repository, sha string) []CheckRun {
 	count := drawCount(counts, sha)
 	seed := sha256.Sum256([]byte(sha))
@@ -603,8 +552,6 @@ func headCheckRuns(counts []int, repository, sha string) []CheckRun {
 	return runs
 }
 
-// checkRuns is a page of the check runs of the head at sha (headCheckRuns). check_name and app_id
-// narrow them as GitHub's do.
 func (c *call) checkRuns() answer {
 	sha := c.params["sha"]
 	query := c.request.URL.Query()
@@ -630,10 +577,6 @@ func (c *call) checkRuns() answer {
 	return withLink(jsonAnswer(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs[from:to]}), link)
 }
 
-// pullRequest is the pull request the call names, in state, at its head (pullOf); where state is
-// "", in the state the fake holds it in: closed for a closed head of the copy, else open. One the
-// fake knows merged is closed and merged at its merge time, by its author and with its labels where
-// the fake was told of the merge, whatever state.
 func (c *call) pullRequest(state string) answer {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
@@ -666,8 +609,6 @@ func (c *call) pullRequest(state string) answer {
 	})
 }
 
-// mergeCommit is the commit a merge of the pull request the call names makes on its base: the one
-// a merge the fake was told of made, or MergeCommitSHA; ok is false for a number that is none.
 func (c *call) mergeCommit() (string, bool) {
 	number, err := strconv.Atoi(c.params["number"])
 	if err != nil {
@@ -679,7 +620,6 @@ func (c *call) mergeCommit() (string, bool) {
 	return MergeCommitSHA(c.repository(), number), true
 }
 
-// workflowRun is the run the call names at attempt, completed.
 func (c *call) workflowRun(attempt string) answer {
 	id, err := strconv.ParseInt(c.params["run"], 10, 64)
 	number, attemptErr := strconv.Atoi(attempt)
@@ -697,8 +637,6 @@ func (c *call) workflowRun(attempt string) answer {
 	})
 }
 
-// user is GET /user: the account of the bearer, a user access token (accountOf); GitHub answers
-// 401 to a request with no token.
 func (c *call) user() answer {
 	scheme, token, _ := strings.Cut(c.request.Header.Get("Authorization"), " ")
 	if token == "" || !strings.EqualFold(scheme, "bearer") && !strings.EqualFold(scheme, "token") {
@@ -708,8 +646,6 @@ func (c *call) user() answer {
 	return jsonAnswer(http.StatusOK, map[string]any{"id": id, "login": login, "type": "User"})
 }
 
-// accountOf is the GitHub account a user access token acts for, made of the token, so each read
-// of one token answers one account and its calls spend one user's counters.
 func accountOf(token string) (id int64, login string) {
 	sum := sha256.Sum256([]byte(token))
 	return int64(binary.BigEndian.Uint32(sum[:4])), "user-" + hex.EncodeToString(sum[:4])

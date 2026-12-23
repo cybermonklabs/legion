@@ -6,13 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
 
-// The live hub's measures, for a run that drove the merges driver (merges.json): the dirty age at
-// p99, held to viewMaxWait and one recompute at its p99; the recompute time at p95 and p99, the
-// read family's limits, since a recompute is the Delivery route's own read and a pure compute;
-// each judged from hubObservationsJudged recomputes, since under it a p99 rests on one; every
-// envelope of a merge the stream acknowledged; and, reported, the GitHub requests of the run for
-// each head a merge changed, which follow the merges and not the views when the hub reads GitHub
-// for none of its views.
 const (
 	measureHubDirtyAgeP99   = "hub.dirty_age.p99"
 	measureHubRecomputeP95  = "hub.recompute.p95"
@@ -24,21 +17,14 @@ const (
 	hubRecomputeP95Limit    = 0.3
 	hubRecomputeP99Limit    = 1.0
 	hubObservationsJudged   = 100
-	// The hub's two series, by the names the server registers them under; the load test does not
-	// import the server, so TestTheHubSeriesAreTheServers holds these to the server's own names.
-	hubDirtyAgeMetric  = "envoy_dispatch_delivery_view_dirty_age_seconds"
-	hubRecomputeMetric = "envoy_dispatch_delivery_view_recompute_seconds"
+	hubDirtyAgeMetric       = "envoy_dispatch_delivery_view_dirty_age_seconds"
+	hubRecomputeMetric      = "envoy_dispatch_delivery_view_recompute_seconds"
 )
 
-// hubRecomputeScope is what each recompute measure's line says the series leaves out: the series
-// is the time of one recompute of a view, and the hub's expiry of a view encodes and sends it with
-// no recompute, so no expiry's work is in it.
 const hubRecomputeScope = "the hub's expiry of a view, which encodes and sends it with no recompute, is outside the recompute series"
 
 func keepAll(map[string]string) bool { return true }
 
-// hubMeasures are the live hub's measures for a run that published merges; a run that published
-// none has none of them.
 func hubMeasures(in judgeInput) []measure {
 	if in.Merges == nil {
 		return nil
@@ -69,9 +55,6 @@ func hubMeasures(in judgeInput) []measure {
 	return append(out, unacked, views, hubGitHubPerChangedHead(in.GitHubFake, in.Merges))
 }
 
-// hubPercentile is the quantile of the hub's histogram metric over the window, held to limit by
-// the bucket rule, and unmeasured under hubObservationsJudged recomputes or in an unmeasured
-// window.
 func hubPercentile(window windowSeries, metric, id string, quantile, limit float64) measure {
 	l := limit
 	m := measure{ID: id, Unit: unitSeconds, Limit: &l, Comparison: compareAtMost, Gated: true, State: measureUnmeasured}
@@ -87,9 +70,6 @@ func hubPercentile(window windowSeries, metric, id string, quantile, limit float
 	return percentileMeasure(id, h, quantile, limit)
 }
 
-// hubGitHubPerChangedHead is the GitHub fake's requests over the measured window for each merge
-// published, reported and not gated: a value that rises with the views would show the hub reading
-// GitHub for each view.
 func hubGitHubPerChangedHead(fake *githubFakeWindow, merges *mergesRecord) measure {
 	m := measure{ID: measureHubGitHubPerHead, Unit: unitCount, State: measureUnmeasured}
 	switch {

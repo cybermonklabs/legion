@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// rehashPrivateVersionForms replaces each string a delta version of a private document inserts
-// with made-up text of the same byte length and lines (replacePrivateString), and records the
-// SHA-256 of the text each delta then builds from the versions it applies to, whose text the
-// private-text scrub replaced before it (versions.MapInserts). Each step of a chain still builds
-// its recorded text_length, and a read of a delta version (artifact_version_text) refuses a step
-// whose bytes do not hash to its text_sha256. A delta whose chain to a whole version is broken, or
-// that builds no text of its recorded length, keeps the hash it has, so the copy reads it as
-// corrupt, as the server reads it in the source.
 func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privateProjects []string, seedBase uint64) error {
 	where, err := scrubWhereClause(copyRules["artifact_versions"])
 	if err != nil {
@@ -49,14 +41,8 @@ func rehashPrivateVersionForms(ctx context.Context, pool *store.Pool, privatePro
 	return tx.Commit(ctx)
 }
 
-// copyUnreadableVersionsNamed is how many replica versions a refusal of checkReplicaDeltaVersions
-// names; it counts the rest.
 const copyUnreadableVersionsNamed = 20
 
-// copyUnreadableVersionsSQL makes the function that answers each delta version of a replica r
-// (1 to m - 1) whose id the multiply gave as md5(source id || ':' || r), a document version not
-// whole (versions.IsDocument, versions.IsWhole), that the server's read (versions.TextOf) refuses
-// while it reads the source version, with the refusal's message.
 var copyUnreadableVersionsSQL = `
 create function pg_temp.loadtest_unreadable_versions(m integer)
 returns table (source_version text, replica integer, replica_artifact text, replica_number integer, failure text)
@@ -93,20 +79,11 @@ begin
 end
 $f$`
 
-// checkReplicaDeltaVersions refuses the copy when the server's read of a delta version of a
-// replica fails while its read of the source version succeeds. A replica's delta holds its
-// source's copies and inserts, but the multiply rewrites each reference in the text of the
-// replica's version the delta applies to (remapTexts) and in its inserts (loadtest_copy.idsj), so
-// a reference whose replica has a key of another length leaves the delta building other bytes. A
-// delta the server cannot read in the source keeps that corruption in its replicas, as production
-// has it, and is not named. It finds the replicas by the source rows the maps step recorded, so it
-// runs before the rebuild drops them.
 func checkReplicaDeltaVersions(ctx context.Context, pool *store.Pool, multiple int) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	// The rollback drops the function, which is all the transaction writes.
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	if _, err := tx.Exec(ctx, copyUnreadableVersionsSQL); err != nil {
 		return fmt.Errorf("make the read of the replicas' delta versions: %w", err)

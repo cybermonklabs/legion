@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// noWindowStart is a scraper's window start before the run has named one.
 func noWindowStart() (time.Time, bool) { return time.Time{}, false }
 
 // TestTheScraperKeepsWholeTheNewestScrapeAtOrBeforeTheWindowsStart: of an address's scrapes over the

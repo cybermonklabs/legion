@@ -31,9 +31,6 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// drivenQueries are the functions of the server that make a GraphQL query's text at run time,
-// which the reading of its code (servercode_test.go) cannot read whole, each with the subtest of
-// TestTheFakeAnswersEachGraphQLQueryTheServerSends that sends it through the server's own code.
 var drivenQueries = map[string]string{
 	"internal/dispatch/githubapp.Client.FileAtRefs":                   "a file at refs",
 	"internal/dispatch/cireconcile.Reconciler.queryRollups":           "the CI rollups",
@@ -57,10 +54,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	t.Parallel()
 	const owner, name, repository = "acme", "widgets", "acme/widgets"
 	sample := sampleOf(nil, 0, 3)
-	// paged is an open head whose reviews fill more than the merge window's page of 20, and
-	// reviewed one with one or two; the copy's closed head is no open pull request, and its two
-	// merged heads take numbers past the search for paged and reviewed, which the merge window's
-	// and the CI reconcile's subtests leave alone.
 	paged, reviewed := 0, 0
 	for number := 10; paged == 0 || reviewed == 0; number++ {
 		switch count := githubfake.ReviewCount(githubfake.HeadSHA(repository, number)); {
@@ -89,8 +82,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	repositoryID := decode[struct {
 		ID int64 `json:"id"`
 	}](t, body).ID
-	// answeredAll is called at the start of a subtest and deferred: it fails t where the fake
-	// answered no GraphQL query in between, or counted a request unhandled.
 	answeredAll := func(t *testing.T) func() {
 		t.Helper()
 		before := countsOf(t, base)
@@ -240,10 +231,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		database := storetest.Open(t)
 		defer answeredAll(t)()
 		ctx := t.Context()
-		// #7 holds an approval, so the pass reads it directly; #8 is open with its mergeability
-		// unread, so the pass reads that; the open list and the queue are read whatever the rows.
-		// The pass has an approval check, so the open list and the direct read select its
-		// settlements (approvalCheck) too.
 		const approved, unread = 7, 8
 		unreadHead := githubfake.HeadSHA(repository, unread)
 		eventAt := time.Now().Add(-time.Hour)
@@ -292,8 +279,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		if mergeableHead == nil || *mergeableHead != unreadHead {
 			t.Errorf("the mergeability read recorded #8 mergeable at %v; want its seeded head %s", mergeableHead, unreadHead)
 		}
-		// The open list's pull requests, read whole: #paged's reviews over two pages, the second
-		// the review page's query.
 		for _, number := range []int{paged, reviewed} {
 			head := githubfake.HeadSHA(repository, number)
 			var recorded string
@@ -355,7 +340,6 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 	})
 }
 
-// appClient is the server's GitHub client of an App the fake serves, at base.
 func appClient(t *testing.T, base string) *githubapp.Client {
 	t.Helper()
 	_, pemText := githubtest.Key(t)
@@ -366,8 +350,6 @@ func appClient(t *testing.T, base string) *githubapp.Client {
 	return client
 }
 
-// branchSHA is the commit the fake's REST read of branch answers, as the server reads a branch's
-// commit.
 func branchSHA(t *testing.T, base, token, repository, branch string) string {
 	t.Helper()
 	response, body := call(t, http.MethodGet, base+"/repos/"+repository+"/commits/"+url.PathEscape(branch), token, nil, http.Header{"Accept": {"application/vnd.github.sha"}})
@@ -377,11 +359,8 @@ func branchSHA(t *testing.T, base, token, repository, branch string) string {
 	return string(body)
 }
 
-// variableDefinition is one variable a query defines: its name and its type's name.
 var variableDefinition = regexp.MustCompile(`\$(\w+)\s*:\s*\[?(\w+)`)
 
-// variablesOf is a value of each variable text defines: the repository acme/widgets, pull request
-// 7, a search of its merged pull requests, and of every other variable a value of its type.
 func variablesOf(text string) map[string]any {
 	header, _, _ := strings.Cut(text, "{")
 	variables := map[string]any{}
@@ -404,15 +383,12 @@ func variablesOf(text string) map[string]any {
 	return variables
 }
 
-// noCIRecords is a CI bucket that holds no record, which the merge window reads beside GitHub.
 type noCIRecords struct{}
 
 func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {
 	return cistore.State{}, false, nil
 }
 
-// noRecords is a CI record writer whose bucket holds no record and takes every write: the CI
-// reconcile then reads each head's rollup from GitHub, which is what this test reads.
 type noRecords struct{}
 
 func (noRecords) RecordRuns(context.Context, []contracts.CIObservation) (bool, error) {
@@ -459,7 +435,6 @@ func (noRecords) ClearVerifyStop(context.Context, contracts.CIHead, cistore.Veri
 func (noRecords) ReadRequests(context.Context) ([]contracts.CIReadRequest, error) { return nil, nil }
 func (noRecords) DoneReading(context.Context, contracts.CIHead, uint64) error     { return nil }
 
-// lockedBuffer is a log the pass writes and the test reads.
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

@@ -66,10 +66,8 @@ func main() {
 	os.Exit(code)
 }
 
-// run returns the exit status and, for help, the flag set it printed.
 func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
-	// Parse before printing, so help never goes to stderr and an error prints once.
 	flags.SetOutput(io.Discard)
 	flags.Usage = func() {}
 	cfg, err := parseFlags(flags, args)

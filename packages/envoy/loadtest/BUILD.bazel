@@ -456,9 +456,6 @@ go_test(
         "routes-spec-loop-2026-11-03.txt",  # keep
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        # The tests that derive their lists from the server read its Go source: the envoy module's,
-        # with its go.mod for the module path, and the infra module's that renders production's
-        # settings.
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy:go_tree",  # keep
         "//packages/envoy/infra/core:go_files",  # keep
@@ -706,7 +703,6 @@ go_test(
     ],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "cluster_test",
@@ -737,7 +733,6 @@ go_test(
     embed = [":loadtest_lib"],
 )
 
-# If this test fails because it is brittle, delete it.
 # keep
 harness_test(
     name = "vm_test",

@@ -19,14 +19,10 @@ import (
 	"github.com/sjawhar/envoy/loadtest/signin"
 )
 
-// copyOptions configures copyDatabase.
 type copyOptions struct {
-	CopyID string
-	// Multiple is the multiple the run gives; 0 chooses the smallest that brings every kind to its
-	// floor (chooseCopyMultiple), which Baselines completes.
-	Multiple  int
-	Baselines copyBaselines
-	// MaxMultiple is the largest multiple the target's disk was sized for; 0 holds none.
+	CopyID           string
+	Multiple         int
+	Baselines        copyBaselines
 	MaxMultiple      int
 	PrivateProjects  []string
 	OutDir           string
@@ -49,19 +45,10 @@ type copyOptions struct {
 	ServiceUser      string
 	HTTPClient       *http.Client
 	SkipMigrate      bool
-	// Probe overrides pgCopyProbe{database.Pool} in unit tests that check guard rules without
-	// dropping databases on the shared test Postgres server.
-	Probe copyTargetProbe
-	// StopAfterSteps, in tests only, stops the copy with errCopyStopped once it has written that
-	// many replicate steps (one table of one replica each), so a test can resume it.
-	StopAfterSteps int
+	Probe            copyTargetProbe
+	StopAfterSteps   int
 }
 
-// copyDatabase is the copy's one core (Part B step 1). It ALWAYS runs target.guard before any
-// write, migration, or mutation. Under opts.CheckTargetOnly (-check-target) it returns right
-// after the guard passes without writing anything, and under opts.CheckComplete (-check-complete)
-// it returns the completeness check of opts.CopyID's public.loadtest_copy_progress rows, writing
-// nothing either.
 func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*copyRecord, error) {
 	if target == nil {
 		return nil, errors.New("copyDatabase requires a non-nil target")
@@ -85,7 +72,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		probe = pgCopyProbe{pool: database.Pool}
 	}
 
-	// Step 1: Guard — always runs first, before any read-for-mutation, migration, or write.
 	targetInfo, err := target.guard(ctx, probe)
 	if err != nil {
 		return nil, err
@@ -109,8 +95,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return runCopyRank(ctx, database, opts, logger)
 	}
 	if opts.MakeRankCopy || opts.DropRankCopy {
-		// The ranking copy is made from the target and dropped beside it, on connections to the
-		// server's postgres database: Postgres copies a database no session is connected to.
 		database.Pool.Close()
 		return nil, rankCopyDatabase(ctx, target.targetDSN(), targetInfo.DatabaseName, opts.MakeRankCopy, logger)
 	}
@@ -124,8 +108,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 
-	// The copy is resumable: a copy that stopped is run again under the same copy id and finds its
-	// census in public.loadtest_copy_progress rather than counting a half-made copy again.
 	progress := copyProgress{pool: database.Pool, copyID: opts.CopyID}
 	if progress.copyID == "" {
 		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
@@ -140,8 +122,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if rec != nil {
 		logger.Printf("resuming copy %s from its saved census", rec.CopyID)
 	} else {
-		// Step 2: Census — a pure SQL read of the clone before any migration or mutation of its own
-		// data (progress.ensure above has already created public.loadtest_copy_progress).
 		rec, err = runCopyCensus(ctx, database.Pool, source.SnapshotTime, opts.WriteTargetsFrom, opts.WriteTargetsTo, targetInfo)
 		if err != nil {
 			return nil, fmt.Errorf("census: %w", err)
@@ -178,7 +158,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	}
 	logCopyMultiple(logger, rec)
 
-	// Apply head migrations with no server loop (Part B step 7 order: guard -> census -> migrate).
 	if !opts.SkipMigrate {
 		if err := database.Migrate(ctx); err != nil {
 			return nil, fmt.Errorf("migrate target database to head: %w", err)
@@ -192,9 +171,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
 	}
 
-	// Step 3: Replace private project text and author-visibility text, reseed their Yjs rooms
-	// through docs.CopySeedUpdate, replace private embeddings with seeded vectors, and empty all
-	// omit/derived/cache tables (including text_trees).
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
 	if err != nil {
 		return nil, err
@@ -214,8 +190,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		}
 		logger.Printf("scrubbed private text for projects=%v", rec.PrivateProjects)
 	}
-	// The census names the private projects and their statuses as the scrub left them, so it is
-	// written once the scrub has run.
 	if opts.OutDir != "" {
 		censusPath, err := writeCensusMarkdownFile(opts.OutDir, rec)
 		if err != nil {
@@ -224,7 +198,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		logger.Printf("wrote census markdown: %s", censusPath)
 	}
 
-	// Step 4: multiply within each project, then rebuild what the server derives.
 	if err := multiplyCopy(ctx, database, rec, opts, progress); err != nil {
 		return nil, fmt.Errorf("multiply: %w", err)
 	}
@@ -245,9 +218,6 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		return nil, err
 	}
 
-	// Steps 6 and 7 (probe projects, largest-issue rankings) run as their own commands
-	// (-probe-projects and -rank), each updating copy.json; this core writes the record they build on.
-
 	rec.FinishedAt = time.Now().UTC()
 	if err := database.Pool.QueryRow(ctx, `select pg_database_size(current_database())::bigint`).Scan(&rec.Disk.DatabaseBytes); err != nil {
 		return nil, fmt.Errorf("read final database size: %w", err)
@@ -262,15 +232,8 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	return rec, nil
 }
 
-// copyOwnTables are the tables the load test makes in public itself, which no migration makes and
-// so no rule names: the copy's progress, and the commit-time table seed-finish installs
-// (commit-trigger.sql), which a seed's copy holds and whose rows are the markers of a run's writes,
-// none of them the source's. The copy leaves each as it is.
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_event_commits"}
 
-// copyTablesWithNoRule answers each base table of public that no copy rule names, sorted. A
-// partition the server makes at run time (a project's partition of meaning_vectors) takes the rule
-// of the partitioned table it is part of.
 func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
 	rows, err := pool.Query(ctx, `
 		select c.relname::text, coalesce(root.relname::text, '')
@@ -357,7 +320,6 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 		rec.Checks = &copyChecks{Largest: largest, Sizes: sizes}
 		logger.Printf("c-copy largest verdict: %s", largest.verdict())
 		logger.Printf("c-copy sizes verdict: %s", sizes.verdict())
-		// The copy's ranking is the last step of its build, so the copy is ready once it has ranked.
 		rec.markReady(time.Now().UTC())
 		logCopyTimes(logger, rec)
 	default:
@@ -369,9 +331,6 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	return rec, nil
 }
 
-// copyServiceHeader is the credential the probe and rank commands read -server at serverURL with:
-// the bearer of tokenFile, else the person serviceUser (setPerson), with the server's origin, since
-// the probe projects' writes carry it.
 func copyServiceHeader(ctx context.Context, tokenFile, serviceUser, serverURL string) (http.Header, error) {
 	h := http.Header{}
 	if strings.TrimSpace(tokenFile) != "" {
@@ -393,8 +352,6 @@ func copyServiceHeader(ctx context.Context, tokenFile, serviceUser, serverURL st
 	return personHeader(ctx, serverURL, user)
 }
 
-// copyServer is the service header and HTTP client the probe and rank commands read -server with:
-// the credential copyServiceHeader builds and opts.HTTPClient, or a 60s default.
 func copyServer(ctx context.Context, opts copyOptions) (http.Header, *http.Client, error) {
 	header, err := copyServiceHeader(ctx, opts.TokenFile, opts.ServiceUser, opts.ServerURL)
 	if err != nil {
@@ -407,7 +364,6 @@ func copyServer(ctx context.Context, opts copyOptions) (http.Header, *http.Clien
 	return header, client, nil
 }
 
-// saveCopyRecord writes rec to outDir's copy.json and logs the path, unless outDir is empty.
 func saveCopyRecord(outDir string, rec *copyRecord, logger *log.Logger) error {
 	if strings.TrimSpace(outDir) == "" {
 		return nil
@@ -464,7 +420,6 @@ func writeCopyRecordFile(outDir string, rec *copyRecord) error {
 	return nil
 }
 
-// copyCLIConfig holds the parsed flags of `loadgen copy`.
 type copyCLIConfig struct {
 	dsnFile           string
 	target            string
@@ -503,7 +458,6 @@ type copyCLIConfig struct {
 	serviceUser       string
 }
 
-// newCopyFlagSet constructs the FlagSet for `loadgen copy`. No flag can build a test target.
 func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
 	fs := newCommandFlagSet("copy", "-dsn-file <file> -target cloudsql|incluster [flags]", `Prepares a scratch Dispatch database, never production. Each mode runs the target guard:
   -check-target    Verify the target without writing.
@@ -572,8 +526,6 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	return fs
 }
 
-// The defaults of loadgen copy's flags, which copyDatabase and the target's guard apply too when a
-// caller leaves an option unset.
 const (
 	copyDefaultScrubSeed   uint64 = 20261201
 	copyDefaultCandidates         = 500
@@ -713,8 +665,6 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 	return target, opts, nil
 }
 
-// buildCopyTargetFromConfig builds ONLY cloudsql or incluster targets from CLI flags.
-// There is intentionally no flag value that constructs a test target.
 func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error) {
 	serviceRun, lockRun := strings.TrimSpace(cfg.serviceRun), strings.TrimSpace(cfg.lockRun)
 	switch strings.ToLower(strings.TrimSpace(cfg.target)) {
@@ -737,7 +687,6 @@ func buildCopyTargetFromConfig(cfg copyCLIConfig, dsn string) (copyTarget, error
 			ProdAddress:    strings.TrimSpace(cfg.prodAddress),
 			InstancePrefix: strings.TrimSpace(cfg.instancePrefix),
 		}
-		// Name and host checks run here, before copyDatabase opens the DSN.
 		if _, err := target.hostAddr(); err != nil {
 			return nil, err
 		}

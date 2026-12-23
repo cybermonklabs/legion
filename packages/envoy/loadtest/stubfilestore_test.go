@@ -48,8 +48,6 @@ func TestFileStoreSumsHashEachSizeOfOneFixedStream(t *testing.T) {
 	}
 }
 
-// fileStoreAccount writes the run's throwaway service-account file, of the universe ud, whose
-// token_uri is tokenURL, and returns its path.
 func fileStoreAccount(t *testing.T, ud, email, tokenURL string) string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

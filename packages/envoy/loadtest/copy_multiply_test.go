@@ -32,10 +32,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// copyTestMultiple is the multiple of the plan's Part B tests.
 const copyTestMultiple = 3
 
-// copyTestKinds are the kinds of R1 that copy.json counts, each a table.
 var copyTestKinds = []string{
 	copyKindIssues, copyKindDocuments, copyKindDocumentVersions, copyKindComments, copyKindEvents,
 	copyKindAsks, copyKindResults, copyKindSessionTitles, copyKindSessionOwners,
@@ -50,12 +48,8 @@ func countTable(t testing.TB, ctx context.Context, pool *store.Pool, table strin
 	return n
 }
 
-// copySmallTitles are titles that share no word, so the server's possible-duplicate check passes
-// each issue of a small copy source.
 var copySmallTitles = []string{"Harbour crane calibration", "Glacier survey logistics", "Violin bridge repair", "Orchard pruning schedule"}
 
-// writeSmallCopySource writes project key with n (at most four) issues, each with a comment,
-// through a server that stops before the test copies, so no server writes while the copy runs.
 func writeSmallCopySource(t *testing.T, database *store.Store, key string, n int) {
 	t.Helper()
 	t.Run("write "+key, func(t *testing.T) {
@@ -233,12 +227,8 @@ func TestAFlattenedCopyFailsTheSizeCheck(t *testing.T) {
 	}
 }
 
-// copiedFixtureTemplateKey is the storetest template of the shared fixture copied at
-// copyTestMultiple, built once per test binary as a file copy of the seeded fixture's template
-// (copyFixtureTemplateKey), so the binary seeds once, and cloned by every test that reads a copy.
 const copiedFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001-copied-m3"
 
-// copyIssueFacts are one clone issue's sizes as the fixture holds them before the copy.
 type copyIssueFacts struct {
 	Project   string
 	Bytes     int64
@@ -247,14 +237,11 @@ type copyIssueFacts struct {
 	CreatedAt time.Time
 }
 
-// copyCrossLink is a comment of one project's issue whose reference names another project's issue.
 type copyCrossLink struct {
 	Comment, Issue, Target string
 	BodyNamesTarget        bool
 }
 
-// copiedFixtureFacts is what the copied template read of the fixture before it copied it, and the
-// copy's record.
 type copiedFixtureFacts struct {
 	Kinds     map[string]int64
 	NP        map[string]int
@@ -300,10 +287,6 @@ func readCopyIssueFacts(ctx context.Context, pool *store.Pool) (map[string]copyI
 	return out, rows.Err()
 }
 
-// openCopiedFixture is a clone of the shared fixture as the copy left it at copyTestMultiple, with
-// the clone's recovery point two days before the copy, and what the fixture held before the copy.
-// Its template starts as a copy of the seeded fixture's (storetest.OpenFromBase), so the binary
-// runs cmd/dispatch-seed once for both templates.
 func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 	t.Helper()
 	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Target: "../cmd/dispatch-seed"})
@@ -373,7 +356,6 @@ func openCopiedFixture(t *testing.T) (*store.Store, *copiedFixtureFacts) {
 	return database, copiedFixture.facts
 }
 
-// replicaKey is key's issue in replica r of its project, whose clone held np issues: P-(n + r*np).
 func replicaKey(t testing.TB, key string, np, r int) string {
 	t.Helper()
 	i := strings.LastIndexByte(key, '-')
@@ -386,7 +368,6 @@ func replicaKey(t testing.TB, key string, np, r int) string {
 
 func projectOf(key string) string { return key[:strings.LastIndexByte(key, '-')] }
 
-// replicaUUID is md5(id || ':' || r)::uuid, computed by the database the copy ran on.
 func replicaUUID(t testing.TB, ctx context.Context, pool *store.Pool, id string, r int) string {
 	t.Helper()
 	var out string
@@ -736,17 +717,6 @@ func TestAReplicaDocumentOpensWithItsVersionsText(t *testing.T) {
 	}
 }
 
-// writeResumeCopySource writes a small but complete copy source through an in-process server that
-// stops before the test copies (newCopyTestServer shuts its workers down on cleanup), so no server
-// writes while the copy runs. It is the fixture of TestCopyResumesWhereItStopped and
-// TestCopyResetsTheSearchItemsFillSoTheServerRebuildsIt, standing in for the shared seeded fixture
-// (openCopyFixture) so each runs in seconds: a project with four issues, each carrying a spec
-// document and its version, a comment, an ask and a message, a check result recorded against a
-// verification document, and two stored sessions, so every kind of R1 (copyTestKinds) and every
-// searchable kind search_items holds (issue, document, comment, ask, message) has rows the copy
-// multiplies. The number of replicate steps the copy takes
-// is set by the schema (one per replicate table per replica, run even over an empty table), not by
-// the row counts, so StopAfterSteps still stops the copy partway through here.
 func writeResumeCopySource(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -836,8 +806,6 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 }
 
-// embeddingsHNSWIndexes reads every HNSW index of embeddings from the catalog, by its access
-// method, each name to its definition (pg_get_indexdef).
 func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid)
@@ -857,9 +825,6 @@ func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) 
 	return indexes
 }
 
-// migratedHNSWIndexes reads the HNSW indexes of embeddings the migrated database holds before a
-// copy, whatever the migrations and the store's retired indexes (store.RetiredIndexes) leave, and
-// requires one at least, so the copy has an index to rebuild.
 func migratedHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	indexes := embeddingsHNSWIndexes(t, ctx, pool)
@@ -869,8 +834,6 @@ func migratedHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) ma
 	return indexes
 }
 
-// requireHNSWIndexesRebuilt requires embeddings to hold exactly the HNSW indexes it held before
-// the copy, each with the definition it had.
 func requireHNSWIndexesRebuilt(t *testing.T, ctx context.Context, pool *store.Pool, before map[string]string) {
 	t.Helper()
 	after := embeddingsHNSWIndexes(t, ctx, pool)
@@ -1034,7 +997,6 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 		if len(after) != len(src)*copyTestMultiple {
 			t.Fatalf("%s holds %d issues after copy, want %d", project, len(after), len(src)*copyTestMultiple)
 		}
-		// All ranks in the project must be strictly increasing (hence distinct) in C byte order.
 		byKey := map[string]string{}
 		for i, r := range after {
 			byKey[r.key] = r.rank
@@ -1042,7 +1004,6 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 				t.Errorf("%s ranks not strictly increasing: %s (%q) >= %s (%q)", project, after[i-1].key, after[i-1].rank, r.key, r.rank)
 			}
 		}
-		// Every replica sits next to its source, strictly between its source and the next source.
 		for idx, s := range src {
 			prev := s.rank
 			next := ""
@@ -1069,10 +1030,8 @@ func TestEachReplicaTakesARankOfItsOwnInOrder(t *testing.T) {
 		}
 	}
 
-	// Start a server built at the head and move a replica issue between two others via PATCH /api/v1/issues/{key}.
 	handler := newCopyTestServer(t, database)
 	afterA := readProjectRanks("RNKA")
-	// Pick a replica issue (e.g. RNKA-5, replica 1 of RNKA-1) and place it between two other issues.
 	targetKey := replicaKey(t, "RNKA-1", np["RNKA"], 1)
 	afterKey := afterA[len(afterA)-2].key
 	beforeKey := afterA[len(afterA)-1].key
@@ -1117,7 +1076,6 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	})
 	storeVersionAsDelta(t, ctx, database.Pool, spec, 1)
 
-	// Populate search_text_versions from the real server writes.
 	if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 		t.Fatalf("FillToHorizon before copy: %v", err)
 	}
@@ -1125,8 +1083,6 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	if before == 0 {
 		t.Fatal("search_text_versions held 0 rows before copy")
 	}
-	// Make the first event's payload unreadable so FillToHorizon would stop at event 1 if the copy
-	// tried to empty and rebuild search_text_versions instead of replicating it.
 	if _, err := database.Pool.Exec(ctx, `
 		update events set payload = '{}'::jsonb where id = (select min(id) from events)
 	`); err != nil {
@@ -1146,7 +1102,6 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 	if after != before*copyTestMultiple {
 		t.Fatalf("search_text_versions holds %d rows after copy, want %d (%d * %d)", after, before*copyTestMultiple, before, copyTestMultiple)
 	}
-	// Every replica issue and comment must hold its own search_text_versions row with a matching search vector.
 	for r := range copyTestMultiple {
 		key := replicaKey(t, "STV-1", 3, r)
 		var n int
@@ -1171,7 +1126,6 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 		if commentRows == 0 {
 			t.Errorf("search_text_versions holds no matching comment row for %s", key)
 		}
-		// "copied" is a word of version 1's text alone: version 2 replaced it.
 		for _, named := range []struct {
 			number int
 			holds  bool
@@ -1193,7 +1147,6 @@ func TestCopyReplicatesSearchTextVersions(t *testing.T) {
 			}
 		}
 	}
-	// The fill cursor must have advanced to the copy's newest event.
 	var cursorID, maxEventID int64
 	if err := database.Pool.QueryRow(ctx, `select (select event_id from search_text_versions_fill where id = 1), (select max(id) from events)`).Scan(&cursorID, &maxEventID); err != nil {
 		t.Fatal(err)
@@ -1216,9 +1169,6 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 	ctx := context.Background()
 	const followerSession = "backfill-follower"
 
-	// writeSource writes project key with two issues and an ask on the first, and has a session
-	// follow the ask, through a server that stops before the test copies, so every row is one the
-	// server wrote with its node. It answers the ask's id.
 	writeSource := func(t *testing.T, database *store.Store, key string) string {
 		t.Helper()
 		var askID string
@@ -1236,8 +1186,6 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 				t.Fatalf("decode the ask from %s: %v", raw, err)
 			}
 			askID = ask.ID
-			// A person's sign-in may put any session on an ask's followers, and sends no body
-			// (api's changeAskFollower), so the test's signed-in login adds the session itself.
 			req := httptest.NewRequest(http.MethodPut, "/api/v1/asks/"+askID+"/followers/"+followerSession, nil)
 			req.Header.Set("X-Dispatch-User", "alice")
 			rec := httptest.NewRecorder()
@@ -1250,7 +1198,6 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 		}
 		return askID
 	}
-	// nodeRows counts the asks and ask_followers rows, and of each the rows that name no node.
 	type nodeRows struct {
 		Asks, AsksUnmarked, Followers, FollowersUnmarked int64
 	}
@@ -1304,8 +1251,6 @@ func TestTheCopyOfASettledCloneOwesNoDecisionsBackfill(t *testing.T) {
 		t.Errorf("the copy of the settled source holds %+v, want %+v: %d times the source's asks and followers, each naming its node", got, want, copyTestMultiple)
 	}
 
-	// The control: the same source, its ask's node columns null as a row a release before them
-	// wrote holds them, which the decisions step's backfill owes.
 	unsettled := storetest.Open(t)
 	askID := writeSource(t, unsettled, "OWED")
 	if _, err := unsettled.Pool.Exec(ctx, `update asks set node_kind = null, node_address = null where id = $1`, askID); err != nil {

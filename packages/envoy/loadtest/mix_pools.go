@@ -11,62 +11,38 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The pools of a saved mix's replay: the copy's own values a request draws that copy.json does
-// not hold, read from the copy's database before the window, or made up for a dry plan.
-
-// mixSourceRef is one source a question can be asked on: its kind and id.
 type mixSourceRef struct {
 	Kind string
 	ID   string
 }
 
-// mixPools are the copy's own values a request draws that copy.json does not hold: the ids of each
-// table an id hole names, by its pool name (mixIDTable.pool), the question-map sources of each
-// clone issue (replica 0), the words of its text, the documents, handoffs, blocks, versions and
-// repositories a document, handoff, block, version or github route names, the handoffs,
-// documents of two versions and deployed repositories a read's query names, and the issue each
-// row of a table of rows part of one issue is part of (correlate). A dry plan makes its own
-// (dryMixPools). read is whether loadMixPools read them from the copy, the one state in which
-// what they lack leaves a route out (gap).
 type mixPools struct {
-	ids     map[string][]string
-	sources map[string][]mixSourceRef
-	words   []string
-	// docs is each owner's documents, keyed by the owner the route names: an issue by its source
-	// (replica 0) key, since a replica issue holds the same slugs, or a project by its key, whose
-	// slugs already hold the replica suffix K4 gives a project document.
+	ids           map[string][]string
+	sources       map[string][]mixSourceRef
+	words         []string
 	docs          map[string][]mixDoc
-	docIssues     []string            // issue source keys that hold a document
-	docProjects   []string            // project keys that hold a document
-	phases        map[string][]string // issue source key -> its handoff phases
+	docIssues     []string
+	docProjects   []string
+	phases        map[string][]string
 	phaseIssues   []string
-	handoffs      map[string][]string // issue source key -> its handoff ids
+	handoffs      map[string][]string
 	handoffIssues []string
-	blockPairs    [][2]string // (artifact id, block id) the copy holds
-	versionPairs  [][2]string // (artifact id, version number) the copy holds
-	changePairs   [][2]string // (artifact id, its newest version number, 2 or more) the copy holds
-	repos         [][2]string // (owner, repo) the copy holds
-	deployRepos   []string    // owner/repo of the copy's deploys
-	// owned is, by the pool name of a table whose rows are each part of one issue
-	// (mixIDTable.Issue), the source key of each row's issue by the row's id; ids holds the same
-	// rows' ids in the order a draw takes them.
-	owned map[string]map[string]string
-	// uploadSizes are the sizes of the copy's file versions an upload of the replay draws its
-	// size from: the uploads of the mix's day, or on a copy of the seed its own (uploadWindow).
-	uploadSizes []int
-	dry         bool
-	read        bool
+	blockPairs    [][2]string
+	versionPairs  [][2]string
+	changePairs   [][2]string
+	repos         [][2]string
+	deployRepos   []string
+	owned         map[string]map[string]string
+	uploadSizes   []int
+	dry           bool
+	read          bool
 }
 
-// mixDoc is one document of an owner: its slug and the version numbers it holds.
 type mixDoc struct {
 	slug     string
 	versions []string
 }
 
-// mixIDPools are the tables of mixUUIDTables whose rows the copy holds, each once and in a stable
-// order: the pools of the copy's own ids an id hole's rest draws from. A table's index names it in
-// a dry plan's made-up ids.
 func mixIDPools() []mixIDTable {
 	seen := map[string]bool{}
 	var out []mixIDTable
@@ -94,8 +70,6 @@ func mixIDPools() []mixIDTable {
 	return out
 }
 
-// mixSourceTables pair a question source's kind with its table: the pools loadMixPools reads and the
-// dry question source draws from.
 var mixSourceTables = []struct{ Kind, Table string }{
 	{"artifact", "artifacts"},
 	{"ask", "asks"},
@@ -103,7 +77,6 @@ var mixSourceTables = []struct{ Kind, Table string }{
 	{"message", "messages"},
 }
 
-// dryMixPools are the pools of a plan that sends nothing: made-up ids, n of each table, and words.
 func dryMixPools(n int) mixPools {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, dry: true}
 	for ti, table := range mixIDPools() {
@@ -118,11 +91,8 @@ func dryMixPools(n int) mixPools {
 	return p
 }
 
-// mixPoolLimit bounds the ids read of each table.
 const mixPoolLimit = 50000
 
-// loadMixPools reads the pools of s from the copy's database at pgURL: those a draw of s's
-// entries takes a value from, and those a read's query of its mix names.
 func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, error) {
 	p := mixPools{ids: map[string][]string{}, sources: map[string][]mixSourceRef{}, docs: map[string][]mixDoc{}, phases: map[string][]string{},
 		handoffs: map[string][]string{}, owned: map[string]map[string]string{}, read: true}
@@ -139,7 +109,6 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	}
 	for _, table := range mixPlannedIDPools(s) {
-		// The tables, columns and conditions are mixUUIDTables', never input.
 		where := ""
 		if table.Where != "" {
 			where = " where " + table.Where
@@ -175,8 +144,6 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			}
 		}
 	}
-	// The documents, handoffs, blocks, versions and repositories the slug, phase, block, version
-	// and github routes name, so each path points at an item the copy holds (correlate).
 	issueDocKeys, projectDocKeys, phaseKeys := docRouteKeys(s.doc.Routes)
 	if err := loadMixDocs(ctx, conn, &p, issueDocKeys, false); err != nil {
 		return p, fmt.Errorf("mix pools: issue documents: %w", err)
@@ -232,9 +199,6 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 			return p, fmt.Errorf("mix pools: the rows of %s: %w", owned.table.pool(), err)
 		}
 	}
-	// The handoffs, documents of two versions and deployed repositories a read's query names
-	// (correlate, modeledQuery), read only where a read names them. A copy of the seed holds none of
-	// the issues the mix names, so there the handoffs are those of the seed's own issues.
 	switch keys := queryKeys(s, drawHandoffIDs); {
 	case s.seeded() && plannedQuery(s, drawHandoffIDs):
 		if err := loadMixHandoffs(ctx, conn, &p, mixSourceIssue("issue_key", 1), s.spans); err != nil {
@@ -258,13 +222,8 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	return p, nil
 }
 
-// mixDocPairLimit bounds the (artifact, block), (artifact, version) and repository rows read.
 const mixDocPairLimit = 20000
 
-// mixPlannedIDPools are the tables whose ids a draw of the planned entries or the document sockets
-// takes from the copy, each once, in mixIDPools' order: an id hole drawn by its spread's rest, but
-// one correlate fills with an item of the copy, and the {id} of a row part of an issue, which
-// loadMixPools reads with that issue (mixPlannedOwnedPools).
 func mixPlannedIDPools(s *mixSetup) []mixIDTable {
 	named := map[string]bool{}
 	if s.docSockets > 0 {
@@ -289,15 +248,11 @@ func mixPlannedIDPools(s *mixSetup) []mixIDTable {
 	return out
 }
 
-// mixOwnedPool is a table whose rows are each part of one issue (mixIDTable.Issue) that planned
-// entries name an {id} of beside the issue, and the ids their spreads name as top, which
-// loadMixPools reads first.
 type mixOwnedPool struct {
 	table mixIDTable
 	top   []string
 }
 
-// mixPlannedOwnedPools are the owned pools of the planned entries (correlateOwned), by pool name.
 func mixPlannedOwnedPools(s *mixSetup) []mixOwnedPool {
 	byPool := map[string]*mixOwnedPool{}
 	for _, e := range s.entries {
@@ -321,15 +276,12 @@ func mixPlannedOwnedPools(s *mixSetup) []mixOwnedPool {
 	return out
 }
 
-// loadMixOwned reads up to mixPoolLimit rows of owned's table with the source key of each one's
-// issue, the ids its spreads name first.
 func loadMixOwned(ctx context.Context, conn *pgx.Conn, p *mixPools, owned mixOwnedPool, spans map[string]int) error {
 	t := owned.table
 	where := ""
 	if t.Where != "" {
 		where = " and " + t.Where
 	}
-	// The tables, columns, expressions and conditions are mixUUIDTables', never input.
 	rows, err := conn.Query(ctx, `select `+t.Column+`::text, `+t.Issue+` from public.`+t.Table+` where `+t.Issue+` is not null`+where+
 		` and `+mixSourceIssue(t.Issue, 3)+
 		` order by (`+t.Column+`::text = any($1)) desc, md5(`+t.Column+`::text) limit $2`, owned.top, mixPoolLimit, spans)
@@ -347,16 +299,11 @@ func loadMixOwned(ctx context.Context, conn *pgx.Conn, p *mixPools, owned mixOwn
 	return err
 }
 
-// mixQueryRead is a read whose query the step reads the pools of, and the spreads it draws its
-// holes by.
 type mixQueryRead struct {
 	query mixReadQuery
 	keys  []mixKeySpread
 }
 
-// mixQueryReads are every route of s's mix, which a plan made before the pools are read holds as
-// an entry whatever they lack, and every entry of s, a -mix-change target drawn by its source's
-// spreads among them.
 func mixQueryReads(s *mixSetup) []mixQueryRead {
 	var out []mixQueryRead
 	for i := range s.doc.Routes {
@@ -373,8 +320,6 @@ func plannedQuery(s *mixSetup, draw mixQueryDraw) bool {
 	return slices.ContainsFunc(mixQueryReads(s), func(read mixQueryRead) bool { return read.query.uses(draw) })
 }
 
-// queryKeys are the top {key} values of the reads whose query template holds draw
-// (mixQueryReads), so loadMixPools reads what those issues hold.
 func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
 	var keys []string
 	for _, read := range mixQueryReads(s) {
@@ -388,15 +333,11 @@ func queryKeys(s *mixSetup, draw mixQueryDraw) []string {
 	return keys
 }
 
-// mixSourceIssue is the condition that the issue key expr names is a source issue of the copy, of
-// replica 0: its number is within its project's span, which the jsonb parameter $param holds by
-// project (mixSetup.spans).
 func mixSourceIssue(expr string, param int) string {
 	return fmt.Sprintf(`exists (select 1 from jsonb_each_text($%d::jsonb) span where split_part(%s, '-', 1) = span.key and split_part(%s, '-', 2)::bigint between 1 and span.value::bigint)`,
 		param, expr, expr)
 }
 
-// loadMixHandoffs reads the handoff ids of each issue cond keeps, cond's one parameter $1 arg.
 func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, cond string, arg any) error {
 	rows, err := conn.Query(ctx, `select issue_key, array_agg(id::text order by md5(id::text)) from public.handoffs where `+cond+` group by issue_key order by issue_key`, arg)
 	if err != nil {
@@ -412,8 +353,6 @@ func loadMixHandoffs(ctx context.Context, conn *pgx.Conn, p *mixPools, cond stri
 	return err
 }
 
-// docRouteKeys are the top {key} values of the mix's slug, phase, project-document and github
-// routes, by owner kind, so loadMixPools reads those owners' documents and handoffs.
 func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string) {
 	for i := range routes {
 		rt := &routes[i]
@@ -443,8 +382,6 @@ func docRouteKeys(routes []mixRoute) (issueKeys, projectKeys, phaseKeys []string
 	return
 }
 
-// loadMixDocs reads the documents (their slug and version numbers) of the owners keys names: an
-// issue by issue_key, or a project by project_key with no issue.
 func loadMixDocs(ctx context.Context, conn *pgx.Conn, p *mixPools, keys []string, project bool) error {
 	if len(keys) == 0 {
 		return nil
@@ -511,7 +448,6 @@ func loadMixPairs(ctx context.Context, conn *pgx.Conn, q string) ([][2]string, e
 
 var mixWordShape = regexp.MustCompile(`[A-Za-z]{4,}`)
 
-// mixWords are the distinct words of four letters or more of texts, lower case, in order.
 func mixWords(texts []string) []string {
 	seen := map[string]bool{}
 	var out []string

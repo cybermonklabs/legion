@@ -13,9 +13,6 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// The judge's exit statuses beside its verdict's (exitAllPass, exitFailed, exitUnmeasured), so no
-// status of a judge that judged nothing reads as a verdict: an input it could not read or write,
-// and a flag it refused.
 const (
 	exitJudgeInputError = 3
 	exitJudgeUsage      = 4
@@ -25,8 +22,6 @@ func runJudge(args []string) error {
 	return judgeStatus(judgeCommand(context.Background(), args, googleTokenSource, loggingQuota))
 }
 
-// judgeStatus is err under the judge's exit status: its verdict's, the usage's for a flag the
-// parser refused, and the input error's for any other error.
 func judgeStatus(err error) error {
 	var withStatus exitStatusError
 	var help commandHelp
@@ -40,10 +35,6 @@ func judgeStatus(err error) error {
 	return exitStatusError{status: exitJudgeInputError, err: err}
 }
 
-// judgeCommand is loadgen judge with where its Google access tokens come from and how far apart its
-// Cloud Logging reads go: the command reads with googleTokenSource at loggingQuota, a test with a
-// static source and no wait. It ends with the run's verdict as an exitStatusError (1 a fail, 2 an
-// unmeasured), nil when every gated measure passed, and a refused flag under exitJudgeUsage.
 func judgeCommand(ctx context.Context, args []string, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
 	usage := func(err error) error { return exitStatusError{status: exitJudgeUsage, err: err} }
 	fs := newCommandFlagSet("judge", "", "")
@@ -188,8 +179,6 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	}
 }
 
-// reportOf is report.json of a run judged from in: its identity, its measures, and the sections
-// in carries beside them, the sizing made from its readings and measures.
 func reportOf(in judgeInput, run reportRun, measures []measure) report {
 	run.FamiliesVersion, run.NamedChanges = familiesVersion, in.NamedChanges
 	return report{Schema: reportSchema, Run: run, Measures: measures, Fleet: in.Fleet, CPU: reportCPUOf(in.CPU, in.CPUFile),
@@ -197,17 +186,11 @@ func reportOf(in judgeInput, run reportRun, measures []measure) report {
 		DisturbedPods: in.DisturbedPods, Sizing: sizingOf(in, measures), FixturePreparation: in.FixturePreparation}
 }
 
-// cloudsqlDiskReadOpsMetric and cloudsqlDiskWriteOpsMetric are Cloud Monitoring's delta counts of
-// the instance's disk read and write operations. judge -job sums each over the window for R3's
-// disk-operations diagnostic.
 const (
 	cloudsqlDiskReadOpsMetric  = "cloudsql.googleapis.com/database/disk/read_ops_count"
 	cloudsqlDiskWriteOpsMetric = "cloudsql.googleapis.com/database/disk/write_ops_count"
 )
 
-// writeDiskOpsIntoJudgeInput sums the instance's disk read and write operations over [ws, we) into
-// judge-input.json, so the file's R3 diagnostics hold them, and returns both so the judge need not
-// decode the file again.
 func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance, step string, ws, we time.Time) (float64, float64, error) {
 	databaseID := cloudsqlDatabaseID(project, instance)
 	readPts, err := readCloudSQLSeries(ctx, shortClient, api, tokens, project, cloudsqlDiskReadOpsMetric, databaseID, ws, we)
@@ -235,8 +218,6 @@ func writeDiskOpsIntoJudgeInput(ctx context.Context, api string, tokens oauth2.T
 	return readOps, writeOps, nil
 }
 
-// sumCloudSQLPoints is the sum of the aligned points' values: each disk-ops point is a window-
-// minute delta, so their sum over the window is the total operations.
 func sumCloudSQLPoints(points []cloudsqlPoint) float64 {
 	var total float64
 	for _, p := range points {

@@ -135,8 +135,6 @@ func (ts *vmTargets) Set(value string) error {
 	}
 	for _, prev := range *ts {
 		if prev.machineRole == t.machineRole {
-			// Report an ordinary hostname, not a malformed target (which could
-			// include user info, a query or other parts of a pasted URL).
 			if !strings.ContainsFunc(t.host, func(r rune) bool {
 				return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '.' && r != '-' && r != '_'
 			}) {

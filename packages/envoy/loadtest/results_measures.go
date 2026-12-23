@@ -7,16 +7,11 @@ import (
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
-// The results family: the two routes that read an issue's checks with their results (both serve
-// readIssueChecks), judged together, each route also reported alone.
 var resultsRoutes = []struct{ method, pattern string }{
 	{"GET", "/api/v1/issues/{key}/results"},
 	{"GET", "/api/v2/issues/{key}/checks"},
 }
 
-// The results family's measure ids and limits: the read family's p95 and p99, and 1 request in
-// 1,000 with a 5xx answer. The family is judged from resultsFamilyJudged requests in the window:
-// under it one 5xx answer already passes 1 in 1,000.
 const (
 	measureResultsP95     = "results.p95"
 	measureResultsP99     = "results.p99"
@@ -28,20 +23,13 @@ const (
 	resultsFamilyJudged   = 1000
 )
 
-// githubRequestsMetric is the server's count of its calls to GitHub, by installation, resource,
-// caller kind and status class; githubResultsCaller is the caller kind of the results read. The
-// load test does not import the server, so TestThePerReadCounterAndCallerAreTheServers holds
-// these to the server's own names.
 const (
 	githubRequestsMetric = "envoy_dispatch_github_requests_total"
 	githubResultsCaller  = "results"
 )
 
-// The GitHub measures' ids, and the shares of an installation's hourly limit each budget line
-// holds its calls to: half the limit (gated), 80% in the busiest hour (gated for a window of one
-// hour) and 40% (reported).
 const (
-	githubBudgetIDFormat   = "github.%s.%s.%s" // installation label, counter, line
+	githubBudgetIDFormat   = "github.%s.%s.%s"
 	measureGitHubApp       = "github.app.calls_per_hour"
 	measureFakeUnhandled   = "github.fake.unhandled"
 	githubBudgetShare      = 0.5
@@ -59,11 +47,6 @@ func keepResults(labels map[string]string) bool {
 	return false
 }
 
-// resultsMeasures are, for a run whose mix holds a results route, the results family's three
-// gated measures and each route's p95 and p99 reported ungated; and, for a run that named the
-// GitHub fake, the GitHub requests of each results read. A run whose mix holds neither route has no
-// family line, as a family the mix does not hold has none, while one whose mix holds a route and
-// that served under 1,000 of them is unmeasured, so it cannot pass.
 func resultsMeasures(in judgeInput) []measure {
 	gated := []struct {
 		id    string
@@ -100,8 +83,6 @@ func resultsMeasures(in judgeInput) []measure {
 	return out
 }
 
-// resultsFamilyMeasures are the family's three gated measures over family, the two routes'
-// histogram, unmeasured under resultsFamilyJudged requests, and each route's p95 and p99 ungated.
 func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasured func(id, unit string, limit float64, reason string) measure) []measure {
 	var out []measure
 	if family.Count < resultsFamilyJudged {
@@ -134,11 +115,6 @@ func resultsFamilyMeasures(delta map[string]float64, family seriesHist, unmeasur
 	return out
 }
 
-// githubRequestsPerRead is the GitHub requests the server counted under the caller kind results
-// in the window over the results family's reads. The counter's family and the caller kind results
-// came in one change, and the counter makes a series on its first call, so a window that holds the
-// family and no results series counted no results request: 0. A window without the family is from
-// a server with no call counter, which is unmeasured, never 0.
 func githubRequestsPerRead(delta map[string]float64, reads float64) measure {
 	limit := 0.0
 	m := measure{ID: measureResultsPerRead, Unit: unitCount, Limit: &limit, Comparison: compareAtMost, Gated: true}
@@ -172,10 +148,6 @@ func githubRequestsPerRead(delta map[string]float64, reads float64) measure {
 	return m
 }
 
-// githubBudgetMeasures are, for a run that named the GitHub fake, each installation's two
-// budgets as calls an hour over the measured window, from the fake's counts at its start and its
-// end; the App's own calls an hour, which GitHub names no limit for; and the requests the fake had
-// no route for.
 func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure {
 	unhandledLimit := 0.0
 	span := window.To.Sub(window.From)
@@ -220,8 +192,6 @@ func githubBudgetMeasures(fake *githubFakeWindow, window reportWindow) []measure
 		appCalls -= byToken[githubfake.TokenAppJWT]
 	}
 	out = append(out, diagnostic(measureGitHubApp, perHour(appCalls), unitCallsPerHour))
-	// Every path the fake had no route for since it started, the server's start included, not
-	// only those of the window: a path the routes miss is a defect of the fake whenever it comes.
 	out = append(out, atMostMeasure(measureFakeUnhandled, float64(fake.To.Unhandled), unhandledLimit, unitCount))
 	return out
 }

@@ -78,9 +78,6 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 		}
 		return 0, false
 	}
-	// The deploy write is the only backend of the test's database that can wait on a lock, so its
-	// first wait there is on the deploy lock: a wait under another label, or a write that ends
-	// without one while the holder keeps the lock, fails at once rather than at the wait's bound.
 	probe := &lockSampler{}
 	firstWait := testwait.Until(t, "the deploy write to wait on a lock (the waits of the test's database)", func() (ungrantedSample, bool) {
 		select {

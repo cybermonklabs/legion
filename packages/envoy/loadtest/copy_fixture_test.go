@@ -25,20 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyFixtureScale is the cmd/dispatch-seed scale of the shared fixture: the smallest of the
-// seed's scales whose data set holds every kind of R1 and a comment of one project naming another
-// project's issue (TestACrossProjectLinkStaysInItsReplica), which is what the copy tests read of
-// it; the seed keeps every figure at one at least, so each kind stays at any scale.
 const copyFixtureScale = "0.001"
 
-// copyFixtureTemplateKey identifies the storetest.OpenFrom template database built once per test
-// binary and cloned via file_copy for every Part B test that shares the fixture.
 const copyFixtureTemplateKey = "loadtest-copy-fixture-scale-0.001"
 
-// copyFixturePlannedRE reads how many issues cmd/dispatch-seed planned from its report.
 var copyFixturePlannedRE = regexp.MustCompile(`(?m)^planned (\d+) issues`)
 
-// copyFixtureKinds lists every R1 kind the shared copy fixture must hold (> 0 rows each).
 var copyFixtureKinds = []string{
 	copyKindIssues,
 	copyKindDocuments,
@@ -52,11 +44,6 @@ var copyFixtureKinds = []string{
 	"embeddings",
 }
 
-// openCopyFixture returns a storetest-isolated database cloned from the shared Part B fixture:
-// migrated and populated by `cmd/dispatch-seed --scale copyFixtureScale` (built with go build via
-// cmdtest), augmented with check_results recorded through POST /api/v1/issues/{key}/results of a
-// server built at HEAD, plus stored sessions (session_titles, session_owners) so every kind of R1
-// is present. The template is built once per test binary and cloned per test via storetest.OpenFrom.
 func openCopyFixture(t testing.TB) *store.Store {
 	t.Helper()
 	seedBin := cmdtest.BuildCommand(t, cmdtest.Command{
@@ -71,7 +58,6 @@ func openCopyFixture(t testing.TB) *store.Store {
 func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 	ctx := context.Background()
 
-	// 1. Run cmd/dispatch-seed --scale copyFixtureScale (which migrates and fills the empty template DB).
 	cmd := exec.CommandContext(ctx, seedBin, "--database-url", databaseURL, "--scale", copyFixtureScale)
 	var out bytes.Buffer
 	cmd.Stdout = &out
@@ -80,9 +66,6 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 		return fmt.Errorf("dispatch-seed --scale %s failed: %w\n%s", copyFixtureScale, err, out.String())
 	}
 
-	// 2. Open the seeded template DB and add check_results through POST /api/v1/issues/{key}/results
-	// of a Dispatch server built at HEAD (since dispatch-seed writes no check_results), plus
-	// session_titles and session_owners for seeded sessions.
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("open seeded fixture template: %w", err)
@@ -110,10 +93,6 @@ func populateCopyFixtureTemplate(seedBin, databaseURL string) error {
 	return nil
 }
 
-// addFixtureCheckResults starts an in-process Dispatch API server at HEAD on database, uploads a
-// Verification document to three seeded open issues across projects (a closed issue takes no
-// upload), and records check_results through POST /api/v1/issues/{key}/results, then shuts down
-// the server cleanly.
 func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	srvCtx, cancel := context.WithCancel(ctx)
 	broker := events.NewBroker()
@@ -204,8 +183,6 @@ func addFixtureCheckResults(ctx context.Context, database *store.Store) error {
 	return nil
 }
 
-// addFixtureStoredSessions populates session_titles and session_owners for seeded agent sessions
-// (which dispatch-seed does not write directly), so R1's stored-sessions kinds are non-empty.
 func addFixtureStoredSessions(ctx context.Context, database *store.Store) error {
 	rows, err := database.Pool.Query(ctx, `
 		select distinct actor->>'id'
@@ -251,8 +228,6 @@ func addFixtureStoredSessions(ctx context.Context, database *store.Store) error 
 	return nil
 }
 
-// verifyCopyFixtureKinds checks that database holds at least one row for every kind of R1,
-// returning an error naming every missing kind.
 func verifyCopyFixtureKinds(ctx context.Context, pool *store.Pool) (map[string]int64, error) {
 	counts := make(map[string]int64, len(copyFixtureKinds))
 	var missing []string
@@ -290,8 +265,6 @@ func TestCopyFixtureHoldsEveryKind(t *testing.T) {
 	}
 	t.Logf("fixture R1 counts: %v", counts)
 
-	// Negative control: empty check_results and confirm verifyCopyFixtureKinds refuses the fixture
-	// naming check_results.
 	if _, err := database.Pool.Exec(ctx, `delete from check_results`); err != nil {
 		t.Fatalf("delete check_results for negative control: %v", err)
 	}

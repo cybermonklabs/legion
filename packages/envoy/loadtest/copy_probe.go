@@ -18,22 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Part B step 6: the probe projects (PROBEA and PROBEB).
-//
-// PROBEA and PROBEB are private projects written through the Dispatch server's HTTP API as the
-// copy's service identity after the server starts, then switched to visibility = 'private' with
-// project_access rows by SQL (no API route sets them, internal/dispatch/access/store.go:310).
-// Readers: probe-a@probe.invalid (full member of PROBEA alone) and probe-ab@probe.invalid (full
-// member of both). Every text of PROBEB carries probeb<nonce>. The fixed probe-pop population
-// (labelled issues, their open asks, text holding probepop<nonce>) and one reference to PROBEA-1
-// from PROBEB establish the expected counts of Part E's table in copy.json apart from Kinds.
-
-// probeServiceActor is the session actor sent in write bodies when authenticating with a bearer
-// token rather than as a person.
 var probeServiceActor = sessionActor("loadgen-copy")
 
-// probeIssueSizeCaps bound synthetic P50/P95 probe issue sizes so every write stays comfortably
-// below Dispatch's 1 MiB request-body cap while matching the clone's distribution.
 const (
 	probeDefaultP50Bytes = 512
 	probeDefaultP95Bytes = 4096
@@ -101,8 +87,6 @@ func (c *probeAPIClient) doJSON(ctx context.Context, method, path string, body m
 	return nil
 }
 
-// generateProbeNonce produces a 12-hex-character lowercase nonce so probeb<nonce> and
-// probepop<nonce> are single ASCII lexemes in Postgres english text search.
 func generateProbeNonce() (string, error) {
 	var b [6]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -111,8 +95,6 @@ func generateProbeNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// probeSpecText builds valid markdown prose of approximately targetBytes carrying the required
-// tokens (e.g. probeb<nonce> for PROBEB) and an optional revision token for multi-version edits.
 func probeSpecText(heading string, targetBytes int, required []string, seed uint64) string {
 	var b strings.Builder
 	b.WriteString("# ")
@@ -143,9 +125,6 @@ func probeSpecText(heading string, targetBytes int, required []string, seed uint
 	return b.String()
 }
 
-// writeProbeNotes creates probe-notes.md on issueKey with content and summary, then revises its
-// revision token to docVersions versions, each edit's summary carrying summarySuffix. It returns
-// the artifact's id. The a1 and b1 probe projects share this loop.
 func writeProbeNotes(ctx context.Context, api *probeAPIClient, issueKey, content, summary, summarySuffix string, docVersions int) (string, error) {
 	var notes struct {
 		Artifact struct {
@@ -174,11 +153,6 @@ func writeProbeNotes(ctx context.Context, api *probeAPIClient, issueKey, content
 	return notes.Artifact.ID, nil
 }
 
-// writeProbeProjects executes Part B step 6: creates PROBEA and PROBEB through the server's HTTP
-// API using the clone's size distributions (with one issue in each project sized to the clone's
-// 95th percentile of issue bytes), marks both private and grants project_access by SQL, and fills
-// rec.Probe with the readers, nonce, per-project kind counts (apart from rec.Kinds), and expected
-// counts for every query of Part E's count table.
 func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRecord, client *http.Client, baseURL string, serviceHeader http.Header, nonce string) error {
 	if database == nil {
 		return errors.New("writeProbeProjects requires a database")
@@ -197,8 +171,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		}
 	}
 
-	// Ensure the two probe readers exist as full members before creating the projects so
-	// default_assignee can name probeReaderAB whether authenticating with a bearer token or header.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into people (email, member_kind)
 		values ($1, 'full'), ($2, 'full')
@@ -244,19 +216,12 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 
 	markerB := probeMarkerPrefix + nonce
 	popWord := probePopPrefix + nonce
-	// rankWord1 and rankWord2 are the two nonce-made words of Part E's reversed-rank search. Three
-	// issues hold both in their title, repeated 3, 2 and 1 times, so the head's ts_rank_cd
-	// (api/search.go searchKeywordRank) ranks them highest, middle, lowest. The middle is in
-	// PROBEB, so a server that leaked PROBEB's rows to a reader of PROBEA alone would show it that
-	// PROBEB document ranked between its two PROBEA results: the reversed rank the probe counts
-	// (probe.rankRead).
 	rankWord1 := probeRankPrefix1 + nonce
 	rankWord2 := probeRankPrefix2 + nonce
 
 	type createdIssue struct {
 		Key string `json:"key"`
 	}
-	// --- Project PROBEA ---
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key":              probeProjectA,
 		"name":             "Probe Project A",
@@ -265,9 +230,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("create %s: %w", probeProjectA, err)
 	}
 
-	// PROBEA-1: probe-pop labelled, in_progress (1 unprioritized in-flight fault), title holds
-	// popWord (1 issue search hit), secondary doc with versions holds popWord (1 doc search hit),
-	// comment holds popWord (1 comment search hit), open ask holds popWord (1 ask search hit).
 	var a1 createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": probeProjectA,
@@ -302,8 +264,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("ask on %s: %w", a1.Key, err)
 	}
 
-	// PROBEA-2: probe-pop labelled, sized at the clone's 95th percentile of issue bytes, with a
-	// comment referencing PROBEA-1 and an open ask.
 	a2Title := "Glacier tide gauge survey"
 	a2Comment := "Cross-check baseline recorded on dispatch://" + a1.Key + "."
 	a2Ask := "Confirm gauge datum before winter freeze?"
@@ -331,7 +291,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("ask on %s: %w", a2.Key, err)
 	}
 
-	// PROBEA-3: unlabelled issue outside the probe-pop label population.
 	var a3 createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": probeProjectA,
@@ -347,7 +306,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("comment on %s: %w", a3.Key, err)
 	}
 
-	// --- Project PROBEB (every text carries markerB = probeb<nonce>) ---
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key":              probeProjectB,
 		"name":             "Probe Project B " + markerB,
@@ -356,8 +314,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("create %s: %w", probeProjectB, err)
 	}
 
-	// PROBEB-1: probe-pop labelled, in_progress, carries markerB and popWord, references PROBEA-1
-	// once from a comment, multi-version secondary doc, open ask.
 	var b1 createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": probeProjectB,
@@ -389,8 +345,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("ask on %s: %w", b1.Key, err)
 	}
 
-	// PROBEB-2: probe-pop labelled, sized at the clone's 95th percentile of issue bytes, with a
-	// comment holding popWord and two open asks (all carrying markerB).
 	b2Title := "Foundry furnace thermocouple " + markerB
 	b2Comment := "Thermocouple reading " + markerB + " recorded for " + popWord + "."
 	b2Ask1 := "Calibrate furnace probe " + markerB + " before pour?"
@@ -421,7 +375,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		}
 	}
 
-	// PROBEB-3: probe-pop labelled, in_progress (second unprioritized in-flight issue in PROBEB).
 	var b3 createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": probeProjectB,
@@ -443,7 +396,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("comment on %s: %w", b3.Key, err)
 	}
 
-	// PROBEB-4: unlabelled issue carrying markerB.
 	var b4 createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": probeProjectB,
@@ -459,11 +411,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("comment on %s: %w", b4.Key, err)
 	}
 
-	// The reversed-rank fixtures: three issues holding both rank words in their title, repeated 3,
-	// 2 and 1 times, so ts_rank_cd ranks the PROBEA high issue above the PROBEB middle issue above
-	// the PROBEA low issue. None is labelled probe-pop, holds popWord, is in_progress, opens an ask
-	// or references PROBEA-1, so none changes any count query's expected count. The PROBEB middle
-	// issue carries markerB in its title and spec.
 	rankBoth1 := rankWord1 + " " + rankWord2
 	var rankAHi, rankALo, rankBMid createdIssue
 	if err := api.doJSON(ctx, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -491,13 +438,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("create %s rank-middle: %w", probeProjectB, err)
 	}
 
-	// Part E's answers-poll fixture: a PROBEA agent session delivered a PROBEA comment and a PROBEB
-	// comment. The comments are written through the API (their comment.created events exist); the
-	// copy server runs no outbox, so their delivery to the session is planted by setting the
-	// events' published_destinations to the session's topic (contracts.LegacyAgentSubject:
-	// "notifications.agent." + session, internal/contracts/generated.go). A server that read the
-	// session's delivered events without the reader's access would answer a reader of PROBEA alone
-	// with the PROBEB comment; the head reads them by that access (sessionanswers.List).
 	type createdComment struct {
 		ID string `json:"id"`
 	}
@@ -523,8 +463,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		return fmt.Errorf("plant answers-poll session delivery: %w", err)
 	}
 
-	// Switch PROBEA and PROBEB to private and grant project_access by SQL (no API route sets
-	// visibility = 'private', internal/dispatch/access/store.go:310).
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin probe visibility tx: %w", err)
@@ -572,8 +510,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 		Rank: copyProbeRank{
 			Words: []string{rankWord1, rankWord2},
 			Order: []copyProbeRankOrder{
-				// probe-a sees its two PROBEA results alone; a server that leaked the PROBEB
-				// middle issue to it would rank that issue between them, which reverses them.
 				{Reader: probeReaderA, Results: []string{rankAHi.Key, rankALo.Key}},
 				{Reader: probeReaderAB, Results: []string{rankAHi.Key, rankBMid.Key, rankALo.Key}},
 			},
@@ -584,7 +520,6 @@ func writeProbeProjects(ctx context.Context, database *store.Store, rec *copyRec
 }
 
 func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeCount, error) {
-	// Each kind is counted for both probe projects in one pass, a filter per project.
 	queries := []struct {
 		kind string
 		sql  string
@@ -607,7 +542,6 @@ func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeC
 			copyProbeCount{Project: probeProjectA, Kind: q.kind, Count: a},
 			copyProbeCount{Project: probeProjectB, Kind: q.kind, Count: b})
 	}
-	// A probe project seeds no agent sessions, so these kinds are 0 with no read.
 	for _, kind := range []string{copyKindSessionTitles, copyKindSessionOwners} {
 		out = append(out,
 			copyProbeCount{Project: probeProjectA, Kind: kind, Count: 0},
@@ -616,12 +550,9 @@ func readProbeProjectCounts(ctx context.Context, pool *store.Pool) ([]copyProbeC
 	return out, nil
 }
 
-// readProbeExpectations computes every count query of Part E's table for both probe readers from
-// the exact stored populations in PROBEA and PROBEB.
 func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) ([]copyProbeExpectation, error) {
 	popWord := probePopPrefix + nonce
 
-	// 1. GET /api/v1/issues?label=probe-pop&limit=1 (total)
 	var labelledA, labelledB int64
 	if err := pool.QueryRow(ctx, `
 		select
@@ -633,7 +564,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 		return nil, fmt.Errorf("count probe-pop issues: %w", err)
 	}
 
-	// 2 & 3. GET /api/v1/asks/open?project=PROBEA and ?project=PROBEB (count)
 	var openAsksA, openAsksB int64
 	if err := pool.QueryRow(ctx, `
 		select
@@ -647,7 +577,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 		return nil, fmt.Errorf("count probe open asks: %w", err)
 	}
 
-	// 4. GET /api/v1/search?q=probepop<nonce>&keywords_only=true (total)
 	var searchA, searchB int64
 	if err := pool.QueryRow(ctx, `
 		with q as (select websearch_to_tsquery('english', $3) as tsq),
@@ -670,8 +599,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 		return nil, fmt.Errorf("count probe search hits: %w", err)
 	}
 
-	// 5 & 6. GET /api/v1/priorities?project=PROBEA&summary=true and ?project=PROBEB&summary=true
-	// (work_under_no_priority.count and priority_work_parked.count)
 	var unprioritizedA, unprioritizedB int64
 	if err := pool.QueryRow(ctx, `
 		select
@@ -685,7 +612,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 	}
 	const parkedA, parkedB int64 = 0, 0
 
-	// 7. GET /api/v1/issues/PROBEA-1/references (count of linked_from nodes referencing PROBEA-1)
 	var refsA, refsB int64
 	if err := pool.QueryRow(ctx, `
 		with incoming as (
@@ -711,8 +637,6 @@ func readProbeExpectations(ctx context.Context, pool *store.Pool, nonce string) 
 		return nil, fmt.Errorf("count probe references to %s: %w", probeA1, err)
 	}
 
-	// The count reads' query strings come from the probe's own inventory (probe.go's probeReads,
-	// keyed by probeRead.query()), so the probe and copy.json name every count read the same way.
 	reads := probeReads(nonce)
 	pick := func(family routeFamily, contains string) string {
 		for _, rd := range reads {

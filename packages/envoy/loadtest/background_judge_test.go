@@ -1,7 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/docs/*.go TestThePrewindowPhaseIsJudgedByEachLoopAndPod reads the server's compaction tail from its source
-
 import (
 	"slices"
 	"strings"
@@ -9,11 +7,6 @@ import (
 	"time"
 )
 
-// prewindowRun is the Background work of a run at multiple m whose phase of T 10m wrote its last
-// write at a fixed time and found its pods gone stops seconds after it: each covered loop's start
-// count is start(def, its base), against a base of the same phase at multiple 1 whose counts are
-// baseOf(def) and whose one pod stopped baseStop seconds after its last write. A loop for which
-// start or baseOf answers a negative count is unmeasured in that file.
 func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(def backgroundLoopDef, base int64) int64, stops []float64, baseStop float64) reportBackground {
 	last := time.Date(2026, 12, 20, 10, 10, 0, 0, time.UTC)
 	base := &backgroundFile{Phase: backgroundPhaseStart, Multiple: 1,
@@ -40,7 +33,6 @@ func prewindowRun(m int, baseOf func(def backgroundLoopDef) int64, start func(de
 	return reportBackground{Start: startFile, Prewindow: p}
 }
 
-// judgedLoops are the loops of backgroundLoops whose start the judge holds to M times its base.
 func judgedLoops() []backgroundLoopDef {
 	var out []backgroundLoopDef
 	for _, def := range backgroundLoops {
@@ -51,8 +43,6 @@ func judgedLoops() []backgroundLoopDef {
 	return out
 }
 
-// startID is the id of def's start measure: its share of M times its base where only the lower
-// side is gated, else its deviation from it.
 func startID(def backgroundLoopDef) string {
 	if def.lowerOnly != "" {
 		return "background." + def.name + ".start_share"
@@ -60,7 +50,6 @@ func startID(def backgroundLoopDef) string {
 	return "background." + def.name + ".start_deviation"
 }
 
-// timesBase is a start count of m times the base, every loop's as the phase and the raise make it.
 func timesBase(m int64) func(backgroundLoopDef, int64) int64 {
 	return func(_ backgroundLoopDef, b int64) int64 { return m * b }
 }
@@ -215,7 +204,6 @@ func TestThePrewindowPhaseIsJudgedByEachLoopAndPod(t *testing.T) {
 	}
 }
 
-// phaseStarts are the start measures of the loops the phase feeds and does not raise.
 func phaseStarts(judged []backgroundLoopDef) []string {
 	var ids []string
 	for _, def := range judged {

@@ -128,7 +128,6 @@ func openDocsDriveRun(args []string) error {
 	return openDocsDriveRunWith(ctx, args, openDocsDriveDeps{stdout: os.Stdout, stderr: os.Stderr})
 }
 
-// openDocsDefaultPeak is the peak of the reading the binary carries, as the help states it.
 func openDocsDefaultPeak() string {
 	mix, err := openDocsParseMix(openDocsDefaultMixName, openDocsDefaultMix)
 	if err != nil {

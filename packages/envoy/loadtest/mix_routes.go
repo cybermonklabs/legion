@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The replay's tables of the server's routes (mix_replay.go), each held to the server's own by a
-// test of server_routes_test.go: what each hole of a path names, the writes it has a body for and
-// what each read sends in its query.
-
-// The resolvers of a path's holes.
 const (
 	resolveIssue   = "issue"
 	resolveProject = "project"
@@ -23,18 +18,12 @@ const (
 	resolveText    = "text"
 )
 
-// mixIDTable is the stored row an id hole names: its table, the column its value is and Where the
-// rows of that table of the hole's kind ("" for every row); or no Table, and Why the replay can
-// name no such row of the copy. Issue, for a row that is part of one issue, is the expression of
-// that issue's key, which a route that names the issue beside the row is sent with
-// (correlateOwned).
 type mixIDTable struct {
 	Table, Column, Where string
 	Issue                string
 	Why                  string
 }
 
-// pool names the pool of the copy's own ids of t (mixPools.ids).
 func (t mixIDTable) pool() string {
 	if t.Where == "" {
 		return t.Table
@@ -42,19 +31,11 @@ func (t mixIDTable) pool() string {
 	return t.Table + " where " + t.Where
 }
 
-// How the copy holds the rows an id hole names, by its rule (copyRules): each replica writes its
-// own row under the replica's id (copyReplicaID), or the copy keeps the clone's row once, under
-// the id production gave it.
 const (
 	mixIDReplicated = "replicated"
 	mixIDOnce       = "once"
 )
 
-// held is how the copy holds t's rows, mixIDReplicated or mixIDOnce, or "" and why it holds none
-// a request could name. A replica's row holds an id of its own only in a uuid column (UUIDCols),
-// which the copy writes through loadtest_copy.uid; it writes a text id, as a block's, through
-// loadtest_copy.ids, which keeps it as the clone holds it, so the production value names the
-// clone's row (columnExpr).
 func (t mixIDTable) held() (how, why string) {
 	if t.Table == "" {
 		return "", t.Why
@@ -73,18 +54,13 @@ func (t mixIDTable) held() (how, why string) {
 	return mixIDOnce, ""
 }
 
-// mixUUIDTables are what each id hole ({id}, {room} or {block_id}) names, by the path segment
-// before it. TestEveryIDHoleOfTheServerNamesATable holds it to every such hole of the server's
-// workload routes and to the kind each route states its {id} is.
 var mixUUIDTables = map[string]mixIDTable{
-	"agent-tokens": {Table: "agent_tokens", Column: "id"},
-	"artifacts":    {Table: "artifacts", Column: "id"},
-	"asks":         {Table: "asks", Column: "id"},
-	"blocks":       {Table: "document_block_texts", Column: "block_id"},
-	"broadcasts":   {Table: "broadcasts", Column: "id"},
-	"comments":     {Table: "comments", Column: "id"},
-	// The secrets broker holds credential grants and requests, machine logins and sign-ins, in a
-	// database the copy does not hold; Dispatch relays these routes to it.
+	"agent-tokens":        {Table: "agent_tokens", Column: "id"},
+	"artifacts":           {Table: "artifacts", Column: "id"},
+	"asks":                {Table: "asks", Column: "id"},
+	"blocks":              {Table: "document_block_texts", Column: "block_id"},
+	"broadcasts":          {Table: "broadcasts", Column: "id"},
+	"comments":            {Table: "comments", Column: "id"},
 	"credential-grants":   {Why: "a credential grant, which the secrets broker holds outside Dispatch's database"},
 	"credential-requests": {Why: "a credential request, which the secrets broker holds outside Dispatch's database"},
 	"decisions":           {Table: "document_block_texts", Column: "block_id"},
@@ -112,7 +88,6 @@ var mixUUIDTables = map[string]mixIDTable{
 	"{kind}":              {Why: "an item of whatever kind the path's {kind} names"},
 }
 
-// Only issue-owned workflow nodes are replicated; genuine globals remain once in the copy.
 func workflowNode(kind string) mixIDTable {
 	return mixIDTable{Table: "workflow_nodes", Column: "id", Where: "kind = '" + kind + "' and exists (" +
 		"select 1 from public.workflow_tuples owned join public.issues issue on issue.key = owned.to_id " +
@@ -121,8 +96,6 @@ func workflowNode(kind string) mixIDTable {
 		"and owned.to_id = workflow_nodes.attributes->>'issue')", Issue: "attributes->>'" + workflowstore.AttributeIssue + "'"}
 }
 
-// holeResolver is how a hole of route is filled: the resolver and, for an id, the row it names;
-// "" for a hole with no resolver.
 func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 	if hole == "id" && strings.Contains(route, "/steps/{id}/rating") {
 		table := workflowNode(workflowstore.KindStep)
@@ -154,16 +127,11 @@ func holeResolver(route, hole string) (resolver string, table mixIDTable) {
 		}
 		return resolveUUID, table
 	case "slug", "phase", "owner", "repo":
-		// A hole the mix keeps as a placeholder (keyOrUUID is false, mix_redact.go): a document
-		// slug, a handoff phase, a GitHub owner or repository. The replay sends the placeholder
-		// the spread drew; the real value was redacted and cannot be recovered.
 		return resolveText, mixIDTable{}
 	}
 	return "", mixIDTable{}
 }
 
-// redactedHole is whether the spread of route r's hole holds a placeholder the redactor wrote for
-// a value that was no key, id or number (mix_redact.go), which names nothing of the copy.
 func redactedHole(r *mixRoute, hole string) bool {
 	if r == nil {
 		return false
@@ -181,7 +149,6 @@ func redactedHole(r *mixRoute, hole string) bool {
 	return false
 }
 
-// routeHoles are the wildcards of a pattern, in order.
 func routeHoles(route string) []string {
 	var out []string
 	for _, seg := range strings.Split(route, "/") {
@@ -192,12 +159,8 @@ func routeHoles(route string) []string {
 	return out
 }
 
-// mixBodyGen writes the body of a write of entry e: the run's marker in its text.
 type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (body any, target string)
 
-// mixBodyGens are the writes the replay has a body for, by mount; any other write has none and
-// is refused or left out (mixRefuseAbove). A DELETE has none on purpose: the replay deletes
-// nothing of the copy.
 var mixBodyGens = map[string]mixBodyGen{
 	"POST /api/v1/issues":                           genIssueCreate,
 	"POST /api/v1/issues/{key}/comments":            genComment,
@@ -231,13 +194,10 @@ var mixBodyGens = map[string]mixBodyGen{
 	"POST /api/v1/me/inbox/dismiss":                 genInboxDismiss,
 }
 
-// mixBodyTargets are the writes whose body, not their path, names their target, with the event
-// type of copy.json's write_targets whose split by project their targets follow.
 var mixBodyTargets = map[string]string{
 	"POST /api/v1/issues": "issue.created",
 }
 
-// These routes require a daemon session. Credential kind still comes from the saved mix.
 var mixDaemonWrites = map[string]bool{
 	"PUT /api/v1/issues/{key}/plans/{id}":        true,
 	"PUT /api/v1/issues/{key}/role-holders":      true,
@@ -245,45 +205,27 @@ var mixDaemonWrites = map[string]bool{
 	"PUT /api/v1/issues/{key}/steps/{id}/rating": true,
 }
 
-// legionDaemonSessionOf is the session of the Legion daemon of the project of issue key.
 func legionDaemonSessionOf(key string) string {
 	project, _, _ := strings.Cut(key, "-")
 	return replayDaemonPrefix + project
 }
 
-// mixUploads are the writes the replay sends as the upload route's multipart form (mixUpload), each
-// file of a size one of the copy's uploads took (mixPools.uploadSizes).
-// TestEveryWriteOfTheServerHasABodyItsSchemaHoldsOrIsLeftOut holds it to the writes whose
-// declared body is multipart.
 var mixUploads = map[string]bool{
 	"POST /api/v1/issues/{key}/artifacts":   true,
 	"POST /api/v1/projects/{key}/artifacts": true,
 }
 
-// mixReadQuery is what the replay sends in the query of one read. Subject is the declared fields
-// that name what the read reads, nil where its path names that or it reads a whole collection,
-// which its other fields narrow. Query is the template modeledQuery fills, each of its draws
-// (mixQueryDraw) a value of its own, "" for no query. A read with a Subject and no Query is left
-// out (gap).
 type mixReadQuery struct {
 	Subject []string
 	Query   string
 }
 
-// uses is whether q's template holds draw d.
 func (q mixReadQuery) uses(d mixQueryDraw) bool {
 	return strings.Contains(q.Query, string(d))
 }
 
-// mixQueryDraw is a placeholder of a read's query template, which the replay fills with a value it
-// draws for each request.
 type mixQueryDraw string
 
-// The draws of the templates: a project by its issues, an issue by the issue read's spread, that
-// issue as a dispatch:// reference, a repository of the copy's deploys, two words of the copy's
-// text, the question map's kind and id, and a search's words and shape; and those correlate draws
-// beside the item the path names, the ids of the issue's handoffs and two versions of the
-// document.
 const (
 	drawProject     mixQueryDraw = "{project}"
 	drawKey         mixQueryDraw = "{key}"
@@ -297,22 +239,11 @@ const (
 	drawToVersion   mixQueryDraw = "{to_version}"
 )
 
-// mixQueryDraws are the draws in the order modeledQuery fills them, the ones it draws from the
-// request's stream first.
 var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
 	drawHandoffIDs, drawFromVersion, drawToVersion}
 
-// mixCorrelation is how correlate fills a route's holes together, so its path points at an item
-// the copy holds rather than at values drawn apart or at the redacted placeholders mix-fetch keeps
-// for slug, phase, owner, repo and block holes.
 type mixCorrelation int
 
-// The correlations: a repository of the copy for {owner} and {repo}; a block of a document for
-// {id} and {block_id}; a document of the owner {key} names for {slug} and any {number}; a
-// handoff phase of the issue for {key} and {phase}; a version of a document for {id} and
-// {number}; the handoffs of the issue {key} names for the query's {handoff_ids}; a document of two
-// versions for {id} and the query's two versions; and the issue a row of {id} is part of for
-// {key} (mixIDTable.Issue).
 const (
 	correlateNone mixCorrelation = iota
 	correlateRepo
@@ -325,7 +256,6 @@ const (
 	correlateOwned
 )
 
-// mixCorrelationOf is how correlate fills the holes of route, whose read sends q.
 func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 	holes := routeHoles(route)
 	has := func(h string) bool { return slices.Contains(holes, h) }
@@ -353,7 +283,6 @@ func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
 	return correlateNone
 }
 
-// fills is whether c draws hole, so no spread of the mix gives its value.
 func (c mixCorrelation) fills(hole string) bool {
 	switch c {
 	case correlateRepo:
@@ -376,10 +305,6 @@ func (c mixCorrelation) fills(hole string) bool {
 	return false
 }
 
-// mixReadQueries are the workload reads whose declared query holds a field the server reads as no
-// page, order or cut of the read, by mount. TestEveryReadOfTheServerSendsTheQueryItDeclares holds
-// it to every such read the server mounts, to the fields each declares, and to the server's own
-// page, order and cut keys (serverQueryModifiers).
 var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/access/person":                                          {Subject: []string{"person"}},
 	"GET /api/v1/agents/known":                                           {Subject: []string{"id"}},

@@ -1,10 +1,5 @@
 package main
 
-//ci:reads packages/envoy/cmd/dispatch/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses each start of background work in the server's command
-//ci:reads packages/envoy/internal/dispatch/docs/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses the document service for the in-process drains the inventory names
-//ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryBackgroundLoopOfTheServerHasOneClass parses the API server for the in-process drains the inventory names
-//ci:reads packages/envoy/**/*.go TestEveryBackgroundLoopOfTheServerHasOneClass follows each call of the server's command into the module's packages to the background work it leaves running
-
 import (
 	"maps"
 	"os"
@@ -170,8 +165,6 @@ func TestEveryBackgroundLoopOfTheServerHasOneClass(t *testing.T) {
 		started[loop] = append(started[loop], s.At)
 	}
 	for key, at := range byKey {
-		// Each connect of one function starts the same per-connection upkeep, so several of
-		// them under one key hide no other loop.
 		if len(at) > 1 && serverStartLoops[key] != "NATS connection upkeep" {
 			t.Errorf("%s starts at %v: one key for two starts, which the inventory cannot tell apart", key, at)
 		}

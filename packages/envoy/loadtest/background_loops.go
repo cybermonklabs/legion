@@ -10,23 +10,18 @@ import (
 
 const backgroundFactsEvents = `select count(*) from events where id > coalesce((select position from issue_facts_cursor where name = 'events'), 0)`
 
-// The recovery compares tuple counts, not their largest sequence: concurrent writers can commit
-// out of sequence. A plan and a run that both moved leave one stored issue owed (workflowMoved).
 var backgroundFactsWorkflow = `select count(*) from issue_facts fact
 	where fact.plan_tuples <> ` + workflowstore.PlanTuplesOf("fact.issue_key") + `
 	   or fact.run_tuples <> ` + workflowstore.RunTuplesOf("fact.issue_key")
 
-// backgroundLoops are the loops loadgen background counts, in the order the files list them.
 var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "embedding queue", unit: "embeddings", tables: []string{"embeddings"},
-		// embedqueue's pending rows, as its scan and nextPendingDue read them.
 		count: `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`,
 		class: classReMark, raise: raiseEmbeddings,
 	},
 	{
 		name: "keyword fill", unit: "events", tables: []string{"events", "search_text_versions", "search_text_versions_fill", "search_text_versions_spec"},
-		// textversions' fill reads every event above its cursor.
 		count: `select count(*) from events where id > coalesce((select event_id from search_text_versions_fill where id = 1), 0)`,
 		class: classReMark, raise: raiseKeywordFill,
 	},
@@ -37,8 +32,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "reference excerpt reconciliation", unit: "mentions", tables: []string{"refs", "artifact_retirements"},
-		// refs' drift: a document's mention whose excerpt_version is null, a retired document's
-		// apart, which the reconciliation never lists.
 		count: `select count(*) from refs r where r.from_kind = 'artifact' and r.excerpt_version is null
 			and not exists (select 1 from artifact_retirements x where x.artifact_id = r.from_id::uuid)`,
 		class: classReMark, raise: raiseReferenceExcerpts,
@@ -61,15 +54,12 @@ var backgroundLoops = []backgroundLoopDef{
 		name: "suggestion outcome sweep", unit: "events", tables: []string{"events", "suggestion_outcome_cursor"},
 		count: `select count(*) from events where id > coalesce((select event_id from suggestion_outcome_cursor), 0)`,
 		class: classReMark, raise: raiseSuggestionSweep,
-		// The copy keeps the cursor row with a null cursor, which only a serving process's first pass
-		// sets; the pre-window phase reads B once Dispatch serves the copy.
 		unmeasuredWhen: `select coalesce((select event_id is null from suggestion_outcome_cursor), true)`,
 		unmeasuredWhy: "its cursor is null, so its next pass judges every pending suggestion once against all its events and then " +
 			"sets the cursor to the newest event (internal/dispatch/api/suggestion_outcomes.go:316-361): no count of events past a cursor measures that",
 	},
 	{
 		name: "outbox publisher", unit: "events", tables: []string{"events"},
-		// outbox's owed events, as readOldestUnsentSQL reads them.
 		count: `select count(*) from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`,
 		class: classPhase, why: "step 1 waits for the outbox to publish every event; step 3's logged writes append events " +
 			"(events.Broker.QueueAppendWithLogins), and marking a published event unpublished would send it again",
@@ -209,7 +199,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "kept backlink counts", unit: "marked asks and pending changes", tables: []string{"backlink_marks", "backlink_pending"},
-		// refs.KeptCounts' marks, by ask as its recount reads them, and its pending changes.
 		count: `select (select count(distinct target_id) from backlink_marks where target_kind = 'ask') + (select count(*) from backlink_pending)`,
 		class: classPhase, why: "step 1 waits for the worker to turn every pending change into marks and count every marked ask " +
 			"again; step 3's writes that link to an ask or a part of one, or change a block, a node or a document the count reads, " +
@@ -284,7 +273,6 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 }
 
-// backgroundOutLoops are the loops out of R20 that hold no owed work loadgen background counts.
 var backgroundOutLoops = []backgroundOut{
 	{"pprof", "this process's profiling listener (cmd/dispatch/pprof.go:76-86); it owes no stored work"},
 	{"HTTP server", "this process's listener (cmd/dispatch/shutdown.go:136-149): its work is the window's own requests, which the replay sends at its rate multiple"},

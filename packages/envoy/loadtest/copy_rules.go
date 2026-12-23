@@ -1,6 +1,5 @@
 package main
 
-// copyRuleKind classifies how loadgen copy handles each base table of the Dispatch schema.
 type copyRuleKind string
 
 const (
@@ -10,95 +9,34 @@ const (
 	copyRuleOmit      copyRuleKind = "omit"
 )
 
-// copyTableRule describes how loadgen copy handles one base table in public.
 type copyTableRule struct {
-	Table copyRuleKind
-	// ProjectKeyCol names the column holding a project key directly, if any.
-	ProjectKeyCol string
-	// IssueKeyCol names the column holding an issue key directly, if any.
-	IssueKeyCol string
-	// KeyCols are issue/project/link key-named columns classified by this rule.
-	KeyCols []string
-	// UUIDCols are uuid columns remapped per replica via md5(id || ':' || r)::uuid.
-	UUIDCols []string
-	// IDCols are non-uuid identifier columns (slugs, session ids, graph addresses, polymorphic
-	// entity ids) handled structurally by the copy.
-	IDCols []string
-	// EventIDCols are columns referencing events.id. TestEveryEventIDColumnIsKeyedAgainByTheCopy
-	// reads which columns hold event ids from the schema and from what the server stores.
-	EventIDCols []string
-	// NoEventIDCols are the int8 columns that hold no event's id, each with what it holds, where
-	// neither a serial of the column's own nor a foreign key to another table shows it.
-	// TestEveryInt8ColumnOfAReplicateTableIsAnEventIDOrNot fails naming each int8 column of a
-	// replicate table that none of these classify.
-	NoEventIDCols map[string]string
-	// TextCols are text-bearing columns holding private/project text that step 3 replaces for
-	// private projects and author-visibility rows, and step 4 remaps references in.
-	TextCols []string
-	// MetaTextCols are text-bearing columns that hold structural/enum/non-prose metadata (status,
-	// kind, visibility, actor JSON, digests, trigger-maintained tsvector/lexemes) or binary state
-	// rebuilt structurally (such as Yjs doc_updates/doc_snapshots/doc_checkpoints, which step 3/4
-	// delete and reseed via docs.CopySeedUpdate). Each text-bearing, uuid and key-named column of a
-	// replicate table is in one of these lists, PKCols aside, and each pgvector column the copy
-	// writes is in VectorCols (TestEveryTableOfTheSchemaHasACopyRule); each text-bearing column of
-	// a kept table a project owns, replicate or global, is in TextCols or a list that holds no
-	// prose (censusOfPrivateText). The copy empties an omit or cache table, whose columns need no
-	// class.
-	MetaTextCols []string
-	// RepoCols are columns that hold a repository's name, or a GitHub URL naming one, and no
-	// other text. A table whose rule names its rows' project or issue (ProjectKeyCol,
-	// IssueKeyCol) makes each repository its private rows' RepoCols name private, unless a public
-	// row names it too. The copy gives each private repository one made-up name in every column
-	// of every table it keeps (scrubPrivateRepositories), reading each column's content, so a
-	// repository column no rule names is replaced too.
-	RepoCols []string
-	// ValueTuplesOf names the node table of a tuple table: a tuple whose to_kind is 'value' holds
-	// an attribute's value itself in to_id, a block's text among them (migration
-	// 20261109013400), whose prose the copy replaces where the tuple's node is private, keeping
-	// each value a reader parses (scrubPrivateValueTuples).
-	ValueTuplesOf string
-	// VectorCols are pgvector columns whose replica holds the source vector plus a small noise
-	// the replica's number seeds, normalised again (loadtest_copy.vec): each meaning index of the
-	// copy holds the multiple of the clone's distinct vectors, where pgvector stores equal vectors
-	// in one index element, and a replica's neighbours stay near its source's.
-	VectorCols []string
-	// ReplicaWhere, when non-empty, is a SQL predicate over the source row `t` and the replica `$1`:
-	// each replica writes only the rows it holds, and every other row stays once, as the clone
-	// holds it.
-	ReplicaWhere string
-	// PrivateScrubWhere, when non-empty, is a SQL predicate (with table alias `t` and `$1::text[]`
-	// as the private project keys) selecting rows of `t` that belong to a private project or have
-	// an author-visibility graph node.
+	Table             copyRuleKind
+	ProjectKeyCol     string
+	IssueKeyCol       string
+	KeyCols           []string
+	UUIDCols          []string
+	IDCols            []string
+	EventIDCols       []string
+	NoEventIDCols     map[string]string
+	TextCols          []string
+	MetaTextCols      []string
+	RepoCols          []string
+	ValueTuplesOf     string
+	VectorCols        []string
+	ReplicaWhere      string
 	PrivateScrubWhere string
-	// PKCols lists primary key columns used to update rows in place during private scrubbing.
-	PKCols []string
-	// Why explains global, derived, cache, or omit classification (required for omit).
-	Why string
-	// KeptBy names the trigger that writes this replicate table's rows for each replica when the
-	// copy writes the rows it hangs off (the copy writes with triggers on, plan step 4), so the copy
-	// writes none of this table's rows itself and never empties it.
-	KeptBy string
+	PKCols            []string
+	Why               string
+	KeptBy            string
 }
 
-// copyPayloadEventIDKeys are the JSON keys whose number, or each number of whose array, is an
-// event's id wherever it stands in an event's payload: the copy maps each through its event map
-// (loadtest_copy.evp), so a replica's event names the replica's events.
-// TestEveryPayloadKeyThatHoldsAnEventIDIsMapped reads from the server's code each key that may
-// hold one, and fails naming each that is neither here nor in copyPayloadKeysNotEventIDs.
 var copyPayloadEventIDKeys = []string{
 	"Event", "EventID", "LegacySourceSeq", "PublicationSeq", "SourceEvent",
 	"answer_event_id", "event", "event_id", "event_ids", "events", "opened_event_id",
 	"request_event_id", "source_seq", "text_changed_event", "version_event_id",
 }
 
-// copyRules maps every base table of the migrated public schema at HEAD to its copy rule.
-// Every table in information_schema.tables (table_schema='public', table_type='BASE TABLE') must
-// have an entry here; TestEveryTableOfTheSchemaHasACopyRule enforces full table and column
-// coverage. Note: graph_edges is a SQL view, not a base table.
 var copyRules = map[string]copyTableRule{
-	// -------------------------------------------------------------------------
-	// Global tables (copied once, shared across replicas)
-	// -------------------------------------------------------------------------
 	"schema_migrations": {
 		Table: copyRuleGlobal,
 		Why:   "migration version ledger, kept once",
@@ -209,10 +147,6 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "global broadcast records referenced by messages.broadcast_id",
 	},
-	// A private node of a store package's own (workflowstore, prioritystore) and its tuples are
-	// private rows (privateNodeWhere): the value rule replaces the prose of its attributes and
-	// value tuples (scrubPrivateValueTuples) and the id rule each private word left in these
-	// columns.
 	"priority_nodes": {
 		Table:        copyRuleGlobal,
 		IDCols:       []string{"id"},
@@ -240,10 +174,6 @@ var copyRules = map[string]copyTableRule{
 		Why:           "the complete tuple history of each replicated workflow node, with its issue and identifiers remapped consistently; tuples of global nodes stay once",
 	},
 
-	// -------------------------------------------------------------------------
-	// Cache tables (emptied by the copy and rebuilt on read by the server).
-	// Each one has a subtest of TestCacheTablesRebuildOnRead.
-	// -------------------------------------------------------------------------
 	"text_trees": {
 		Table: copyRuleCache,
 		Why:   "content-keyed display tree cache with no project/issue key; emptied by the copy and rebuilt on read from stored text",
@@ -257,12 +187,6 @@ var copyRules = map[string]copyTableRule{
 		Why:   "per-project item totals beside search_term_stats, rebuilt by the same related check",
 	},
 
-	// -------------------------------------------------------------------------
-	// The keyword-search tables: search_text_versions is replicated with each
-	// replica's keys, ids and search vectors (FillToHorizon stops at the first
-	// unreadable event payload); search_text_versions_fill and search_items_fill
-	// are the single global fill cursor rows, moved to the copy's newest event.
-	// -------------------------------------------------------------------------
 	"search_text_versions": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
@@ -380,11 +304,6 @@ var copyRules = map[string]copyTableRule{
 			"every replica's events as new",
 	},
 
-	// -------------------------------------------------------------------------
-	// Omit tables (emptied by the copy): credentials, request keys, leases and
-	// process rows, per-process queues and rate-limit state, one-time backfill
-	// markers and the work queues of backfills whose results the copy carries.
-	// -------------------------------------------------------------------------
 	"access_events_scrubbed": {
 		Table: copyRuleOmit,
 		Why:   "one-time backfill marker of a historical access-event scrub",
@@ -609,10 +528,6 @@ var copyRules = map[string]copyTableRule{
 		Why:   "credentials: live browser login sessions",
 	},
 
-	// -------------------------------------------------------------------------
-	// Global tables the server reads to answer workload routes, with no issue or
-	// document of their own (GitHub, delivery, dashboard, Legion intake, roster).
-	// -------------------------------------------------------------------------
 	"branch_commits": {
 		Table: copyRuleGlobal,
 		Why:   "GitHub branch membership by repo and sha, read by the issue results and comparison routes (api/results_comparison.go)",
@@ -940,11 +855,6 @@ var copyRules = map[string]copyTableRule{
 		Why:          "pending settlements of a clone document's room, kept for that room; a replica's room starts from its own seed",
 	},
 
-	// -------------------------------------------------------------------------
-	// Replicate tables the server derives from other rows. With no rebuild the
-	// copy calls, each keeps its rows: the copy writes each replica's rows, or a
-	// trigger does (KeptBy) when the copy writes the rows it hangs off.
-	// -------------------------------------------------------------------------
 	"document_search": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
@@ -972,35 +882,6 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:        "comments_watermark",
 		NoEventIDCols: map[string]string{"seq": "the comment list's own write counter, which only rises and which no event names"},
 	},
-	// priority_members holds the stored advances projection, kept by the three deferred constraint
-	// triggers on issues and priority_tuples (migrations 20261203101732 and 20261203101733). The
-	// copy writes each replica with triggers on, one transaction per table and replica, so the
-	// triggers populate each replica's membership from the replica's own issues and priority_tuples
-	// while leaving the clone's own rows intact. Order check: an issue with no parent that asserts
-	// its own advances tuple gets its row only from priority_tuples_priority_members, which finds
-	// the issue only if the replica's issues committed before its priority_tuples. Because
-	// priority_tuples has no foreign key to issues, copyReplicatedTables placed issues before
-	// priority_tuples only alphabetically; copyWrittenAfter lists priority_tuples after issues so
-	// that order holds structurally too. Also, issues.parent_key is a self-referential foreign key
-	// (issues -> issues) that loadCopyTableMeta excludes (cl.oid <> rf.oid), and issues has no
-	// foreign key to any other replicate table (project_key references global projects), so
-	// parent_key is never deferred to writeDeferred: every replica's parent_key is written in the
-	// issues insert transaction itself, before priority_tuples commits and fires
-	// priority_tuples_priority_members over the full replica subtree.
-	//
-	// Each row also holds seven values of its member issue (migration 20261206010100): project_key,
-	// status, closed_at, claimed, last_seq, last_event_at and last_event_at_seq.
-	// priority_members_recompute, the function of the three triggers above, writes them with each row
-	// from the issue as it reads it at the commit, so a replica's rows take the replica issue's values
-	// as the copy wrote them: project_key is the replica issue's project, its source's (a replica issue
-	// is in its source's project), and status is a state, so both stay as the issue holds them.
-	// issues_priority_members_fields and issues_priority_members_pair (20261206010101) write the values
-	// onto an issue's rows when an update of the issue changes one, and no write of the copy does: the
-	// scrub updates an issue's title, labels and repo, and artifact_versions_issues_search its search.
-	// The time shift moves closed_at and last_event_at once, by priority_members' own update: issues'
-	// update runs with every trigger of issues off, those two included (shiftTableTimes takes them, as
-	// constraint triggers are pg_trigger user triggers enabled 'O'), so neither writes the shifted
-	// issue's times onto its rows before priority_members' update moves them again.
 	"priority_members": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
@@ -1012,19 +893,6 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
 		NoEventIDCols: map[string]string{"last_event_at_seq": "issues.last_event_at_seq of the member issue, an issue's event seq, which the triggers copy from the issue"},
 	},
-	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
-	// earliest created_at, kept by the deferred constraint triggers on events (migration
-	// 20261204124951). The copy writes each replica's events with triggers on, one transaction per
-	// table and replica, so events_issue_sessions_inserted writes each replica's pairs at the commit
-	// of the replica's events, from the replica's own rows: issue_key is the replica's key (the
-	// events rule maps issue_key by loadtest_copy.key), session_id the actor's id, which the events
-	// rule keeps as the clone holds it (actor is one of its MetaTextCols), and first_at the replica
-	// event's created_at, its source's after the shift. A replica's keys are its own, so the
-	// trigger's upsert leaves the clone's own rows intact, whose first_at the shift moves once, by
-	// issue_sessions' own update, with the triggers on events off (shiftTimes). session_id is a
-	// MetaTextCols column rather than an IDCols one because a replica's pairs name the clone's
-	// sessions: written by the copy as an IDCols column, a pair would name its session <id>-r<r>
-	// (loadtest_copy.ses), which no replica event names.
 	"issue_sessions": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -1033,20 +901,6 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"issue_key", "session_id"},
 		KeptBy:       "events_issue_sessions_inserted",
 	},
-	// issue_resolved holds what each issue resolves by its parent chain (its repository, its priority
-	// and that priority's source, the owner of its component attachment), kept by the deferred
-	// constraint triggers on issues and issue_components (migrations 20261205103100 and
-	// 20261205103101) through issue_resolved_recompute, the table's one writer. The copy writes each
-	// replica with triggers on, one transaction per table and replica: at the commit of a replica's
-	// issues, issues_issue_resolved_insert writes each replica issue's row from the replica's own
-	// chain, whose parent_key that insert writes (see priority_members); at the commit of the
-	// replica's issue_components, which their foreign key to issues orders after them,
-	// issue_components_issue_resolved recomputes the subtree of each issue that holds one, which
-	// writes the component owners. priority_source and component_owner are read from the replica's
-	// chain, so they are the replica's issue keys. repo, like issues.repo, takes a private
-	// repository's made-up name from the repository rule, and the rule's update of issues.repo
-	// fires issues_issue_resolved_update, which writes the same name into the row of the issue and
-	// of each issue below it that resolves it. The table has no time column for the shift to move.
 	"issue_resolved": {
 		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue_key",
@@ -1055,19 +909,6 @@ var copyRules = map[string]copyTableRule{
 		PKCols:      []string{"issue_key"},
 		KeptBy:      "issues_issue_resolved_insert, issue_components_issue_resolved",
 	},
-	// The question-map revisions (migration 20261203165018): for each key a question map is made of,
-	// a number that rises with every write of it, the sum of the weights of the key's rows (0 where it
-	// has none), which GET /api/v1/references/questions seals into its ETag and compares to answer 304
-	// (api/question_map_etag.go, refs/question_map.go), and for each stored version the stamp the
-	// parsed-blocks cache keys on (refs/question_blocks_cache.go). Only that migration's plain row
-	// triggers write them, after the writes of artifact_versions, artifacts, asks, comments,
-	// document_blocks, graph_nodes, graph_tuples, messages, project_access and projects. The copy
-	// writes each replica with triggers on, so the insert triggers each rule's KeptBy names bump a
-	// replica document's, version's and primary spec's issue's keys as the copy writes the replica's
-	// rows, read from the replica row the trigger fires on; the copy writes none of these rows itself
-	// and keeps the clone's. A replica's revision need not equal its source's, which production's
-	// updates and deletes also moved: each is a counter compared only with itself on one database, so
-	// a replica's tag opens and answers 304 as its source's does. None of the tables has a time column.
 	"question_document_revisions": {
 		Table:    copyRuleReplicate,
 		UUIDCols: []string{"artifact_id"},
@@ -1178,10 +1019,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"last_actor"},
 	},
 
-	// -------------------------------------------------------------------------
-	// Replicate tables (multiplied m times; private project & author-visibility
-	// text columns scrubbed in step 3)
-	// -------------------------------------------------------------------------
 	"issues": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
@@ -1251,8 +1088,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"published_by"},
 		PKCols:       []string{"issue"},
 	},
-	// Each replica's issues hold their own design-gate changes, which GET
-	// /api/v2/design-gate-changes reads by day.
 	"design_gate_changes": {
 		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue",
@@ -1563,8 +1398,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols: []string{"node_kind"},
 		PKCols:       []string{"ask_id", "session_id"},
 	},
-	// A browser's direct Send keeps its Idempotency-Key in message_send_request_keys, beside the
-	// message (its rule, below), no longer in a column of messages.
 	"messages": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -1980,10 +1813,6 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"filer_role", "filer_phase", "class", "written_build"},
 		PKCols:        []string{"issue_key"},
 	},
-	// The project's admission block is observed under legion.AdmissionKey, which names no issue:
-	// the copy keeps the project once, so it keeps that block once too, where a replica of it
-	// would repeat each (project, issue_key, field, observed_at) that legion_observations_point
-	// holds unique.
 	"legion_observations": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project",
@@ -1995,14 +1824,6 @@ var copyRules = map[string]copyTableRule{
 		ReplicaWhere:  `loadtest_copy.key(t."issue_key", $1) <> t."issue_key"`,
 	},
 
-	// -------------------------------------------------------------------------
-	// Tables a later merge of main added
-	// -------------------------------------------------------------------------
-	// send_request_key is the Idempotency-Key a browser's direct Send carried, a client token of
-	// contracts.IdempotencyKeyPattern rather than text a person wrote, which the server returns to
-	// the message's author alone and by which it looks no message up. A replica keeps its source's,
-	// as the column of messages it replaced kept it; a retry of the key reads request_keys' row,
-	// which the copy empties (its omit rule).
 	"message_send_request_keys": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"message_id"},
@@ -2017,10 +1838,6 @@ var copyRules = map[string]copyTableRule{
 		Why:           "a document's deletion, keyed by the document, which each replica of the document holds as its source does",
 		NoEventIDCols: map[string]string{"delete_count": "how many times the document was deleted, a count"},
 	},
-	// The comment lists' deferred watermark triggers write a mark of each comment they raise a list
-	// for, at its write's commit, as they write comment_watermarks (above); its guard refuses every
-	// other write. The copy writes each replica's comments with triggers on, so the triggers mark the
-	// replica's comments, and the copy writes none of these rows itself.
 	"comment_list_marks": {
 		Table:         copyRuleReplicate,
 		IssueKeyCol:   "issue_key",
@@ -2029,8 +1846,6 @@ var copyRules = map[string]copyTableRule{
 		KeptBy:        "comments_watermark, comment_mentions_watermark, comment_deliveries_watermark",
 		NoEventIDCols: map[string]string{"seq": "the comment list's watermark (comment_watermarks.seq) the comment's newest write raised it to"},
 	},
-	// session names the clone's session, as issue_sessions keeps it (its comment, above): the
-	// replica's events name the clone's sessions.
 	"issue_role_session_holders": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -2391,10 +2206,6 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "process rows: the highest version form each live server process reads (processes.VersionForms)",
 	},
-	// The ask's kept inbound count (migration 20261221015400). The tables' guards refuse a TRUNCATE
-	// but the worker's, and the copy empties an omit table by a TRUNCATE as that worker
-	// (truncateNonKeptTables): the copy's server then counts every ask again, from rows the copy
-	// has scrubbed.
 	"backlink_count_epochs": {
 		Table: copyRuleGlobal,
 		Why: "the kept backlink counts' one epoch row, which only its migration inserts and only the worker raises; the " +

@@ -81,7 +81,6 @@ func TestGonePodRestartsLeaveOnlyItsRoleUnmeasured(t *testing.T) {
 	}
 }
 
-// shown is *p for a test's message, nil for nil.
 func shown[T any](p *T) any {
 	if p == nil {
 		return nil
@@ -97,8 +96,6 @@ func shown[T any](p *T) any {
 // read leaves the roll unproven.
 func TestTheWorstRollAtTheDefaultPoolsDoesNotFitTheInstance(t *testing.T) {
 	t.Parallel()
-	// role is a role sized by the rule at an autoscaler maximum of max (a p95 minute one pod holds
-	// and a highest minute of max - 1 pods' requests), each pod opening perPod connections.
 	role := func(name string, max, perPod int) reportSizingRole {
 		return sizeRole(sizingRoleReading{Deployment: name, CPU: "1", CPUCoresP95: new(0.6), CPUCoresMax: new(float64(max - 1)), ConnectionsPerPod: &perPod})
 	}
@@ -151,8 +148,6 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 		}})
 	write("summary.json", summary{Resources: &resourcesSummary{PGConnsTotal: stat{N: 10, Max: 250}}})
 
-	// Every pod's server container at its rate in cores, one sample each 5 s from a minute before
-	// the window to a minute after; api-a runs 4 cores in the window's last minute.
 	type pod struct {
 		name, deployment string
 		cores            func(minute int) float64
@@ -187,8 +182,6 @@ func TestJudgeInputReadsEachRolesSizingReadings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Each pod's scrapes over the window: its pool gauges at each, one in-use reading of 9 on
-	// api-a, and an acquire histogram whose 100 waits come between the first and the last.
 	var records strings.Builder
 	for i, p := range pods {
 		var scrapes []processScrape
@@ -307,20 +300,11 @@ func TestSizingIsSkippedWithItsReasonWithoutTheRolesApart(t *testing.T) {
 	}
 }
 
-// dispatchPoolRow is one pool of the server's pool table that a setting sizes: the setting, the key
-// a process's `dispatch: roles` boot line names its size by, and the roles whose processes open it.
 type dispatchPoolRow struct {
 	setting, logKey string
 	roles           []string
 }
 
-// dispatchPoolTable is INFRA-7369's pool table, the Setting, LogKey and Roles of each configurable
-// row of store.PoolTable on INFRA-7369's branch, keyed by the field of this head's store.PoolSizes
-// that sizes the same pool. The server at this head reads no pool setting and logs no
-// `dispatch: roles` line, while the copy's split runs need a build that carries INFRA-7369, so the
-// setting, the key and the roles are that branch's, and TestEveryPoolOfTheServerHasARowOfThePoolTable
-// holds the pools to this head's. These tests read store.PoolTable in its place once main carries
-// INFRA-7369.
 var dispatchPoolTable = map[string]dispatchPoolRow{
 	"Shared":      {"DISPATCH_POOL_SIZE_SHARED", "shared", []string{"api", "rooms", "worker"}},
 	"Rooms":       {"DISPATCH_POOL_SIZE_ROOMS", "rooms", []string{"api", "rooms", "worker"}},
@@ -332,9 +316,6 @@ var dispatchPoolTable = map[string]dispatchPoolRow{
 	"Leases":      {"DISPATCH_POOL_SIZE_LEASES", "leases", []string{"api", "rooms", "worker"}},
 }
 
-// dispatchUnsizedPools are the fields of this head's store.PoolSizes that INFRA-7369's pool table has
-// no row for, each with why: a pool that branch does not open has no setting or boot line key
-// there, and at this head it opens at a fixed size, which store.ConnectionsPerProcess counts.
 var dispatchUnsizedPools = map[string]string{
 	"GitHubGraphQLBulk":     "the GitHub GraphQL lane of bulk reads, which INFRA-7369's branch, older than the lanes, does not open",
 	"GitHubGraphQLTargeted": "the GitHub GraphQL lane of targeted reads, which INFRA-7369's branch, older than the lanes, does not open",

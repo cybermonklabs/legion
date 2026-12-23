@@ -28,8 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/gosource"
 )
 
-// copyDecisionsView is what the test reads of GET /api/v1/issues/{key}/decisions: api's entries
-// and decisionread's decisions, each by its block.
 type copyDecisionsView struct {
 	Entries []struct {
 		Document *struct {
@@ -45,8 +43,6 @@ type copyDecisionsView struct {
 	} `json:"decisions"`
 }
 
-// readCopyDecisions answers the decisions read of issue key as alice, each entry and each decision
-// as "block uncertainty replaced", sorted.
 func readCopyDecisions(t *testing.T, handler http.Handler, key string) (entries, decisions []string) {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+key+"/decisions", nil)
@@ -136,9 +132,6 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	if len(rec.PrivateProjects) != 1 {
 		t.Fatalf("the copy's record names the private projects %v, want PRIVD's alone", rec.PrivateProjects)
 	}
-	// The id rule gives a private project a key of its own and a block of its documents an id of
-	// its own, so the copy's read answers the source's values under the copy's names: each entry's
-	// block is a decision's block, and the values are the source's.
 	valuesOf := func(lines []string) []string {
 		out := make([]string, len(lines))
 		for i, line := range lines {
@@ -173,8 +166,6 @@ func TestAPrivateProjectsDecisionsReadTheSameFromTheCopy(t *testing.T) {
 	}
 }
 
-// goStringConsts answers each string constant of the non-test Go files of dir whose name has
-// prefix, or whose declared type is typ, by name.
 func goStringConsts(t *testing.T, dir, prefix, typ string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -238,7 +229,6 @@ func TestEveryAttributeOfAPrivateNodeIsClassified(t *testing.T) {
 		}
 	}
 
-	// writers is each package directory under dispatchDir whose non-test code inserts into a table.
 	inserts := regexp.MustCompile(`(?i)insert\s+into\s+(?:public\.)?([a-z_]+)`)
 	writers := map[string][]string{}
 	if err := filepath.WalkDir(dispatchDir, func(path string, entry fs.DirEntry, err error) error {

@@ -155,12 +155,8 @@ func TestMetaRecordsTheLoopListenersWithoutCredentials(t *testing.T) {
 	}
 }
 
-// specLoopRouteMixName is the committed route mix of the Verified Linux spec loop, which a step
-// runs with -route-mix; the step gives it by path, as run-step.sh gives any route mix of its own.
 const specLoopRouteMixName = "routes-spec-loop-2026-11-03.txt"
 
-// planFixtureSeed is a small seed: n issues in key order, each with the quotes and the root
-// comment ids every event kind needs, and its own spec document.
 func planFixtureSeed(n int) seedFile {
 	sf := seedFile{Projects: []string{"LGA"}}
 	for i := range n {
@@ -179,10 +175,6 @@ func planFixtureSeed(n int) seedFile {
 	return sf
 }
 
-// loopTestSeedProposals are three proposals of the shape the loop holds: one the driver is live on,
-// with part documents, spare quote rows, review pages, a review index and threads of both kinds;
-// one with a part document and threads but no review; and one with no requirement id at all, which
-// 336 of the loop's 891 rows have. The requirement ids are the weights a read or a write lands by.
 func loopTestSeedProposals() []loopSeedProposal {
 	return []loopSeedProposal{
 		{
@@ -213,8 +205,6 @@ func loopTestSeedProposals() []loopSeedProposal {
 	}
 }
 
-// loopTestSeed is that seed, prepared: the weighted draws are built and the proposals with no
-// issue key are gone, as a step's own seed is when it starts.
 func loopTestSeed(t *testing.T) *loopSeed {
 	t.Helper()
 	ls := &loopSeed{
@@ -230,11 +220,6 @@ func loopTestSeed(t *testing.T) *loopSeed {
 	return ls
 }
 
-// twoPopulationStep is a step driven at both seeds: production's own load from seed.json with
-// the production mix and the production routes loadgen holds embedded, and the spec loop's from
-// the loop seed with the loop mix and the loop's own route mix. It is the step vm.sh runs at a
-// factor: -events and -requests are the totals, -baseline-events and -baseline-requests the
-// portion production's own population sends.
 func twoPopulationStep(t *testing.T, sf seedFile, ls *loopSeed) (*step, runConfig) {
 	t.Helper()
 	mix, err := parseEventMix(defaultEventMix)
@@ -284,7 +269,6 @@ func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// runLoad's config for -loop-seed with -loop-event-mix, -event-mix left at its default.
 	cfg := runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 30 * time.Second,
 		mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
 	st := newStep(cfg, ls.seedFile(), log.New(io.Discard, "", 0), 0)
@@ -332,8 +316,6 @@ func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
 		t.Fatal(err)
 	}
 	both, _ := twoPopulationStep(t, sf, ls)
-	// Each config is runLoad's: the loop seed alone with -loop-event-mix and -event-mix left at
-	// its default, and seed.json alone, where loopMix is mix.
 	for _, c := range []struct {
 		name string
 		st   *step
@@ -349,7 +331,6 @@ func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
 				sf, log.New(io.Discard, "", 0), 0)},
 		{name: "both seeds", want: defaultEventMix, st: both},
 	} {
-		// summary.json's config is this object as it is marshalled.
 		b, err := json.Marshal(c.st.summaryConfig())
 		if err != nil {
 			t.Fatal(err)
@@ -372,7 +353,7 @@ func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
 		mix: &mixRun{setup: &mixSetup{}},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // the probe does no real work; only its client is under test
+	cancel()
 	p := st.startAccessProbe(ctx)
 	if p == nil {
 		t.Fatal("startAccessProbe returned no probe for a -probe run")

@@ -91,8 +91,6 @@ func TestReplacementPodDoesNotHideItsPredecessorsRestarts(t *testing.T) {
 	if got := podRestartsOf(start, end); len(got.Gone) != 1 || got.measure().State != measureUnmeasured {
 		t.Fatalf("the replacement pod hid its predecessor: %+v", got)
 	}
-	// A replacement whose count reached its predecessor's is still another pod: its restarts are its
-	// own, and its predecessor is gone, which a match by name alone would take for one pod.
 	if got := podRestartsOf(kubePodList{Items: []kubePod{restartPod("api-a", "old", 1)}}, kubePodList{Items: []kubePod{restartPod("api-a", "new", 3)}}); got.Restarts != 3 || len(got.Gone) != 1 {
 		t.Fatalf("a replacement at its predecessor's count gives %+v; want its own 3 restarts and its predecessor gone", got)
 	}

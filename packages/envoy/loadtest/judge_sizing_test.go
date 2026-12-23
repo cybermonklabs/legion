@@ -28,8 +28,6 @@ func TestTheLayoutTableShowsThePoolSizesTheRunSet(t *testing.T) {
 	}
 }
 
-// sizingRunInput is a run of R21's: the roles apart, R1's copy at the multiple c-copy chose, R2's
-// rate multiple, an hour at the peak, the background at ten times, and one role's readings.
 func sizingRunInput() judgeInput {
 	return judgeInput{
 		Window:     windowSeries{Delta: map[string]float64{}},

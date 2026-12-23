@@ -48,9 +48,6 @@ func TestEditorSchedulesAreNoOtherGenerators(t *testing.T) {
 	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
 	st.openWindow(time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC))
 
-	// Each schedule is walked as the step walks it: a population's writes and reads as
-	// runEvents and runRequests do, the unit sessions' starts as runUnits does, and each
-	// editor's updates as startEditors does.
 	type first struct {
 		name string
 		at   time.Time

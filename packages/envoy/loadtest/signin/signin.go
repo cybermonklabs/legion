@@ -43,22 +43,14 @@ const (
 // Google's authorization endpoint takes it; the stand-in signs in that account.
 const LoginHint = "login_hint"
 
-// stateCookie is the cookie the server's /auth/start sets to carry the sign-in in flight
-// (internal/dispatch/routes, oauthStateCookie), which its /auth/callback reads back.
 const stateCookie = "dispatch_oauth_state"
 
-// signInTimeout bounds one person's whole sign-in: the server's /auth/start, the issuer's
-// authorization and the server's /auth/callback, whose code exchange waits the issuer's token
-// endpoint.
 const signInTimeout = 2 * time.Minute
 
 // People names people to Dispatch: in the header, or by the session cookies of a sign-in through
 // the stand-in issuer, each person signed in once a process and the cookies kept.
 type People struct {
-	// issuer is the stand-in's address, nil for the header form.
-	issuer *url.URL
-	// browser carries the person's legs to the issuer and to the server, following no redirect,
-	// as each leg reads its redirect itself.
+	issuer  *url.URL
 	browser *http.Client
 
 	mu       sync.Mutex
@@ -144,7 +136,6 @@ func (p *People) Set(ctx context.Context, header http.Header, base, name string,
 	return nil
 }
 
-// session is the Cookie header of name's sign-in at the server at origin, signing in once.
 func (p *People) session(ctx context.Context, origin, name string) (string, error) {
 	key := origin + "\x00" + name
 	p.mu.Lock()
@@ -171,9 +162,6 @@ func (p *People) session(ctx context.Context, origin, name string) (string, erro
 	return got.(string), nil
 }
 
-// signIn signs name in at the server at origin as a browser does, and answers the Cookie header of
-// the session cookies its callback set. The account is name, or name@<the server's domain> for a
-// name with no "@", the domain being the hd the server's authorization URL names.
 func (p *People) signIn(ctx context.Context, origin, name string) (string, error) {
 	fail := func(step string, err error) (string, error) {
 		return "", fmt.Errorf("sign in %s at %s: %s: %w", name, origin, step, err)
@@ -227,8 +215,6 @@ func (p *People) signIn(ctx context.Context, origin, name string) (string, error
 	return strings.Join(cookies, "; "), nil
 }
 
-// leg sends a GET of target with cookie, and answers its redirect; any other answer is an error
-// carrying its status and the start of its body.
 func (p *People) leg(ctx context.Context, target, cookie string) (*http.Response, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {

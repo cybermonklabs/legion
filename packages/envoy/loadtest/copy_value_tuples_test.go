@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// copyRelationTuples are the kept tables with to_kind and to_id columns whose to_id is always an
-// address, with the reason: a mention's far end, the kind and durable id of the node a link in the
-// source's text names (refs.Target), which the reference reader writes. The text that holds the
-// link stays in its own table, whose rule replaces it.
 var copyRelationTuples = map[string]string{
 	"refs":               "a mention of a document, ask, comment or message: to_id is the address of the node its text links to (refs.Target)",
 	"block_refs":         "a mention of a document's block: to_id is the address of the node the block's text links to (refs.Target)",
