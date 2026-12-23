@@ -77,72 +77,13 @@ var s6Cases = leanlink.NewTheorems("../../lean", "Cores.Workflow.S6Cases",
 	"Workflow.S6Cases.moved_back_held_names_reason", "Workflow.S6Cases.moved_back_held_posts_nothing",
 	"Workflow.S6Cases.owner_names_acceptance",
 	"Workflow.S6Cases.keyed_steps_listed", "Workflow.S6Cases.fail_names_acceptance",
-	"Workflow.S6Cases.held_parent_retried_on_both_lines", "Workflow.S6Cases.moved_back_hold_told",
 	"Workflow.S6Cases.outside_refused")
 
 func TestLean_S6Cases_fail_names_acceptance(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.fail_names_acceptance")
 }
-func TestLean_S6Cases_held_parent_retried_on_both_lines(t *testing.T) {
-	s6Cases.Check(t, "Workflow.S6Cases.held_parent_retried_on_both_lines")
-}
-func TestLean_S6Cases_moved_back_hold_told(t *testing.T) {
-	s6Cases.Check(t, "Workflow.S6Cases.moved_back_hold_told")
-}
 func TestLean_S6Cases_outside_refused(t *testing.T) {
 	s6Cases.Check(t, "Workflow.S6Cases.outside_refused")
-}
-
-var retroHeldMove = leanlink.NewTheorems("../../lean", "Cores.Workflow.RetroHeldMove",
-	"Workflow.RetroHeldMove.holdRetro_task", "Workflow.RetroHeldMove.holdRetro_words",
-	"Workflow.RetroHeldMove.holdsStart_sets_move", "Workflow.RetroHeldMove.holdsStart_words",
-	"Workflow.RetroHeldMove.retell_keeps_move", "Workflow.RetroHeldMove.retell_after_hold")
-
-func TestLean_RetroHeldMove_holdRetro_task(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.holdRetro_task")
-}
-func TestLean_RetroHeldMove_holdRetro_words(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.holdRetro_words")
-}
-func TestLean_RetroHeldMove_holdsStart_sets_move(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.holdsStart_sets_move")
-}
-func TestLean_RetroHeldMove_holdsStart_words(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.holdsStart_words")
-}
-func TestLean_RetroHeldMove_retell_keeps_move(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.retell_keeps_move")
-}
-func TestLean_RetroHeldMove_retell_after_hold(t *testing.T) {
-	retroHeldMove.Check(t, "Workflow.RetroHeldMove.retell_after_hold")
-}
-
-var s6RetryReadsStepRole = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6RetryReadsStepRole",
-	"Workflow.Faults.S6RetryReadsStepRole.fires", "Workflow.Faults.S6RetryReadsStepRole.control",
-	"Workflow.Faults.S6RetryReadsStepRole.refutes")
-
-func TestLean_Faults_S6RetryReadsStepRole_fires(t *testing.T) {
-	s6RetryReadsStepRole.Check(t, "Workflow.Faults.S6RetryReadsStepRole.fires")
-}
-func TestLean_Faults_S6RetryReadsStepRole_control(t *testing.T) {
-	s6RetryReadsStepRole.Check(t, "Workflow.Faults.S6RetryReadsStepRole.control")
-}
-func TestLean_Faults_S6RetryReadsStepRole_refutes(t *testing.T) {
-	s6RetryReadsStepRole.Check(t, "Workflow.Faults.S6RetryReadsStepRole.refutes")
-}
-
-var s6RetellPassed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.S6RetellPassed",
-	"Workflow.Faults.S6RetellPassed.fires", "Workflow.Faults.S6RetellPassed.control",
-	"Workflow.Faults.S6RetellPassed.refutes")
-
-func TestLean_Faults_S6RetellPassed_fires(t *testing.T) {
-	s6RetellPassed.Check(t, "Workflow.Faults.S6RetellPassed.fires")
-}
-func TestLean_Faults_S6RetellPassed_control(t *testing.T) {
-	s6RetellPassed.Check(t, "Workflow.Faults.S6RetellPassed.control")
-}
-func TestLean_Faults_S6RetellPassed_refutes(t *testing.T) {
-	s6RetellPassed.Check(t, "Workflow.Faults.S6RetellPassed.refutes")
 }
 
 func TestLean_S6Cases_merged_refused(t *testing.T) {

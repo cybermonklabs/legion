@@ -29,8 +29,8 @@ const planSinksHeldLine = "workflow: this release holds an issue whose plan of t
 const planSinksRefusedLine = "workflow: a completion of an issue held for its plan's unrecorded needs is refused, and nothing of it is recorded"
 
 // planSinksTodoLine is the log line of a person's todo on a root held for its plan's unrecorded
-// needs (releaseHeldRoot): the todo is taken, the hold stands, nothing of the root starts, and the
-// version its architect registers is what ends it. One line for each such todo.
+// needs (keepSinksHoldOnTodo): the todo is taken, the hold stands, nothing of the root starts, and
+// the version its architect registers is what ends it. One line for each such todo.
 const planSinksTodoLine = "workflow: a todo on a root held for its plan's unrecorded needs keeps the hold, and starts nothing"
 
 // sinksDeferredStartLine is the log line of each start a fact made of an issue held for its plan's
@@ -59,9 +59,7 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // plan's unrecorded needs (record.SinksHold): a worker's move back (BackwardMove), the
 // architect's sign-off (SignOff), the implementer's retro report (RetroReport), the owner's stop
 // of a task (TaskStopped), a report or withdrawal of a defect (DefectReport, DefectWithdrawal), the
-// close of a root (CloseRoot), a worker's declaration of a wait (WaitDeclared) and a retry or
-// escalation (RetryOrEscalate: the architect's, or the operator's `legion claims retry` of a held
-// issue, which api's claim retry sends with no claim). Each moves the issue's work or records an act
+// close of a root (CloseRoot) and a worker's declaration of a wait (WaitDeclared). Each moves the issue's work or records an act
 // of it, and the core steps none of that work: a move would hand a start the core refuses, and the
 // start would wait for the version while the caller read the call as taken. The hold is the
 // issue's, not a task's, so the retry or escalation is answered here, before any held task is
@@ -78,7 +76,7 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // nothing and that sending it again changes nothing while the hold stands. Every other call either
 // is refused on the hold where it is made (the operator's restart of a role, RestartPhase, which
 // that route sends where it read the issue unheld: restartPhase; the person's todo, which keeps the
-// hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an issue past its merge, which the
+// hold: keepSinksHoldOnTodo), ends the hold (PlanGiven), or is of an issue past its merge, which the
 // hold never holds (CheckReport: record.ChangeMerged). It answers nil for every other fact and an
 // issue the hold does not hold. A caller that reads the issue's plan for its own judgement reads it
 // once and asks sinksHeldCallOn (SignOffRefusal, CloseRootRefusal).
@@ -139,12 +137,38 @@ func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
 		key, call = fact.Issue, "close_root"
 	case intake.WaitDeclared:
 		key, call, instruction = fact.Run.Issue(), "wait_for", record.PlanSinksWorkerCallInstruction
-	case intake.RetryOrEscalate:
-		key, call = fact.Issue, "retry_or_escalate"
 	default:
 		return "", "", "", false
 	}
 	return key, call, instruction, key != ""
+}
+
+// keepSinksHoldOnTodo takes a person's todo on a root held for its plan's unrecorded needs
+// (record.HoldPlanSinks, dispatchIssue): the hold is kept. No task of such a plan merges, nothing of
+// it starts again here, and the one thing that ends the hold is the version its architect registers
+// (record.PlanSinksWords). The observation is kept with the recorded status (observedIssue), which
+// stops admission, running after this handler, at its sequence fence, so it never writes `todo`
+// over the held root; the line is logged (planSinksTodoLine); and the record's own status goes back
+// over the todo with the hold's words beside it, so the person who set it reads why the board went
+// back. A root whose plan in force no longer holds it so (record.SinksHold) keeps the observation
+// alone, and its write puts it where its rows stand (WriteIssue).
+func (e *Engine) keepSinksHoldOnTodo(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
+	observed, err := e.observedIssue(ctx, tx, issue, fact)
+	if err != nil {
+		return err
+	}
+	stored, err := e.store.Plan(ctx, tx, observed.Key, observed.Generation)
+	if err != nil {
+		return err
+	}
+	sinks, held := record.SinksHold(observed, stored)
+	if err := e.WriteIssue(ctx, tx, observed); err != nil || !held {
+		return err
+	}
+	e.logOnCommit(ctx, planSinksTodoLine, "issue", observed.Key, "generation", observed.Generation,
+		"version", stored.Version.Version, "sinks", sinks)
+	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status,
+		record.PlanSinksWords(observed.Key, stored, sinks)))
 }
 
 // HoldForSinks holds issue, as the record holds it in tx, for the unrecorded needs of its plan in
@@ -312,9 +336,10 @@ func (e *Engine) startDeferredSteps(ctx context.Context, tx pgx.Tx, issue record
 		}) {
 			continue
 		}
-		role := s.walk.endingRole(s.placedAt())
+		at := s.standsAt()
+		role := s.walk.endingRole(at)
 		e.logOnCommit(ctx, sinksEndStartsLine, "issue", issue.Key, "task", s.walk.Task, "place", placeWords(s.walk.Place), "role", role)
-		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: s.placedAt()}, taskPull{}); err != nil {
+		if err := e.start(ctx, tx, s, role, record.WaitedStart{StepWaitFrom: at}, taskPull{}); err != nil {
 			return err
 		}
 	}

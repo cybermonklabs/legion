@@ -750,15 +750,16 @@ type reportedNotice struct {
 // role topic of an architect of this project, in either form of
 // the lane's name (the role alone, or this daemon's Dispatch project and then the role), whose
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
-// is that notice. The lane's token is an architect's where the agent it ends in is the architect
-// (claim.Token.Cut), never by its last word: a role of an owner's plan may be named `x-architect`,
-// and its token ends as an architect's does. The dedupe key names a row of this store where the
-// store kept it as a key it published a notice under (store.KeepPublishedNoticeKey), its row's id
-// and created_at: the row is gone by the time a listener reports, and a store made afresh,
-// restored or cloned counts its ids on from a number another store's daemon published under. A key
-// of a release before names the id alone (record.ParseOutboxKey), and is this store's. ok is false
-// for a report about anything else, a lane of another project and a key this store did not
-// publish among them.
+// is a notice the current outbox can still queue. The lane's token is an architect's where the
+// agent it ends in is the architect (claim.Token.Cut), never by its last word: a role of an owner's
+// plan may be named `x-architect`, and its token ends as an architect's does. The dedupe key names a
+// row of this store where the store kept it as a key it published a notice under
+// (store.KeepPublishedNoticeKey), its row's id and created_at: the row is gone by the time a
+// listener reports, and a store made afresh, restored or cloned counts its ids on from a number
+// another store's daemon published under. A key of a release before names the id alone
+// (record.ParseOutboxKey), and is this store's. ok is false for a report about anything else, a
+// lane of another project, a key this store did not publish and a retired or unknown notice among
+// them (record.DecodeOutboxPayload), so such a report changes nothing.
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
 	row, createdAt, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
@@ -775,14 +776,15 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	if (!legacy && project != r.dispatchProject) || ours != r.project || agent != claim.Agent(claim.RoleArchitect) {
 		return reportedNotice{}, false, nil
 	}
-	var notice record.Notice
-	decoder := json.NewDecoder(strings.NewReader(exception.Payload))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&notice); err != nil {
+	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
+	if !found || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
 		return reportedNotice{}, false, nil
 	}
-	kind, issue, found := parseNoticeSummary(exception.PayloadSummary)
-	if !found || kind != notice.Kind || !claim.IsIssueKey(issue) || !strings.HasPrefix(issue, r.dispatchProject+"-") {
+	payload, err := record.DecodeOutboxPayload(record.OutboxRow{
+		ID: row, Kind: record.OutboxKindNotice, Issue: issue, Payload: []byte(exception.Payload),
+	})
+	notice, isNotice := payload.(record.Notice)
+	if err != nil || !isNotice || kind != notice.Kind {
 		return reportedNotice{}, false, nil
 	}
 	if !createdAt.IsZero() {

@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -10,19 +9,12 @@ import (
 // AwaitingChildren is the phase of a task whose start the issue's wait on its open children holds.
 const AwaitingChildren Phase = "awaiting_children"
 
-const (
-	TaskHeldForChildren  TaskState = "held_for_children"
-	TaskAwaitingChildren TaskState = "awaiting_children"
-)
+const TaskAwaitingChildren TaskState = "awaiting_children"
 
 // EffectAwaitChildren names the start a wait on open children holds in place of owing it.
 const EffectAwaitChildren EffectKind = "await_children"
 
-// Notice kinds of a move that holds the start of the place it reaches.
-const (
-	NoticeRetroHeld        = "retro-held"
-	NoticeAwaitingChildren = "awaiting-children"
-)
+const NoticeAwaitingChildren = "awaiting-children"
 
 // ChildrenWait is the issue's wait on its open Dispatch children; Start "" is no wait.
 type ChildrenWait struct {
@@ -39,104 +31,16 @@ type OpenChild struct {
 	Cycle  string
 }
 
-type RestingRoot struct {
-	Key   string
-	Steps []string
-	Phase Phase
-}
-
-// The three holds on an issue's acceptance, by their refusal codes, in the order the first that
-// holds is read.
-const (
-	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
-	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
-)
-
-// retroHold is the hold on an issue's acceptance that holds its retro: its code and the issues it
-// names, as its words name them.
-type retroHold struct {
-	code   string
-	names  string
-	before string
-}
-
 // holdsStart says whether the move that put t at its place holds the start there rather than
-// entering it, and makes that hold; reason is the move's reason and ended its notice of the step it
-// ended. A task that enters its retro enters a new run of it, whose holds its owner has not been
-// told yet.
+// entering it, and makes that hold: the issue's wait on its open children (childrenHold); reason is
+// the move's reason and ended its notice of the step it ended.
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
+	if !st.childrenHold(t, ended.Phase) {
+		return false
+	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	if hold, ok := retroHoldOf(st.s, t); ok {
-		t.RetroHeldMovedBack = movedBack
-		st.holdRetro(ti, t, hold, ended)
-		return true
-	}
-	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, reason, ended)
-		return true
-	}
-	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
-		t.RetroHeldTold = nil
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	}
-	return false
-}
-
-// retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
-// moved past its steps (heldBefore). A sign-off takes no acceptance while any of them holds it,
-// which exempts a task whose last step is the owner's acceptance; no report moves a task out of that
-// step, since the architect's completion is refused, so every report's move past the steps is one
-// the holds read.
-func retroHoldOf(s State, t Task) (retroHold, bool) {
-	before, at := heldBefore(t)
-	if !at {
-		return retroHold{}, false
-	}
-	switch {
-	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
-	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
-	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
-	}
-	return retroHold{}, false
-}
-
-// heldBefore says whether t stands at the place the pass of its last step moves it into, where the
-// holds on the acceptance hold it (the engine's retroHeld at Walk.afterSteps), and what the hold
-// holds it before: its retro, or, on the line of the retro beside the merge, which holds no retro
-// place, its merge and its retro.
-func heldBefore(t Task) (string, bool) {
-	switch t.Line[t.At-1].Phase {
-	case Retro:
-		return heldBeforeRetro, true
-	case Merging:
-		if !slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Retro }) {
-			return heldBeforeMerge, true
-		}
-	}
-	return "", false
-}
-
-// holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and
-// told the hold once for each hold and each run of the retro, since a later fact that finds the
-// same hold tells nothing new, in the words of the move that entered the hold, which t carries
-// (RetroHeldMovedBack, set by holdsStart from its move and kept by the settle's later tells).
-func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
-	t.State = TaskHeldForChildren
-	tells := !slices.Contains(t.RetroHeldTold, hold.code)
-	if tells {
-		t.RetroHeldTold = append(slices.Clone(t.RetroHeldTold), hold.code)
-		slices.Sort(t.RetroHeldTold)
-	}
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.tellEnded(ended)
-	if tells {
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
-	}
+	st.awaitChildren(ti, t, movedBack, carried, reason, ended)
+	return true
 }
 
 // childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a

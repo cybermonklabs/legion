@@ -138,26 +138,6 @@ type PhaseBackwardRequest struct {
 // PhaseBackwardResponse confirms the phase-backward fact committed.
 type PhaseBackwardResponse struct{}
 
-// PhaseRetryRequest records the retry-or-escalate choice of the architect that owns a held issue.
-// Reason is why the architect made it, and both decisions carry it: a retry writes it into the
-// task the restarted role is given and into the daemon's own log line for the release, and an
-// escalation sends it to the controller in the held notice, beside the cause that hold already
-// names (record.Notice.Escalation). A request naming none leaves the daemon's own words in the
-// restarted role's task and the escalation's notice without the field, so it is optional. Task
-// is the held task of the issue's plan the decision is of (intake.RetryOrEscalate.Task), optional
-// too: a request that names none is of the one held task, and the workflow refuses it where two
-// or more are held (TASK_REQUIRED), and a named task that is not held (TASK_NOT_AT_PHASE).
-type PhaseRetryRequest struct {
-	GrantID  string                         `json:"grantId"`
-	Issue    string                         `json:"issue"`
-	Decision intake.RetryOrEscalateDecision `json:"decision"`
-	Reason   string                         `json:"reason,omitempty"`
-	Task     string                         `json:"task,omitempty"`
-}
-
-// PhaseRetryResponse confirms the retry-or-escalate fact committed.
-type PhaseRetryResponse struct{}
-
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
 // of the one task at accepting.
@@ -1835,29 +1815,12 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 	return task, role, planned, err
 }
 
-func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
-	var req PhaseRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID},
-		field{"issue", req.Issue},
-		field{"decision", string(req.Decision)},
-	) {
-		return
-	}
-	if !claim.IsIssueKey(req.Issue) {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ISSUE", "issue is not an issue key")
-		return
-	}
-	if req.Decision != intake.RetryDecision && req.Decision != intake.EscalateDecision {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
-		return
-	}
-	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
-	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
-		return
-	}
-	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+// removedRetryRoute tells older plugins which recovery to ask for instead of retry_or_escalate.
+func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "POST /legion/v1/phase/retry (retry_or_escalate) is removed: when a worker fails, the daemon no longer "+
+		"puts its task on hold, so there is no held task to decide. To have the worker retried, call escalate with a reason that names "+
+		"the issue key, the worker's role and what failed; the controller retries the worker or starts a fresh session for it. "+
+		"An operator can retry the worker's claim with `legion claims retry`.")
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

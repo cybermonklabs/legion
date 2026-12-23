@@ -289,7 +289,7 @@ func (s projectionStore) AncestorsOf(_ context.Context, _ pgx.Tx, project string
 
 // GatesRestingOn is every gate this store holds that rests on one of ancestors
 // (record.DesignGate.RestsOnIssue), in issue and then step order, as the real store reads them:
-// the read of the roots that rest on a parent held before its retro (record.RestingRootsOn).
+// the read of the steps of other roots that wait on an ancestor's request (workflow's PendingOn).
 func (s projectionStore) GatesRestingOn(_ context.Context, _ pgx.Tx, ancestors ...string) ([]record.DesignGate, error) {
 	var resting []record.DesignGate
 	for _, issue := range slices.Sorted(maps.Keys(s.gates)) {
@@ -1500,9 +1500,6 @@ func TestTheStateReportsEachTreesQuietTime(t *testing.T) {
 //
 // The two keys part on one point, which is R4's deliberate difference: `heldFrom` is served
 // whatever the issue's tree is doing, while `holdReason` is withheld from a tree that lingers.
-// A `todo` on a held root is exactly the act that releases a lingering tree's root, and the
-// phase it goes back to is what that act needs, so the phase stands outside the guard the
-// reason stands inside.
 //
 // This is the one read that joins the record to the route: the route's own proofs build the
 // views themselves, so a build that recorded every cause and served none passes every one of

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -664,6 +665,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// obsoleteHoldsMigrationSuffix names 20261223002503_obsolete_holds, which reads issues.issue_state,
+// a column the step runs add, so it applies only after the step runs; the release before holds
+// none of it either.
+const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"
+
 // ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
 // add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
 // the step runs.
@@ -693,13 +699,15 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	}
 	// Boot must create step_sign_offs and the owner-plan selection table before installing their
 	// fence, and the fence before shared_return_reports_fence and blocker_merge_reads, whose
-	// triggers call its function.
+	// triggers call its function. The obsolete holds migration reads a column the step runs add, so
+	// boot applies it after them (obsoleteHoldsMigrationSuffix).
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
 			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration ||
-			migration.Version == sharedReturnReportsFenceMigration || migration.Version == blockerMergeReadsMigration
+			migration.Version == sharedReturnReportsFenceMigration || migration.Version == blockerMergeReadsMigration ||
+			strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix)
 	}))
 	pool := st.Pool()
 	records := record.NewStore()

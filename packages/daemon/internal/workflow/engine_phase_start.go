@@ -80,16 +80,13 @@ type moveStart struct {
 // startMove starts what the move of s's task into move.into starts once the move is written, on s,
 // the scope of that task as the move left it (the stored issue and the task's walk), with pr, the
 // pull request of s's task as the caller read it, nil for none. It is the one body of that part of
-// a move, which every move of the table that enters the phase its row names (transition) and the
-// release of a parent held before its retro (StartHeldRetro) both run, so each change to it reaches
-// both; what one caller does otherwise its call says, beside it. In its order:
+// a move, which every move of the table that enters the phase its row names (transition) runs;
+// what one caller does otherwise its call says, beside it. In its order:
 //
 //   - The end of the waits on issue, where the move leaves it accepted (record.Accepted): an issue
 //     the daemon moves into retro or merging leaves R1's first condition, and every step of another
 //     root that waits on it as an ancestor ends its wait (endPendingOn, movedAccepted;
-//     dispatch://INFRA-3320). A step that stands open on it stays open (R3). The release hands in
-//     its parent standing in its retro or its merge with no hold, so accepted as the pass of its
-//     last step makes it.
+//     dispatch://INFRA-3320). A step that stands open on it stays open (R3).
 //   - The clear of the handoff move.role reported for its previous phase (clearHandoff), so that
 //     role's recorded handoff is always its current phase's.
 //   - The start of the step of the phase entered. A pull request GitHub already merged when the
@@ -306,8 +303,8 @@ func (e *Engine) markRunStartedAtRetro(ctx context.Context, tx pgx.Tx, issue rec
 // any other phase queues it too, so news whose change set no start could carry yet is sent once
 // the reconcile has recorded it.
 //
-// Each release out of held calls it after the start of the phase it releases into, as a move does
-// (startAtFirstStep, retryPhase, StartHeldRetro): a hold owes the issue nothing (record.OwedNews names a
+// The restart of a stopped task out of held calls it after the start of the phase it restarts
+// into, as a move does (startAtFirstStep): a hold owes the issue nothing (record.OwedNews names a
 // held issue UntoldHeld), so a version approved while it was held can reach the holder of the
 // phase entered with no change set recorded, which that start cannot carry and the reconcile
 // records and sends.
@@ -474,7 +471,7 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // notice that names the role. The owner's next version of the plan, or a person who defines the
 // role or lists the model again and sets the root back to todo, starts the task again. s's copy
 // stands where a hold can stand (stopRefusal answers nothing for it), so a refusal of the stop is
-// an error, as stopUnreturned's is.
+// an error.
 func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, end StepEnd) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	refusal, err := e.stopTask(ctx, tx, s, why, told.Reason, end, false)
@@ -496,9 +493,9 @@ func (e *Engine) stopLostRole(ctx context.Context, tx pgx.Tx, s TaskScope, lost 
 // leaves as it stands (stopLostRoles), takes the lost step's reason here. The issue is written
 // where its tasks put it (putScope), held for the stop, with the observation the todo brought,
 // which s's copy carries; the status the record keeps is written back over the todo with the
-// stop's reason, as a todo on a root held for its children has its status written back; and the
-// owner is told again, in the task-stopped notice that names the role. Nothing moved, so no
-// movement is marked and no process is stopped: the stop that held the issue stopped it.
+// stop's reason; and the owner is told again, in the task-stopped notice that names the role.
+// Nothing moved, so no movement is marked and no process is stopped: the stop that held the issue
+// stopped it.
 func (e *Engine) keepLostStop(ctx context.Context, tx pgx.Tx, s TaskScope, lost record.TaskPlace, fact intake.DispatchIssue) error {
 	why, told := lostStop(s, lost, e.cfg.Deployment)
 	if err := e.store.StopTask(ctx, tx, s.taskID, why); err != nil {

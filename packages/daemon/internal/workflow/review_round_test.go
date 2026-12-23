@@ -36,8 +36,10 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 	return start.Task
 }
 
-// Each task the reviewer is given in reviewing ends with exactly one sentence of the daemon's, its
-// last: the commit its row holds, ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
+const reviewOperatorRetrySuffix = " Reason: the operator retried this phase's worker."
+
+// Each task the reviewer is given in reviewing names the commit its row holds:
+// ` Last reviewed commit: <sha>.`, or ` Last reviewed commit:
 // none.` for a row that holds none. One function gives the reviewer's task that sentence
 // (namingTheReviewRound), and the one place every task for a worker is queued through (queuedRow)
 // calls it, so each way the daemon gives the reviewer a task reaches it, whichever composed the
@@ -45,7 +47,7 @@ func deliveredTask(t *testing.T, pool *pgxpool.Pool, path string) string {
 // row that holds a commit and for one that holds none wherever production reaches both. A start
 // that raises the entry stores the text it sends on its run (enter), so the run's stored task and
 // the delivered one are one text, and the delivery of an owed entry sends that text again with the
-// sentence once.
+// sentence once. An operator's retry appends its reason after the stored text.
 //
 // A task of any other of Legion's roles names no commit
 // (TestEachWakeOfTheReviewerInReviewingEndsNamingItsRowsCommit). A review step of a role of the
@@ -67,6 +69,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 		// raises is whether the path raises the entry and stores the text it sends (enter), so the
 		// run's stored task is the delivered one word for word.
 		raises bool
+		suffix string
 	}{
 		{
 			name: "a transition's start of the first round", rows: []string{withNone}, raises: true,
@@ -122,15 +125,19 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 			},
 		},
 		{
-			name: "the retry of a held reviewing phase", rows: both,
+			name: "the operator's retry of the current review entry", rows: both, suffix: reviewOperatorRetrySuffix,
 			walk: func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 				pool, _, apply := reviewRoundTwoNaming(t, noCommit)
-				held := issueRecord(t, pool, "LEGION-208")
-				held.Hold = &record.Hold{From: phase.Reviewing}
-				seedAt(t, pool, *held, phase.Held)
+				row, before := reviewerRow(t, pool), reviewerEntry(t, pool)
 				outboxRan(t, pool)
-				apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
-				return pool, ""
+				mustTake(t, "the current reviewer's retry", apply("retry", intake.RestartPhase{
+					Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: before.Claim,
+				}))
+				after, start := reviewerEntry(t, pool), onlyReviewerStart(t, pool)
+				if after.Ref != before.Ref || after.Entry != before.Entry || !start.ResendEntry || start.Entry != before.Entry.Entry {
+					t.Fatalf("retry queued %+v and left %+v, want the unchanged reviewer entry %+v", start, after, before)
+				}
+				return pool, strings.TrimSuffix(before.Entry.Task, reviewedPartOf(commitNamed(row)))
 			},
 		},
 		{
@@ -203,7 +210,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsRowsCommit(t *testing.T) {
 				}
 				stored := standing.Entry.Task
 				delivered := deliveredTask(t, pool, tc.name)
-				round := reviewedPartOf(commitNamed(row))
+				round := reviewedPartOf(commitNamed(row)) + tc.suffix
 				if text, named := strings.CutSuffix(delivered, round); !named || before != "" && text != before {
 					t.Fatalf("the reviewer is delivered the task %q, want it to end with the daemon's sentence of the row's commit, %q, after %q",
 						delivered, round, before)
@@ -315,44 +322,38 @@ func TestAnOwedEntryIsSentAsStoredAfterTheRowsReviewedCommitMoved(t *testing.T) 
 }
 
 // A task whose own text holds the words of the round's sentence is still given the round's sentence
-// by the daemon, after its text, so the daemon's sentence is always the task's last: whether a task
-// already holds it is the fact a start carries (record.SuperviseRequest.RoundNamed), never read
-// from the task's text, and the sentence is written for a row that holds no commit too, naming
-// `none`. The text here is a held reviewing phase's retry whose reason, as an architect writes it,
-// quotes another commit than the row's. Round 2's row holds headOne, the commit round 1's review
-// read; round 1's holds none, so a reason that ends with a commit's sentence there stands just
-// before the daemon's `none`.
+// by the daemon, after its text. The start carries that fact; it is never inferred
+// from the task's text. Queue an undecorated start ending with a different commit's sentence in
+// the first round and quoting it within the text in round 2. The real start writer must add the
+// round's own sentence in both cases, including `none`.
 func TestATaskWhoseTextQuotesTheRoundsSentenceIsStillGivenIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// firstRound is whether the retry is of the reviewer's first round, whose row holds no
-		// commit; else it is of round 2, whose row holds headOne.
+		// firstRound identifies a reviewer whose row holds no commit.
 		firstRound bool
-		reason     string
+		work       string
 	}{
-		{name: "a reason that quotes another commit", reason: "the reviewer read " + reviewround.CommitLabel + ": " + headTwo + ". Read it again"},
-		{name: "a first round's reason that ends quoting a commit", firstRound: true, reason: "the reviewer read " + reviewround.CommitLabel + ": " + headTwo},
+		{name: "work that quotes another commit", work: "Review this. " + reviewround.CommitLabel + ": " + headTwo + ". Read it again."},
+		{name: "work ending in a quoted commit", firstRound: true, work: "Review this. " + reviewround.CommitLabel + ": " + headTwo + "."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			walk, commit, holds := reviewRoundTwo, headOne, headOne
 			if tc.firstRound {
 				walk, commit, holds = reviewRoundOne, "none", ""
 			}
-			pool, _, apply := walk(t)
+			pool, engine, _ := walk(t)
 			row, entry := reviewerRow(t, pool), reviewerEntry(t, pool)
 			if row.ReviewedHead != holds || entry.Entry.Task == "" {
 				t.Fatalf("the reviewer's row holds the commit %q and its run the task %q, want %q and its entry's task", row.ReviewedHead, entry.Entry.Task, holds)
 			}
-			held := issueRecord(t, pool, "LEGION-208")
-			held.Hold = &record.Hold{From: phase.Reviewing}
-			seedAt(t, pool, *held, phase.Held)
+			const key = "LEGION-208"
 			outboxRan(t, pool)
-			apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: tc.reason})
-			round := reviewedPartOf(commit)
-			if delivered := deliveredTask(t, pool, tc.name); !strings.HasSuffix(delivered, round) || !namesInOrder(delivered, tc.reason, round) {
-				t.Fatalf("the retry is delivered as %q, want the reason %q, then at its end the daemon's sentence naming %s, %q",
-					delivered, tc.reason, commit, round)
+			onTask(t, pool, engine, key, entry.Ref.Task().String(), func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				return engine.started(ctx, tx, s, claim.RoleReviewer, tc.work, entry.Entry.Entry, startMarks{})
+			})
+			if got, want := deliveredTask(t, pool, tc.name), tc.work+reviewedPartOf(commit); got != want {
+				t.Fatalf("the queued review task = %q, want exactly %q", got, want)
 			}
 		})
 	}

@@ -7,7 +7,7 @@ package workflow
 // the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
 // owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
 // request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
-// the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
+// an operator's retry starts the named task's worker told its own task's pull request.
 
 import (
 	"context"
@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
+// retriedBy says whether starts holds a resend of an existing entry (record.SuperviseRequest.ResendEntry)
 // that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
 // whose task names the pull request number.
 func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
@@ -305,12 +305,10 @@ func TestAConflictOfATaskOfAnotherRoleIsAskedForItsOwnPullRequest(t *testing.T) 
 	})
 }
 
-// A retry of a task held for a failed claim starts its worker told the pull request of its own
-// task: task a, `implementer`, runs at its step, task b, `reviewer`, runs at its review, and c,
-// `tester`, which needs both, waits. b took the branch legion/LEGION-208.b, whose pull request is
-// #45, and a the issue's own, whose pull request is #42, which stepRoot seeds on that branch. The
-// claim of b's reviewer fails: b is held at its review and a runs on. The owner's retry releases b
-// and starts its reviewer again, told b's #45.
+// An operator's retry of the reviewer starts it with the pull request of its own task. Task a
+// runs its implementer on the issue's branch (#42), b runs its reviewer on its own branch (#45),
+// and c waits for both. Retry b's open entry with no stored work text, so the ordinary retry
+// must compose the work from b's actual pull request without moving a or b.
 //
 // The fault it catches is a retry whose task is composed from the issue's pull request (its
 // control: scopePullRequest reading the pull request on the issue's own branch, under which the
@@ -334,20 +332,27 @@ func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
 	})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 45,
 		Branch: "legion/LEGION-208.b", HeadSHA: "head-b", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: agentClaim(t, root.Key, "reviewer"), StepTask: "b", StepPlace: 1})
-	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, agentClaim(t, root.Key, "reviewer"),
+	token := agentClaim(t, root.Key, "reviewer")
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: token, StepTask: "b", StepPlace: 1})
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1}, token,
 		record.RunEntry{Entry: 1}, stepClock, true)
 	standAsRows(t, pool, root.Key)
 	apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
-	tasks := tasksOf(t, pool, engine, root.Key)
-	assertHeld(t, tasks, "b", stepPlace(1), "")
-	assertRuns(t, tasks, "a", stepPlace(1))
-
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "try b again"}))
-	assertRuns(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(1))
-	if retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing); !retriedBy(t, retries, root.Key, "reviewer", "45") {
-		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want the retry of b's reviewer, naming b's own pull request #45", root.Key, retries)
+	beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+	if beforeA.state != record.TaskRunning || beforeB.state != record.TaskRunning || beforeB.entry != 1 {
+		t.Fatalf("premise: a = %+v and b = %+v, want both running with b on entry 1", beforeA, beforeB)
 	}
+	mustTake(t, "the operator's retry of b's reviewer", apply("retry-b",
+		intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer, Claim: token}))
+
+	if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+		t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
+	}
+	retries := startsIn(t, pool, root.Key, claim.RoleReviewer, phase.Reviewing)
+	if len(retries) != 1 || retries[0].Entry != 1 || !retriedBy(t, retries, root.Key, "reviewer", "45") ||
+		strings.Contains(retries[0].Task, "sjawhar/legion#42") {
+		t.Fatalf("the reviewer's starts of %s in reviewing = %+v, want b's entry 1 re-sent, naming its pull request #45 and not #42", root.Key, retries)
+	}
+	assertStartOf(t, retries[0], "b")
 }

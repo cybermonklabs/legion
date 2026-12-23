@@ -7,16 +7,15 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Every move of an issue into held from a phase that is not held dates its hold at the engine's
-// clock (record.Hold.Since). That includes the owner's stop of a running task (stopTask) and a
-// parent held before its retro for its children (holdBeforeRetro). A new hold records its own
-// start time. Stopping the task of an issue with a stored failed-claim hold (heldByFailure)
-// keeps the existing hold's start time.
+// clock (record.Hold.Since): the owner's stop of a running task (stopTask). A new hold records its
+// own start time, not that of a hold that ended before it (here a person's todo, which starts the
+// stopped task again at its first step). Stopping the task of an issue with a stored failed-claim
+// hold (heldByFailure) keeps the existing hold's start time.
 func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	t.Parallel()
 	// later is a moment after stepClock, the clock of the engines below, where a case reads two.
@@ -52,7 +51,7 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 	// implementerFailed seeds a failed-claim hold from implementing at the engine's clock.
 	implementerFailed := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue) {
 		t.Helper()
-		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
+		heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer)
 		heldSince(t, pool, root.Key, "", stepClock, "after its implementer's failed claim")
 	}
 
@@ -62,24 +61,18 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's stop")
 	})
 
-	t.Run("a parent held before its retro for its children", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Admitted)
-		seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-		reviewingWithoutAcceptance(t, pool, engine, root.Key)
-		approvesReviewOf(t, pool, engine, root.Key)
-		heldSince(t, pool, root.Key, record.HoldForChildren, stepClock, "after its reviewer's approval")
-	})
-
 	t.Run("a later hold reads its own beginning, not an ended hold's", func(t *testing.T) {
 		pool, engine, root := implementing(t)
-		implementerFailed(t, pool, engine, root)
-		if result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"}); result.Refusal != nil {
-			t.Fatalf("the architect's retry was refused: %+v", result.Refusal)
+		apply := applyFacts(t, pool, engine)
+		if result := apply("stop-first", ownersStop(t, root, "a")); result.Refusal != nil {
+			t.Fatalf("the owner's first stop was refused: %+v", result.Refusal)
+		}
+		heldSince(t, pool, root.Key, record.HoldTaskStopped, stepClock, "after its owner's first stop")
+		if result := apply("todo", personsTodo(root.Key)); result.Refusal != nil {
+			t.Fatalf("the person's todo was refused: %+v", result.Refusal)
 		}
 		if released := storedIssue(t, pool, root.Key); released.Phase != phase.Implementing || released.Hold != nil {
-			t.Fatalf("%s after the architect's retry reads %s with hold %+v, want it in implementing with no hold", root.Key, released.Phase, released.Hold)
+			t.Fatalf("%s after the person's todo reads %s with hold %+v, want it in implementing with no hold", root.Key, released.Phase, released.Hold)
 		}
 		clockReads(engine, later)
 		stop(t, pool, engine, root)
@@ -105,7 +98,7 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 //
 // The fault it catches is a move into held that dates no hold, so the hold reads no moment, or the
 // moment of an earlier hold that ended (its control: arrive dating only a hold it was given, the
-// guard `if hold != nil && standsHeld(written) {`, under which the hold reads no moment).
+// guard `if hold != nil && heldAsWritten(written) {`, under which the hold reads no moment).
 func TestAMoveThatLeavesTheIssueHeldForAnotherTaskDatesItsHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

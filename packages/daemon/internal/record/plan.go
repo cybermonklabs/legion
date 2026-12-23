@@ -60,9 +60,10 @@ const (
 // stopped, and nothing starts it again, since a todo opens a new run with rows of its own. A held
 // task stands where it stood, for the reason its hold reads (PlanTask.HoldReason), until its
 // release writes it running at the same place, or waiting at no act where it stood at no act
-// (HoldTask, ReleaseTask), a move writes its state and place (MoveTask), or a stop writes it
-// stopped (StopTask), each of which ends the hold: each reader of a running task reads a held task
-// as it reads a running task of a held issue.
+// (ReleaseTask), a move writes its state and place (MoveTask), or a stop writes it stopped
+// (StopTask), each of which ends the hold: each reader of a running task reads a held task as it
+// reads a running task of a held issue. No writer of this release holds a task: a held task is
+// one an earlier release left (ReleaseTask).
 type TaskState string
 
 // The states of a task, each the word plan_tasks.state stores.
@@ -315,11 +316,10 @@ type PlanTask struct {
 	// rather than reading into it the admitted its place at no act derives. Such a task stands held
 	// from no phase (TaskStanding, Hold.From ""), so its issue stands at held itself (StandsAt). It
 	// is false for every other task, a task held from admitted among them, whose origin the record
-	// knows. A new reason of the hold keeps it (HoldTask), and so does a stop, which keeps the
-	// task's place (StopTask); the end of the hold ends it (ReleaseTask, MoveTask); a carry that
-	// carries its run copies it (CarryPlan); a new task, and a copy that starts its plan from its
-	// start, holds none. The table holds it to a held or stopped task at no act whose hold is not
-	// for its children (plan_tasks_hold_origin_unknown_check).
+	// knows. A stop keeps it, as it keeps the task's place (StopTask); the end of the hold ends it
+	// (ReleaseTask, MoveTask); a carry that carries its run copies it (CarryPlan); a new task, and a
+	// copy that starts its plan from its start, holds none. The table holds it to a held or stopped
+	// task at no act whose hold is not for its children (plan_tasks_hold_origin_unknown_check).
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time
@@ -1814,16 +1814,16 @@ func (s *Postgres) DeleteTasks(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // MoveTask writes where task stands in the plan of issue at generation, and its state: the one
-// write of the walk's moveTask. A stop is StopTask's, which records why, and a hold HoldTask's, so
-// the states stopped and held are refused here. A move takes a stop's reason away, but a move to
-// left (TaskLeft): a stopped task whose issue leaves the workflow keeps why it was stopped, the one
-// record of why it was not done. A move ends a hold's reason, since only a held task holds one, and
-// whether a hold's origin is unknown (HoldOriginUnknown), since the move ends the hold of a held or
-// stopped task and names the place the task stands at, and the wait of the step it stood at
-// (StepWait), whose start it no longer waits to deliver, with what that start kept for after the
-// wait (WaitedStart): the start that follows the move writes its own where its step waits. A place
-// no task can stand at, a step the task does not have, a task the plan does not hold and a task that
-// left the workflow, which nothing moves again, are refused.
+// write of the walk's moveTask. A stop is StopTask's, which records why, and no writer of this
+// release holds a task, so the states stopped and held are refused here. A move takes a stop's
+// reason away, but a move to left (TaskLeft): a stopped task whose issue leaves the workflow keeps
+// why it was stopped, the one record of why it was not done. A move ends a hold's reason, since
+// only a held task holds one, and whether a hold's origin is unknown (HoldOriginUnknown), since the
+// move ends the hold of a held or stopped task and names the place the task stands at, and the wait
+// of the step it stood at (StepWait), whose start it no longer waits to deliver, with what that
+// start kept for after the wait (WaitedStart): the start that follows the move writes its own where
+// its step waits. A place no task can stand at, a step the task does not have, a task the plan does
+// not hold and a task that left the workflow, which nothing moves again, are refused.
 func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace, state TaskState) error {
 	describe := fmt.Sprintf("move task %s of %s at generation %d to %s %d, %s", task.id, task.issue, task.generation, place.Kind, place.Position, state)
 	if task.zero() {
@@ -1834,7 +1834,7 @@ func (s *Postgres) MoveTask(ctx context.Context, tx pgx.Tx, task TaskID, place T
 	case TaskStopped:
 		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	case TaskHeld:
-		return fmt.Errorf("%s: a hold is HoldTask's, which records why", describe)
+		return fmt.Errorf("%s: no writer holds a task", describe)
 	default:
 		return fmt.Errorf("%s: no task has that state", describe)
 	}

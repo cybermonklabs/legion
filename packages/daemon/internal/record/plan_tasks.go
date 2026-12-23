@@ -159,48 +159,17 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 	return nil
 }
 
-// HoldTask writes task of the plan of issue at generation held for reason, at the place it stands:
-// "" for the failed claim of the agent at its running step, HoldEscalated where its owner escalated
-// that hold, and HoldForChildren where the task waits before its retro for the issues beneath its
-// issue. A held task takes the new reason, as the failed claim its owner escalates does, and keeps
-// whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
-// running task holds no unknown origin, so the hold of one is from its place. The table refuses a
-// hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
-// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
-// does not hold are refused, naming it.
-func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
-	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
-	if task.zero() {
-		return fmt.Errorf("%s: %w", describe, errNoTask)
-	}
-	switch reason {
-	case "", HoldEscalated, HoldForChildren:
-	case HoldTaskStopped:
-		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
-	default:
-		return fmt.Errorf("%s: a task is held for no such reason", describe)
-	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
-		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.issue, int64(task.generation), task.id, string(reason))
-	if err != nil {
-		return fmt.Errorf("%s: %w", describe, err)
-	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
-	}
-	noteRecordWrite(ctx)
-	return nil
-}
-
 // ReleaseTask writes the held task of the plan of issue at generation free of its hold, with no hold
 // reason and no unknown origin of its hold (PlanTask.HoldOriginUnknown), at the place it stands: the
-// end of its hold, which moves it nowhere. A task held at an act runs again there. A task held at no
-// act, whose first act never went out, waits there for that act again (TaskWaiting), as a task never
-// held does, and its first step starts as every first step does (workflow's StartFirstPhase,
-// startReady): no act is no place a task runs at (StoredPlan.Running). A release recovers no origin
-// of a hold whose origin is unknown; it ends that hold. A task that is not held, and a task the plan
-// does not hold, are refused, naming it.
+// end of its hold, which moves it nowhere. No writer of this release holds a task: the held rows it
+// meets are ones an earlier release left that store migration 20261223002503_obsolete_holds did not
+// release (a held task of an earlier generation, or of an issue done or verifying), and ones an
+// earlier release wrote after a way back past that migration. A task held at an act runs again
+// there. A task held at no act, whose first act never went out, waits there for that act again
+// (TaskWaiting), as a task never held does, and its first step starts as every first step does
+// (workflow's StartFirstPhase, startReady): no act is no place a task runs at (StoredPlan.Running).
+// A release recovers no origin of a hold whose origin is unknown; it ends that hold. A task that is
+// not held, and a task the plan does not hold, are refused, naming it.
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -252,7 +221,7 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
 // in place of its attestation. A held task that waited for a verifying gets its attestation wait
 // back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
-// for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
+// for its release (ReleaseTask), and is written no other wait. A wait with no moment, no
 // wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
 // another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.

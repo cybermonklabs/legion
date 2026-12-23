@@ -3561,7 +3561,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
 	// main.go's strandedPhrases names failed and retired claims that need a workflow start.
 	// It also names the actions that queue that start.
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
+	const workflowStart = "failed or retired, needs a workflow start: use legion claims retry for the current worker, or wait for the workflow to start the role"
 	for _, tc := range []struct {
 		name, stranded, want string
 		// claims is the record the case serves, which the operator claim list names too.
@@ -4181,7 +4181,7 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + at + `","status":"` + status + `","tree":"` + tree +
 			`","priority":null,"workers":{},"slot":{"index":0,"admittedAt":"2026-09-23T00:00:00Z"}}`
 	}
-	// A root held from its retro, by the stop of its task or for the issues beneath it.
+	// A root held from its retro by the stop of its task.
 	heldFromRetro := func(key string) string {
 		return `"` + key + `":{"key":"` + key + `","generation":1,"phase":"held","status":"needs_review","tree":"` + key +
 			`","priority":null,"workers":{},"heldFrom":"retro"}`
@@ -4219,15 +4219,13 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 			want:   "admission.held: 1 issue — unclassified 1\n",
 		},
 		{
-			name:   "the two holds of a plan, in the ladder's order",
-			active: `["LEGION-217"]`,
-			trees:  `["LEGION-214","LEGION-215","LEGION-216"]`,
+			name:   "the hold of a plan, in the ladder's order",
+			active: `[]`,
+			trees:  `["LEGION-214","LEGION-215"]`,
 			held: `[{"issue":"LEGION-214","reason":"unclassified"},` +
-				`{"issue":"LEGION-215","reason":"task_stopped"},` +
-				`{"issue":"LEGION-216","reason":"children_before_retro","heldBy":["LEGION-217"]}]`,
-			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215"),
-				heldFromRetro("LEGION-216"), slotted("LEGION-217", "LEGION-216", "implementing", "in_progress")),
-			want: "admission.held: 3 issues — children_before_retro 1, task_stopped 1, unclassified 1\n",
+				`{"issue":"LEGION-215","reason":"task_stopped"}]`,
+			issues: records(issue("LEGION-214", "LEGION-214", "implementing", "in_progress"), heldFromRetro("LEGION-215")),
+			want:   "admission.held: 2 issues — task_stopped 1, unclassified 1\n",
 		},
 		{
 			name:   "other reasons follow the current ladder in lexical order",

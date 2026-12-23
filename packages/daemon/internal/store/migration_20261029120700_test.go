@@ -8,7 +8,10 @@ import (
 
 // The merger merges, so `merging` runs to the merge and `awaiting_merge` is gone. An issue the old
 // daemon left there, and a hold taken from there, stand in `merging` after 20261029120700, where the new
-// daemon reads them; the phase and held_from constraints then refuse the old value.
+// daemon reads them; the phase and held_from constraints then refuse the old value. They are read
+// right after 20261029120700: a later migration, 20261223002503_obsolete_holds, releases the hold
+// taken from there as it releases every hold no writer of this release takes. The stopped columns
+// are read after every migration.
 func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -21,9 +24,7 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 		       ('LEGION-210', 'LEGION-208', 'LEGION', 'reviewing child', 'reviewing', 1, 'needs_review', 'C', 1, null)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, store, 20261029120700)
 	for _, want := range []struct{ key, phase, heldFrom string }{
 		{"LEGION-208", "merging", ""},
 		{"LEGION-209", "held", "merging"},
@@ -51,6 +52,9 @@ func TestAwaitingMergeMigratesToMergingAndTheConstraintsSwap(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "check") {
 			t.Fatalf("%q failed with %v, want a check constraint violation", statement, err)
 		}
+	}
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	// The stopped columns keep what they hold, so a rollback to a daemon that reads them finds its
 	// data: neither is dropped.

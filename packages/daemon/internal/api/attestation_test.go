@@ -443,11 +443,8 @@ func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
 					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
 						return err
 					}
-					if id == "a" {
-						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
-							return err
-						}
-					}
+					// sg8 held a here for its failed claim (HoldTask); the cut deleted that writer and a
+					// failed claim's task runs, which the rework read takes (core reworksHead).
 				}
 				return nil
 			}); err != nil {

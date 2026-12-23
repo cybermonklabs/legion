@@ -193,36 +193,31 @@ func (r *ownerStepsRig) waitBoots(count int) {
 	})
 }
 
-// The real boot: a task stopped at testing, whose tester the outbox has suspended
-// (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
-// second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
+// The real boot: a task stopped at testing, whose tester the outbox has suspended (step_stop).
+// The daemon stops and a second one boots on the same store: once its boot has applied its resume
+// by rule, the issue has no start queued and no launch, the tester is still suspended by the
+// daemon, and the hold stands.
 // The control clears the stop before the second boot as the workflow writes and clears it together
 // (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
 // testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
 // no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
 // then starts the tester again.
-func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
+func TestABootResumesNoStoppedStep(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
-		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
+		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
-		r.on(r.issues[1].key)
-		parent := r.holdForChildren()
 		r.restartWith(func() {})
 		r.waitBoots(2)
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			for _, key := range []string{stopped, parent} {
-				if launches := r.issueLaunches(key); len(launches) != 0 {
-					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
-				}
-				if starts := r.startsQueued(key); starts != 0 {
-					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-				}
+			if launches := r.issueLaunches(stopped); len(launches) != 0 {
+				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, stopped)
+			}
+			if starts := r.startsQueued(stopped); starts != 0 {
+				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, stopped)
 			}
 		}
 		r.holds(stopped, record.HoldTaskStopped)
-		r.holds(parent, record.HoldForChildren)
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
 		}
@@ -274,21 +269,6 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	})
 	r.holds(r.key, record.HoldTaskStopped)
 	delete(r.claims, tester.token)
-	return r.key
-}
-
-// holdForChildren walks the walk's issue on the plan `implementer reviewer`, with a child beneath it
-// in reviewing (seedChildInReviewing), through its implementer and an approving review: it passes
-// its last step, its plan has no acceptance, and the child is still in the workflow, so Legion holds
-// it before its retro. It answers the issue's key.
-func (r *ownerStepsRig) holdForChildren() string {
-	r.t.Helper()
-	r.givePlan("implementer", "reviewer")
-	r.openGate(phase.Implementing)
-	r.seedChildInReviewing()
-	r.runStep("implementer", answerPass, phase.Reviewing)
-	r.runStep("reviewer", answerPass, phase.Held)
-	r.holds(r.key, record.HoldForChildren)
 	return r.key
 }
 

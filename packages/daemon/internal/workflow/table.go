@@ -122,13 +122,13 @@ var stepRows = []struct {
 // each position of the line to each position before it (backwardRows). A head that conflicts with
 // its base moves no phase (merge_forward.go). A failed step's return is one of those rows: to the
 // first step of the type implementation before it (Walk.returnTarget), or to the earlier step its
-// completion names (StoredTableOf), and a failed step with neither stops its task. Each row carries
-// the places of its two positions (placeAt), so a line that holds a phase at two places, two steps
-// of roles the deployment defines, has a row for each; the merge's row and verifying's close are
-// each at the merge, where the merge leaves the task done. In verifying the task stays where it
-// stands, done: at its merge after a merge, or where the end of a next change with no pull request
-// left it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays
-// at.
+// completion names (StoredTableOf), and a failed step with neither runs again at its own place, by
+// a row no table holds (Walk.returnOf). Each row carries the places of its two positions
+// (placeAt), so a line that holds a phase at two places, two steps of roles the deployment
+// defines, has a row for each; the merge's row and verifying's close are each at the merge, where
+// the merge leaves the task done. In verifying the task stays where it stands, done: at its merge
+// after a merge, or where the end of a next change with no pull request left it (endChange);
+// Walk.row reads verifying's close at the merge whatever place the task stays at.
 // A row into accepting starts nobody, because accepting's role is the tree's architect; every
 // other row into a phase of the line starts its role, and a row into done starts nobody. A row
 // into verifying starts nobody either: no role works the wait. No row carries a status of its

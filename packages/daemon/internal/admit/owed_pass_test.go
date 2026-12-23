@@ -36,7 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // owedTimer is the owed pass's timer as these tests see it (OwedPassTimer): every owed count and
@@ -251,76 +250,6 @@ func TestAFactAroundARolledBackJoinedFactOwesOne(t *testing.T) {
 	}
 	if owed, _ := owedCounts(a); owed != before+1 {
 		t.Fatalf("after the fact around a rolled-back joined fact, owed %d; want %d", owed, before+1)
-	}
-}
-
-// heldRetroRelease is a handler whose settle releases key, a parent held before its retro for its
-// children with nothing beneath it, through the engine (workflow.Engine.StartHeldRetro), as a
-// pass's release of a held retro does: the release owes the slot its live approval binding keeps,
-// and hands the core the retro's start, which the engine's settle then writes, waiting for a slot.
-type heldRetroRelease struct {
-	engine *workflow.Engine
-	key    string
-}
-
-func (heldRetroRelease) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
-	return intake.Result{}, nil
-}
-
-func (heldRetroRelease) OpenFact(ctx context.Context) context.Context { return ctx }
-
-func (h heldRetroRelease) SettleFact(ctx context.Context, tx pgx.Tx) error {
-	held, err := record.NewStore().Issue(ctx, tx, h.key)
-	if err != nil || held == nil {
-		return fmt.Errorf("read the held parent %s: %v", h.key, err)
-	}
-	released, err := h.engine.StartHeldRetro(ctx, tx, *held)
-	if err == nil && !released {
-		err = fmt.Errorf("the held parent %s was not released", h.key)
-	}
-	return err
-}
-
-// A start the settle writes waiting for a slot of an issue whose slot that same settle restores
-// waits for nothing, so a fact that owed no pass of its own owes none: the slot check reads the
-// slots after the restore (SettleFact). The release of a retro held for children with a live
-// approval binding restores the binding's slot and writes the retro's start.
-func TestASettledStartWhoseSlotTheSettleRestoresOwesNothing(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := pnAdmission(t, pool, 2)
-	spSeedParent(t, pool, spParent, phase.Retro, false, nil)
-	planByOwner(t, pool, spParent, record.TaskPlace{Kind: record.PlaceRetro})
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx, records := context.Background(), record.NewStore()
-		held, err := records.Issue(ctx, tx, spParent)
-		if err != nil || held == nil {
-			t.Fatalf("read %s: %v", spParent, err)
-		}
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
-		if err := seedPut(ctx, tx, records, *held); err != nil {
-			t.Fatalf("hold %s for its children: %v", spParent, err)
-		}
-		if err := records.BindSlot(ctx, tx, spParent, record.SlotBinding{Tree: held.Tree, Generation: held.Generation, Task: "a", PullRequest: 42,
-			ReviewEntry: 1, Head: "head-42", ApprovedAt: fixedNow}); err != nil {
-			t.Fatalf("bind the slot of %s: %v", spParent, err)
-		}
-	})
-	if holdsSlot(t, pool, spParent) {
-		t.Fatalf("%s holds a slot before the release, want none", spParent)
-	}
-	before, paid := owedCounts(admission)
-
-	applyUnsettled(t, pool, "github", "the-held-retro-release", thePush, heldRetroRelease{engine: admission.engine, key: spParent}, admission)
-	if got := issue(t, pool, spParent); got.Phase != phase.Retro || got.Hold != nil || !holdsSlot(t, pool, spParent) {
-		t.Fatalf("%s after the release = phase %s, hold %+v, holding a slot %t; want retro, its bound slot restored",
-			spParent, got.Phase, got.Hold, holdsSlot(t, pool, spParent))
-	}
-	if starts := startsOf(t, pool, spParent); len(starts) == 0 {
-		t.Fatalf("%s after the release has no start, want its retro's", spParent)
-	}
-	if owed, nowPaid := owedCounts(admission); owed != before || nowPaid != paid {
-		t.Fatalf("after the release, owed %d and paid %d; want both as before, %d and %d: the restored slot leaves nothing waiting", owed, nowPaid, before, paid)
 	}
 }
 
@@ -554,7 +483,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		intake.MergeUnread{}, intake.ConflictConfirmDone{}, intake.ForwardMergeComputed{}, intake.PullRequestMissing{}, intake.PullRequestLinkReadDone{},
 		intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
 		intake.Push{}, intake.BasePush{},
-		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
+		intake.HandoffComplete{}, intake.BackwardMove{}, intake.RestartPhase{}, intake.SignOff{}, intake.GateRegistered{},
 		intake.PlanGiven{}, intake.TaskStopped{}, intake.CloseRoot{}, intake.ClaimFailed{}, intake.SessionLost{}, intake.SessionStoreFault{},
 		intake.TaskJoined{}, intake.WaitDeclared{}, intake.WaitDue{}, intake.WaitNews{},
 		intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.ControllerMemoryGuardKill{}, intake.VolumeNearFull{}, intake.ClaimReady{},

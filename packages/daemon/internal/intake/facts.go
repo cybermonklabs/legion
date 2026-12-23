@@ -2228,60 +2228,18 @@ type BackwardMove struct {
 
 func (f BackwardMove) namedIssue() (string, bool) { return f.Issue, true }
 
-// RetryOrEscalateDecision is the architect's response to a held phase.
-type RetryOrEscalateDecision string
-
-const (
-	RetryDecision    RetryOrEscalateDecision = "retry"
-	EscalateDecision RetryOrEscalateDecision = "escalate"
-)
-
-// RetryOrEscalate is an API-originated response to a held phase. Reason is why the architect
-// answered as it did, which a retry writes into the task the restarted role is given and into
-// the daemon's own log line for the release; it is empty for a response that names none, which
-// leaves the daemon's own words in both. By and Generation are the architect's retry_or_escalate
-// (api's phaseRetry): its claim and the issue's generation its route read, which the workflow
-// judges again under the fact lock (ArchitectRequest). The operator's retry of a held claim
-// (`legion claims retry`, api's retryClaim) is no architect's request, and carries neither; Claim
-// is the claim that operator retries, its token whether or not it is the held role's own, and ""
-// for an architect's response, which names no claim: the workflow refuses a retry asked for one
-// claim where another works the role's step now (workflow's stepMovedRefusal), so the role's own
-// claim and a response that names none must not read alike. The fact is no row, so the token rides
-// it whole.
-//
-// Task is the task of the issue's plan the decision is of, "" where it names none: the held task
-// of a plan whose other tasks may run on (workflow's heldScope). A decision that names none is of
-// the one held task; with two or more held it is refused (TaskRequired), and a named task that is
-// not held is refused too (TaskNotAtPhase). Of a run with no plan rows it is the decision on the
-// issue's hold as before, and a decision that names a task is refused (TaskOfNoPlan).
-type RetryOrEscalate struct {
-	Issue      string
-	Decision   RetryOrEscalateDecision
-	Reason     string
-	By         claim.Token
-	Generation uint64
-	Claim      claim.Token
-	Task       string
-}
-
-func (f RetryOrEscalate) namedIssue() (string, bool) { return f.Issue, true }
-
 // RestartPhase is the operator's retry of one phase worker, from `legion claims retry` of a claim
 // that failed or that an operator stopped (api's retryClaim). The workflow starts Role's phase
 // again, so a worker relaunched with no task — a new session above all, which has read none of the
-// issue's work — is given the task of the phase it is to work. An issue held for Role is restored
-// from its hold first, as the architect's RetryOrEscalate restores it; it is the operator's own
-// fact rather than that one because an operator's stop leaves no hold for an architect to decide.
+// issue's work — is given the task of its existing entry.
 //
 // FreshSession is `legion claims retry --fresh-session`: the start this fact queues retries the
 // claim in a new session rather than resuming the one it recorded (supervise's RequestRetry). It
 // rides the fact so that the session is forgotten inside the retry decision itself, which means a
 // restart the workflow refuses leaves the claim's session where the operator still has it.
 //
-// Claim is the claim the operator retries, its token whether or not it is Role's own, as
-// RetryOrEscalate's operator retry carries it: the workflow refuses the restart where another claim
-// works Role's step now (workflow's stepMovedRefusal), and a fact that names none, which no writer
-// of this one makes, is never refused there.
+// Claim is the claim the operator retries. The workflow refuses the restart if another
+// claim now works the step.
 type RestartPhase struct {
 	Issue        string
 	Role         claim.Role
@@ -2648,15 +2606,6 @@ func (f BackwardMove) Request() (Request, bool) {
 // judges the move's own (Generation) in its words.
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
-// Request is the architect's retry_or_escalate; the operator's retry carries no claim (By "").
-func (f RetryOrEscalate) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "retry_or_escalate"}, f.By != ""
-}
-
-func (f RetryOrEscalate) StaleGeneration(now uint64) *Refusal {
-	return staleGeneration("RETRY_STALE_GENERATION", "the retry_or_escalate", f.Issue, f.Generation, now, "Read the issue again before you decide its hold. This decision changed nothing.")
-}
-
 // Request is the root architect's close_root (api's closeRoot), which only the root's own
 // architect makes (record.ArchitectAbove); a fact that names no claim is none of an architect's
 // request.
@@ -2818,7 +2767,7 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 }
 
 // NamedClaim is the claim a fact of c names beside its role (ClaimFailed.Claim, ClaimReady.Claim,
-// RestartPhase.Claim, RetryOrEscalate.Claim, SessionLost.Claim): c's token where it is not its
+// RestartPhase.Claim, SessionLost.Claim): c's token where it is not its
 // role's own token, and none where it is (record.SuperviseClaimNamed), so with no plan that names
 // a key no fact names a claim. A claim whose key claim.IsIssueKey refuses names none, as every row
 // of such an issue does; one whose project or role makes no token is named as it is.
@@ -3650,112 +3599,21 @@ func TaskNotAtPhase(issue, task string, stands, at phase.Phase) *Refusal {
 
 // TaskOfNoPlan is the 409 TASK_NOT_AT_PHASE refusal of a call on issue that names task where the
 // issue's run has no plan rows: such a run is the issue itself, which holds no task, so the task
-// stands at no act (workflow's actScope, backwardScope and heldScope, and api's phase worker move
-// back). A call that names no task acts on the issue. It changed nothing.
+// stands at no act (workflow's actScope, the workflow core's backwardScope, and api's phase worker
+// move back). A call that names no task acts on the issue. It changed nothing.
 func TaskOfNoPlan(issue, task string) *Refusal {
 	return &Refusal{Status: 409, Code: "TASK_NOT_AT_PHASE", Message: fmt.Sprintf(
 		"%s has no plan of tasks in Legion's record, so it has no task %s; a call that names no task acts on %s itself. This call changed nothing.", issue, task, issue)}
 }
 
-// RetryOfStoppedTask is the 409 TASK_STOPPED refusal of a release of issue's hold — the
-// architect's retry or escalation, the operator's restart — where the issue is held because task
-// was stopped for reason, the stop reason the task stores (record.PlanTask.StoppedReason): by its
-// owner, or by a failed step with no step before it to take the work back (record.HoldTaskStopped).
-// Its first sentence is that reason (stoppedSentence). A later version of the plan starts the task
-// again, and so does a person's todo on a root (workflow's releaseHeldRoot), but no retry of the
-// hold does.
-func RetryOfStoppedTask(issue, task, reason string) *Refusal {
-	return &Refusal{Status: 409, Code: "TASK_STOPPED", Message: fmt.Sprintf(
-		"%s; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing.", stoppedSentence(issue, task, reason))}
-}
-
 // RetryOfPlanSinksHold is the refusal of the operator's restart of a role (RestartPhase, which
-// api's claim retry sends where it read the issue unheld) once the issue is held for its plan's
-// unrecorded needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words
-// are the hold's own (record.PlanSinksWords), the words its architect was told and its agents'
-// completions are refused with, which name the version that ends the hold, and then that the call
-// changed nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction).
-// A retry or escalation, the architect's or the operator's `legion claims retry` of an issue it
-// read held (a RetryOrEscalate), is refused with the same words before its handler runs (workflow's
-// sinksHeldCall), and a person's todo on the root keeps the hold too (workflow's releaseHeldRoot).
+// api's claim retry sends) once the issue is held for its plan's unrecorded needs
+// (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words are the hold's own
+// (record.PlanSinksWords), the words its architect was told and its agents' completions are refused
+// with, which name the version that ends the hold, and then that the call changed nothing and that
+// only that version ends the hold (record.PlanSinksArchitectCallInstruction).
 func RetryOfPlanSinksHold(code, words string) *Refusal {
 	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
-}
-
-// stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop
-// reason the task stores: the reason itself where it names the task already, as an owner's stop
-// does, and otherwise that the task was stopped for it, as a failed step's stop does.
-func stoppedSentence(issue, task, reason string) string {
-	if strings.HasPrefix(reason, fmt.Sprintf("task %s of %s ", task, issue)) {
-		return reason
-	}
-	return fmt.Sprintf("task %s of %s was stopped: %s", task, issue, reason)
-}
-
-// RetryOfHeldParent is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold where issue,
-// a parent whose last step is not the owner's acceptance, waits before its retro, or its merge and
-// its retro where from, the phase the hold is from, is merging, while holding, the first of the
-// holds on its acceptance that holds it, still holds it (record.HoldForChildren,
-// HeldParentWaitsForChildren).
-func RetryOfHeldParent(issue string, from phase.Phase, holding string) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForChildren(issue, from, holding) + " This retry changed nothing."}
-}
-
-// HeldParentWaitsForChildren says why issue, a parent held before its retro (record.HoldForChildren)
-// from the phase from, still waits: what it waits before (HeldParentWaitsBefore), and holding, the
-// first of the three holds on its acceptance that holds it, which names each issue of that hold in
-// the words of the sign-off's refusal of it — the issues beneath it still in the workflow, the
-// roots that rest on its approval still in the workflow, or its open Dispatch children
-// (workflow's acceptanceHold.holding) — and then what starts the retro (HeldParentRetroStarts). It
-// says what is true of the issue for whoever reads it, a person beside a set-back todo included,
-// and carries none of the architect's rules for ending a child, which the architect's own
-// retro-held notice gives.
-func HeldParentWaitsForChildren(issue string, from phase.Phase, holding string) string {
-	return fmt.Sprintf("%s waits before %s while %s. %s", issue, HeldParentWaitsBefore(from), holding, HeldParentRetroStarts)
-}
-
-// HeldParentWaitsBefore is what a parent held for its children (record.HoldForChildren) waits
-// before, by from, the phase its hold is from (record.Hold.From): its merge and its retro, which
-// start together, where that is merging, on the line of the retro beside the merge, and its retro
-// otherwise. The refusal of a release of the hold, the reason beside a held root's set-back todo
-// (HeldParentWaitsForChildren) and the architect's retro-held notice name it in these words.
-func HeldParentWaitsBefore(from phase.Phase) string {
-	if from == phase.Merging {
-		return "its merge and its retro"
-	}
-	return "its retro"
-}
-
-// HeldParentRetroStarts is what starts the merge and the retro of a parent held before them
-// (record.HoldForChildren), or its retro alone on a run whose row of run_retros holds
-// retro_beside_merge false (record.RunRetro.RetroBesideMerge), which keeps the retro before the
-// merge: none of the three holds on its acceptance holding it any longer, which Legion reads again
-// at the settle of each fact and at each admission pass, with nobody acting (workflow's
-// StartHeldRetro). The reason beside a held root's set-back todo, the refusal of a release of the
-// hold (HeldParentWaitsForChildren) and the architect's retro-held notice say it in these words.
-const HeldParentRetroStarts = "Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
-	"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
-	"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
-
-// RetryOfHeldParentUntilTreeRuns is the 409 HELD_FOR_CHILDREN refusal of a release of issue's hold
-// where issue, a parent held before its retro (record.HoldForChildren), has no issue holding it any
-// longer, so its retro waits only for its tree to run (HeldParentWaitsForTree).
-func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string, lingers bool) *Refusal {
-	return &Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: HeldParentWaitsForTree(issue, from, tree, lingers) + " This retry changed nothing."}
-}
-
-// HeldParentWaitsForTree says why issue, a parent held before its retro that no issue holds any
-// longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
-// from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
-// where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
-// reopen or the promotion that runs the tree starts what the hold holds.
-func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
-	before := HeldParentWaitsBefore(from)
-	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)
-	if lingers {
-		waits = fmt.Sprintf("its tree %s lingers after its root left the workflow, and Legion starts %s once the tree runs again", tree, before)
-	}
-	return fmt.Sprintf("%s waits before %s, and no issue holds it any longer: %s.", issue, before, waits)
 }
 
 // ChildInOtherTree is the 409 CHILD_IN_OTHER_TREE refusal of key, a child recorded in the tree of

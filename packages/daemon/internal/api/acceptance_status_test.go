@@ -184,10 +184,10 @@ func TestAnAcceptanceIsWrittenInDispatchBeforeItsFact(t *testing.T) {
 // closed it since, and the done or the retro Dispatch shows stands.
 func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
-	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_RESTING_ROOT_IN_WORKFLOW", Message: "LEGION-300 rests on LEGION-208"}
+	facts.refusal = &intake.Refusal{Status: http.StatusConflict, Code: "SIGNOFF_CHILD_IN_WORKFLOW", Message: "LEGION-209 beneath LEGION-208 is still in the workflow"}
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
+		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 7}, {"LEGION-208", "needs_review", 8}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes = %+v, want retro and then needs_review written back: %+v", statuses.writes, want)
 	}
@@ -195,7 +195,7 @@ func TestAnAcceptanceWhoseFactDoesNotTakeWritesTheStatusBack(t *testing.T) {
 	setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Phase, issue.Status = phase.Done, "done" })
 	statuses.writes = nil
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
-		http.StatusConflict, "SIGNOFF_RESTING_ROOT_IN_WORKFLOW")
+		http.StatusConflict, "SIGNOFF_CHILD_IN_WORKFLOW")
 	if want := []statusWrite{{"LEGION-208", "retro", 9}}; !reflect.DeepEqual(statuses.writes, want) {
 		t.Fatalf("Dispatch writes over an issue the record holds out of the workflow = %+v, want retro alone: %+v", statuses.writes, want)
 	}

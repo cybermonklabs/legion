@@ -162,17 +162,14 @@ def enginePhaseAt (t : Task) : Phase :=
 `TaskStanding` over `PhaseAt`): a held task stands held (its hold from `enginePhaseAt`), a task waiting on its children
 awaiting them, a done task whose merge waits for its close verifying, any other at `enginePhaseAt`. -/
 def engineStanding (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren || t.state == TaskHeld then Held
+  if t.state == TaskHeld then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else enginePhaseAt t
 
-/-- `TaskScope.standsAt` (`workflow/scope.go:66-68`, `record.StandsAtOf` `record/project.go:241-246`): a parent held
-for its children stands at its retro, a held task at the phase its hold is from (`enginePhaseAt` of its place), any
-other where it stands (`engineStanding`). -/
+/-- `TaskScope.standsAt` uses a stopped task's underlying phase, or the task's standing otherwise. -/
 def engineStandsAt (t : Task) : Phase :=
-  if t.state == TaskHeldForChildren then Retro
-  else if t.state == TaskHeld then enginePhaseAt t
+  if t.state == TaskHeld then enginePhaseAt t
   else engineStanding t
 
 /-- `TaskScope.reviewerRunsAt` outside a join (`scope.go:101-103`): the issue's running steps (`record.RunningOf`,

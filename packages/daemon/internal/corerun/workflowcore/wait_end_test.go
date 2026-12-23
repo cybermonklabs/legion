@@ -15,7 +15,7 @@ import (
 // finds it open and ends it as stopped.
 func TestAPassTheGateHoldsEndsItsRunPassedAtOnce(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
 	r.carry("gate", func(s *workflow.State) { s.Tasks[0].Wait = workflow.WaitAttestation },
 		workflow.Effect{Kind: workflow.EffectEndStep, Step: workflow.StepRecord{Task: "default", Place: 3, Role: "tester", Entry: 1,

@@ -3,7 +3,6 @@ package blockers
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -38,9 +37,7 @@ type WaitReads struct {
 // (Exempt), and the keys come out in that judgement's own order, by the issue waiting on them.
 // Then come the open children of every other started parent (record.LineFacts.StartedParentWaits),
 // which the admission pass moves into awaiting_children or leaves where it stands from the same
-// judgement, and of every parent held before its retro (record.RetroHolds.Open, in
-// record.LineFacts.RetroHolds), whose retro the admission pass starts once none of them is open
-// (admit's childrenWaits). Both kinds of parent are sorted together by key, and each parent's open
+// judgement (admit's childrenWaits). The parents are sorted by key, and each parent's open
 // children are added in that order, a key already added keeping the place it took first.
 //
 // An open child is in the set because the tick's re-read is what writes its row of the copy
@@ -52,14 +49,12 @@ type WaitReads struct {
 //
 // parents is every issue whose phases have started (record.StartedParents): one in planning
 // through accepting, held from one of them, owing its worker a start, or waiting in
-// awaiting_children, and every parent held before its retro, which an open Dispatch child holds
-// as well: the keys of record.LineFacts.RetroHolds, which holds an entry for each such parent
-// (record.RetroHeldParents) whatever holds it. A child filed under such an issue is in no mirror
-// row until a read of Dispatch shows it, and the admission pass holds the issue's next start,
-// stops the phase under way, or holds its retro, the moment the mirror does, so the tick reads the
-// children of each of them whatever the number of keys (ReadPlan). parents also holds every issue
-// whose own first phase the children-first rule can hold (record.ChildrenFirstCandidates), whose
-// children that rule reads too, and comes out sorted.
+// awaiting_children. A child filed under such an issue is in no mirror row until a read of
+// Dispatch shows it, and the admission pass holds the issue's next start, or stops the phase under
+// way, the moment the mirror does, so the tick reads the children of each of them whatever the
+// number of keys (ReadPlan). parents also holds every issue whose own first phase the
+// children-first rule can hold (record.ChildrenFirstCandidates), whose children that rule reads
+// too, and comes out sorted.
 //
 // It is the one selection of what a tick re-reads, which the daemon's tick (internal/daemon's
 // waitedOn) calls. The judgement drops the held rows, so now decides nothing here; it is the
@@ -114,16 +109,10 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 			reads.MergeReads[key] = slices.Compact(dependents)
 		}
 	}
-	var parents []string
-	parents = slices.AppendSeq(record.StartedParents(issues, facts.Owed), maps.Keys(facts.RetroHolds))
-	slices.Sort(parents)
-	parents = slices.Compact(parents)
+	parents := record.StartedParents(issues, facts.Owed)
 	for _, parent := range parents {
 		for _, child := range facts.StartedParentWaits[parent].Open {
 			add(child.Key)
-		}
-		for _, child := range facts.RetroHolds[parent].Open {
-			add(child)
 		}
 	}
 	parents = append(parents, record.ChildrenFirstCandidates(issues, facts.Gates)...)

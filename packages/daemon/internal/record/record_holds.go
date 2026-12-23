@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -17,13 +16,13 @@ import (
 // From is "" for a hold whose origin the record does not know: a hold an earlier release left with
 // no phase (issues.held_from null), which the step-run upgrade keeps unknown on its task
 // (PlanTask.HoldOriginUnknown) rather than reading the admitted of its task's place into it. Such
-// an issue stands at held itself (StandsAt, PlacedAt), and the copy writes its From as null
+// an issue stands at held itself (StandsAt), and the copy writes its From as null
 // (PutStanding), so Dispatch's API names no phase for it. A known From is never "".
 //
-// Since is read from issue_holds, which each of the engine's four moves into held writes
-// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task, a
-// parent's hold before its retro and the move of a task that leaves the issue held for another
-// task's hold. PutStanding never writes it: a hold that began before the release that keeps the time,
+// Since is read from issue_holds, which each of the engine's two moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): the stop of a task and the move of a task that
+// leaves the issue held for another task's hold. PutStanding never writes it: a hold that began
+// before the release that keeps the time,
 // and one a test writes by hand, carries none. Nor does a hold whose origin the record does not
 // know: no move of this release begins one, so a time issue_holds keeps beside it is an earlier
 // hold's, and the read takes none where the copy names no origin (issueColumns).
@@ -46,13 +45,14 @@ const HoldEscalated HoldReason = "escalated"
 // (TaskPlace.Started) waits for that step again, as a task never stopped does.
 const HoldTaskStopped HoldReason = "task-stopped"
 
-// HoldForChildren is a hold that stands in place of the retro of an issue whose task's last step
-// is not the owner's acceptance, while one of the three holds on its acceptance holds it: an
-// issue beneath it whose work has still to happen (WorkBeneath), a root that rests on its approval
-// still in the workflow, or an open Dispatch child of it (workflow's acceptanceHeld,
-// dispatch://INFRA-3320 R8). From is the phase the pass of the last step moved into, the place its
-// task stands at (PlacedAt), and the issue stands at its retro on every line (StandsAt), which
-// holds no slot: the retro starts once none of them holds it.
+// HoldForChildren is a hold an earlier release wrote in place of the retro of an issue whose
+// task's last step is not the owner's acceptance, while one of the holds on its acceptance held
+// it: an issue beneath it whose work had still to happen (WorkBeneath), a root that rested on its
+// approval still in the workflow, or an open Dispatch child of it (dispatch://INFRA-3320 R8). This
+// release writes none and reads none: store migration 20261223002503_obsolete_holds releases each,
+// and the task's retro or merge then starts at its place. The value stays as the contract's frozen
+// word of the state's holdReason (api's holdReasons) and the word of the rows the tests of earlier
+// migrations write.
 const HoldForChildren HoldReason = "children"
 
 // HoldPlanSinks is the hold of an issue whose change has not merged (ChangeMerged) and whose plan
@@ -253,8 +253,8 @@ func TaskStanding(at phase.Phase, state TaskState, reason HoldReason, originUnkn
 // A held or stopped task stands in its own hold (TaskStanding). A left task stands in done. A done
 // task stands in done too, except the done task whose line holds the merge while its issue's close
 // waits. It is the one rule of where a task stands: the workflow's scope of one task
-// (workflow's TaskScope.standing), the held tasks of a plan (HeldTasks) and the completion route's
-// position of the completing task (api's handoffPosition) each read it.
+// (workflow's TaskScope.standing) and the completion route's position of the completing task
+// (api's handoffPosition) each read it.
 func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase, *Hold) {
 	at, hold := TaskStanding(PhaseAt(line, task.Place, task.State), task.State, task.HoldReason, task.HoldOriginUnknown)
 	switch {
@@ -268,41 +268,6 @@ func StandingOfTask(issue Issue, task PlanTask, line []phase.Phase) (phase.Phase
 		return phase.Verifying, nil
 	}
 	return at, hold
-}
-
-// HeldTask is a task of an issue's plan that stands held (HeldTasks): its id, the phase its
-// hold is from, the reason of that hold (HoldTaskStopped for a stopped task), the role that works
-// the place it stands at (PlaceRole over the plan step there, the role a retry of it starts, which
-// is never the architect's at admitted: no hold is from admitted), and whether it is stopped,
-// whose hold its stop is.
-type HeldTask struct {
-	Task    string
-	From    phase.Phase
-	Reason  HoldReason
-	Role    claim.Role
-	Stopped bool
-}
-
-// HeldTasks is each task of stored, the plan of issue's run, in task id order, that stands held
-// (StandingOfTask, on Line): a held task and a stopped task. It is the one rule of which tasks an
-// owner's decision on a hold is of (the workflow's heldScope) and of which held task a retry of a
-// claim is of (api's heldTaskOfClaim). None where stored is nil.
-func HeldTasks(issue Issue, stored *StoredPlan) []HeldTask {
-	if stored == nil {
-		return nil
-	}
-	merging, _ := stored.MergingTask()
-	var held []HeldTask
-	for _, task := range stored.Tasks {
-		steps := stored.Steps[task.Task]
-		at, hold := StandingOfTask(issue, task, Line(steps, task.Task == merging))
-		if at != phase.Held || hold == nil {
-			continue
-		}
-		held = append(held, HeldTask{Task: task.Task, From: hold.From, Reason: hold.Reason, Role: PlaceRoleAt(steps, task.Place),
-			Stopped: task.State == TaskStopped})
-	}
-	return held
 }
 
 // StartHeldByChildren says whether the start of task of stored, the plan of issue's run, at at is
@@ -438,11 +403,11 @@ type ChildrenWait struct {
 	Children []string
 	// Readmission is the person's re-admission the held start would have named, which the start
 	// the return writes names in its place (workflow's ReturnFromChildren, start), nil for none
-	// (issues.children_wait_readmission): the start of a held root's held phase that a person's todo
-	// released (workflow's releaseHeldRoot, retryPhase), and the start of a member a re-admitted
-	// tree's first run brought back (StartPromotedWorker), each held for the open children. So the
-	// return launches the claim without waiting out the hour of its failed launches, as the held
-	// start would have.
+	// (issues.children_wait_readmission): the start of a member a re-admitted tree's first run
+	// brought back (StartPromotedWorker) and the first step of a task left waiting at no act with
+	// a re-admission of its own (startReady), each held for the open children. So the return
+	// launches the claim without waiting out the hour of its failed launches, as the held start
+	// would have.
 	Readmission *Readmission
 }
 

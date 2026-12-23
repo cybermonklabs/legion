@@ -63,7 +63,7 @@ func (e *Engine) mergeForward(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 	issue, w := s.issue, s.walk
 	current, hold := s.standing()
 	at := record.StandsAtOf(current, hold)
-	place, _ := w.placeIn(record.PlacedAtOf(current, hold))
+	place, _ := w.placeIn(at)
 	if pr.State != record.PullRequestOpen || !mergeForwardStands(w, place) {
 		return nil
 	}
@@ -1375,15 +1375,14 @@ type withdrawnAt struct {
 // withdrawnAtOf is where the task of pr, a pull request of issue, stands (withdrawnAt), on stored,
 // the plan of the issue's run, nil for a run with no plan rows: read on pr's scope
 // (pullRequestScopeIn), as every fact of the pull request is. The place is the one
-// record.PlacedAt names, as mergeForward reads it, so a parent held for its children stands where
-// its task does on the line of the retro beside the merge.
+// record.StandsAt names, as mergeForward reads it.
 func withdrawnAtOf(issue record.Issue, stored *record.StoredPlan, pr record.PullRequest) (withdrawnAt, error) {
 	s, err := pullRequestScopeIn(issue, stored, pr)
 	if err != nil {
 		return withdrawnAt{}, err
 	}
 	at := s.standsAt()
-	place, _ := s.walk.placeIn(s.placedAt())
+	place, _ := s.walk.placeIn(at)
 	if !mergeForwardStands(s.walk, place) {
 		return withdrawnAt{}, nil
 	}

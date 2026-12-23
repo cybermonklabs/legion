@@ -98,13 +98,12 @@ func OpenChildHolds(p phase.Phase) bool {
 	return false
 }
 
-// readChildWaits is the three judgements of a parent's open Dispatch children that one pass makes
-// (ReadLineFacts), from one read of the mirror's children of every parent any of them judges and
-// one read of the daemon's own record of every child, whatever the number of parents: the
+// readChildWaits is the two judgements of a parent's open Dispatch children that one pass makes
+// (ReadLineFacts), from one read of the mirror's children of every parent either of them judges
+// and one read of the daemon's own record of every child, whatever the number of parents: the
 // children-first waits of the issues whose first phase has not started (ChildrenFirstCandidates,
-// childWaits), the open children of every started parent (StartedParents), and the open children
-// of every parent held before its retro (RetroHeldParents, LineFacts.RetroHolds). A parent with
-// no wait has no entry. facts carry the gates each candidate is read against and the starts the
+// childWaits), and the open children of every started parent (StartedParents). A parent with no
+// wait has no entry. facts carry the gates each candidate is read against and the starts the
 // project owes (LineFacts.Owed).
 //
 // Store.DispatchChildren reads nothing for no parents, and judgeChildren reads nothing for no
@@ -117,39 +116,24 @@ func OpenChildHolds(p phase.Phase) bool {
 // Nothing here is stored, and nothing here moves an issue: the admission pass moves a started
 // parent with an open child into awaiting_children and takes one whose last open child has gone
 // back to the step ReturnStep gives its held start (admit's childrenWaits), and the held list
-// names the children of a parent in awaiting_children and of one held before its retro
-// (HeldReasonOf), each from this one read of the pass.
-func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, held []string, facts LineFacts,
+// names the children of a parent in awaiting_children (HeldReasonOf), each from this one read of
+// the pass.
+func readChildWaits(ctx context.Context, tx pgx.Tx, store Store, project string, facts LineFacts,
 	pass *passChain,
-) (childrenFirst, started, retroHeld map[string]ChildWait, err error) {
+) (childrenFirst, started map[string]ChildWait, err error) {
 	candidates := ChildrenFirstCandidates(pass.issues, facts.Gates)
 	parents := StartedParents(pass.issues, facts.Owed)
-	all := slices.Concat(candidates, parents, held)
+	all := slices.Concat(candidates, parents)
 	slices.Sort(all)
 	children, err := store.DispatchChildren(ctx, tx, slices.Compact(all))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 	waits, err := judgeChildren(ctx, tx, store, project, pass, children)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return waitsOf(waits, candidates), waitsOf(waits, parents), waitsOf(waits, held), nil
-}
-
-// RetroHeldParents is every issue of issues in the workflow held before its retro
-// (HoldForChildren), in key order: the parents whose open Dispatch children and resting roots
-// ReadLineFacts reads, and whose three holds it puts together (LineFacts.RetroHolds), which the
-// held word children_before_retro names (HeldReasonOf). A pass with none reads nothing for them.
-func RetroHeldParents(issues []Issue) []string {
-	var keys []string
-	for _, issue := range issues {
-		if InWorkflow(issue) && HeldForChildren(issue) {
-			keys = append(keys, issue.Key)
-		}
-	}
-	slices.Sort(keys)
-	return keys
+	return waitsOf(waits, candidates), waitsOf(waits, parents), nil
 }
 
 // waitsOf is the entries of waits whose parent is one of parents, in a map of their own.

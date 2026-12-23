@@ -753,7 +753,7 @@ func TestARunKeepsItsRoleWhenALaterVersionChangesItsPlace(t *testing.T) {
 						return
 					}
 					for p, want := range map[phase.Phase]bool{tc.runsAs: true, phase.Reviewing: false} {
-						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p); err != nil || stands != want {
+						if stands, err := store.StepStands(t.Context(), tx, "LEGION-1", 1, worker, p, ""); err != nil || stands != want {
 							t.Fatalf("whether the %s's step stands at %s %s = %t, %v; want %t", tc.role, p, when, stands, err, want)
 						}
 					}
@@ -1140,9 +1140,6 @@ func TestAZeroTaskIDIsRefused(t *testing.T) {
 			{"StopTask", func(tx pgx.Tx) error {
 				return store.StopTask(t.Context(), tx, TaskID{}, "stopped")
 			}},
-			{"HoldTask", func(tx pgx.Tx) error {
-				return store.HoldTask(t.Context(), tx, TaskID{}, HoldEscalated)
-			}},
 			{"ReleaseTask", func(tx pgx.Tx) error {
 				return store.ReleaseTask(t.Context(), tx, TaskID{})
 			}},
@@ -1221,9 +1218,6 @@ func TestAZeroStepRefIsRefused(t *testing.T) {
 				}},
 				{"KeepStartTotals", func(tx pgx.Tx) error {
 					return store.KeepStartTotals(t.Context(), tx, ref, StartTotals{})
-				}},
-				{"GiveRunTask", func(tx pgx.Tx) error {
-					return store.GiveRunTask(t.Context(), tx, ref, "given task", PullRequestSnapshot{})
 				}},
 				{"PullRequestOfRun", func(tx pgx.Tx) error {
 					_, err := store.PullRequestOfRun(t.Context(), tx, ref)

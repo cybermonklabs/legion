@@ -2667,12 +2667,8 @@ test("read_record hands on what a reviewing issue's round waits on from GitHub",
   expect(working.record).not.toHaveProperty("mergeWait");
 });
 
-// Contract 75: the daemon's state says why a claim failed and which phase a hold stopped, and
-// both seats read them through the one parse this client makes (`LegionStateResponse`): a key
-// the schema does not name is stripped before the agent sees it, so a record the daemon serves
-// reaches a worker only because `packages/contracts/src/legion-api.ts` names it. The body here
-// is the Go golden itself, not an object written beside it, so this row is red until the
-// daemon's own fixture carries the keys.
+// Use the daemon's own golden so the reader must preserve the failure the daemon served.
+// The failed claim need not belong to a held issue.
 test("a failed claim carries its cause", async () => {
   const { ops } = runtime();
   const golden = daemonFixture("state.json") as { issues: Record<string, Record<string, unknown>> };
@@ -2687,16 +2683,10 @@ test("a failed claim carries its cause", async () => {
     record: Record<string, unknown>;
   };
   expect(answered.record).toEqual(golden.issues["LEGION-210"]);
-  const held = answered.record as {
-    heldFrom?: string;
-    holdReason?: string;
+  const issue = answered.record as {
     workers: Record<string, { claim: { failure?: Record<string, unknown> } }>;
   };
-  expect(held.workers.implementer?.claim.failure).toEqual(failure);
-  expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
-    heldFrom: "implementing",
-    holdReason: "escalated",
-  });
+  expect(issue.workers.implementer?.claim.failure).toEqual(failure);
 
   // The controller's read_state is this same body whole, the record beside the limits in
   // `settings` that its counts are read against.

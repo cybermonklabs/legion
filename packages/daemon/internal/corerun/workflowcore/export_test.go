@@ -56,6 +56,12 @@ type ComposedCore = composedCore
 // Composed is the adapter Runner drives over c.
 func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
 
+// LostWorkerKey and ParseLostWorkerKey are the writer and the one reader of a worker-loss mark.
+var (
+	LostWorkerKey      = lostWorkerKey
+	ParseLostWorkerKey = parseLostWorkerKey
+)
+
 // SettleSubject is the task whose pull request a Settle loads as the state's (settleSubject).
 var SettleSubject = settleSubject
 

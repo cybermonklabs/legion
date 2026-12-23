@@ -109,22 +109,27 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		}
 		return ""
 	}
+	if row.Kind == record.OutboxKindNotice {
+		// Read the kind by the historical list, not by this release's decode: this release no longer
+		// writes retro-held and refuses it (record.validNoticeKinds), but an earlier release queued it.
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", notice.Kind)
+		}
+		if notice.StoppedBy != "" {
+			return `unknown field "stoppedBy"`
+		}
+		return ""
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	switch value := payload.(type) {
-	case record.Notice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown notice kind %q", value.Kind)
-		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
-	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
-			return fmt.Sprintf("unknown supervise operation %q", value.Op)
-		}
+	if value, ok := payload.(record.SuperviseRequest); ok && !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
+		return fmt.Sprintf("unknown supervise operation %q", value.Op)
 	}
 	return ""
 }
@@ -205,10 +210,16 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				for _, q := range rowsOf(project) {
 					var row record.OutboxRow
 					var err error
-					switch q.payload.(type) {
-					case record.ControllerNotice:
+					notice, isNotice := q.payload.(record.Notice)
+					switch _, isController := q.payload.(record.ControllerNotice); {
+					case isController:
 						// A rollback can find controller rows that the current writer refuses.
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
+						row.Payload, err = json.Marshal(q.payload)
+					case isNotice && notice.Kind == "retro-held":
+						// Only an earlier release queued a retro-held notice, a kind the current
+						// writer refuses (record.validNoticeKinds), so a rollback can find one.
+						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
@@ -302,9 +313,22 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			}
 			for _, h := range holds {
 				hold := h.reason
+				// No seed of this release holds an issue for its children (recordtest.SeedAt): such an
+				// issue is held for a failed claim first, and the reason its release wrote goes over
+				// its rows after (seedChildrenHold).
+				if hold.Reason == record.HoldForChildren {
+					hold.Reason = ""
+				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
+				if h.reason.Reason == record.HoldForChildren {
+					if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+						return seedChildrenHold(ctx, tx, h.key, 1)
+					}); err != nil {
+						t.Fatalf("hold %s for its children: %v", h.key, err)
+					}
+				}
 			}
 			undoSharedReturnReports(t, store)
 			undoTaskAttestations(t, store)

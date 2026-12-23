@@ -254,7 +254,6 @@ var silentRefusals = []string{
 	"record Postgres.ForgetOwnerStepTold",
 	"record Postgres.GiveRunTask",
 	"record Postgres.GiveUpIntakeMessage",
-	"record Postgres.HoldTask",
 	"record Postgres.KeepFinal",
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",

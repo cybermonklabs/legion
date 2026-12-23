@@ -250,34 +250,63 @@ func TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest(t *testing.
 	})
 }
 
-// The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
-// claim the role's phases row now names: the issue's task b stands at its tester's step, whose
-// agent is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds
-// the tester (ownTaskIssue). b's tester row names test-c, as b's entry wrote it, and a later run of
-// a's tester step holds the role's highest entry, 2 (record.RoleEntryRun): a's tester is the role's
-// own agent, so its entry names no claim. The fixture holds b for test-c's failed claim
-// (heldByFailure). The owner's retry starts test-c at the entry b's row names, leaving a's row
-// as the role's row. The merge hold goes to test-c once and names #45.
-//
-// The fault it catches is the worker selected for the issue's role instead of the task's (its
-// control: holdOf calling RoleWorker over the same runs instead of mergeForwardAskedWorker(s,
-// worker, runs): a's tester claim receives b's hold instead of test-c).
+// Task b's current tester, test-c, owns entry 1 of b and works pull request #45. The issue's
+// tester row for task a has a higher entry, and b's former tester still has a claim token. An
+// operator retry naming the former tester must not start anything. The real loss of test-c or
+// an operator retry naming it must resend b's current entry and hold on #45, without changing
+// a's ask on #42.
 func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
-	seedRunAt(t, pool, "LEGION-208", 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
-		agentClaim(t, "LEGION-208", "test-c"), record.RunEntry{Entry: 1}, stepClock, true)
-	apply := applyFacts(t, pool, engine)
+	for _, tc := range []struct {
+		name string
+		lost bool
+	}{
+		{name: "operator retry"},
+		{name: "current tester failed", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			pool := migratedPool(t)
+			ask := ownTaskAsk(phase.Testing)
+			engine := ownTaskIssue(t, pool, phase.Testing, ask)
+			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester, StepTask: "a", StepPlace: 2, Entry: 2})
+			token := agentClaim(t, key, "test-c")
+			seedRunAt(t, pool, key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+				token, record.RunEntry{Entry: 1}, stepClock, true)
+			apply := applyFacts(t, pool, engine)
 
-	heldByFailure(t, pool, engine, "LEGION-208", claim.RoleTester, failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c").Claim)
-	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
-	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
+			if tc.lost {
+				named, err := record.SuperviseClaimNamed("legion", key, claim.RoleTester, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mustTake(t, "the loss of b's tester", apply("tester-lost",
+					intake.ClaimFailed{Issue: key, Role: claim.RoleTester, Claim: named, Reason: budgetRanOut, StartRow: 1}))
+			} else {
+				stale := apply("retry-former-tester", intake.RestartPhase{Issue: key, Role: claim.RoleTester, Claim: agentClaim(t, key, "tester-2")})
+				if stale.Refusal == nil || stale.Refusal.Code != "PHASE_NOT_RESTARTED" {
+					t.Fatalf("retry of b's former tester = %+v, want PHASE_NOT_RESTARTED", stale)
+				}
+				if starts, messages := roleStartsOf(t, pool, key, claim.RoleTester), mergeForwardMessages(t, pool); len(starts)+len(messages) != 0 {
+					t.Fatalf("the refused retry queued starts %+v and messages %+v, want neither", starts, messages)
+				}
+				mustTake(t, "the operator's exact retry of b", apply("retry-b",
+					intake.RestartPhase{Issue: key, Role: claim.RoleTester, Claim: token}))
+			}
+			starts := roleStartsOf(t, pool, key, claim.RoleTester)
+			if len(starts) != 1 || starts[0].PlanTask != "b" || starts[0].Entry != 1 || !starts[0].ResendEntry {
+				t.Fatalf("the restart queued %+v, want one resend of b's tester entry 1", starts)
+			}
+			if got, err := starts[0].ClaimOf("legion", key); err != nil || got != token {
+				t.Fatalf("the restart queued work for claim %s (%v), want %s", got, err, token)
+			}
 
-	want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
-	if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, "LEGION-208").GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
-		t.Fatalf("after the retry of b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
+			want := []record.MergeForwardMessage{ownTaskMessage(t, claim.RoleTester, "test-c", record.MergeForwardHold)}
+			if got, repo := mergeForwardMessages(t, pool), storedIssue(t, pool, key).GitHubRepo; !reflect.DeepEqual(effectiveRepos(got, repo), effectiveRepos(want, repo)) {
+				t.Fatalf("after restarting b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
+			}
+			assertMergingTaskAsSeeded(t, pool, ask)
+		})
 	}
 }
 

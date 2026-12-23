@@ -229,34 +229,20 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	return steps, nil
 }
 
-// state is where l's task stands as the core reads it. A task held for its children before its
-// retro (record.HoldForChildren) is held for them; a task the record holds for any other cause, its
-// worker's failed claim among them, and a task the record holds stopped (record.TaskStopped, or
-// held for its stop, record.HoldTaskStopped), is held, where no role works: the core keeps no
-// stopped state. A running task whose start the issue's wait on its children holds
-// (record.Issue.WaitHolds) awaits them. A task left by its issue reads as done, and the done task
-// that merges reads as verifying while its issue's close waits (record.StandingOfTask). With no
-// plan rows a held issue's one task is held, whatever the hold.
+// state translates the stored task and its child input wait. A stopped task is not running.
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
-		switch {
-		case issue.OwnState == record.IssueDone:
+		switch issue.OwnState {
+		case record.IssueDone:
 			return workflow.TaskDone
-		case issue.OwnState == record.IssueVerifying:
+		case record.IssueVerifying:
 			return workflow.TaskVerifying
-		case issue.Hold != nil:
-			return workflow.TaskHeld
 		}
 		return workflow.TaskRunning
 	}
 	switch l.task.State {
-	case record.TaskHeld:
-		if l.task.HoldReason == record.HoldForChildren {
-			return workflow.TaskHeldForChildren
-		}
-		return workflow.TaskHeld
 	case record.TaskStopped:
-		return workflow.TaskHeld
+		return workflow.TaskStopped
 	case record.TaskPassed:
 		return workflow.TaskPassed
 	case record.TaskDone:
@@ -273,17 +259,12 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 	return workflow.TaskRunning
 }
 
-// at is the core's place of l's task: its plan place, and for a run with no plan rows the place of
-// the phase its issue stands in on today's line, a held issue's the phase its hold is from (the
-// engine's noPlanScope reads the issue's own standing).
+// at is the task's place on its line, or the place of the issue's phase where it has no plan rows.
 func (l line) at(issue record.Issue) int64 {
 	if l.planned {
 		return l.place(l.task.Place)
 	}
 	stands := issue.Phase
-	if issue.Hold != nil {
-		stands = issue.Hold.From
-	}
 	for i, p := range l.phases {
 		if p == stands {
 			return int64(i + 1)

@@ -413,52 +413,11 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	return e.enqueue(ctx, tx, issue.Key, write)
 }
 
-// planHold says whether s's task is held by its plan rather than by a failure: its owner stopped
-// it (record.HoldTaskStopped), or, as the task of a parent whose last step is not the owner's
-// acceptance, it waits in place of its retro while a hold on its acceptance holds it
-// (record.HoldForChildren), each read on the task's own standing (TaskScope.heldFor). No path that
-// resumes the work of a held task resumes such a hold: a later version of the plan or a person's
-// todo on a root ends a task's stop (startAtFirstStep, or waitForFirstStep for a task stopped
-// before its first step), and the parent's retro starts once nothing holds it (StartHeldRetro). A
-// run with no plan rows holds no task, so no plan holds it.
-//
-// The hold of an issue for its plan's unrecorded needs (record.HoldPlanSinks) is not one:
-// it is the issue's, and each task of it stands at its step with its run open, its worker keeping
-// its work for the version that ends the hold. A task here stands in no step (standingStep), so a
-// plan-sinks hold here would end those runs (runOver) and open none at the boot
-// (OpenUncountedRuns). A release of that hold is refused on the issue's hold, which reads the plan
-// rows, before a held task is chosen: sinksHeldCall for a retry or escalation, the architect's or
-// the operator's of a held issue, and restartPhase for the operator's restart of a role. A todo on
-// such a root keeps it (releaseHeldRoot).
+// planHold reports whether the owner stopped this stored task. The hold of an issue for its plan's
+// unrecorded needs (record.HoldPlanSinks) is not one: it is the issue's, and each task of it stands
+// at its step with its run open, its worker keeping its work for the version that ends the hold.
 func planHold(s TaskScope) bool {
-	if !s.walk.Stored {
-		return false
-	}
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
-}
-
-// planHoldRefusal is the answer to a release of the hold of s's task — the architect's retry or
-// escalation (retryOrEscalate), the operator's restart (restartPhase) — where its plan holds it,
-// and nil for any other hold. A retry would start the role of the phase the hold is from and an
-// escalation would overwrite the reason, so each is refused with what starts the work again: for a
-// stopped task a later version of its plan (RetryOfStoppedTask), and for a parent held for its
-// children why it still waits (heldParentWait's refusal). An issue held for its plan's unrecorded
-// needs never reaches it: each caller refuses that hold first (sinksHeldCall,
-// restartPhase).
-func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
-	if !planHold(s) {
-		return nil, nil
-	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
-	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return s.walk.Stored && s.walk.State == record.TaskStopped
 }
 
 // beforeItsWork says whether issue stands before its first step: admitted, or a root waiting

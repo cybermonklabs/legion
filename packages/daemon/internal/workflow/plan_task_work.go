@@ -67,9 +67,12 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			return firstPlanChoice{}, err
 		}
 	}
-	// A pending generation-zero version owns no work. Among actual earlier plans, retain
-	// any rows that still have work, and prefer the newest run whose work would be omitted.
+	// A pending generation-zero version owns no work. Among actual earlier plans, pass over each
+	// whose work the selected plan keeps (keptWork names those with work), and prefer the newest
+	// whose work it would omit. Where it keeps an earlier plan, which may not keep those ids, it
+	// passes over no plan with work.
 	var retained *record.StoredPlan
+	var keptWork []uint64
 	pass := choice.passed[:0]
 	for _, version := range choice.passed {
 		stored := choice.current
@@ -97,8 +100,11 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, choice.kept = stored, omitted
@@ -113,7 +119,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			choice.plan = choice.current
 		}
 		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
-			return version.Generation == choice.plan.Version.Generation
+			return version.Generation == choice.plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return choice, nil

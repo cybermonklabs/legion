@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -153,27 +152,6 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 		t.Fatalf("the plan of %s at generation %d = %+v, want one task", key, issue.Generation, stored)
 	}
 	return stored.Tasks[0]
-}
-
-// holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
-// store migration 20261204000100_task_held leaves the running task of an issue held at the upgrade.
-func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
-	t.Helper()
-	issue := issueOf(t, pool, engine, key)
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		return engine.store.HoldTask(ctx, tx, storedTaskID(t, tx, engine.store, key, issue.Generation, "a"), reason)
-	})
-}
-
-// assertNoHeldStep fails unless key's running steps (record.Issue.Running) number want and none is
-// held: the end of a hold writes its task running again, so no step of a task the hold held reads
-// held after it.
-func assertNoHeldStep(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, want int) {
-	t.Helper()
-	steps := issueOf(t, pool, engine, key).Running
-	if len(steps) != want || slices.ContainsFunc(steps, func(step record.RunningStep) bool { return step.Held }) {
-		t.Fatalf("the running steps of %s = %+v, want %d, none held", key, steps, want)
-	}
 }
 
 // roleRowOf is role's phases row of key as the engine reads it now, where its task stands
@@ -385,69 +363,6 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 			t.Fatalf("the owner's move back took the task's counts from %+v to %+v, want one more pass and accepting-implementing 1", before, after)
 		}
 	})
-}
-
-// The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
-// again, with its implementer step's stored type set to review before the review rejects. No step
-// before the reviewer is of the type implementation, so nothing can take the work back, and the
-// task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
-// the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
-// (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
-// assertion of that review, that the issue stands in implementing, fails on it.
-func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-	move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-	// The type is forged: no plan of this release writes it. Each failed step of Legion's a plan
-	// can hold comes after its implementer (plan.Supported), so only a stored type that no plan
-	// gives, or a role of the deployment standing before the implementer, reaches the stop this
-	// test asserts (returnTarget).
-	if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 1", root.Key); err != nil {
-		t.Fatalf("store the implementer step's type as review: %v", err)
-	}
-	implementerBefore := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer))
-
-	reviewRequestsChanges(t, pool, engine, root.Key)
-
-	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase == phase.Implementing {
-		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
-	}
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
-	}
-	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 3}) {
-		t.Fatalf("task a is %s (%q) at %+v, want stopped at step 3 with the reason %q", task.State, task.StoppedReason, task.Place, why)
-	}
-	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementerBefore {
-		t.Fatalf("the stop started the implementer %d times, want none", got-implementerBefore)
-	}
-	// A notice is the architect's to read, and names the role and the phase it is about, as the
-	// held notice of a failed claim does.
-	notices := noticesOf(t, pool, root.Key, "task-stopped")
-	if len(notices) != 1 || notices[0].Role != claim.RoleReviewer || notices[0].Phase != phase.Reviewing ||
-		!strings.Contains(notices[0].Reason, "task a") || !strings.Contains(notices[0].Reason, "step 3 (reviewer)") {
-		t.Fatalf("the task-stopped notices = %+v, want one to the owner about the reviewer, naming task a and step 3 (reviewer)", notices)
-	}
-	stops := superviseRowsOf(t, pool, root.Key, "step_stop")
-	if len(stops) != 1 || stops[0].Role != claim.RoleReviewer || stops[0].Generation != root.Generation ||
-		stops[0].Reason != "task a of LEGION-208 was stopped: "+why {
-		t.Fatalf("the step stops = %+v, want one of the reviewer naming why the task stopped", stops)
-	}
-	writes := stepWrites(t, pool, root.Key)
-	if end := writes[len(writes)-1]; !isEnd(end) || end.Kind != "step" || end.Role != "reviewer" || resultOf(end) != "failed" || end.ReturnedTo != nil {
-		t.Fatalf("the last step record write = %+v (result %q), want the reviewer's end, failed and returned nowhere", end, resultOf(end))
-	}
-	if counts := taskOf(t, pool, engine, root.Key).Counts; counts.Pass != 0 {
-		t.Fatalf("the task counts %+v after a stop, want nothing: no work went back", counts)
-	}
 }
 
 // failedTest is the tester's completion of testing on key, generation 1, that fails its step and

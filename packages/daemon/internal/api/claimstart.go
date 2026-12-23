@@ -89,31 +89,18 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 // agent whose issue works another role's phase or has left the workflow, and any agent on a daemon
 // that records no issues — and its caller starts such an agent another way.
 //
-//   - an issue held for that worker's own role (a running step of the role held at the phase the
-//     issue is held from, record.Issue.RunningAt, at step a role the deployment or the issue's
-//     plan defines, or the step a stop of its task ended there, record.Store.StoppedStep:
-//     worksPhase) is
-//     retried as its architect's retry_or_escalate retries it (intake.RetryOrEscalate): the phase
-//     it was held from comes back, and its role is started on it. The retry names the held task
-//     the retried claim is of, if any (heldTaskOfClaim), whatever the plan's count of tasks, at
-//     whatever phase its hold is from, so it releases that task alone, whether the issue itself
-//     stands held or another of its tasks runs; where it is of none, it names none, and the
-//     workflow judges it as an owner's retry that names none;
-//   - an issue standing in that worker's own phase has that phase started again
-//     (intake.RestartPhase). It is where an operator's stop leaves an issue, since a stop is no
-//     death and holds nothing, and where a failure the workflow could not hold leaves one.
-//
-// Either way the start is the workflow's, so a restart that ran reports 202, for its caller to
-// answer with the claim as it is until that start runs. A restart that did not run reports the
-// status and the sentence it is refused with, and writes neither itself, because the two
-// callers answer a refusal differently: the retry gives it as its own answer (retryStart),
-// while the fresh session has started the agent before it gets here and answers success with
-// the refusal named in it (freshSession). A restart that leaves the issue held relaunched
-// nothing (a lingering tree's members stay where they stood), so it is refused naming the issue
-// rather than reported as a restart. So is one that moved the issue to awaiting_children: a
-// Dispatch child of it is open, so the workflow started no phase of it and holds the start
-// instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the issue
-// waits on its children, naming them through the reason the held start keeps, and where the
+// The workflow retries the named claim at its current entry (intake.RestartPhase), and refuses a
+// restart of a stopped task and of a member of a lingering tree (TREE_LINGERING), so a restart it
+// applies leaves a task running and the issue in no held phase. A phase restart that ran reports
+// 202, for its caller to answer with the claim as it is until that start runs. A restart that did
+// not run reports the status and the sentence it is refused with, and writes neither itself,
+// because the two callers answer a refusal differently: the retry gives it as its own answer
+// (retryStart), while the fresh session has started the agent before it gets here and answers
+// success with the refusal named in it (freshSession). A restart that moved the issue to
+// awaiting_children relaunched nothing, so it is refused naming the issue rather than reported as
+// a restart: a Dispatch child of it is open, so the workflow started no phase of it and holds the
+// start instead (workflow's awaitChildren, dispatch://INFRA-3320 R9), and the answer says that the
+// issue waits on its children, naming them through the reason the held start keeps, and where the
 // return takes it: a held testing, reviewing or accepting (record.ReturnsPastImplementing) to the
 // first step of its walk after implementing where that step stands at or before that start,
 // testing on today's line, and to that start where the walk holds no such step or its pull
@@ -140,30 +127,16 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 		s.logRequestFailure(r, err, "api: read the issue of a phase worker to retry", "claim", token)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record: %v", c.Issue, err), nil, true
 	}
-	held, heldOfClaim, err := s.heldTaskOfClaim(r.Context(), recorded, c.Role, c.Token)
+	working, err := s.phaseForRetry(r.Context(), recorded, c.Role, c.Token)
 	if err != nil {
-		s.logRequestFailure(r, err, "api: read the held tasks of a phase worker to retry", "claim", token)
-		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's plan: %v", c.Issue, err), nil, true
+		s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
+		return http.StatusInternalServerError, fmt.Sprintf("could not read the plan steps of %s, so the retry was not made; send the same retry again, and if it fails again, escalate with this error: %v", c.Issue, err), nil, true
 	}
-	works := heldOfClaim
-	if !works {
-		if works, err = s.worksPhase(r.Context(), recorded, c.Role); err != nil {
-			s.logRequestFailure(r, err, "api: read the steps of a phase worker to retry", "claim", token)
-			return http.StatusInternalServerError, fmt.Sprintf("could not read %s's steps: %v", c.Issue, err), nil, true
-		}
-	}
-	if !works {
+	if working == "" {
 		return 0, "", nil, false
 	}
-	working := record.StandsAt(*recorded)
-	if heldOfClaim {
-		working = held.From
-	}
 	// The workflow fences the retry by the actual claim, including the role's own claim.
-	fact := intake.Fact(intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token})
-	if heldOfClaim || recorded.Phase == phase.Held {
-		fact = intake.RetryOrEscalate{Issue: c.Issue, Decision: intake.RetryDecision, Task: held.Task, Claim: c.Token}
-	}
+	fact := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: apply the operator's retry of a phase", "claim", token, "issue", c.Issue)
@@ -176,9 +149,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read the issue after the operator's retry of its phase", "claim", token, "issue", c.Issue)
 		return http.StatusInternalServerError, fmt.Sprintf("could not read %s's record after the retry: %v", c.Issue, err), nil, true
-	}
-	if after != nil && after.Phase == phase.Held {
-		return http.StatusConflict, fmt.Sprintf("%s is still held after the retry of its phase %s, so nothing relaunched %s: its tree lingers, and a lingering tree's members stay where they stood", c.Issue, working, token), nil, true
 	}
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
@@ -197,79 +167,52 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	return http.StatusAccepted, "", nil, true
 }
 
-// worksPhase says whether role works a step of recorded at the phase it stands at
-// (record.StandsAt), by the workflow's rule (record.WorksAt): a running step of the
-// role stands there, held or not (record.Issue.RunsAt), or the issue is held there for its stopped
-// task and the step the stop ended is the role's (record.Store.StoppedStep). The stop's step is
-// read in a short read-only transaction of its own, and only for an issue held for its stopped
-// task. A stopped task's step is no running step, and a retry of its role is the workflow's to
-// refuse with the stop's own answer. A record the daemon does not hold works no step.
-func (s *server) worksPhase(ctx context.Context, recorded *record.Issue, role claim.Role) (bool, error) {
+// phaseForRetry decides whether to ask the workflow or just restart the process. The
+// display phase covers ordinary retries, including old issues without plan rows. A worker
+// outside that phase must own an open run of a current step, including a later member of a
+// join. The workflow still selects and fences the run under the fact lock.
+func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (phase.Phase, error) {
 	if recorded == nil {
-		return false, nil
+		return "", nil
 	}
-	if recorded.RunsAt(record.StandsAt(*recorded), role) {
-		return true, nil
+	at := record.StandsAt(*recorded)
+	if recorded.RunsAt(at, role) {
+		return at, nil
 	}
-	if !record.HeldFor(*recorded, record.HoldTaskStopped) {
-		return false, nil
-	}
-	var works bool
-	err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		works, err = record.WorksAt(ctx, s.records, tx, *recorded, record.StandsAt(*recorded), role)
-		return err
+	otherStep := slices.ContainsFunc(recorded.Running, func(step record.RunningStep) bool {
+		return step.Role == role && !step.Held
 	})
-	return works, err
-}
-
-// heldTaskOfClaim is the held task a retry of token, a claim of role on recorded, is of, read in a
-// short read-only transaction of its own, whatever the count of tasks of the plan of recorded's
-// run, and ok, whether recorded itself stands held or another of its tasks runs, so that the issue
-// stands in that task's phase. It is the held task of the open run that claim runs
-// (record.Store.RunOfClaim; a held task's run stays open while its hold stands) where that run is
-// role's (record.Run.Role); and for a claim that runs no open run of role, the one held task whose
-// held step is role's. Which tasks stand held is record.HeldTasks, the rule the owner's
-// retry_or_escalate reads them by, less a stopped task and a task held for its children
-// (record.HoldForChildren). Such a task is held for no claim's failure: the end of its children's
-// work releases it, the workflow refuses its retry (intake.HeldParentWaitsBefore), and its issue
-// stands at its retro on every line (record.StandsAt), where worksPhase reads it, while the hold is
-// from merging on the line of the retro beside the merge and from retro on the other, so a retry
-// that named it would answer the two lines apart. ok is false for an issue the daemon does not
-// record, where its run holds no plan rows, where the claim's open run is of a task that is not so
-// held, and where the claim runs no open run of role and no held task's step, or two or more, are
-// role's: the retry then names no task.
-func (s *server) heldTaskOfClaim(ctx context.Context, recorded *record.Issue, role claim.Role, token claim.Token) (held record.HeldTask, ok bool, err error) {
-	if recorded == nil {
-		return record.HeldTask{}, false, nil
+	stopped := record.HeldFor(*recorded, record.HoldTaskStopped)
+	if !otherStep && !stopped {
+		return "", nil
 	}
-	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		stored, err := s.records.Plan(ctx, tx, recorded.Key, recorded.Generation)
-		if err != nil || stored == nil {
-			return err
-		}
-		ofRole := slices.DeleteFunc(record.HeldTasks(*recorded, stored), func(task record.HeldTask) bool {
-			return task.Stopped || task.Role != role || task.Reason == record.HoldForChildren
-		})
-		run, ran, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
-		if err != nil {
-			return err
-		}
-		if ran && run.Mark == record.RunOpen && run.Role == role {
-			if at := slices.IndexFunc(ofRole, func(task record.HeldTask) bool { return task.Task == run.Ref.Task().String() }); at >= 0 {
-				held, ok = ofRole[at], true
+	return store.ReadOnly(ctx, s.pool, "read the phase worked by the claim to retry", func(ctx context.Context, tx pgx.Tx) (phase.Phase, error) {
+		if stopped {
+			works, err := record.WorksAt(ctx, s.records, tx, *recorded, at, role)
+			if err != nil || works {
+				return at, err
 			}
-			return nil
 		}
-		if len(ofRole) == 1 {
-			held, ok = ofRole[0], true
+		if !otherStep {
+			return "", nil
 		}
-		return nil
+		run, found, err := s.records.RunOfClaim(ctx, tx, recorded.Key, recorded.Generation, token)
+		if err != nil || !found || run.Mark != record.RunOpen || run.Role != role {
+			return "", err
+		}
+		if worker, ours := run.ClaimOf(s.project); !ours || worker != token {
+			return "", nil
+		}
+		open := []record.Run{run}
+		for _, step := range recorded.Running {
+			if step.Role == role && !step.Held {
+				if _, matches := record.RunOfStep(open, recorded.Key, step); matches {
+					return step.Phase, nil
+				}
+			}
+		}
+		return "", nil
 	})
-	if err != nil {
-		return record.HeldTask{}, false, err
-	}
-	return held, ok, nil
 }
 
 // restartedIssue reads issue's record after the restart of its phase working, and, in the same

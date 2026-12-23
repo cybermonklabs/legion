@@ -70,9 +70,9 @@ type slotRuleReader struct {
 // its slot (KeepsSlotAt), provided it is in the workflow (record.InWorkflow). The three phases past
 // the review start with a live approval binding so the list decides whether the issue keeps its
 // slot; a done issue is out of the workflow either way. The entry held of the list, read where an
-// issue stands at held itself, a hold of no known origin that only the step-run upgrade leaves, is
-// read on the upgrade's own data by workflow's
-// TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade.
+// issue stands at held itself, a hold of no known origin that only the step-run upgrade left, is
+// read on no row here: the hold migration releases each such hold at no act, as workflow's
+// TestTheHoldMigrationReleasesALegacyHoldAtNoAct proves.
 func TestEveryReaderOfTheSlotRuleTakesTheRule(t *testing.T) {
 	t.Parallel()
 	for _, row := range slotRuleReaders() {
@@ -239,11 +239,9 @@ func statusIn(stands phase.Phase) string {
 //     does not name because it needs no slot, and serves it no answer. A row.
 //   - classify.MergeComesNext reads "the merge is the next step on the task's own line": the line
 //     of the issue's plan says it, whatever slot the issue holds. No row.
-//   - The workflow starts a held retro when no hold on the parent's acceptance remains
-//     (workflow.StartHeldRetro). Under main the hold keeps no slot even with a live binding
-//     (KeepsSlotAt); only when the hold ends can the bound retro get its slot back.
-//     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers those two passes.
-//     A rule that keeps a slot in retro by phase alone can also keep it through the hold.
+//   - A task waiting for its terminal child input keeps no slot under the main rule.
+//     ReconcileChildrenWait restores a current binding only when the start can run.
+//     TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart covers both sides.
 //
 // The return of a re-admitted tree's members adds or changes readers beside the rule that read
 // none of its choices, so none of them is a row:

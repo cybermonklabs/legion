@@ -674,19 +674,29 @@ func Line(steps []Step, merges bool) []phase.Phase {
 
 // CanMoveBack says whether from-to is a move back a task this release takes can make: to stands
 // before from on the Line of some task that Supported and Validate take (Refusals), since a task
-// moves back from a phase of its line to any phase before it (workflow's backwardRows). The set is
-// read off those two checks, over every order of every choice of Legion's five roles and two roles
-// of a deployment, so a later release whose checks take another line moves the set with them.
-// A join is no other line: the steps of one walk the phases they walk unjoined (Line), so the
-// joins Supported takes add no pair, and the set reads the steps unjoined. A step of a role the
-// deployment defines runs as step wherever it stands, whatever its name, so two such roles of the
-// type testing, which may stand before the implementer or after it, stand for every role a
-// deployment defines, and make the pairs of step, step-step among them. In this release it holds
-// 41 of the 57 pairs of phase.MovePairs. The other 16 are a move back of no line: each step phase,
-// step among them, to retro or to merging, and retro to merging, since the retro and the merge end
-// every line that holds them; and implementing to testing, reviewing or accepting, since every
-// tester, reviewer and acceptance step comes after the implementer's (stepReasons). The
-// configuration loader takes a hook's moves from this set alone (config's
+// moves back from a phase of its line to any phase before it (workflow's backwardRows); or from
+// and to are the phase of one step that returns to itself, which counts its return as that pair
+// (phase.IsMovePair). The set is read off those two checks, over every order of every choice
+// of Legion's five roles and two roles of a deployment, each as the steps of a task that needs no
+// task and of one that needs another, so a later release whose checks take another line moves the
+// set with them. A join is no other line: the steps of one walk the phases they walk unjoined
+// (Line), so the joins Supported takes add no pair, and the set reads the steps unjoined. A step of
+// a role the deployment defines runs as step wherever it stands, whatever its name, so two such
+// roles of the type testing, which may stand before the implementer or after it, stand for every
+// role a deployment defines, and make the pairs of step, step-step among them.
+//
+// A step that reports a fail with no step of the type implementation before it runs again at its
+// own place (workflow's returnOf, the core's returnPlace): a step of a role the deployment defines,
+// and the tester and the reviewer of a task that needs another and runs no implementer, which
+// read the pull request Legion opens for it (readsPullRequest). Such a task's steps attest the
+// tasks it needs, and an attester's fail sends a needed task whose last step is its implementation
+// step back to that step, from itself: implementing-implementing.
+//
+// In this release it holds 44 of the 60 pairs of phase.MovePairs. The other 16 are a move back of
+// no line: each step phase, step among them, to retro or to merging, and retro to merging, since
+// the retro and the merge end every line that holds them; and implementing to testing, reviewing
+// or accepting, since every tester, reviewer and acceptance step comes after the implementer's
+// (stepReasons). The configuration loader takes a hook's moves from this set alone (config's
 // readHookMoves), so no hook names a move that never fires, and refuses each other pair with the
 // reason MoveBackRefusal gives.
 func CanMoveBack(from, to phase.Phase) bool {
@@ -713,16 +723,36 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 		d.Roles[role.Name] = role
 	}
 	found := map[string]bool{}
+	// take adds the moves of a task whose steps Refusals takes: each move back of its line, which
+	// ends with the retro and the merge as the line of the task no task needs does (a task another
+	// task needs walks the same line without them), and each step that reports a fail with no step
+	// of the type implementation before it, which returns to itself.
+	take := func(steps []Step) {
+		line := Line(steps, true)
+		for at, from := range line {
+			for _, to := range line[:at] {
+				found[phase.Pair(from, to)] = true
+			}
+		}
+		for at, step := range steps {
+			runs := RunsAs(step.Role)
+			if !reportsFail[runs] || slices.ContainsFunc(steps[:at], func(before Step) bool { return d.Roles[before.Role].Type == TypeImplementation }) {
+				continue
+			}
+			found[phase.Pair(runs, runs)] = true
+		}
+	}
 	var choose func(steps []Step)
 	choose = func(steps []Step) {
-		p := Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}
-		if len(steps) > 0 && len(Refusals(p, d)) == 0 {
-			// The plan's one task is the one no task needs, so it merges, and its line ends with
-			// the retro and the merge; a task another task needs walks the same line without them.
-			line := Line(steps, true)
-			for at, from := range line {
-				for _, to := range line[:at] {
-					found[phase.Pair(from, to)] = true
+		if len(steps) > 0 {
+			if len(Refusals(Plan{Tasks: []Task{{ID: DefaultTask, Steps: steps}}}, d)) == 0 {
+				take(steps)
+			}
+			needs := Plan{Tasks: []Task{{ID: "a", Steps: []Step{{Role: "implementer"}}}, {ID: DefaultTask, Needs: []string{"a"}, Steps: steps}}}
+			if len(Refusals(needs, d)) == 0 {
+				take(steps)
+				if slices.ContainsFunc(steps, func(step Step) bool { return readsPullRequest[step.Role] }) {
+					found[phase.Pair(phase.Implementing, phase.Implementing)] = true
 				}
 			}
 		}
@@ -740,3 +770,7 @@ var movesBack = sync.OnceValue(func() map[string]bool {
 	choose(nil)
 	return found
 })
+
+// reportsFail is each phase whose step reports pass or fail and so can send its work back: the
+// tester's, the reviewer's, and a step of a role the deployment defines (readsPullRequest's doc).
+var reportsFail = map[phase.Phase]bool{phase.Testing: true, phase.Reviewing: true, phase.Step: true}

@@ -97,7 +97,7 @@ func appliedFactKinds(t *testing.T) []string {
 			PullRequestChecks PullRequestClosed PullRequestDequeued PullRequestLinkReadDone
 			PullRequestMergeStateUnread PullRequestMergeability PullRequestMerged PullRequestMissing
 			PullRequestOpened PullRequestReview PullRequestReviewRequests PullRequestDraft PullRequestSynchronized Push
-			ReparentRead RestartPhase RetroBoundEnded RetroReport RetryOrEscalate SessionLost
+			ReparentRead RestartPhase RetroBoundEnded RetroReport SessionLost
 			SessionStoreFault SignOff StackedCarryReadDone TaskJoined TaskStopped VolumeNearFull WaitDeclared WaitDue WaitNews
 			WorkerBackgroundStalled WorkerSilent`,
 		"admit.go": `
@@ -146,10 +146,9 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 
 // standsAt is the place of the step issue stands in, as the end rule states it (workflow's
 // standingStep): the step of the phase it stands in (record.StandsAt) on the task default, and none
-// for an issue its plan holds, a stopped task's or a parent held for its children, or for a phase
-// that runs no step.
+// for an issue held for its stopped task, which its plan holds, or for a phase that runs no step.
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
-	if issue.Hold != nil && (issue.Hold.Reason == record.HoldTaskStopped || issue.Hold.Reason == record.HoldForChildren) {
+	if issue.Hold != nil && issue.Hold.Reason == record.HoldTaskStopped {
 		return record.StepPlace{}, false
 	}
 	place, ok := stepPlaces[record.StandsAt(issue)]
@@ -523,7 +522,7 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.PullRequestMergeability{}, intake.PullRequestReview{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
 		intake.MergeQueueReadDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.PullRequestMissing{}, intake.ClaimLaunched{}, intake.ClaimReady{}, intake.ClaimFailed{},
-		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{}, intake.RetryOrEscalate{},
+		intake.SessionLost{}, intake.SessionStoreFault{}, intake.ClaimWriteRefused{}, intake.MemoryGuardKill{}, intake.VolumeNearFull{},
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},

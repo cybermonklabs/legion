@@ -149,7 +149,7 @@ func readDigestOfOthers(id string, read map[string]string) map[string]string {
 // standing.
 func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 	t.Helper()
-	r := newRig(t, phase.Admitted, nil)
+	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		if err := putContractPlan(ctx, tx, true, tasks...); err != nil {
 			return err

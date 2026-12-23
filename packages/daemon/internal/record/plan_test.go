@@ -1107,24 +1107,23 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 	}
 }
 
-// An owner's plan holds an issue for two more reasons: its owner stopped its task, and it waits
-// before its retro for the issues beneath it. Each is written and read back as any reason of a
-// hold is, each issue seeded with its task stopped or held at its retro for that reason (seedAt).
+// An owner's plan holds an issue for one more reason: its owner stopped its task. It is written and
+// read back as any reason of a hold is, the issue seeded with its task stopped at its retro
+// (seedAt). The reason an earlier release wrote for a parent held before its retro keeps its value,
+// which the state still names for an older record.
 func TestAHoldKeepsEachNewReason(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {
-		issue := issueFixture(key)
-		issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: reason}
-		inTx(t, st, func(tx pgx.Tx) {
-			seedAt(t, tx, issue, issue.Phase)
-			got, err := NewStore().Issue(ctx, tx, issue.Key)
-			must(t, err)
-			if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
-				t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
-			}
-		})
-	}
+	issue := issueFixture("LEGION-720")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: HoldTaskStopped}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		got, err := NewStore().Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
+			t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
+		}
+	})
 	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
 		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
 	}

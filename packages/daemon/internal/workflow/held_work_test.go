@@ -16,11 +16,9 @@ import (
 )
 
 // heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
-// as today. The twins are the control: a path that gave no issue work would pass the held ones
-// too.
+// from testing (record.HoldTaskStopped), and twins, issues on today's plan (seedAt) standing in
+// testing and in retro, which each path resumes as today. The twins are the control: a path that
+// gave no issue work would pass the held one too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -29,14 +27,11 @@ type heldWork struct {
 
 var heldWorks = []heldWork{
 	{name: "a stopped task", from: phase.Testing, reason: record.HoldTaskStopped},
-	{name: "a parent held for its children", from: phase.Retro, reason: record.HoldForChildren},
 	{name: "an issue on today's plan in testing, as today", from: phase.Testing},
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent held for its children: the transition writes
-// that hold only while a hold on the parent's acceptance holds it (retroHeld), here an issue
-// beneath it in the workflow, and the last one's leave starts the retro.
+// heldBeneath is an open issue beneath a parent, here one in implementing.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
@@ -46,9 +41,8 @@ func (h heldWork) held() bool { return h.reason != "" }
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 // stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
+// plan `implementer tester` of task a, its task stopped at step 2 by its owner (seedAt over that
+// plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -57,26 +51,21 @@ func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) re
 		return issue
 	}
 	seedIssue(t, pool, issue)
-	if h.reason == record.HoldForChildren {
-		parent := issue.Key
-		seedAt(t, pool, record.Issue{Key: heldBeneath, Repo: issue.Repo, DefaultBranch: "main", GitHubRepo: issue.GitHubRepo, Tree: issue.Tree, Parent: &parent,
-			Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
-	}
 	seedStepsPlan(t, pool, issue.Key, issue.Generation, "implementer", "tester")
 	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: h.from, Reason: h.reason}
 	seedAt(t, pool, issue, phase.Held)
 	return issue
 }
 
-// A stopped task and a parent held for its children stand in held, and each path that
-// brings an issue back to work picks the role it gives work to by the role of the issue's phase,
-// which held has none of (record.Issue.RunWorkerAt, OpenStepsOf). So none of these paths gives either one
-// work: the ready of a claim (readyWorkerTask), the boot's resume by rule (booted, through
-// suspendedPhaseOwners), the silence repair (workerSilent, through phaseWorkerRecord), and the CI
-// settlement's wake of a released pod (wakeOnSettlement). The fifth path, a re-admission's
-// promotion, is admission's (admit's TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each
-// path's twins, issues on today's plan in the same phases, are resumed as today.
-func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
+// A stopped task stands in held, and each path that brings an issue back to work picks the role it
+// gives work to by the role of the issue's phase, which held has none of (record.Issue.RunWorkerAt,
+// OpenStepsOf). So none of these paths gives it work: the ready of a claim (readyWorkerTask), the
+// boot's resume by rule (booted, through suspendedPhaseOwners), the silence repair (workerSilent,
+// through phaseWorkerRecord), and the CI settlement's wake of a released pod (wakeOnSettlement).
+// The fifth path, a re-admission's promotion, is admission's (admit's
+// TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion). Each path's twins, issues on today's plan
+// in the same phase and in retro, are resumed as today.
+func TestAStoppedTaskGetsNoWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the ready of a claim", func(t *testing.T) {
 		for _, h := range heldWorks {
@@ -179,79 +168,48 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate, both
-// of its decisions (and the operator's retry of a held claim, which `legion claims retry` sends as
-// the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
-// held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
-// change nothing: the hold stays with its reason, no role starts and no notice is written. An
-// escalation is refused the same way, since it would overwrite the reason. Each case has a
-// control with a stored failed-claim hold and no reason: retry restores the phase and starts
-// its role, and escalation records `escalated` and tells the controller.
-func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
+// The operator's retry of a worker (`legion claims retry`, intake.RestartPhase) gives a task its
+// owner stopped no work: the workflow core refuses it 409 PHASE_NOT_RESTARTED, since no running
+// task works the step of the role it names, and it changes nothing: the hold stays with its reason,
+// no role starts and no notice is written. A later version of the plan that changes the task, or a
+// person's todo on the root, starts it again (startAtFirstStep). The control is the twin, an issue
+// on today's plan in testing, whose retry starts its tester.
+func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	t.Parallel()
-	const beneath = heldBeneath
-	stopped := intake.Refusal{Status: 409, Code: "TASK_STOPPED", Message: "task a of LEGION-208 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."}
-	waiting := intake.Refusal{Status: 409, Code: "HELD_FOR_CHILDREN", Message: "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: " + beneath + ". " +
-		retroHeldStarts + " This retry changed nothing."}
 	for _, h := range heldWorks {
-		for _, release := range []struct {
-			name string
-			fact func(claim.Role) intake.Fact
-		}{
-			{"retry", func(claim.Role) intake.Fact {
-				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "try again"}
-			}},
-			{"escalate", func(claim.Role) intake.Fact {
-				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
-			}},
-		} {
-			t.Run(h.name+"/"+release.name, func(t *testing.T) {
-				pool := migratedPool(t)
-				engine := returnEngine()
-				root := stepRoot(t, pool, h.from)
-				parent := root.Key
-				seedAt(t, pool, record.Issue{Key: beneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
-					Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
-				want := record.Hold{From: h.from}
-				if h.held() {
-					h.stand(t, pool, root)
-					want.Reason = h.reason
-				} else {
-					root.Phase, root.Hold = phase.Held, &want
-					seedAt(t, pool, root, phase.Held)
-				}
-
-				result := applyFacts(t, pool, engine)(release.name, release.fact(h.role()))
-				issue := issueOf(t, pool, engine, root.Key)
-				starts, held := superviseRowsOf(t, pool, root.Key, "start"), noticesOf(t, pool, root.Key, "held")
-				if h.held() {
-					refusal := stopped
-					if h.reason == record.HoldForChildren {
-						refusal = waiting
-					}
-					if result.Refusal == nil || result.Refusal.Status != refusal.Status || result.Refusal.Code != refusal.Code || result.Refusal.Message != refusal.Message {
-						t.Fatalf("the %s of %s = %+v, want %+v", release.name, h.name, result.Refusal, refusal)
-					}
-					if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || len(starts) != 0 || len(held) != 0 {
-						t.Fatalf("the refused %s changed %s: %s with hold %+v, starts %+v, held notices %+v; want held %+v still, nothing started, nobody told",
-							release.name, root.Key, issue.Phase, issue.Hold, starts, held, want)
-					}
-					return
-				}
-				if result.Refusal != nil {
-					t.Fatalf("the %s of a failed claim's hold was refused: %+v", release.name, result.Refusal)
-				}
-				if release.name == "escalate" {
-					if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Reason != record.HoldEscalated || len(held) != 1 {
-						t.Fatalf("after the escalation %s stands in %s with hold %+v and %d held notices, want escalated and told once", root.Key, issue.Phase, issue.Hold, len(held))
-					}
-					return
-				}
-				if issue.Phase != h.from || issue.Hold != nil || len(starts) != 1 || starts[0].Role != h.role() {
-					t.Fatalf("after the %s %s stands in %s with hold %+v and starts %+v, want %s again with its %s started", release.name, root.Key, issue.Phase, issue.Hold, starts, h.from, h.role())
-				}
-			})
+		if h.from != phase.Testing {
+			continue
 		}
+		t.Run(h.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, h.from)
+			parent := root.Key
+			seedAt(t, pool, record.Issue{Key: heldBeneath, Repo: root.Repo, DefaultBranch: "main", GitHubRepo: root.GitHubRepo, Tree: root.Key, Parent: &parent,
+				Project: "LEGION", Title: "a child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Implementing)
+			h.stand(t, pool, root)
+
+			result := applyFacts(t, pool, engine)("retry", intake.RestartPhase{Issue: root.Key, Role: h.role()})
+			issue := issueOf(t, pool, engine, root.Key)
+			starts, held := superviseRowsOf(t, pool, root.Key, "start"), noticesOf(t, pool, root.Key, "held")
+			if h.held() {
+				want := record.Hold{From: h.from, Reason: h.reason}
+				if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
+					t.Fatalf("the operator's retry of %s = %+v, want 409 PHASE_NOT_RESTARTED", h.name, result.Refusal)
+				}
+				if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != want || len(starts) != 0 || len(held) != 0 {
+					t.Fatalf("the refused retry changed %s: %s with hold %+v, starts %+v, held notices %+v; want held %+v still, nothing started, nobody told",
+						root.Key, issue.Phase, issue.Hold, starts, held, want)
+				}
+				return
+			}
+			if result.Refusal != nil {
+				t.Fatalf("the operator's retry of %s was refused: %+v", h.name, result.Refusal)
+			}
+			if issue.Phase != h.from || issue.Hold != nil || len(starts) != 1 || starts[0].Role != h.role() {
+				t.Fatalf("after the retry %s stands in %s with hold %+v and starts %+v, want %s with its %s started", root.Key, issue.Phase, issue.Hold, starts, h.from, h.role())
+			}
+		})
 	}
 }
 

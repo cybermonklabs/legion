@@ -141,7 +141,7 @@ func TestStrandedLeavesOutAFailedRootArchitectWhoseStartOfTheTreesRunIsQueuedAft
 
 // A stop of a root's architect serves the root's own generation (the outbox's supervise fence
 // holds every supervise row but an architect's start to it), and one queued after a start undoes
-// that start (workflow's actingStop). So the run of a root's architect after the root's next change
+// that start (workflow's ActingStop). So the run of a root's architect after the root's next change
 // holds its starts of the tree's run and its stops of the root's own generation together. A failed
 // architect whose queued start a newer suspend undoes is one nothing will wake, and the report
 // names it.

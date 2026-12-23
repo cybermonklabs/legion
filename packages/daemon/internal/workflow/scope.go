@@ -60,23 +60,10 @@ func (s TaskScope) hold() *record.Hold {
 	return hold
 }
 
-// standsAt is the phase of the step s's task stands at (record.StandsAtOf over its standing): the
-// phase its hold is from while it is held, its retro for a parent held for its children, and its
-// phase otherwise.
+// standsAt is the phase of the place s's task stands at (record.StandsAtOf over its standing): the
+// phase its hold is from while it is held, and its phase otherwise.
 func (s TaskScope) standsAt() phase.Phase {
 	return record.StandsAtOf(s.standing())
-}
-
-// placedAt is the phase of the place s's task stands at (record.PlacedAtOf over its standing): the
-// phase its hold is from while it is held, and its phase otherwise.
-func (s TaskScope) placedAt() phase.Phase {
-	return record.PlacedAtOf(s.standing())
-}
-
-// heldFor says whether s's task stands held for reason.
-func (s TaskScope) heldFor(reason record.HoldReason) bool {
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, reason)
 }
 
 // workPhase is the phase the worker of s's task works where the task stands (Walk.workPhase): the
@@ -214,25 +201,6 @@ func heldAsWritten(written record.Issue) bool {
 
 // Task is the id of s's task: a task of the plan, or defaultTask for a run with no plan rows.
 func (s TaskScope) Task() string { return s.walk.Task }
-
-// heldSummary is what a held notice of s's task says of the step it holds, so its owner reads which
-// of its tasks is held: `task <id>, step <i>`, or the task's retro or its merge, for every run with
-// plan rows, whatever the plan's count of tasks, and "" for a run with none, which has no task to
-// name, as the texts about a task's returns read it (taskLabel, taskSentence); arrive's journal
-// line names the task by the same rule. A plan of one task reads its workers, entries and pull
-// requests as a plan of several does: each belongs to its stored task and run.
-func heldSummary(s TaskScope) string {
-	w := s.walk
-	switch {
-	case !w.Stored:
-		return ""
-	case w.Place.Kind == record.PlaceRetro:
-		return fmt.Sprintf("task %s, its retro", w.Task)
-	case w.Place.Kind == record.PlaceMerge:
-		return fmt.Sprintf("task %s, its merge", w.Task)
-	}
-	return fmt.Sprintf("task %s, step %d", w.Task, w.Place.Position)
-}
 
 // scopeOn is the scope of task of stored, the plan of issue's run, which the caller read and which
 // is not nil, whatever its count of tasks (scopeOfTask). False where the plan holds no such task.
@@ -772,79 +740,9 @@ func actScopeWith(issue record.Issue, stored *record.StoredPlan, task string, at
 	return TaskScope{}, false, intake.TaskRequired(issue.Key, ids, at)
 }
 
-// heldScope is the scope of the held task an owner's decision on a hold is of (retryOrEscalate):
-// the task it names; else the one held task of the plan; and with none held, the first stopped task
-// in task id order, whose hold its stop is (planHoldRefusal refuses its release). A task stands held
-// where its own row holds it (TaskScope.standing, standsHeld): a held task, and a stopped one. A
-// named task that does not stand held is refused (intake.TaskNotAtPhase), and so is a decision
-// that names no task while two or more tasks are held (intake.TaskRequired). With no task held or
-// stopped the scope is the zero one, which stands in no hold, and the decision changes nothing. A
-// run with no plan rows holds no task, so no hold of it stands: a decision that names a task is
-// refused (intake.TaskOfNoPlan), and one that names none changes nothing.
-func (e *Engine) heldScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, *intake.Refusal, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	switch {
-	case err != nil:
-		return TaskScope{}, nil, err
-	case stored == nil && task != "":
-		return TaskScope{}, intake.TaskOfNoPlan(issue.Key, task), nil
-	case stored == nil:
-		s := noPlanScope(issue)
-		if !standsHeld(s) {
-			return TaskScope{}, nil, nil
-		}
-		return s, nil, nil
-	}
-	if task != "" {
-		s, ok := scopeOn(issue, stored, task)
-		switch {
-		case !ok:
-			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, "", phase.Held), nil
-		case !standsHeld(s):
-			return TaskScope{}, intake.TaskNotAtPhase(issue.Key, task, s.at(), phase.Held), nil
-		}
-		s, err = scopeWithRun(ctx, e.store, tx, s)
-		return s, nil, err
-	}
-	scopes := scopesOn(issue, stored)
-	// Which tasks stand held, held or stopped, is the one rule record.HeldTasks reads, which a
-	// retry of a held claim reads too (api's heldTaskOfClaim); each is taken on its scope.
-	var held, stopped []TaskScope
-	for _, task := range record.HeldTasks(issue, stored) {
-		s := scopes[slices.IndexFunc(scopes, func(s TaskScope) bool { return s.walk.Task == task.Task })]
-		if task.Stopped {
-			stopped = append(stopped, s)
-		} else {
-			held = append(held, s)
-		}
-	}
-	switch {
-	case len(held) == 0 && len(stopped) > 0:
-		s, err := scopeWithRun(ctx, e.store, tx, stopped[0])
-		return s, nil, err
-	case len(held) == 0:
-		return TaskScope{}, nil, nil
-	case len(held) == 1:
-		s, err := scopeWithRun(ctx, e.store, tx, held[0])
-		return s, nil, err
-	}
-	heldIDs := make([]string, len(held))
-	for i, s := range held {
-		heldIDs[i] = s.walk.Task
-	}
-	return TaskScope{}, intake.TaskRequired(issue.Key, heldIDs, phase.Held), nil
-}
-
-// standsHeld says whether s's task stands held (TaskScope.standing): in the phase held, with the
-// hold it stands in.
-func standsHeld(s TaskScope) bool {
-	at, hold := s.standing()
-	return at == phase.Held && hold != nil
-}
-
 // scopeAgain is s read again from the record in tx: the issue as it stands now and the scope of s's
 // task on it (scopeOf), for a writer that acts on several tasks of one issue in one transaction
-// (releaseHeldRoot, stopLostRoles, ReturnFromChildren), whose write for one task moved the issue
+// (releaseStoppedRoot, stopLostRoles, ReturnFromChildren), whose write for one task moved the issue
 // the copy of the next was read from, and for one whose own write moved the issue s was read from
 // (taskJoined, whose end of the step's wait puts that step among the issue's running steps).
 func (e *Engine) scopeAgain(ctx context.Context, tx pgx.Tx, s TaskScope) (TaskScope, error) {
@@ -1281,44 +1179,4 @@ func waitingOwner(issue record.Issue, tasks []Walk) int {
 		return -1
 	}
 	return slices.IndexFunc(tasks, func(w Walk) bool { return issue.WaitHolds(w.planTask(), w.placePhase()) })
-}
-
-// holdTask holds s's task at its place for reason (record.Store.HoldTask), for a run with plan
-// rows whatever the plan's count of tasks, and sets that state on s's walk, which putScope's
-// derivation reads: every hold of a step is written on its task row, so the issue's hold is derived
-// from its tasks. A held task takes the new reason and keeps whether its hold's origin is unknown
-// (Walk.HoldOriginUnknown), on its row and on the walk. A run with no plan rows has no task row to
-// hold.
-func (e *Engine) holdTask(ctx context.Context, tx pgx.Tx, s *TaskScope, reason record.HoldReason) error {
-	if !s.walk.Stored {
-		return nil
-	}
-	if err := e.store.HoldTask(ctx, tx, s.taskID, reason); err != nil {
-		return err
-	}
-	s.walk.State, s.walk.HoldReason = record.TaskHeld, reason
-	return nil
-}
-
-// releaseTask writes s's task free of its hold, with no hold reason and no unknown origin of its
-// hold (record.Store.ReleaseTask), where it is held, and sets that state on s's walk as the store
-// writes it: running again at its place where it stands at an act, and waiting at no act for its
-// first act where it stands at none. It is the scope's release of its own held task, which the
-// retry of a held step makes before it writes the issue (retryPhase), so a retry releases the task
-// it is of and no other. A task that is not held, and a run with no plan rows, have nothing to
-// release. The writes that end an issue's hold with no task of their own release each held task of
-// the issue (ReleaseHeldTasks).
-func (e *Engine) releaseTask(ctx context.Context, tx pgx.Tx, s *TaskScope) error {
-	if !s.walk.Stored || s.walk.State != record.TaskHeld {
-		return nil
-	}
-	if err := e.store.ReleaseTask(ctx, tx, s.taskID); err != nil {
-		return err
-	}
-	released := record.TaskRunning
-	if !s.walk.Place.Started() {
-		released = record.TaskWaiting
-	}
-	s.walk.State, s.walk.HoldReason, s.walk.HoldOriginUnknown = released, "", false
-	return nil
 }

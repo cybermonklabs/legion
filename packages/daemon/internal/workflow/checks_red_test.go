@@ -854,9 +854,7 @@ func recordedPR(t *testing.T, pool *pgxpool.Pool, issue string) record.PullReque
 }
 
 // A hold keeps the phase's work where it stood, so its worker still needs the CI result.
-// In merging that worker is the merger, and the implementer is not a substitute for it. A parent
-// held for its children stands at its retro (record.StandsAt), whether its hold is from merging or
-// from retro, so the implementer, whose code the checks ran on, is told, and no merger.
+// In merging that worker is the merger, and the implementer is not a substitute for it.
 func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -868,8 +866,6 @@ func TestASettlementOfAHeldIssueTellsTheWorkerOfItsHeldPhase(t *testing.T) {
 		{"reviewing", record.Hold{From: phase.Reviewing}, []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
 		{"merging", record.Hold{From: phase.Merging}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
 		{"merging, escalated", record.Hold{From: phase.Merging, Reason: record.HoldEscalated}, []claim.Role{claim.RoleArchitect, claim.RoleMerger}},
-		{"retro, for its children", record.Hold{From: phase.Retro, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
-		{"merging, for its children", record.Hold{From: phase.Merging, Reason: record.HoldForChildren}, []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)

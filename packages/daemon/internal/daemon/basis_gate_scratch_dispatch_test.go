@@ -287,31 +287,6 @@ func (r *personHandoverRig) latestCatchUp(key string) record.Notice {
 	return caught[len(caught)-1]
 }
 
-// restingMark is the id of the mark workflow's tellRestingRoot writes that it told the architect
-// of ancestor event of root's rest on ancestor's approval ("opened", "closed", "pending:<ask>",
-// "ended:<ask>"), in the resting-root notice's own transaction, once for each root, generation,
-// ancestor and event (processed_events, source resting-root-told).
-func (r *personHandoverRig) restingMark(root, ancestor, event string) string {
-	r.t.Helper()
-	return fmt.Sprintf("%s:%d:%s:%s", root, r.record(root).Generation, ancestor, event)
-}
-
-// restingTold says whether the daemon holds that mark (restingMark): the structured record of what
-// that notice tells.
-func (r *personHandoverRig) restingTold(root, ancestor, event string) bool {
-	r.t.Helper()
-	return r.processed("resting-root-told", r.restingMark(root, ancestor, event))
-}
-
-// toldResting fails unless the daemon recorded that it told the architect of ancestor event of
-// root's rest on ancestor's approval (restingTold).
-func (r *personHandoverRig) toldResting(root, ancestor, event string) {
-	r.t.Helper()
-	if id := r.restingMark(root, ancestor, event); !r.processed("resting-root-told", id) {
-		r.t.Fatalf("the daemon recorded no resting-root notice %s to the architect of %s", id, ancestor)
-	}
-}
-
 // catchUpGate is the spec step of a catch-up.
 func catchUpGate(t *testing.T, notice record.Notice) record.CatchUpGate {
 	t.Helper()
@@ -458,11 +433,7 @@ type ancestorOpening struct {
 // approval gave, when Dispatch recorded it, the requirement root's checks serve, the session that
 // registered it and its reason; no ask on root; the state's treeRuns and the view fact, which each
 // phase task of root is written from (workflow's viewSentence); root's catch-up naming the basis
-// and no person's approval; parent's architect told once that root rests on it (the daemon's
-// record of that telling, and the record of the roots that rest on parent); parent's catch-up
-// listing parent in the workflow while that record names root, and parent's first phase waiting
-// while root is open; no record of a person's approval of root's document (approvedByNobody); and,
-// root taken to done, parent's architect told so and parent's first phase started.
+// and no person's approval; and the parent's own first task when admitted.
 func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	t := r.t
 	t.Helper()
@@ -502,30 +473,12 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 			root.Key, caught, caught.Basis, c.rootVersion, c.approval.Version, parent.Key)
 	}
 
-	// P's architect is told that R rests on P where the daemon records P in a live tree. P on the
-	// backlog is in none, so while R opens no architect of P runs to be told or to catch up: the
-	// link of R under P posted no message on R and queued no notice to an architect of P's tree,
-	// the daemon queues no resting-root row, and P's architect hears of R in its start task once
-	// the person sets P todo and P is admitted. P's architect then registers P's own gate, as the
-	// first case's step 5 does, so that from here on P stands where the first case's P stands.
-	told := 1
-	if c.parentLive {
-		resting := r.notices(parent.Key, "resting-root")
-		if len(resting) != 1 || resting[0].Version != c.approval.Version || resting[0].Ref != "dispatch://"+parent.Key+"/spec" {
-			t.Fatalf("the resting-root notices to %s's architect = %+v, want one on version %d of dispatch://%s/spec", parent.Key, resting, c.approval.Version, parent.Key)
-		}
-		r.toldResting(root.Key, parent.Key, "opened")
-	} else {
-		told = 0
+	if !c.parentLive {
 		r.untoldAtTheLink(root, parent)
-		if resting := r.notices(parent.Key, "resting-root"); len(resting) != 0 {
-			t.Fatalf("the daemon queued resting-root notices %+v on %s, which it records in no live tree; want none", resting, parent.Key)
-		}
 		r.handovers.hold(parent.Key, 1)
 		parentGrant := r.admit(parent.Key)
 		started := r.heldStartTask(parent.Key)
-		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d",
-			root.Key, parent.Key, parent.Key, started.ID, started.Generation)
+		t.Logf("%s's architect holds its own start task %s of generation %d", parent.Key, started.ID, started.Generation)
 		r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, c.approval.Version, parentGrant)
 	}
 	r.ready(parent.Key)
@@ -535,11 +488,6 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		t.Fatalf("the catch-up of %s's architect lists %+v, want %s, in the workflow at admitted, among the issues it owns", parent.Key, parentCaught.CatchUp, parent.Key)
 	}
 	r.restsOn(parent.Key, root.Key, phase.Planning)
-	if standing := r.record(parent.Key).Phase; standing != phase.Admitted {
-		t.Fatalf("%s stands at %s while %s is open, want admitted: its first phase waits for its open child", parent.Key, standing, root.Key)
-	}
-	t.Logf("%s's architect was told %d time(s) that %s rests on it, its catch-up lists %s in the workflow while the record names %s resting on it, and %s waits at admitted while %s is open",
-		parent.Key, told, root.Key, parent.Key, root.Key, parent.Key, root.Key)
 
 	// The first registration of a step moves no standing gate, which an unregistered step leaves
 	// standing open (classify.StandingGate), so it sends the tree's roles nothing; the opening that
@@ -552,17 +500,13 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	}
 
 	r.setStatus(root.Key, "done")
-	testwait.Eventually(t, "the daemon to tell the architect of "+parent.Key+" that "+root.Key+" is done", func() bool {
-		return len(r.notices(parent.Key, "resting-root")) > told
+	testwait.Eventually(t, "the daemon to record "+root.Key+" as done", func() bool {
+		return r.record(root.Key).Status == record.DoneStatus
 	})
-	if resting := r.notices(parent.Key, "resting-root"); len(resting) != told+1 || resting[told].Ref != "dispatch://"+parent.Key+"/spec" {
-		t.Fatalf("the resting-root notices to %s's architect = %+v, want %d, the last on dispatch://%s/spec", parent.Key, resting, told+1, parent.Key)
-	}
-	r.toldResting(root.Key, parent.Key, "closed")
 	settled(t, r.d, "start the first phase of "+parent.Key+" once "+root.Key+" is done", func(s api.State) bool {
 		return s.Issues[parent.Key].Phase == phase.Planning
 	})
-	t.Logf("%s is done, %s's architect was told so, and %s plans", root.Key, parent.Key, parent.Key)
+	t.Logf("%s is done and %s plans", root.Key, parent.Key)
 }
 
 // approvedByNobody fails unless no record says a person approved root's own document: no notice
@@ -779,19 +723,18 @@ func insertAtEnd(markdown string) map[string]string {
 //  7. Released, the call answers 200 and the step opens before its seed runs: R plans, nobody is
 //     asked, the design-approved notice names P's document and version, one message on R records
 //     the opening whole, the state and R's record name the basis, the view fact reads P, the
-//     planner's task carries the view sentence, R's catch-up names the basis, P's architect is
-//     told once that R rests on it, P's catch-up names R, P's first phase waits while R is open,
-//     and no notice queued on R or on P and no role message of R's tree says a person approved
-//     R's document. The seed then runs and leaves the step open.
-//  8. R is taken to done: P's architect is told again, and P's first phase starts.
+//     planner's task carries the view sentence, R's catch-up names the basis, P's first phase
+//     waits while R is open, and no notice queued on R or on P and no role message of R's tree
+//     says a person approved R's document. The seed then runs and leaves the step open.
+//  8. R is taken to done: P's first phase starts.
 //  9. The repeats, each read as steps 7 and 8 read the first case (readAncestorOpening): P's
 //     approval carried by Dispatch in the person's name; P labelled and on the backlog, no live
 //     tree while R opens, so the link of R under P posts no message on R and queues no notice to
-//     an architect of P's tree, no resting-root row is queued and no architect of P catches up
-//     until P is admitted, whose architect then holds the start task of P's first generation while
-//     the record names R as resting on P; and R holding the person's approval of
-//     v2 of its own document while at v4, where no reader names v2: not the state, the message, a
-//     notice queued on R or a role message of its tree.
+//     an architect of P's tree and no architect of P catches up until P is admitted, whose
+//     architect then holds the start task of P's first generation while the record names R as
+//     resting on P; and R holding the person's approval of v2 of its own document while at v4,
+//     where no reader names v2: not the state, the message, a notice queued on R or a role
+//     message of its tree.
 //
 // Where the rig reaches no phase — the implementer's, the tester's and the reviewer's tasks, the
 // production check's task, the merger's start — the workflow and record tests do:
@@ -907,9 +850,9 @@ func TestBasisGateOpensOnAnAncestorApproval(t *testing.T) {
 	r.readAncestorOpening(ancestorOpening{root: carriedRoot, parent: carriedParent, rootVersion: 1, approval: carried, reason: reason, parentLive: true})
 
 	// 9b. P labelled and on the backlog: no live tree while R opens, so the link posts no message
-	// on R and queues no notice to an architect of P's tree, no resting-root row is queued, and no
-	// architect of P runs until P's admission, whose architect then holds the start task of P's
-	// first generation while the record names R as resting on P.
+	// on R and queues no notice to an architect of P's tree, and no architect of P runs until P's
+	// admission, whose architect then holds the start task of P's first generation while the
+	// record names R as resting on P.
 	backlogRoot := r.create(asSession, "Glacier telemetry probe", labelled)
 	backlogGrant := r.admit(backlogRoot.Key)
 	backlogParent := r.create(asSession, "Arctic sensor network", parentOf("Sensors", ""))

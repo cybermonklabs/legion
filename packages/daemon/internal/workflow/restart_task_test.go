@@ -66,11 +66,9 @@ func stopsAtTesting(t *testing.T, pool *pgxpool.Pool, engine *Engine, root recor
 // started at a raised entry with a task that names why; the task's pass rises by one, and no
 // pair, round or hook is counted. The step the stop ended is not ended again, and the start of
 // step 1 is written. The Dispatch status of step 1's phase is written over the todo Dispatch
-// shows. A todo on a root held for the issues beneath it leaves the hold, writes back over the todo
-// the status the record keeps, and one log line says why. A task that is done, or left the workflow
-// with its issue, after a person moved its stopped root to done or to backlog has nothing left to
-// start: a todo on it is refused nothing and starts nothing. The twin: a todo on a root with no plan
-// rows that a failed claim holds puts back the phase the hold is from and starts its role, as today.
+// shows. A task that is done, or left the workflow with its issue, after a person moved its
+// stopped root to done or to backlog has nothing left to start: a todo on it is refused nothing
+// and starts nothing.
 func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a task stopped at testing starts again at step 1", func(t *testing.T) {
@@ -139,44 +137,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		}
 	})
 
-	t.Run("a todo on a root held for its children leaves the hold and says why", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Retro)
-		heldWork{from: phase.Retro, reason: record.HoldForChildren}.stand(t, pool, root)
-		task, outbox, statuses := taskOf(t, pool, engine, root.Key), outboxRowsOf(t, pool, root.Key), len(statusWrites(t, pool, root.Key))
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		issue := issueOf(t, pool, engine, root.Key)
-		if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-			t.Fatalf("%s after the todo stands in %s with hold %+v, want held from retro for its children still", root.Key, issue.Phase, issue.Hold)
-		}
-		if issue.Status != "in_progress" || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != 2 {
-			t.Fatalf("%s after the todo has status %q, Dispatch at %q and sequence %d, want in_progress kept, todo and 2 recorded", root.Key, issue.Status, issue.DispatchStatus, issue.LastDispatchSeq)
-		}
-		if after := taskOf(t, pool, engine, root.Key); !reflect.DeepEqual(after, task) {
-			t.Fatalf("task a after the todo = %+v, want %+v as it stood", after, task)
-		}
-		// The write carries why the hold stands, written for the person who set the todo and read
-		// beside the board's move: the issues the retro waits for. The architect's rules for
-		// ending a child stay in the architect's retro-held notice, which this text is not.
-		why := root.Key + " waits before its retro while these issues beneath it are still in the workflow: " + heldBeneath + ". " + retroHeldStarts
-		if notice := retroHeldNotice(root.Key, acceptanceHold{code: signOffChildInWorkflow, names: heldBeneath}, false, phase.Retro).Reason; !strings.Contains(notice, record.EndChildRule) || !strings.Contains(notice, record.StatusNotTakenYet) {
-			t.Fatalf("the architect's retro-held notice = %q, want it carrying the rules for ending a child and the sentence on a status not taken yet", notice)
-		}
-		if got, writes := outboxRowsOf(t, pool, root.Key), statusWrites(t, pool, root.Key); got != outbox+1 || len(writes) != statuses+1 ||
-			writes[len(writes)-1] != record.OrdinaryStatusWrite("in_progress", "todo", why) {
-			t.Fatalf("the todo queued %d outbox rows of %s, its status writes now %+v; want one, the status the record keeps, in_progress, written back over the todo with the reason %q for the person, and nothing started",
-				got-outbox, root.Key, writes, why)
-		}
-		if line := logged.String(); strings.Count(line, "workflow: a todo leaves the hold of a root that waits before its retro") != 1 || !strings.Contains(line, heldBeneath) {
-			t.Fatalf("the log of the todo = %q, want one line saying the hold stays, naming %s", line, heldBeneath)
-		}
-	})
-
 	// A task done, or left the workflow with its issue, after its owner stopped it: a person's move
 	// of the root to done, or to backlog, ends the stopped task with its run where it stands
 	// (leave, leaveState), and a left task keeps its stop's reason (record.Store.MoveTask). A
@@ -233,32 +193,6 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("the twin: a root on today's plan that a failed claim holds is released as today", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine, logged := loggedEngine()
-		root := stepRoot(t, pool, phase.Held)
-		root.Hold = &record.Hold{From: phase.Implementing}
-		seedAt(t, pool, root, phase.Held)
-
-		if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-			t.Fatalf("the todo was refused: %+v", result.Refusal)
-		}
-
-		if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.Hold != nil {
-			t.Fatalf("%s on today's plan after the todo stands in %s with hold %+v, want implementing with no hold", root.Key, issue.Phase, issue.Hold)
-		}
-		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-		if len(starts) != 1 || starts[0].Phase != phase.Implementing || !strings.Contains(starts[0].Task, "Reason: the issue was set to todo while its phase was held.") {
-			t.Fatalf("the implementer's starts = %+v, want one of implementing naming the release", starts)
-		}
-		if got := statusWrites(t, pool, root.Key); len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-			t.Fatalf("the status writes = %+v, want the one of implementing over the todo", got)
-		}
-		if line := logged.String(); !strings.Contains(line, "workflow: a held phase is released") || strings.Contains(line, "task_restarted") {
-			t.Fatalf("the log of the todo = %q, want the release of a held phase and no restart of a task", line)
-		}
-	})
 }
 
 // stoppedWithItsGateOpen is stoppedAtTesting on a root whose gate stands open at version 3 of its
@@ -371,17 +305,12 @@ func TestARestartDoesWhatAMoveDoesAfterItsStart(t *testing.T) {
 // worker, queues the reconcile of the tree's news as a move does (queueMovedNews): a hold owes the
 // issue nothing (record.OwedNews names a held issue UntoldHeld), so a version of the design
 // approved while it was held would reach the holder of the phase entered with no change set
-// recorded, which that start cannot carry. The three releases are the restart of a stopped task
-// at step 1 (startAtFirstStep); the retry of any other hold back into the phase it is from
-// (retryPhase), here a person's todo on a root on today's plan that a failed claim holds; and
-// the start of a parent's retro once nothing beneath it has work still to happen (StartHeldRetro,
-// record.WorkBeneath), for a parent walking `implementer reviewer`. Each is crossed with its
-// control, a holder that took the approved version, which is owed nothing and queues no
-// reconcile. The holder each release starts is the implementer, and what it took is its own
-// record: the restart and the retro bring it back to its task, where it keeps the record its first
-// entry wrote and is owed what that record lacks, and the retry, with no record of its own, starts
-// from the issue's. The deployment gates the spec of each root, and no reconcile stands queued
-// before the release, so the count is the release's own.
+// recorded, which that start cannot carry. The release is the restart of a stopped task at step 1
+// (startAtFirstStep), crossed with its control, a holder that took the approved version, which is
+// owed nothing and queues no reconcile. The holder the release starts is the implementer, and what
+// it took is its own record: the restart brings it back to its task, where it keeps the record its
+// first entry wrote and is owed what that record lacks. The deployment gates the spec of each
+// root, and no reconcile stands queued before the release, so the count is the release's own.
 func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testing.T) {
 	t.Parallel()
 	for _, release := range []struct {
@@ -392,49 +321,6 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 		release func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	}{
 		{name: "the restart of a stopped task", held: stoppedWithItsGateOpen, release: restartsAtStepOne},
-		{
-			name: "the retry of a held phase",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Held)
-				root.Hold = &record.Hold{From: phase.Implementing}
-				seedAt(t, pool, root, phase.Held)
-				return root
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				if result := applyFacts(t, pool, engine)("todo", personsTodo(key)); result.Refusal != nil {
-					t.Fatalf("the todo was refused: %+v", result.Refusal)
-				}
-				if issue := issueOf(t, pool, engine, key); issue.Phase != phase.Implementing || issue.Hold != nil {
-					t.Fatalf("%s after the todo stands in %s with hold %+v, want implementing with no hold", key, issue.Phase, issue.Hold)
-				}
-			},
-		},
-		{
-			name: "the start of a held retro",
-			held: func(t *testing.T, pool *pgxpool.Pool, engine *Engine) record.Issue {
-				t.Helper()
-				root := stepRoot(t, pool, phase.Admitted)
-				seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: gateDoc, LatestVersion: 3, ApprovedVersion: new(3), EverOpened: true})
-				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
-				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-				walksTodaysLine(t, pool, root.Key, root.Generation)
-				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
-				approveReview(t, pool, engine)
-				held := issueOf(t, pool, engine, root.Key)
-				if !record.HeldForChildren(held) {
-					t.Fatalf("%s after the approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
-				}
-				return held
-			},
-			release: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
-				t.Helper()
-				childLeavesDone(t, pool, engine)
-				assertWalksAt(t, pool, engine, key, phase.Retro, record.TaskPlace{Kind: record.PlaceRetro})
-			},
-		},
 	} {
 		for _, tc := range []struct {
 			name string

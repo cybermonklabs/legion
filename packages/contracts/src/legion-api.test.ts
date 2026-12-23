@@ -65,7 +65,6 @@ import {
   LegionP0BoundResponse,
   LegionPauseFailureResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -399,7 +398,6 @@ const schemas: Record<string, z.ZodType> = {
   "gate-register.json": LegionEmptyResponse,
   "wave-release.json": LegionWaveReleaseResponse,
   "phase-backward.json": LegionEmptyResponse,
-  "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
@@ -2393,13 +2391,8 @@ test("an operator's claim carries what the daemon last saw its agent do", () => 
   expect(LegionOperatorClaimResponse.safeParse(claim).error?.issues ?? []).toEqual([]);
 });
 
-// Contract 75: a claim the daemon holds a cause for says why it failed — the one word of
-// `supervise.FailureCause`, the sentence beside it, the moment and the counts it failed with —
-// and a held issue says which phase its hold stopped, beside the reason the hold may have. The
-// state golden carries LEGION-210, held from implementing after its implementer failed, and the
-// forget-session golden carries the operator's shape of the same record. A claim that never
-// failed carries no `failure`, a backfilled one carries no `at`, and a word the seven do not
-// name is refused rather than read.
+// The state and operator goldens carry the cause, detail, time and attempts of a failed claim.
+// Older records can also carry the phase and reason of a hold. The two do not depend on one another.
 test("a failed claim carries its cause", () => {
   const state = fixture("state.json") as {
     issues: Record<
@@ -2411,15 +2404,11 @@ test("a failed claim carries its cause", () => {
       }
     >;
   };
-  const held = state.issues["LEGION-210"];
-  const failed = held?.workers.implementer?.claim;
-  if (held === undefined || failed === undefined) {
+  const issue = state.issues["LEGION-210"];
+  const failed = issue?.workers.implementer?.claim;
+  if (issue === undefined || failed === undefined) {
     throw new Error("state fixture lacks LEGION-210's implementer");
   }
-  expect({ holdReason: held.holdReason, heldFrom: held.heldFrom }).toEqual({
-    holdReason: "escalated",
-    heldFrom: "implementing",
-  });
   const record = {
     cause: "died" as const,
     detail: "launch failures ran out",
@@ -2428,15 +2417,11 @@ test("a failed claim carries its cause", () => {
   };
   expect(failed.failure).toEqual(record);
 
-  // Both keys survive the parse: the answer side strips what it does not name, so a reader of
-  // the state sees them only because `legion-api.ts` names both.
-  const parsed = LegionStateResponse.parse(state).issues["LEGION-210"];
-  expect(parsed?.heldFrom).toBe("implementing");
-  expect(parsed?.workers?.implementer?.claim?.failure).toEqual(record);
+  expect(
+    LegionStateResponse.parse(state).issues["LEGION-210"]?.workers?.implementer?.claim?.failure
+  ).toEqual(record);
 
-  // A failure the migration backfilled carries no moment, and the record outlives the claim's
-  // retirement; a cause outside the seven words, or a held phase outside the workflow's, is
-  // refused.
+  // A failure the migration backfilled carries no time. A cause outside the supported set is refused.
   failed.failure = {
     cause: "unrecorded",
     detail: "launch failures ran out",
@@ -2446,9 +2431,15 @@ test("a failed claim carries its cause", () => {
   failed.failure = { ...failed.failure, cause: "exploded" };
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
   failed.failure = undefined;
-  held.heldFrom = "unrecorded";
+  issue.holdReason = "escalated";
+  issue.heldFrom = "implementing";
+  expect(LegionStateResponse.parse(state).issues["LEGION-210"]).toMatchObject({
+    holdReason: "escalated",
+    heldFrom: "implementing",
+  });
+  issue.heldFrom = "unrecorded";
   expect(LegionStateResponse.safeParse(state).success).toBeFalse();
-  held.heldFrom = undefined;
+  issue.heldFrom = undefined;
   expect(LegionStateResponse.safeParse(state).error?.issues ?? []).toEqual([]);
 
   const claim = fixture("operator-forget-session.json") as { failure?: Record<string, unknown> };
@@ -2852,11 +2843,6 @@ test("every request the plugin sends parses and names its required fields", () =
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     [
       "escalate",
@@ -6060,20 +6046,13 @@ test("both controller answers read repositorySkills, and an answer without it as
       .success
   ).toBeFalse();
 });
-// The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
-// an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
-// no `task` is the request of the release before, and an empty string is refused.
-test("sign_off, retry_or_escalate and request_backward_move take an optional non-empty task", () => {
+
+test("sign_off and request_backward_move take an optional non-empty task", () => {
   const cases = [
     [
       "phase backward",
       LegionPhaseBackwardRequest,
       { grantId: "grant-208", to: "implementing", reason: "needs another pass" },
-    ],
-    [
-      "phase retry",
-      LegionPhaseRetryRequest,
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
   ] as const;

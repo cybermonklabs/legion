@@ -264,10 +264,10 @@ type runningAtRelease struct {
 // rows in force at the upgrade and names the full claim of that role, the issue with no plan rows
 // has a plan of one task, default, of today's steps (record.TodaysSteps), not the project's two, and
 // each issue goes on: its step's completion ends its backfilled run, and the step it starts runs as
-// its role on that role's claim, on the issue's branch and its pull request. The held issue's retry
-// releases its hold and relaunches its tester on the run the migration backfilled, which goes on as
-// it stood, as a retry of a held step starts no run of it (restart); its tester's pass then ends
-// that run and starts its reviewer's step. The issue with no plan rows starts its tester's step,
+// its role on that role's claim, on the issue's branch and its pull request. The hold migration
+// releases the old tester hold and queues the numbered entry it backfilled. An operator retry
+// resends that same entry without opening another run; the tester's pass then ends that run and
+// starts the reviewer's step. The issue with no plan rows starts its tester's step,
 // the next of today's line, not its reviewer's, the next of the project's steps. The merging
 // issue's merge, a run of the merger's own claim, is read and not driven: its completion is
 // GitHub's merge, which starts no step.
@@ -322,11 +322,18 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		// phase, and the phase its hold is from, which that release writes itself. This release's
 		// write of one names the issue's own state (record.Store.PutStanding writes issue_state), a
 		// column the step runs add.
-		stands, heldFrom := issue.at, any(nil)
+		at, heldFrom := issue.at, any(nil)
 		if issue.held {
-			stands, heldFrom = phase.Held, string(issue.at)
+			at, heldFrom = "held", string(issue.at)
 		}
-		legacyRoot(t, pool, issue.key, stands, heldFrom, PhaseStatus(issue.at))
+		legacyRoot(t, pool, issue.key, at, heldFrom, PhaseStatus(issue.at))
+		if issue.held {
+			// This is the predecessor's phases row, where the numbered entry still lived; its
+			// handoff_commit, rounds and verdict are not null and have no default there.
+			execSQL(t, pool, `insert into phases (issue, role, step_task, step_place, claim, entry, entry_task, handoff_commit, rounds, verdict)
+				values ($1, $2, 'a', $3, $4, 7, 'Test the widget.', '', 0, '')`,
+				issue.key, string(issue.runs), issue.place.Position, treeRoleToken(t, issue.key, issue.runs))
+		}
 		// The pull request is written in the release before's columns: this release's write of one
 		// names the run's columns of step_starts (record.Store.PutPullRequest), which that release
 		// has not.
@@ -340,14 +347,14 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			// or held at it for the failed claim, written in the release before's columns as that
 			// release writes them: this release's reads and writes of a plan task name
 			// plan_tasks.hold_origin_unknown, which the step runs add.
-			state := record.TaskRunning
+			state := "running"
 			if issue.held {
-				state = record.TaskHeld
+				state = "held"
 			}
 			execSQL(t, pool, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 				values ($1, 1, 2, 'owner', 'plan-artifact', $2, $3)`, issue.key, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
 			execSQL(t, pool, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
-				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, string(state), issue.place.Kind, issue.place.Position)
+				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, state, issue.place.Kind, issue.place.Position)
 			execSQL(t, pool, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 				select $1, 1, 'a', s.position, s.role, s.type, s.agent_key, '' from (values (1, 'planner', 'planning', ''),
 					(2, 'implementer', 'implementation', ''), (3, 'tester', 'testing', ''), (4, 'reviewer', 'review', ''),
@@ -428,11 +435,23 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		before := runRows(t, pool, issue.key)
 		if issue.held {
-			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}); result.Refusal != nil {
+			if got := issueAt(t, pool, issue.key); got != issue.at {
+				t.Fatalf("%s stands in %s after migration, want %s before any retry", issue.key, got, issue.at)
+			}
+			token := claim.Token(backfilled.claim)
+			starts := roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the migration queued %+v, want one start of backfilled entry 7 on %s", starts, token)
+			}
+			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RestartPhase{Issue: issue.key, Role: issue.runs, Claim: token}); result.Refusal != nil {
 				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
 			}
 			if got := issueAt(t, pool, issue.key); got != issue.at {
-				t.Fatalf("%s stands in %s after the retry of its hold, want %s, the phase its hold was from", issue.key, got, issue.at)
+				t.Fatalf("%s stands in %s after retry, want it still in %s", issue.key, got, issue.at)
+			}
+			starts = roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || !starts[0].ResendEntry || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the retry queued %+v, want one resend of backfilled entry 7 on %s", starts, token)
 			}
 			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
 				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",

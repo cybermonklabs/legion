@@ -267,12 +267,12 @@ func CatchUpReason(relaunch, tree string) string {
 // queuedRowCovers is whether a row the outbox already holds for this role covers its phase: a
 // start of the phase that will still act, which carries the phase's task itself, or a stop that
 // will still act, which is about to end the claim this ready came from. Both are StartFor's rule
-// about queued rows (actingStop, queuedStartActs), read without its question about the claim's own
+// about queued rows (ActingStop, queuedStartActs), read without its question about the claim's own
 // liveness: this claim is live, which is precisely why it is being given its task. A start queued
 // for news alone carries no task of the phase (StartsWork), so it covers nothing, and the worker is
 // given its task beside it.
 func queuedRowCovers(run record.RoleRun, root record.Issue, current phase.Phase) bool {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	return stop != 0 || queuedStartActs(run, stop, current)
 }
 
@@ -588,13 +588,6 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 // the reason names these keys so that the catch-up, which a revived architect reads as its issues
 // already running, says what is the architect's own to do.
 //
-// The reason also names, for each listed issue still in the workflow, in key order, the roots
-// that rest on its approval and are still in the workflow (record.RestingRoots,
-// dispatch://INFRA-3320 R8), read for all of them at once (record.RestingRootsOn): their work holds
-// that issue's acceptance and its close, and a resting-root notice that told of one is ended
-// undelivered when the architect's claim has failed, as the phase-finished notice is, so the
-// reason names them beside the accepting list (restingClause).
-//
 // It is a pure read of the record in tx and writes nothing: the generation and the launch, and the
 // kept decisions a catch-up names and claims, are QueueCatchUp's. It is called twice for one
 // catch-up, each time for the issue the row is queued on: where the row is queued (QueueCatchUp),
@@ -663,7 +656,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	catchUp.Issues = make([]record.CatchUpIssue, 0, len(owned))
 	var accepting []record.Issue
-	var live []string
 	for _, member := range members {
 		if !owned[member.Key] {
 			continue
@@ -682,13 +674,8 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		if member.Phase == phase.Accepting {
 			accepting = append(accepting, member)
 		}
-		live = append(live, member.Key)
 	}
 	awaiting, err := awaitingAcceptance(ctx, tx, store, issue, accepting)
-	if err != nil {
-		return record.CatchUpTree{}, "", err
-	}
-	resting, err := record.RestingRootsOn(ctx, tx, store, live)
 	if err != nil {
 		return record.CatchUpTree{}, "", err
 	}
@@ -700,11 +687,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
-	}
-	for _, key := range live {
-		if roots := resting[key]; len(roots) > 0 {
-			reason += restingClause(key, roots)
-		}
 	}
 	return catchUp, reason, nil
 }

@@ -77,10 +77,9 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 //
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
-//     issue is the phase its hold is from, and its retro for a parent held for its children
-//     (record.RunningOf), or of the step a stop of its task ended
-//     (record.Store.StoppedStep), held there with its issue. Only a start
-//     of that phase brings back a failed or a retired worker, so either is stranded once no such
+//     issue is the phase its hold is from (record.RunningOf), or of the step a stop of its task ended
+//     (record.Store.StoppedStep), held there with its issue. Only a start of that phase brings back
+//     a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
 //     before migration 0038 (unknown) and no start is queued for it: the boot resumes neither,
@@ -111,8 +110,8 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // Two shapes of retired worker reach the report through record.StandsAt. One is a
 // retired claim of the issue's own phase: the worker that left the phase it still owns. The
 // other is a retired claim of the phase a hold took the issue from, which is why a held issue's
-// retired worker is reported until its architect's retry_or_escalate queues that phase's start;
-// that start is what relaunches it, and the claim leaves the report with the hold. A retired
+// retired worker is reported until the release of its hold queues that phase's start; that start
+// is what relaunches it, and the claim leaves the report with the hold. A retired
 // tree architect is reported by the same widening, since the architect branch stands above the
 // role switch: a running tree whose architect a close retired has nothing but its own tree's
 // admission to start it, so it is stranded while no admission start is queued.

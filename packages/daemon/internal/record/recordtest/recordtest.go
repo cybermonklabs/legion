@@ -108,11 +108,10 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     of its steps ran; and it has an open run at a working phase, as the entry into the phase
 //     opens it (workflow's enter and startStep), and under a hold of the task for a failed claim
 //     or its escalation, since a hold keeps the step's one run going and its retry starts none,
-//     where no open run of that place stands. A wait on the children (awaiting_children) and a
-//     hold for them (record.HoldForChildren) hold the start of the place, so the place has no open
-//     run: a task whose start the wait holds, or that its plan holds, stands in no step, so the
-//     settle of the fact that moved it there ends the run it stood in (workflow's standingStep and
-//     runOver), and the hold before the retro starts no retro. A key that is no issue key
+//     where no open run of that place stands. A wait on the children (awaiting_children) holds the
+//     start of the place, so the place has no open run: a task whose start the wait holds, or that
+//     its plan holds, stands in no step, so the settle of the fact that moved it there ends the run
+//     it stood in (workflow's standingStep and runOver). A key that is no issue key
 //     (claim.IsIssueKey) names no claim, and so its task has no runs, as the workflow records none
 //     for it (workflow's recordsSteps).
 //   - A task that already stands at the place in the state and for the reason the seed names is
@@ -125,7 +124,9 @@ func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Is
 //     the one write of that copy: at, with issue.Hold where at is held and no hold elsewhere.
 //
 // It refuses, naming why, a phase and a hold the rows cannot put an issue at: held with no hold,
-// awaiting_children with no wait on the children, awaiting_person with no wait on a person, a wait
+// held for the children (record.HoldForChildren, a hold only an earlier release wrote, which store
+// migration 20261223002503_obsolete_holds releases), awaiting_children with no wait on the
+// children, awaiting_person with no wait on a person, a wait
 // on a person at any other phase (the record holds it only in its own phase: issues_awaiting_shape),
 // a wait on the children of a generation with no plan rows, a wait of a plan of one task at any
 // other phase than awaiting_children, a wait of a plan of several tasks that names no owner, a
@@ -174,6 +175,31 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 		}
 	}
 	return none, fmt.Errorf("read task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
+}
+
+// SeedHeldTask writes task, running or held, held at the place it stands for reason: "" for a
+// failed claim or record.HoldEscalated, as an earlier release's hold left the row. No writer of
+// this release holds a task, so a test that needs a held row writes it here: a held task takes the
+// new reason and keeps whether its hold's origin is unknown (record.PlanTask.HoldOriginUnknown). A
+// hold for the children (record.HoldForChildren) is refused: store migration
+// 20261223002503_obsolete_holds releases each, so no reader of this release meets one, and a test
+// of an earlier migration writes that row itself. The table refuses any other reason
+// (plan_tasks_hold_reason_check); a task that is not running or held, or that the plan does not
+// hold, is refused, naming it.
+func SeedHeldTask(ctx context.Context, tx pgx.Tx, task record.TaskID, reason record.HoldReason) error {
+	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task, task.Issue(), task.Generation(), reason)
+	if reason == record.HoldForChildren {
+		return fmt.Errorf("%s: only an earlier release held a task for its children, and store migration 20261223002503_obsolete_holds releases each", describe)
+	}
+	tag, err := tx.Exec(ctx, `update plan_tasks set state = 'held', hold_reason = $4
+		where issue = $1 and generation = $2 and task = $3 and state in ('running', 'held')`, task.Issue(), int64(task.Generation()), task.String(), string(reason))
+	if err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("%s: the plan holds no such task that is running or held", describe)
+	}
+	return nil
 }
 
 // SeedEntry writes entry, raised at raisedAt (now where it is zero), as the entry role of the issue
@@ -332,17 +358,17 @@ func standingAt(issue record.Issue, at phase.Phase) (standing, error) {
 		if issue.Hold == nil {
 			return standing{}, errors.New("it names no hold (Hold)")
 		}
+		if issue.Hold.Reason == record.HoldForChildren {
+			return standing{}, errors.New("it is held for its children (record.HoldForChildren), a hold only an earlier release wrote, which store migration 20261223002503_obsolete_holds releases")
+		}
 		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == record.HoldTaskStopped {
 			// A task stopped before its first act stands stopped at no act, no step of it ran, and
 			// the issue keeps the state of its own its admission wrote.
 			return standing{state: record.TaskStopped, run: noRun, own: record.IssueAdmitted, hold: issue.Hold, planned: true}, nil
 		}
 		s = standing{from: issue.Hold.From, state: record.TaskHeld, reason: issue.Hold.Reason, run: openRun, hold: issue.Hold, planned: true}
-		switch issue.Hold.Reason {
-		case record.HoldTaskStopped:
+		if issue.Hold.Reason == record.HoldTaskStopped {
 			s.state, s.reason, s.run = record.TaskStopped, "", endedRun
-		case record.HoldForChildren:
-			s.run = noRun
 		}
 	case phase.AwaitingChildren:
 		if issue.ChildrenWait == nil {
@@ -475,7 +501,7 @@ func placeTask(ctx context.Context, tx pgx.Tx, records record.Store, issue recor
 	}
 	switch s.state {
 	case record.TaskHeld:
-		if err := records.HoldTask(ctx, tx, task.ID, s.reason); err != nil {
+		if err := SeedHeldTask(ctx, tx, task.ID, s.reason); err != nil {
 			return err
 		}
 	case record.TaskStopped:

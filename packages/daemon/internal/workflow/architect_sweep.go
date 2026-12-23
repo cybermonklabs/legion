@@ -191,8 +191,8 @@ const (
 // ArchitectRelaunchOf says whether a start queued for root's architect is the daemon's next move
 // for its claim, which is what the second arm of admit's architect-stalled reading asks before it
 // wakes the controller for a failed or a retired claim, or for a root with no claim. A start of
-// the run is one startActs counts for the architect, whose start names no phase: one above the
-// newest stop that still acts (actingStop).
+// the run is one StartActs counts for the architect, whose start names no phase: one above the
+// newest stop that still acts (ActingStop).
 //
 // A start a lane holds under a live lease (record.QueuedSupervise.Running) is the next move,
 // whatever else the record says of it: the outbox is running it now. The outbox writes
@@ -232,11 +232,11 @@ const (
 // start can still cure the claim, and a start that has run against it and left it as it was cannot
 // (the architect's reading of R7 at dispatch://INFRA-2614).
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	lastStart := lastStartRow(run)
 	relaunch := RelaunchNone
 	for _, queued := range run.Queued {
-		if !startActs(queued, stop, "") {
+		if !StartActs(queued, stop, "") {
 			continue
 		}
 		if queued.Running {
@@ -270,8 +270,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 // what is still unclaimed now, and EnqueueNaming claims exactly what this row names in the same
 // transaction. That holds for every task the derivation writes, the one with no first-task
 // instruction among them: for a root past phase.Admitted under its own power the derivation's
-// answer is what a person decided on the tree and the roots that rest on its approval, and
-// nothing else.
+// answer names only the decisions kept for the tree.
 //
 // An entry that holds a wait is one the resume of a root a person answered raised
 // (ResumeAwaitedRoot), and the answer is the work that entry owes, which the derivation cannot
@@ -341,8 +340,9 @@ func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 // (record.SuperviseRequest.Readmission, record.Issue.Readmitted). A root reaches the line only by a
 // person's or the controller's todo on it, which hands it to Legion or opens its tree again — the
 // controller's restart of a tree, a backlog and then a todo on its root, among them — so the start
-// of its architect is theirs, as the held phase's retry is (restart), and the re-admission starts
-// the hour of the architect's failed launches over, once, as a person's retry does. A root
+// of its architect is theirs, as the restart of a stopped task a person's todo makes is
+// (startAtFirstStep), and the re-admission starts the hour of the architect's failed launches over,
+// once, as a person's retry does. A root
 // admitted for the first time has no claim and names no
 // re-admission.
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
@@ -401,9 +401,7 @@ func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record
 }
 
 // architectStartWork is the task a root architect's start carries, derived from the record as it
-// stands (ArchitectStartOf, which reads the roots that rest on its approval too) with what its tree
-// is owed and nothing claims (ParkedDecisionTask), and the kept decisions that task names, which
-// the row that carries it claims.
+// stands (ArchitectStartOf), and the kept decisions the start names and claims.
 func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.Issue) (string, *record.KeptDecisions, error) {
 	decided, kept, err := e.ParkedDecisionTask(ctx, tx, root)
 	if err != nil {

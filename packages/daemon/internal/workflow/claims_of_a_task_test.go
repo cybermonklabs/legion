@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,11 +18,10 @@ import (
 // twoReviewerClaims seeds LEGION-208 in reviewing with tasks a and b each at its reviewer step,
 // each on its own branch with its own pull request, and c, which needs both, waiting: a's step
 // runs on the reviewer's own claim and b's on its second agent's, reviewer-2 (record.PlaceAgents),
-// and b stands in state b. Each step's open run is on its claim (seedRunAt), a's at the higher
+// and both run. Each step's open run is on its claim (seedRunAt), a's at the higher
 // entry, so the reviewer's entry now across the issue (record.RoleEntryRun) is a's run's, the
-// role's own token, while b's own run is reviewer-2's. It answers the pool, the engine, the
-// reviewer's own claim and reviewer-2's.
-func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine, claim.Token, claim.Token) {
+// role's own token, while b's own run is reviewer-2's, after reviewer-old's ended run.
+func twoReviewerClaims(t *testing.T) (*pgxpool.Pool, *Engine, claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -29,7 +29,7 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	steps := []string{"implementer", "reviewer"}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: steps, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: b, place: stepPlace(2)},
+		planTask{id: "b", steps: steps, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	for _, task := range []struct {
 		id, head string
@@ -44,8 +44,10 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, StepTask: "a", StepPlace: 2})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleReviewer, Claim: second, StepTask: "b", StepPlace: 2})
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, first, record.RunEntry{Entry: 5}, stepClock, true)
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2},
+		agentClaim(t, root.Key, "reviewer-old"), record.RunEntry{Entry: 2}, stepClock, false)
 	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}, second, record.RunEntry{Entry: 3}, stepClock, true)
-	return pool, engine, first, second
+	return pool, engine, second
 }
 
 // A failure or a retry that names a claim is of the task whose step that claim runs, and is held to
@@ -53,20 +55,17 @@ func twoReviewerClaims(t *testing.T, b record.TaskState) (*pgxpool.Pool, *Engine
 // the reviewer's own claim and b's on reviewer-2's, and a's run stands at the higher entry
 // (twoReviewerClaims). The failure of reviewer-2 is b's (Engine.claimFailed: claimWorksOn holds the
 // claim to the worker of b's step, the claim of b's open run, taskWorker): the workflow core owes
-// b's entry, 3, again to reviewer-2 (worker_lost), and neither task is held. The owner's retry
-// of b's stored hold succeeds when it names reviewer-2. Naming the reviewer's own claim for b
-// is refused with PHASE_NOT_RESTARTED because reviewer-2 works b's step (stepMovedRefusal).
+// b's entry, 3, again to reviewer-2 (worker_lost), and neither task is held.
+// The operator can retry either current claim on its own entry. A stale claim that last ran b
+// cannot restart b or fall back to a's live, higher-numbered entry.
 //
-// The faults it catches are a failure read on the role's entry now across the issue (its control:
-// the workflow core's lostRun reading the role's run of the highest entry whatever its claim, under
-// which a's entry, 5, is owed to reviewer-2), and a retry held to the same (its control:
-// stepMovedRefusal reading that claim, under which the retry of reviewer-2 is refused and the retry
-// naming the reviewer's own claim is taken).
+// The faults it catches are a failure or retry that reads the role's highest entry regardless of
+// claim, or a stale retry that uses the live claim instead of refusing.
 func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 	t.Parallel()
 	t.Run("the failure of the second claim", func(t *testing.T) {
 		t.Parallel()
-		pool, engine, _, second := twoReviewerClaims(t, record.TaskRunning)
+		pool, engine, second := twoReviewerClaims(t)
 		failed := failedClaim("LEGION-208", claim.RoleReviewer)
 		failed.Claim = second
 		if result := applyFacts(t, pool, engine)("reviewer-2-failed", failed); result.Refusal != nil || result.Unspent {
@@ -80,30 +79,38 @@ func TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask(t *testing.T) {
 			t.Fatalf("the reviewer's starts after the failure of %s = %+v, want b's entry 3 re-sent to it", second, starts)
 		}
 	})
-	retry := func(t *testing.T, asked func(first, second claim.Token) claim.Token) (claim.Token, intake.Result, map[string]record.PlanTask) {
-		t.Helper()
-		pool, engine, first, second := twoReviewerClaims(t, record.TaskHeld)
-		named := asked(first, second)
-		result := applyFacts(t, pool, engine)("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Task: "b",
-			Claim: named, Reason: "try b again"})
-		return named, result, tasksOf(t, pool, engine, "LEGION-208")
+	for _, tc := range []struct {
+		name, task string
+		agent      claim.Agent
+		entry      int64
+	}{
+		{"a retry of the second claim", "b", "reviewer-2", 3},
+		{"a retry of the first claim", "a", "reviewer", 5},
+		{"a retry of b's superseded claim", "", "reviewer-old", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const key = "LEGION-208"
+			pool, engine, _ := twoReviewerClaims(t)
+			beforeA, beforeB := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b")
+			named := agentClaim(t, key, tc.agent)
+			result := applyFacts(t, pool, engine)("retry", intake.RestartPhase{Issue: key, Role: claim.RoleReviewer, Claim: named})
+			starts := roleStartsOf(t, pool, key, claim.RoleReviewer)
+			if tc.entry == 0 {
+				if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" || len(starts) != 0 {
+					t.Fatalf("the stale retry of %s = %+v with starts %+v, want PHASE_NOT_RESTARTED and no start", named, result.Refusal, starts)
+				}
+			} else {
+				if result.Refusal != nil || len(starts) != 1 || startClaim(t, key, starts[0]) != named || starts[0].Entry != tc.entry || !starts[0].ResendEntry {
+					t.Fatalf("the retry of %s = %+v with starts %+v, want entry %d re-sent to that claim", named, result.Refusal, starts, tc.entry)
+				}
+				assertStartOf(t, starts[0], tc.task)
+			}
+			if a, b := keptOf(t, pool, engine, "a"), keptOf(t, pool, engine, "b"); !reflect.DeepEqual(a, beforeA) || !reflect.DeepEqual(b, beforeB) {
+				t.Fatalf("the retry changed the tasks: a = %+v, want %+v; b = %+v, want %+v", a, beforeA, b, beforeB)
+			}
+		})
 	}
-	t.Run("a retry of the second claim", func(t *testing.T) {
-		t.Parallel()
-		named, result, tasks := retry(t, func(_, second claim.Token) claim.Token { return second })
-		if result.Refusal != nil {
-			t.Fatalf("the retry of b naming %s = %+v, want it taken: that claim works b's step", named, result.Refusal)
-		}
-		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(2))
-	})
-	t.Run("a retry naming the first claim for the second task", func(t *testing.T) {
-		t.Parallel()
-		named, result, tasks := retry(t, func(first, _ claim.Token) claim.Token { return first })
-		if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" {
-			t.Fatalf("the retry of b naming %s = %+v, want PHASE_NOT_RESTARTED: reviewer-2 works b's step", named, result.Refusal)
-		}
-		assertTask(t, tasks, "b", record.TaskHeld, stepPlace(2))
-	})
 }
 
 // The worker of a task's step is one claim before that step's own run starts, for each reader of
@@ -188,7 +195,7 @@ func TestTheWorkerOfAStepIsOneClaimBeforeItsRowStands(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				start, err := placeClaim(s, s.placedAt())
+				start, err := placeClaim(s, s.standsAt())
 				if err != nil {
 					return err
 				}

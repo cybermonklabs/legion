@@ -703,13 +703,12 @@ func acrossProjectsBasis() record.GateBasis {
 }
 
 // On the database every project's daemon shares, a root of another project that rests on an
-// issue's approval holds that issue's sign-off and close while it is in the workflow, as a root of
-// the issue's own project does (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), whether or not it is a
-// Dispatch child of the issue: Dispatch's own refusal of an acceptance over an open child sees
-// only the issue's direct children, and OTHR-2 stands under OTHR-1, which is done. LEGION's daemon
-// reads OTHR-2's record whatever project it is in (workflow's RestingRoots), so the sign-off of
-// LEGION-1 is refused naming it, and taken once OTHR-2 is done.
-func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
+// issue's approval does not hold that issue's sign-off, as no resting root of the issue's own
+// project does: the sign-off waits only on the issues beneath it in the workflow and on its open
+// Dispatch children, and OTHR-2 stands under OTHR-1, which is done, so it is neither. LEGION's
+// daemon takes the sign-off of LEGION-1 while OTHR-2, whose spec step stands open on LEGION-1's
+// approval, is still in the workflow.
+func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -740,23 +739,18 @@ func TestARestingRootOfAnotherProjectHoldsTheSignOff(t *testing.T) {
 		}
 		return refusal
 	}
-	if refusal := judged(); refusal == nil || refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refusal.Message, "OTHR-2") {
-		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming OTHR-2", refusal)
-	}
-	// OTHR-2 closes as its own daemon's merge leaves it: done, on the rows its run wrote (seedIssueAt).
+	// The premise: OTHR-2's spec step stands open on LEGION-1's approval, so OTHR-2 rests on it.
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		resting, err := raw.Issue(ctx, tx, "OTHR-2")
-		if err != nil || resting == nil {
-			return fmt.Errorf("read OTHR-2: %v (recorded %t)", err, resting != nil)
+		gates, err := raw.GatesRestingOn(ctx, tx, "LEGION-1")
+		if err == nil && (len(gates) != 1 || gates[0].Issue != "OTHR-2") {
+			err = fmt.Errorf("the gates resting on LEGION-1 = %+v, want OTHR-2's", gates)
 		}
-		resting.Status, resting.DispatchStatus = "done", "done"
-		_, err = seedIssueAt(ctx, tx, raw, *resting, phase.Done)
 		return err
 	}); err != nil {
-		t.Fatalf("close OTHR-2: %v", err)
+		t.Fatalf("premise: %v", err)
 	}
 	if refusal := judged(); refusal != nil {
-		t.Fatalf("the sign-off of LEGION-1 once OTHR-2 is done = %+v, want it taken", refusal)
+		t.Fatalf("the sign-off of LEGION-1 while OTHR-2 rests on it = %+v, want it taken: a resting root holds no sign-off", refusal)
 	}
 }
 

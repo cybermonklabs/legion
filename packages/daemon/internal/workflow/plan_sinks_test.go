@@ -629,8 +629,8 @@ func TestAHeldTasksMergeOpensTheStackedCheckWaitingOnItsBranch(t *testing.T) {
 // record keeps goes back over the todo with the words that name the version that ends the hold.
 // Before, the release of a held root read the task that merges, which such a plan has not got, and
 // the fact failed with "its plan of 2 tasks holds no one task that merges", so a person could not
-// move the board at all. The control that the release itself still works is the todo on a root
-// held for a stopped task, which starts that task again (held_task_test.go's todo cases).
+// move the board at all. The control that the todo route itself still works is the todo on a root
+// held for a stopped task, which starts that task again (TestATodoOnAStoppedRootStartsItsTaskAtStepOne).
 func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}})
@@ -651,30 +651,6 @@ func TestATodoOnARootHeldForItsPlansTasksKeepsTheHold(t *testing.T) {
 	wrote := writes[len(writes)-1]
 	if wrote.ObservedStatus != "todo" || !strings.Contains(wrote.Reason, sinksVersionWords) {
 		t.Fatalf("the todo's status write = %+v, want it keyed on the todo with the words that name the version", wrote)
-	}
-}
-
-// The architect's retry of a held task of a root whose plan has other than one task that no task
-// needs is refused with the hold's own words, which name the version that ends it, and starts
-// nothing. Before, the retry read the task's own hold alone: a stopped task answered the stop's
-// refusal, which names a version that changes that task, and a task held for a failed claim was
-// no plan hold at all, so the retry started its step again on an issue the core steps nothing of
-// and the start was lost. The control is the same retry on a one-sink plan, which is no plan hold
-// and starts the stopped task's step again (held_task_test.go).
-func TestARetryOfAHeldTaskOfAPlanOfTwoSinksNamesTheVersionThatEndsTheHold(t *testing.T) {
-	t.Parallel()
-	pool, engine, root, _ := seedMergeShape(t, mergeShape{tasks: []planTask{atStep("a", record.TaskStopped), atMerge("b", record.TaskRunning)}})
-	heldForSinks(t, pool, engine, root.Key, "after the boot", "")
-	started := startsWritten(t, pool, root.Key)
-	result := applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on"})
-	if result.Refusal == nil || result.Refusal.Code != sinksHeldCode || !strings.Contains(result.Refusal.Message, sinksVersionWords) {
-		t.Fatalf("the architect's retry of %s = %+v, want it refused %s with the words that name the version that ends the hold",
-			root.Key, result.Refusal, sinksHeldCode)
-	}
-	heldForSinks(t, pool, engine, root.Key, "after the refused retry", "")
-	if now := startsWritten(t, pool, root.Key); now != started {
-		t.Fatalf("%s had %d step starts before the refused retry and %d after it, want none added (%s)",
-			root.Key, started, now, sinksSeen(t, pool, engine, root.Key))
 	}
 }
 
@@ -875,17 +851,6 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 		}},
 		{"wait_for", workerWaits, func(_ record.Issue, read callRead) intake.Fact {
 			return intake.WaitDeclared{Run: read.run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
-		}},
-		{"retry_or_escalate: a retry", architectFirst, func(root record.Issue, read callRead) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", By: read.by, Generation: root.Generation}
-		}},
-		{"retry_or_escalate: an escalation", architectFirst, func(root record.Issue, read callRead) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "the plan looks wrong", By: read.by,
-				Generation: root.Generation}
-		}},
-		{"retry_or_escalate: a retry naming a running task", architectFirst, func(root record.Issue, read callRead) intake.Fact {
-			return intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision, Reason: "go on", Task: "b", By: read.by,
-				Generation: root.Generation}
 		}},
 	}
 	for _, tc := range []struct {

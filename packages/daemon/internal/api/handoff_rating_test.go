@@ -618,10 +618,10 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 
 // unholding is a seam the harness runs ahead of the workflow core's runner, in the fact's own
 // transaction (store.Transact joins it). For a completion of an issue it names that stands held, it
-// gives the issue back the phase it was held from, as an architect's retry of the hold leaves it
-// (workflow's retryPhase; recordtest.SeedAt, which releases its task there): the retry committing
-// after the completion route read the issue held and before the fact took the lock every fact
-// applies under. So the route reads one phase and the workflow core another.
+// gives the issue back the phase it was held from, as a release of the hold in place leaves it
+// (recordtest.SeedAt, which releases its task there): the release committing after the completion
+// route read the issue held and before the fact took the lock every fact applies under. So the
+// route reads one phase and the workflow core another.
 type unholding struct {
 	workflowcore.CompletionRunner
 	pool  store.TxPool
@@ -660,19 +660,21 @@ func ratedStepRecords(t *testing.T, h *harness, key string) int {
 // The rating of the plan is recorded where the retro ends: on the issue as the completion's own
 // transaction reads it, under the lock every fact applies under, where the workflow ends the
 // retro (TriggerRetroCompleted). The route reads the issue before that lock, and the issue can
-// move between the two reads: an architect's retry of a hold puts the issue back in its phase at
-// the same generation (workflow's retryPhase). unholding plays that retry inside the fact's
-// transaction for the rows retried, so the route reads the issue held and the workflow reads the
-// phase it was held from. Each row is an issue of its own, worked by an implementer whose claim is
-// live at this daemon's contract.
+// move between the two reads: a release of a hold in place puts the issue back in its phase at the
+// same generation. unholding plays that release inside the fact's transaction for the rows
+// retried, so the route reads the issue held and the workflow reads the phase it was held from.
+// Each row is an issue of its own, worked by an implementer whose claim is live at this daemon's
+// contract.
 //   - A rated completion read held and judged in retro: the retro ends with its rating written, in
 //     one rated step record.
 //   - Its unrated twin: the retro ends too, with no rating written (retroRatingOptionalContract).
-//   - A held issue's rated and unrated completions, with no retry: the workflow's own refusal of a
-//     held issue (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
+//   - A held issue's rated and unrated completions, with no retry: the issue is held from its retro
+//     for its owner's stop, the hold this release writes there, and the workflow's own refusal of
+//     a stopped task (HANDOFF_NOT_CURRENT_PHASE), with no rating written.
 func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
-	// standing is how the issue stands when its completion is sent: held from its phase, or held
-	// from it and retried inside the fact's transaction before the workflow reads it.
+	// standing is how the issue stands when its completion is sent: held from its phase for its
+	// owner's stop, or held from it and retried inside the fact's transaction before the workflow
+	// reads it.
 	type standing int
 	const (
 		held standing = iota
@@ -707,7 +709,12 @@ func TestTheRatingIsJudgedOnTheIssueTheWorkflowEndsTheRetroOn(t *testing.T) {
 			if c := h.stored(implementer.token); c.State != supervise.StateWorking || c.PluginContract != DaemonAPIVersion() {
 				t.Fatalf("the claim is %s at contract %d, want working at %d: this row proves nothing", c.State, c.PluginContract, DaemonAPIVersion())
 			}
-			holdFrom(t, h, key, phase.Retro)
+			switch row.stands {
+			case held:
+				heldByStop(t, h, key, phase.Retro)
+			case retried:
+				holdFrom(t, h, key, phase.Retro)
+			}
 			retry[key] = row.stands == retried
 			if row.rated {
 				req.PlanRating, req.PlanReason = new(3), new("The plan fit the work but for its tests.")

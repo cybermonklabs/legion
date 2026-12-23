@@ -19,7 +19,7 @@ import (
 
 // The order proofs of the retro row of TestPendingBasisWaitsOnTheAncestorRequest. P stands at
 // accepting with its open child R, whose spec step waits on P's approval request; P's sign-off is
-// refused while R waits; the person moves P to retro on Dispatch's board. The settle of that move
+// refused because R is a real open Dispatch child; the person moves P to retro on Dispatch's board. The settle of that move
 // queues R's seed, and the admission pass the move owes, which the timed owed pass
 // (intake.OwedPass) runs at most one rest later, queues P's status write in a transaction of its
 // own. The outbox runs the two rows in no fixed order:
@@ -70,10 +70,8 @@ import (
 // its "still waits" verdict (waitEndedAfterTheSeed), not at the check that a status write replaced
 // the retro (seedRanAfterStatusWrite).
 
-// refuseSignOff writes P into accepting by hand and has its architect's sign-off refused while R
-// waits on P's approval request (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), so P stands at accepting with
-// R still waiting: where the retro row of TestPendingBasisWaitsOnTheAncestorRequest and the order
-// proofs here start the person's move.
+// refuseSignOff writes P into accepting and applies its architect's sign-off with R still open.
+// The child refusal leaves P accepting and R waiting on the approval request.
 func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	t := r.t
 	t.Helper()
@@ -90,13 +88,13 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	}
 	refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
 		By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
-	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
-		t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
+	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
+		t.Fatalf("the sign-off of %s with the open child %s = %+v, want SIGNOFF_CHILD_OPEN naming the child", run.parent.Key, run.root.Key, refused.Refusal)
 	}
 	if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
 		t.Fatalf("%s stands at %s after its refused sign-off, want accepting: the daemon does not record it in retro", run.parent.Key, standing)
 	}
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	t.Logf("the sign-off of %s was refused while %s waits on its request: %s", run.parent.Key, run.root.Key, refused.Refusal.Message)
 }
 
@@ -113,7 +111,7 @@ func retroWorld(t *testing.T, held *outboxHold, names []string) (*personHandover
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	r.dispatchRowsDone(run.root.Key)
 	r.refuseSignOff(run)
 	r.dispatchRowsDone(run.root.Key)
@@ -145,7 +143,7 @@ func (r *personHandoverRig) seedRanAfterStatusWrite(held *outboxHold, run pendin
 		return r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.waitEndedAfterTheSeed(run, shown)
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 }
 
 // waitEndedAfterTheSeed reads the state once, after R's seeds have run, and fails if R still
@@ -199,7 +197,7 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 	// The move's event owes the admission pass. That pass, which the timed owed pass runs at most
 	// one rest later, moves P to awaiting_children and queues its status write in a transaction of
 	// its own, so P recorded there says the write is queued. Held, the write cannot run, so a row

@@ -72,9 +72,9 @@ const (
 )
 
 // MainRule is the daemon's own rule, the one it is built with: a slot is kept from the start
-// through the review, in step and in held, except a parent held before its retro; in accepting,
-// retro and merging the issue keeps a slot only with a live binding of the effective review
-// approval of its head (BindsPastReview); a parent in awaiting_children keeps none; a link wait
+// through the review, in step and in held; in accepting, retro and merging the issue keeps a slot
+// only with a live binding of the effective review approval of its head (BindsPastReview); a
+// parent in awaiting_children keeps none; a link wait
 // gives the slot back at the pass that finds it, except in accepting, retro and merging; the line
 // follows Dispatch's decision, with returned work first and oldest first within each band; a P0
 // issue starts outside the cap, under the P0 bound in force (StartsNow), and every other start
@@ -133,9 +133,8 @@ func PastReviewSlotPhase(at phase.Phase) bool {
 }
 
 // KeepsSlotAt says whether an issue can keep its slot at at. Under a rule with BindsPastReview,
-// accepting, retro and merging require a live binding, and a parent held before its retro keeps
-// none while held. Every other rule reads the phase alone (PhaseKeepsSlot). Both a worker's
-// start mark and KeepsSlot use this rule.
+// accepting, retro and merging require a live binding. Every other rule reads the phase alone
+// (PhaseKeepsSlot). Both a worker's start mark and KeepsSlot use this rule.
 func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	r = r.OrMain()
 	if !r.PhaseKeepsSlot(at) {
@@ -144,12 +143,12 @@ func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	if !r.BindsPastReview || !PastReviewSlotPhase(at) {
 		return true
 	}
-	return issue.LiveSlotBinding() != nil && !(at == phase.Retro && HeldForChildren(issue))
+	return issue.LiveSlotBinding() != nil
 }
 
 // KeepsSlot is the phase half of r's admission rule, as the package's KeepsSlot is of the
 // daemon's own: issue is in the workflow (InWorkflow) and stands, as StandsAt reads it, where
-// r keeps a slot (KeepsSlotAt). A failed claim's hold stands at the phase it failed in.
+// r keeps a slot (KeepsSlotAt). A held issue stands at the phase its hold is from.
 func (r SlotRule) KeepsSlot(issue Issue) bool {
 	return InWorkflow(issue) && r.KeepsSlotAt(issue, StandsAt(issue))
 }

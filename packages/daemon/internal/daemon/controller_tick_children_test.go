@@ -143,13 +143,16 @@ func TestTheTickRereadReadsTheChildrenOfAnIssueWhosePhasesStarted(t *testing.T) 
 	})
 }
 
-// A parent held before its retro waits for a Dispatch child its architect filed and never
-// released (record.HoldForChildren, dispatch://INFRA-3320 R8). Such a child sends this daemon no
-// event, so its close in Dispatch reaches the copy only from a reading of Dispatch: the
-// controller tick's re-read reads the children of every parent held before its retro, as it does
-// for every started parent, and the admission pass of the same tick, reading the mirror the
-// re-read wrote, finds nothing holding the parent and starts its retro. The re-read takes the
-// child from its one listing of the project, as a key the turn waits on, and reads nothing singly.
+// A parent whose default task passed its last step waits before its retro, in awaiting_children,
+// for a Dispatch child its architect filed and never released (dispatch://INFRA-3320 R8): a terminal
+// wait on its children, which may name no task and no reason (store migration
+// 20261221093428_terminal_children_wait). Such a child sends this daemon no event, so its close in
+// Dispatch reaches the copy only from a reading of Dispatch: the
+// controller tick's re-read reads the children of every parent that waits on them, as it does for
+// every started parent, and the admission pass of the same tick, reading the mirror the re-read
+// wrote, finds no child holding the parent and starts its retro (workflow's
+// ReconcileChildrenWait). The re-read takes the child from its one listing of the project, as a key
+// the turn waits on, and reads nothing singly.
 func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -159,7 +162,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	w := tickRuntime(t, pool, client)
 	seedTickIssue(t, pool, record.Issue{
 		Key: startedParent, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "CAPTURE",
-		Title: startedParent, Tree: startedParent, Phase: phase.Held, Hold: &record.Hold{From: phase.Retro, Reason: record.HoldForChildren},
+		Title: startedParent, Tree: startedParent, Phase: phase.Admitted,
 		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
 	seedTickMirror(t, pool, startedParent, "in_progress", 1)
@@ -168,15 +171,15 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	if err != nil {
 		t.Fatalf("project token: %v", err)
 	}
+	started := time.Now().UTC().Add(-time.Hour)
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		version := record.PlanVersion{Issue: startedParent, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
-			GivenBy: mustClaimToken(t, startedParent, claim.RoleArchitect), GivenAt: time.Now().UTC().Add(-time.Hour)}
-		task := record.PlanTask{Issue: startedParent, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.",
+		version := record.PlanVersion{Issue: startedParent, Generation: 1, Source: record.PlanSourceDefault, GivenAt: started}
+		task := record.PlanTask{Issue: startedParent, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true,
 			State: record.TaskWaiting}
 		steps := []record.PlanStep{
-			{Issue: startedParent, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-			{Issue: startedParent, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+			{Issue: startedParent, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: startedParent, Generation: 1, Task: "default", Position: 2, Role: "reviewer", Type: "review"},
 		}
 		if err := records.DeletePlan(ctx, tx, startedParent, 1); err != nil {
 			return err
@@ -184,11 +187,19 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
-		held, err := records.Issue(ctx, tx, startedParent)
+		waiting, err := records.Issue(ctx, tx, startedParent)
 		if err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, *held, phase.Held); err != nil {
+		waiting.Phase, waiting.Hold = phase.AwaitingChildren, nil
+		waiting.SetChildrenWait(&record.ChildrenWait{Start: phase.Retro, Since: started})
+		if _, err := seedIssueAt(ctx, tx, records, *waiting, phase.AwaitingChildren); err != nil {
+			return err
+		}
+		// The run walks the line whose retro comes before the merge, so the wait holds the retro's
+		// start (run_retros.retro_beside_merge false).
+		if _, err := tx.Exec(ctx, `insert into run_retros (issue, generation, tree, started_at, retro_beside_merge) values ($1, 1, $1, $2, false)
+			on conflict (issue, generation) do update set retro_beside_merge = false`, startedParent, started); err != nil {
 			return err
 		}
 		// The child as the copy last read it: filed under the parent in triage, never released.
@@ -202,7 +213,7 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 		_, err = records.OpenTreeLifecycle(ctx, tx, token, startedParent, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the held parent, its plan and its filed child: %v", err)
+		t.Fatalf("seed the waiting parent, its plan and its filed child: %v", err)
 	}
 
 	w.applyControllerTick(ctx, time.Now())
@@ -213,8 +224,9 @@ func TestTheTickRereadReadsTheChildrenOfAParentHeldBeforeItsRetro(t *testing.T) 
 	if row := tickMirrored(t, pool)[filedChild]; row.Status != "done" || row.Parent != startedParent || row.Seq != 2 {
 		t.Fatalf("the mirror holds %s as %+v, want the listing's reading: done under %s at 2", filedChild, row, startedParent)
 	}
-	if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.Retro || got.Hold != nil {
-		t.Fatalf("%s after the turn = %s with hold %+v, want its retro started: the turn's own pass read its closed child", startedParent, got.Phase, got.Hold)
+	if got := recordOf(t, pool, record.NewStore(), startedParent); got.Phase != phase.Retro || got.ChildrenWait != nil || got.Hold != nil {
+		t.Fatalf("%s after the turn = %s with wait %+v and hold %+v, want its retro started: the turn's own pass read its closed child",
+			startedParent, got.Phase, got.ChildrenWait, got.Hold)
 	}
 }
 

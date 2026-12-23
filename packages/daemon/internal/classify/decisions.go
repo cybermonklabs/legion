@@ -1519,7 +1519,7 @@ func FirstConflictReadWaits(pr record.PullRequest) bool {
 // issue's plan defines runs as step: `checker implementer linter` reads step at place 1 and at
 // place 3, and only the place says that the checker's comes before the implementer's and the
 // linter's after it. The caller hands it the place the task stands at while its issue stands where
-// it does (the workflow's Walk.placeIn of record.PlacedAt, so a hold counts as standing at the
+// it does (the workflow's Walk.placeIn of record.StandsAt, so a hold counts as standing at the
 // place it is held from), which is no place for an issue that stands anywhere else - admitted,
 // awaiting_person, or out of the workflow. Neither such an issue nor one at a step before the
 // implementation step is asked to merge forward, even if the task started that step before a move
@@ -1546,7 +1546,7 @@ func ConflictDefersForRound(current phase.Phase, hold *record.Hold) bool {
 
 // MergeStateReadOnce reports whether an issue's pull request needs one read rather than a ladder
 // of reads (daemon's mergeStateLadder). It holds when the issue stands in merging or is held
-// from it, but not for its children (record.StandsAt): the head sits in GitHub's merge queue,
+// from it (record.StandsAt): the head sits in GitHub's merge queue,
 // where GitHub answers `unknown`. A single read still gets an answer when GitHub has computed the
 // state. The workflow applies it like any other answer, and `unknown` moves nothing.
 //
@@ -1565,7 +1565,7 @@ func MergeStateReadOnce(issue record.Issue) bool {
 // reads as no technical handoff), and green is the contexts green on the head, sorted
 // (GreenContexts). The first case that holds is the answer:
 //
-//   - Merging, or held from it but not for its children (record.StandsAtOf):
+//   - Merging, or held from it (record.StandsAtOf):
 //     record.ConflictMergeNext. The merger merges the base forward.
 //   - An open review round (reviewOpen: reviewing, or a join whose reviewer's step runs), not held,
 //     after a technical handoff at the conflicting head (ReviewedConflictingHead):

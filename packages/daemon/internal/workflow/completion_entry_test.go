@@ -300,8 +300,8 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 // which names the handoff record test-1; then, while that turn still ran, a move back
 // the tester did not make sent the work back, the ready transition of implementing
 // (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
-// task at step 2. The workflow core keeps no stopped state and reads a task the record holds
-// stopped as held (workflowcore's line.go), so the issue stands in held, where the tester works
+// task at step 2. The workflow core reads a stopped task as standing in held (its standing), so
+// the issue stands in held, where the tester works
 // no phase, and every one of the three completions is refused HANDOFF_NOT_CURRENT_PHASE. What the
 // entry fence decides is whether the completion is spent: the fence refuses the completion of
 // entry `first` unspent, before the rule of the phase, and the controls, the completion of entry

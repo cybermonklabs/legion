@@ -15,38 +15,21 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The controller notices of an outage (dispatch://INFRA-1585, R2 (a) to (c)): the idle rig, its
-// real NATS and its real Envoy listener, with a controller stand-in beside the pods
-// (idleRigController), and the listener's session windows shortened so that a controller session
-// the listener stops hearing from is unresponsive, then gone, and its role claim freed within the
-// test. In each case the daemon holds the rig's issue, and the issue's architect escalates the
-// hold, while the controller session is away (holdIssue); the daemon publishes the escalated hold
-// to the controller's role topic (notifications.role.legion-<project>-controller) once the
-// registered controller session holds that role live, and the controller is given "held on
-// <issue>" exactly once after it comes back and claims its role.
-//
-// The controls are the code before this change (the pull request records the runs): there the
-// daemon publishes the hold to the controller topic (notifications.legion.<project>.controller),
-// and each case is given the notice zero times. In (a) and (b) the session that comes back
-// registers its agent subject alone, and the controller topic it registers again once it holds the
-// role is added to its consumer at the consumer's position, past the stored notice; in (c) the new
-// session's consumer reads that topic from the stream's end.
+// The idle rig uses real NATS and the Envoy listener. An architect escalates while a controller
+// is away or not reading. The daemon publishes to the controller's role topic, and the same
+// session or its successor receives the escalation exactly once. Publishing to the old project
+// controller topic would miss the session's replay after taking the role.
 
 // idleRigControllerListenerEnv is the listener's session windows for the controller cases: a
 // session is live for ten seconds after its last registration and gone two seconds after that,
@@ -79,12 +62,11 @@ const (
 )
 
 // idleRigHeld is the name the controller cases give the rig's one issue.
-const idleRigHeld = "held by the controller rig"
+const idleRigHeld = "issue escalated to the controller"
 
 // R2 (a): the controller session registers, claims the role and registers its topics, then stops
-// its heartbeats until its claim is freed; the daemon holds the issue; the session registers again
-// with its agent subject alone, reads its backlog to a message sent after the hold, and then
-// claims the role. It is given "held on <issue>" exactly once.
+// its heartbeats until its claim is freed. An architect escalates, then the session registers
+// its agent subject alone, reads its backlog and claims the role.
 func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsItsRole(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
@@ -95,11 +77,11 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 
 	controller.silence()
 	rig.awaitControllerRoleFree()
-	rig.holdIssue(issue)
+	rig.escalateIssue(issue)
 	rig.awaitControllerNoticeTried(issue)
 
 	controller.beat(nil)
-	after := "sent to the controller after the hold"
+	after := "sent to the controller after the escalation"
 	status, body := rig.listener.send(map[string]any{
 		"target_session": controller.session, "message": after,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-after-hold",
@@ -112,12 +94,11 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	})
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce("architect-escalation on " + issue.key)
 }
 
-// R2 (b): the controller session keeps registering and reads no frame; the hold is published and
-// answered 200; the process ends and its claim is freed; the session comes back under the same
-// id with its agent subject alone, and then claims the role. It is given the notice exactly once.
+// R2 (b): the session registers but reads no frame. The publish is answered 200. The session
+// ends and returns with the same id, registers its agent subject alone and claims the role.
 func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesBack(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRigControllerRig(t)
@@ -126,9 +107,9 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.registerWithDaemon()
 	controller.holdRole()
 
-	rig.holdIssue(issue)
-	idleRigEventually(t, "the daemon's publish of the hold answered 200 while the controller reads no frame", func() bool {
-		return rig.controllerNoticeRows(issue) == 0
+	rig.escalateIssue(issue)
+	idleRigEventually(t, "the daemon's escalation publish answered 200 while the controller reads no frame", func() bool {
+		return rig.controllerEscalationPublished(issue)
 	})
 	controller.end()
 	rig.awaitControllerRoleFree()
@@ -137,7 +118,7 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	controller.beat(nil)
 	controller.holdRole()
 
-	controller.awaitGivenOnce("held on " + issue.key)
+	controller.awaitGivenOnce("architect-escalation on " + issue.key)
 }
 
 // R2 (c): as (a), but the session that claims the role after the old one's claim was freed, with
@@ -153,7 +134,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 	old.silence()
 	rig.awaitControllerRoleFree()
-	rig.holdIssue(issue)
+	rig.escalateIssue(issue)
 	rig.awaitControllerNoticeTried(issue)
 	old.end()
 
@@ -162,18 +143,22 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	successor.beat(nil)
 	successor.holdRole()
 
-	successor.awaitGivenOnce("held on " + issue.key)
-	if n := old.given("held on " + issue.key); n != 0 {
-		t.Fatalf("the controller session that went away was given the hold %d times, want none: it was gone before the hold", n)
+	summary := "architect-escalation on " + issue.key
+	successor.awaitGivenOnce(summary)
+	if n := old.given(summary); n != 0 {
+		t.Fatalf("the controller session that went away was given the escalation %d times, want none", n)
 	}
 }
 
 // newIdleRigControllerRig is the idle rig with the controller cases' listener windows and one
 // issue, whose implementer registers again inside the shortened live window, as it does in
-// production, so its pod stays live while the controller goes away.
+// production, so its pod stays live while the controller goes away. Each case starts the issue's
+// architect beside the implementer in the implementer's live pod to escalate (escalateIssue). The
+// pod's start gate holds that second start until the implementer's session load settles, a timer
+// stillClock never fires, so the rig runs on the real clock, as the checker-wait rigs do.
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
-	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv}, map[string]idleRigPlan{
+	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
 		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
 	}, idleRigHeld)
 }
@@ -188,65 +173,67 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 	return "notifications.legion." + r.project + ".controller"
 }
 
-// holdIssue seeds a stored failure hold with recordtest.SeedAt because a failed claim does not
-// create one. The architect's escalation (retry_or_escalate, decision escalate) records the
-// reason `escalated` and queues "held on <issue>" for the controller (workflow's retryOrEscalate
-// and noticeWithController). The daemon delivers it on its next outbox sweep.
-func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
+// escalateIssue queues the notice through the owning architect's grant and the daemon's API. The
+// architect registers again inside the shortened live window, as the implementer does, so the
+// controller stand-in stays the one session that goes away.
+func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	r.t.Helper()
-	ctx := context.Background()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
-		stored, err := records.Issue(ctx, tx, issue.key)
-		if err != nil || stored == nil {
-			return fmt.Errorf("read %s: %+v, %w", issue.key, stored, err)
-		}
-		stored.Hold = &record.Hold{From: stored.Phase}
-		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
-		return err
-	}); err != nil {
-		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", issue.key, err)
+	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
+	architect := r.startArchitect(issue)
+	seen := r.agents.role(architect.key, string(architect.role))
+	status, body := r.api.request(http.MethodPost, "/legion/v1/grants",
+		api.GrantRequest{SessionID: seen.Session, Secret: seen.Secret, Tree: issue.tree, Issue: issue.key}, false)
+	if status != http.StatusOK {
+		r.t.Fatalf("mint the architect's grant for %s = %d, want 200", issue.key, status)
 	}
-	var held string
-	if err := r.pool.QueryRow(ctx, "select phase from issues where key = $1", issue.key).Scan(&held); err != nil || held != string(phase.Held) {
-		r.t.Fatalf("%s stands in %q after the seeded hold (%v), want held", issue.key, held, err)
+	var grant api.GrantResponse
+	if err := json.Unmarshal(body, &grant); err != nil || grant.GrantID == "" {
+		r.t.Fatalf("decode the architect's grant for %s: %v", issue.key, err)
 	}
-	result, err := intake.ApplyFact(ctx, r.pool, "api", "controller-rig-escalated-"+issue.key,
-		intake.RetryOrEscalate{Issue: issue.key, Decision: intake.EscalateDecision, Reason: "the controller rig's architect hands the hold on"}, engine)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("escalate the hold of %s = %+v, %v; want the escalation applied", issue.key, result.Refusal, err)
+	status, body = r.api.request(http.MethodPost, "/legion/v1/escalations", api.EscalateRequest{
+		GrantID: grant.GrantID, RequestID: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+		Reason: "the architect asks the controller to inspect the implementer's failed launches",
+	}, false)
+	if status != http.StatusOK {
+		r.t.Fatalf("escalate %s = %d %s, want 200", issue.key, status, body)
 	}
-	var reason string
-	if err := r.pool.QueryRow(context.Background(), "select phase, coalesce(hold_reason, '') from issues where key = $1", issue.key).Scan(&held, &reason); err != nil ||
-		held != string(phase.Held) || reason != string(record.HoldEscalated) {
-		r.t.Fatalf("%s stands in %q held for %q after its architect's escalation (%v), want held for %q", issue.key, held, reason, err, record.HoldEscalated)
+	var current string
+	if err := r.pool.QueryRow(r.t.Context(), "select phase from issues where key = $1", issue.key).Scan(&current); err != nil || current != string(phase.Implementing) {
+		r.t.Fatalf("%s after escalation is in %q (%v), want it still implementing", issue.key, current, err)
 	}
 }
 
-// controllerNoticeRows is how many controller notice rows of the issue the daemon's outbox still
-// holds: a row is deleted once its publish is answered 200.
-func (r *idleWakeRig) controllerNoticeRows(issue idleRigIssue) int {
+// controllerEscalationPublished checks the exact notice's retained payload and confirms that its
+// outbox row ended. An empty outbox by itself cannot show the notice was ever published.
+func (r *idleWakeRig) controllerEscalationPublished(issue idleRigIssue) bool {
 	r.t.Helper()
-	return outboxRowsOfKind(r.t, r.pool, issue.key, record.OutboxKindControllerNotice)
+	var published bool
+	err := r.pool.QueryRow(r.t.Context(), `select exists (
+	    select 1 from published_controller_notices n
+	    where n.project = $1 and n.issue = $2 and n.payload->>'kind' = $3
+	      and not exists (select 1 from outbox o where o.id = n.id))`,
+		r.cfg.Project, issue.key, string(record.ArchitectEscalationNotice)).Scan(&published)
+	if err != nil {
+		r.t.Fatalf("read the published escalation for %s: %v", issue.key, err)
+	}
+	return published
 }
 
 // awaitControllerNoticeTried waits until the daemon's outbox has run the issue's controller
-// notice row at least once: the row is finished, its publish answered 200, or it is still there
-// after an attempt that waited. The rig's own engine writes the row (holdIssue), so the daemon
-// finds it at its next sweep, up to outboxLease later; a controller that came back before that
-// attempt would meet a notice published after it returned, which is not the outage a case drives.
+// escalation at least once while the controller has no live holder. The row must still be
+// queued; a controller that came back first could be given the notice without any outage.
 func (r *idleWakeRig) awaitControllerNoticeTried(issue idleRigIssue) {
 	r.t.Helper()
 	var rows, attempts int
-	idleRigEventually(r.t, "the daemon's first attempt of the hold's controller notice", func() bool {
-		if err := r.pool.QueryRow(context.Background(), "select count(*), coalesce(max(attempts), 0) from outbox where issue = $1 and kind = $2",
-			issue.key, string(record.OutboxKindControllerNotice)).Scan(&rows, &attempts); err != nil {
+	idleRigEventually(r.t, "the daemon's first attempt of the controller escalation", func() bool {
+		if err := r.pool.QueryRow(r.t.Context(), `select count(*), coalesce(max(attempts), 0)
+		    from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+			issue.key, string(record.OutboxKindControllerNotice), string(record.ArchitectEscalationNotice)).Scan(&rows, &attempts); err != nil {
 			r.t.Fatalf("read the controller notice rows of %s: %v", issue.key, err)
 		}
-		return rows == 0 || attempts >= 1
+		return rows == 1 && attempts >= 1
 	})
-	r.t.Logf("the daemon tried the hold's controller notice: %d rows left, %d attempts", rows, attempts)
+	r.t.Logf("the daemon tried the controller escalation: %d rows left, %d attempts", rows, attempts)
 }
 
 // awaitControllerRoleFree waits until the listener names no holder of the controller role: the

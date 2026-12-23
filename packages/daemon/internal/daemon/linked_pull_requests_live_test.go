@@ -65,6 +65,11 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	}
 	widened := false
 	for _, migration := range all {
+		// 20261223002503_obsolete_holds reads issues.issue_state, which the step runs add, so it
+		// needs them too.
+		if strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix) {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,

@@ -143,10 +143,13 @@ type liveDispatch struct {
 	// a Verification document's (verify), as the read of a basis's requirement blocks and of a root's
 	// own checks takes them (dispatch.Client's VersionBlocks); nil leaves that route unmodelled.
 	// documents, where a test sets it, is the document listing every issue answers (GET
-	// /api/v1/issues/{key}/artifacts).
+	// /api/v1/issues/{key}/artifacts); "" answers an empty listing, since the board keeps no
+	// document of an issue but what a test sets. listed counts each issue's listings, by its key
+	// (documentListings).
 	blocks         []dispatch.DocumentBlock
 	documentBlocks map[string][]dispatch.DocumentBlock
 	documents      string
+	listed         map[string]int
 	// verifications is the Verification document of each issue a test gives checks (verify), by
 	// the issue's key, and closeWaits the content of each close-wait.md the daemon uploaded, by
 	// its issue, oldest first (takeCloseWait, closeWaitsOf).
@@ -681,8 +684,16 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			blocks = b.blocks
 		}
 		b.showBlocks(document, number, blocks, req, w)
-	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts" && b.documents != "":
-		_, _ = io.WriteString(w, b.documents)
+	// An issue's document listing (dispatch.Client's Artifacts), which the launch of an owner on
+	// the default plan with a planner step reads for plan.md (workflowRuntime.oldPlannerBlocks).
+	case req.Method == http.MethodGet && key != "" && path == "/api/v1/issues/"+key+"/artifacts":
+		b.mu.Lock()
+		if b.listed == nil {
+			b.listed = map[string]int{}
+		}
+		b.listed[key]++
+		b.mu.Unlock()
+		_, _ = io.WriteString(w, cmp.Or(b.documents, "[]"))
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/artifacts/"), "/reviews")) != "":
 		// A review list a test shows (showReviews).
@@ -712,6 +723,14 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}
+}
+
+// documentListings is how many times the board answered key's document listing (GET
+// /api/v1/issues/{key}/artifacts).
+func (b *liveDispatch) documentListings(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listed[key]
 }
 
 // listIssues answers Dispatch's project listing: every issue the board holds when it lists, each

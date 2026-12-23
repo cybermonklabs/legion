@@ -176,8 +176,8 @@ func TestTheMarkedEventAfterTheChangeEndedLeavesTheIssueVerifying(t *testing.T) 
 
 // A root's next change is held: its owner's stop_task stopped its one task, the project's default
 // steps, in planning. The event of the change's own todo write then comes back. It moves nothing:
-// the hold stands, at the change's generation. Read as a person's todo on a held root, it released
-// the hold and started the stopped task again (releaseHeldRoot). The change then goes on as it
+// the hold stands, at the change's generation. Read as a person's todo on a stopped root, it released
+// the hold and started the stopped task again (releaseStoppedRoot). The change then goes on as it
 // would without the event: a later version of the plan that gives the stopped task new steps
 // releases the hold at the same generation, and the root's start of the task's first step is owed.
 func TestTheMarkedEventOnAHeldRootReleasesNoHold(t *testing.T) {

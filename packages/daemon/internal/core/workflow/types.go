@@ -14,10 +14,10 @@ const (
 	StepPhase    Phase = "step"
 	Accepting    Phase = "accepting"
 	Retro        Phase = "retro"
+	Held         Phase = "held"
 	Merging      Phase = "merging"
 	Verifying    Phase = "verifying"
 	Done         Phase = "done"
-	Held         Phase = "held"
 )
 
 // Role words Step reads.
@@ -35,13 +35,10 @@ type TaskState string
 
 const (
 	TaskRunning   TaskState = "running"
+	TaskStopped   TaskState = "stopped"
 	TaskPassed    TaskState = "passed"
 	TaskVerifying TaskState = "verifying"
 	TaskDone      TaskState = "done"
-
-	// TaskHeld is a task held for a cause other than its children (its worker's claim failed, for
-	// one): it stands held, where no role works, so a report of its step is of no phase.
-	TaskHeld TaskState = "held"
 )
 
 // Pull request states the record holds.
@@ -92,7 +89,6 @@ type State struct {
 	ChildrenWaitedAt core.Time
 	OpenChildren     []OpenChild
 	Beneath          []string
-	Resting          []RestingRoot
 	Linked           []PullRequest
 	CloseHeld        bool
 	Entries          []RoleEntry
@@ -102,7 +98,6 @@ type State struct {
 	RunningAgents      []AgentOccupant
 
 	OpenRuns        []OpenRun
-	TreeWaits       bool
 	MergeCannotLand bool
 	// OpenStep is the open run of a step of the event's task (record.Store.OpenStep), which the
 	// architect's move back is fenced on; zero where no event names a task or no step is open.
@@ -172,7 +167,6 @@ type Task struct {
 	State                   TaskState
 	Pass                    int64
 	OwnersRetro             bool
-	RetroHeldTold           []string
 	Needs                   []string
 	PassedHead              string
 	JoinedHead              string
@@ -187,11 +181,6 @@ type Task struct {
 	PullMergedIntoIssueBase bool
 
 	AgentHeldByChildren bool
-	// RetroHeldMovedBack says the task, held for its children before its retro, was held by a move
-	// back out of merging: the hold sets it from its move's movedBack (holdsStart), each later tell
-	// of the same hold reads it (retroHeldWords), and the release clears it. The engine keeps it as
-	// its mark retro-held-moved-back of the run (workflow/retro_hold.go:100-124).
-	RetroHeldMovedBack bool
 
 	// PassedHeadOnMain says whether t's last passed head is an ancestor of the head of the issue's
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
@@ -335,10 +324,10 @@ const (
 	EventDelivered EventKind = "delivered"
 	EventWorkPoint EventKind = "work_point"
 	// EventSettle runs the core's settle pass over the issue's own loaded state after a legacy fact
-	// has decided it: the attestation settle, the end of the issue's own runs that are over, the
-	// release of its own retro held for children once nothing holds it, and the join of its own tasks
-	// that a re-admission carried a join wait for. It is the one settler of those decisions for the
-	// issue's own objects; what a settle decides of other issues of the tree stays the engine's.
+	// has decided it: the attestation settle, the end of the issue's own runs that are over, and
+	// the join of its own tasks that a re-admission carried a join wait for. It is the one settler
+	// of those decisions for the issue's own objects; what a settle decides of other issues of the
+	// tree stays the engine's.
 	EventSettle EventKind = "settle"
 	// EventSettleStart is the settle before a start of a step (the engine's settleStart): it ends
 	// the issue's own runs that are over, the run of the place starting again among them, and runs

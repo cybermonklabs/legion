@@ -497,7 +497,7 @@ func (g *wfGen) issue(key string) workflow.State {
 		}
 		switch r.IntN(10) {
 		case 0:
-			t.State = workflow.TaskHeld
+			t.State = workflow.TaskStopped
 		case 1:
 			t.State = workflow.TaskPassed
 		}

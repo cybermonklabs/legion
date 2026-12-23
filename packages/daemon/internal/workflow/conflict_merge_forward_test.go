@@ -2298,8 +2298,7 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 }
 
 // A backward move gives the workspace to the earlier phase's worker. A queued message must not
-// wake the merger to write or merge there, but the same ask still reaches a hold from merging,
-// except a parent's hold for its children, whose task stands at its retro (TaskScope.standsAt).
+// wake the merger to write or merge there, but the same ask still reaches a hold from merging.
 func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 	t.Parallel()
 	for _, target := range []phase.Phase{phase.Implementing, phase.Testing, phase.Reviewing, phase.Accepting, phase.Retro} {
@@ -2312,7 +2311,7 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				if why := leftMergeForwardAt(s.issue, s.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in merging is undelivered: %s", why)
 				}
-				if err := engine.store.HoldTask(ctx, tx, s.taskID, ""); err != nil {
+				if err := recordtest.SeedHeldTask(ctx, tx, s.taskID, ""); err != nil {
 					return err
 				}
 				held, err := engine.standingScope(ctx, tx, s.issue)
@@ -2321,16 +2320,6 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 				}
 				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why != "" {
 					t.Fatalf("the merger's ask in a hold from merging is undelivered: %s", why)
-				}
-				if err := engine.store.HoldTask(ctx, tx, s.taskID, record.HoldForChildren); err != nil {
-					return err
-				}
-				held, err = engine.standingScope(ctx, tx, s.issue)
-				if err != nil {
-					return err
-				}
-				if why := leftMergeForwardAt(held.issue, held.standsAt(), false, &pr, engine.cfg.Deployment, claim.RoleMerger, record.MergeForwardAsk, conflictHead, withdrawnAt{}); why == "" {
-					t.Fatal("the merger's ask while the issue is held from merging for its children is still delivered, want it undelivered")
 				}
 				return engine.store.ReleaseTask(ctx, tx, s.taskID)
 			})

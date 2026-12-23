@@ -3118,7 +3118,7 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase enqueues a start for the claim that failed. The executor
+// The operator's retry of a phase worker enqueues a start for the claim that failed. The executor
 // relaunches it; before, it went straight to the delivery, which a failed claim refuses, and the row
 // retried forever while the issue sat in its phase with no worker.
 func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
@@ -3570,41 +3570,44 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	}
 }
 
-// The architect's retry of a held phase writes a start carrying the retry task. The relaunched
-// claim still holds the task it was started with, so the retry task waits behind it and its row
-// is retried until that task's turn is over. That turn can finish the phase: the implementer
-// completes, the transition starts the tester, and the implementer stays live, idle once its turn
-// ends. The waiting start was written for a phase the issue has left, and it neither relaunches the
-// implementer nor hands it that phase, which would have it push to the pull request its tester is
-// testing.
+// Retrying a live step relaunches its failed claim, which still owns the delivery of that entry.
+// If the daemon does not finish the start row before the original delivery completes the step,
+// replay of that row must not relaunch the implementer or prompt it for work its step has left.
 func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress"}
+	issue := runningRoot("LEGION-208", phase.Implementing)
+	const entry, head = 1, "952c3514"
 	putOutboxIssue(t, pool, records, issue)
+	openTree(t, pool, issue.Project, issue.Tree)
+	holdSlot(t, pool, issue.Key)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: "acme/widgets", Number: 114, Branch: "legion/LEGION-208", HeadSHA: "f8f30933", Failing: []string{}, State: record.PullRequestOpen})
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue.Key, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
+			return err
+		}
+		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 114, Branch: "legion/LEGION-208", HeadSHA: head, Failing: []string{}, State: record.PullRequestOpen})
 	}); err != nil {
-		t.Fatalf("put the pull request: %v", err)
+		t.Fatalf("seed the implementing entry and its pull request: %v", err)
 	}
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
 	if err != nil {
 		t.Fatalf("claim token: %v", err)
 	}
-	// The held implementer: its launch budget spent, its session kept, and the task it was started
-	// with still pending.
+	// A failed process can leave the current step's task pending on its claim.
 	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateFailed,
 		Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Continue Workflow. Issue: LEGION-208. Phase: implementing.", QueuedAt: time.Now()},
+		Pending: &supervise.Delivery{ID: "outbox:60", Task: "Implement the change.", QueuedAt: time.Now(),
+			Generation: issue.Generation, Phase: issue.Phase, Role: claim.RoleImplementer, Entry: entry, PlanTask: "default"},
 	}, "")
 	if err != nil {
-		t.Fatalf("create the held implementer: %v", err)
+		t.Fatalf("create the failed implementer: %v", err)
 	}
 	conn := fake.NewConn()
+	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	clock := time.Now().Add(time.Minute)
@@ -3619,16 +3622,23 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
 
-	// The architect retries the held phase, and the outbox relaunches the implementer's session.
-	// The retry puts the issue back at work, so admission's own pass gives it the slot its worker
-	// needs (holdSlot); without it the start carrying the retry task would wait in the outbox for
-	// one and never be the row this test watches being retried.
-	if _, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208", intake.RetryOrEscalate{Issue: issue.Key, Decision: intake.RetryDecision}, engine); err != nil {
-		t.Fatalf("apply the retry: %v", err)
+	result, err := intake.ApplyFact(ctx, pool, "api", "retry:LEGION-208",
+		intake.RestartPhase{Issue: issue.Key, Role: claim.RoleImplementer, Claim: token}, engine)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	holdSlot(t, pool, issue.Key)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the retry's start: %v", err)
+	starts := entryStartRows(t, pool, issue.Key)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending entry %d", starts, entry)
+	}
+	// The lane leases the row it runs (claimedRow) and executes it without settling, to model a stop
+	// after the launch but before the row is finished: the lease the lane took keeps the row where it
+	// is when the tester's start is queued (record.Store.EnqueueStart takes out only a row no live
+	// lease holds), and the row runs again once that lease lapses.
+	retry := claimedRow(t, runner, starts[0].row.ID)
+	if err := runner.execute(ctx, retry); err != nil {
+		t.Fatalf("execute the retry's start: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateLaunching {
 		t.Fatalf("the retried implementer is %s, want launching", got)
@@ -3648,15 +3658,22 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	}
 	testwait.Eventually(t, "the relaunched implementer's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending
-		return p != nil && !p.DeliveredAt.IsZero()
+		return p != nil && p.ID == "outbox:60" && p.Entry == entry && !p.DeliveredAt.IsZero()
 	})
-	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: "outbox:60"}); err != nil {
 		t.Fatalf("start the turn: %v", err)
 	}
-	result, err := complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: 1, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: "952c3514", HandoffRecord: "implement-1", HandoffVersion: 1},
+	result, err = complete(t, ctx, pool, "handoff:LEGION-208:implementer:implementing", intake.HandoffComplete{Generation: issue.Generation, Entry: entry, Issue: issue.Key, Role: claim.RoleImplementer, Claim: token, Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1},
 		engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("complete implementing = %+v, %v", result.Refusal, err)
+	}
+	var current phase.Phase
+	if err := pool.QueryRow(ctx, `select phase from issues where key = $1`, issue.Key).Scan(&current); err != nil || current != phase.Testing {
+		t.Fatalf("the issue after implementing = %s, %v; want testing", current, err)
+	}
+	if _, kept := outboxRowOf(t, pool, retry.ID); !kept {
+		t.Fatalf("the unacknowledged retry row %d disappeared before its replay", retry.ID)
 	}
 	endTurn(ctx, t, machine, token)
 	implementerLaunches := func() int {
@@ -3671,8 +3688,7 @@ func TestOutboxRetryStartForAPhaseTheIssueLeftRelaunchesNothing(t *testing.T) {
 	launches, suspends := implementerLaunches(), len(rt.CallsOf("Suspend"))
 	prompts := len(conn.Prompts())
 
-	// The transition's effects run first — the tester is started, and the implementer stays live —
-	// and then every row still waiting comes due.
+	// Run the outbox with the old retry still queued beside the new step's effects.
 	clock = time.Now().Add(10 * time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the transition's effects: %v", err)

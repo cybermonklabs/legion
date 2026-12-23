@@ -17,7 +17,7 @@ var codec = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.Co
 	"Workflow.told_get_put", "Workflow.mergeForward_get_put", "Workflow.landedMergeForward_get_put",
 	"Workflow.push_get_put", "Workflow.reviewDecision_get_put", "Workflow.deferredStuck_get_put",
 	"Workflow.stuckTold_get_put", "Workflow.childrenWait_get_put", "Workflow.openChild_get_put",
-	"Workflow.restingRoot_get_put", "Workflow.input_get_put", "Workflow.reviewRead_get_put",
+	"Workflow.input_get_put", "Workflow.reviewRead_get_put",
 	"Workflow.attestationRead_get_put", "Workflow.pullRequestEvent_get_put", "Workflow.stepRecord_get_put",
 	"Workflow.pullRequestKey_get_put", "Workflow.tell_get_put", "Workflow.lateReview_get_put",
 	"Workflow.readInputs_get_put", "Workflow.join_get_put", "Workflow.message_get_put",
@@ -62,10 +62,9 @@ func TestLean_stuckTold_get_put(t *testing.T) { codec.Check(t, "Workflow.stuckTo
 func TestLean_childrenWait_get_put(t *testing.T) {
 	codec.Check(t, "Workflow.childrenWait_get_put")
 }
-func TestLean_openChild_get_put(t *testing.T)   { codec.Check(t, "Workflow.openChild_get_put") }
-func TestLean_restingRoot_get_put(t *testing.T) { codec.Check(t, "Workflow.restingRoot_get_put") }
-func TestLean_input_get_put(t *testing.T)       { codec.Check(t, "Workflow.input_get_put") }
-func TestLean_reviewRead_get_put(t *testing.T)  { codec.Check(t, "Workflow.reviewRead_get_put") }
+func TestLean_openChild_get_put(t *testing.T)  { codec.Check(t, "Workflow.openChild_get_put") }
+func TestLean_input_get_put(t *testing.T)      { codec.Check(t, "Workflow.input_get_put") }
+func TestLean_reviewRead_get_put(t *testing.T) { codec.Check(t, "Workflow.reviewRead_get_put") }
 func TestLean_attestationRead_get_put(t *testing.T) {
 	codec.Check(t, "Workflow.attestationRead_get_put")
 }
@@ -102,7 +101,7 @@ var proofs = leanlink.NewTheorems("../../lean", "Cores.Workflow.Proofs",
 	"Workflow.valid_report_advances_coverage_21", "Workflow.valid_report_advances_coverage_22",
 	"Workflow.valid_report_advances_coverage_24", "Workflow.valid_report_advances_coverage_25",
 	"Workflow.valid_report_advances_coverage_26", "Workflow.valid_report_advances_coverage_27",
-	"Workflow.enters_from", "Workflow.busy_review_entry", "Workflow.merge_entry_clears_retro_hold",
+	"Workflow.enters_from", "Workflow.busy_review_entry",
 	"Workflow.enters", "Workflow.start_point", "Workflow.agent_available",
 	"Workflow.start_point_coverage", "Workflow.stale_reads_the_first_task", "Workflow.inputReturn_step",
 	"Workflow.inputReturns_trace",
@@ -331,21 +330,15 @@ func TestLean_startBusy_iff(t *testing.T) { agentWaitRules.Check(t, "Workflow.st
 
 func TestLean_enters_from(t *testing.T)       { proofs.Check(t, "Workflow.enters_from") }
 func TestLean_busy_review_entry(t *testing.T) { proofs.Check(t, "Workflow.busy_review_entry") }
-func TestLean_merge_entry_clears_retro_hold(t *testing.T) {
-	proofs.Check(t, "Workflow.merge_entry_clears_retro_hold")
-}
-func TestLean_enters(t *testing.T)          { proofs.Check(t, "Workflow.enters") }
-func TestLean_start_point(t *testing.T)     { proofs.Check(t, "Workflow.start_point") }
-func TestLean_agent_available(t *testing.T) { proofs.Check(t, "Workflow.agent_available") }
+func TestLean_enters(t *testing.T)            { proofs.Check(t, "Workflow.enters") }
+func TestLean_start_point(t *testing.T)       { proofs.Check(t, "Workflow.start_point") }
+func TestLean_agent_available(t *testing.T)   { proofs.Check(t, "Workflow.agent_available") }
 
 var restated = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.Restated",
 	"Workflow.Witnesses.live_hold_keeps_record_and_obligations", "Workflow.Witnesses.held_pass_ends_run",
 	"Workflow.Witnesses.late_review_reports_step", "Workflow.Witnesses.row_falls_back_to_latest_run",
-	"Workflow.Witnesses.busy_retro_start_empties_told_record", "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
+	"Workflow.Witnesses.busy_retro_start_holds_for_open_child")
 
-func TestLean_Witnesses_busy_retro_start_empties_told_record(t *testing.T) {
-	restated.Check(t, "Workflow.Witnesses.busy_retro_start_empties_told_record")
-}
 func TestLean_Witnesses_busy_retro_start_holds_for_open_child(t *testing.T) {
 	restated.Check(t, "Workflow.Witnesses.busy_retro_start_holds_for_open_child")
 }

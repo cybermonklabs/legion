@@ -187,7 +187,7 @@ func TestAVersionThatChangesTheStepsOfAStoppedTaskWithWorkIsTaken(t *testing.T) 
 // again under the same id. b ran its step 1 at version 1; a release before this one took version
 // 2, which removed b, and version 3, which gave b again, waiting with no work; version 4 removes
 // it and is taken. The fault it catches is the earlier b's run read as the work of the b version 3
-// added (its control: issueWork.of without the version that added the task, under which version 4
+// added (its control: record.IssueWork.Of without the version that added the task, under which version 4
 // is refused naming the run of step 1).
 func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testing.T) {
 	t.Parallel()
@@ -243,9 +243,9 @@ func TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain(t *testin
 // version is refused, merge or not.
 //
 // The faults it catches are a work check that reads the task's own generation alone (its control:
-// issueWork.of without the runs of earlier generations, and compareVersion taking a first plan with
+// record.IssueWork.Of without the runs of earlier generations, and compareVersion taking a first plan with
 // no check, under which both unmerged cases are taken), a retro counted as work (its control:
-// issueWork.of counting runs of every place, under which the retro cases are refused), and a run
+// record.IssueWork.Of counting runs of every place, under which the retro cases are refused), and a run
 // with no recorded start read as merged (its control: unmerged reading a zero start as before the
 // merge, under which the unknown-start case is taken). The merged cases are the control of a
 // refusal too broad: a run whose work merged is no work.

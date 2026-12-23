@@ -38,7 +38,6 @@ import {
   LegionOwedResponse,
   LegionP0BoundResponse,
   LegionPhaseBackwardRequest,
-  LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
   LegionPodReleaseConfirmationRequest,
@@ -405,9 +404,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaveReleaseResponse>>;
   readonly phaseBackward: (
     input: z.input<typeof LegionPhaseBackwardRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly phaseRetry: (
-    input: z.input<typeof LegionPhaseRetryRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The architect's `escalate` (`POST /legion/v1/escalations`, entry 20261130065724,
    * architect-escalation): the daemon queues one `architect-escalation` notice on the architect's
@@ -1265,8 +1261,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
-    phaseRetry: (input) =>
-      post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     escalate: (input) =>
       post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
     stallStopped: (input) =>

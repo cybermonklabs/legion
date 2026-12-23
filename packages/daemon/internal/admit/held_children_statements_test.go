@@ -118,3 +118,58 @@ func TestOneFactStartsTheChildOfTheTreeWhoseGateIsOpenAndLeavesTheOtherHeld(t *t
 		t.Errorf("the child of the tree whose gate is closed = %s, want it still admitted", held.Phase)
 	}
 }
+
+// A pass reads nothing of its own for a parent whose saved retro an open Dispatch child still
+// holds: the pass's facts say the child holds that start (record.LineFacts.TerminalChildWaits), so
+// the pass keeps the child on the wait (workflow.Engine.KeepWaitChildren) and asks the engine
+// nothing, as it already did for a saved review whose open children are inputs of its plan. The
+// engine's reconcile of a retro's wait (workflow.Engine.ReconcileChildrenWait) reads the parent's
+// plan, its pull request, its tree and its children, so a pass that called it for each such parent
+// sent more statements for each one, on every pass.
+//
+// The saved review is the control, read beside the retro: the growth of a pass's statements from
+// one waiting parent to several is the same for both starts, so a cost of each parent that both
+// starts pay cancels out, and what is left is the retro's own.
+func TestAPassReadsNoMoreForEachParentWaitingToStartItsRetroThanToStartItsReview(t *testing.T) {
+	t.Parallel()
+	const many = 6
+	run := func(t *testing.T, start phase.Phase, parents int) int64 {
+		t.Helper()
+		pool := migratedPool(t)
+		a := quiet(t, 1)
+		task, reason := "", ""
+		if start == phase.Reviewing {
+			task, reason = "Review default work.", "unbound child is open"
+		}
+		for i := range parents {
+			parent, child := fmt.Sprintf("LEGION-%d", 800+2*i), fmt.Sprintf("LEGION-%d", 801+2*i)
+			spWaiting(t, pool, parent, start, task, reason, nil)
+			seedPullRequest(t, pool, parent, 40+i, record.PullRequestOpen)
+			spMirror(t, pool, child, "todo", parent, 1)
+		}
+		// The first pass keeps each child on its parent's wait; the counted one finds nothing new.
+		spPass(t, pool, a)
+		counter := &statementCounter{}
+		spPass(t, countedPool(t, pool, counter), a)
+		for i := range parents {
+			parent := fmt.Sprintf("LEGION-%d", 800+2*i)
+			if got := issue(t, pool, parent); got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil || got.ChildrenWait.Start != start {
+				t.Fatalf("%s after the passes stands in %s with wait %+v, want it waiting on its open child to start %s", parent, got.Phase, got.ChildrenWait, start)
+			}
+		}
+		sent := counter.sent.Load()
+		if sent == 0 {
+			t.Fatalf("a pass with %d parents whose saved %s waits: the counting pool saw no statement", parents, start)
+		}
+		t.Logf("a pass with %d parents whose saved %s waits on an open child sent %d statements", parents, start, sent)
+		return sent
+	}
+	growth := map[phase.Phase]int64{}
+	for _, start := range []phase.Phase{phase.Reviewing, phase.Retro} {
+		growth[start] = run(t, start, many) - run(t, start, 1)
+	}
+	if growth[phase.Retro] != growth[phase.Reviewing] {
+		t.Errorf("from 1 waiting parent to %d, a pass sent %d more statements where each waits to start its retro and %d more where each waits to start its review; want the same",
+			many, growth[phase.Retro], growth[phase.Reviewing])
+	}
+}

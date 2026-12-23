@@ -504,12 +504,16 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 // as a move back, written out here rather than read from the checks: each step phase, step among
 // them, to retro or to merging, and retro to merging, since the retro and the merge end every
 // line, and implementing to testing, reviewing or accepting, since the steps that read the
-// implementer's pull request come after it. Among the 41: a move back of another order than
+// implementer's pull request come after it. Among the 44: a move back of another order than
 // today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
 // implementer (planning-implementing, on implementer tester planner), the merge's move back to the
-// retro, and the moves of a step of a role the deployment defines, which may stand before the
+// retro, the moves of a step of a role the deployment defines, which may stand before the
 // implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer tester) and step-step (implementer checker linter).
+// implementer tester) and step-step (implementer checker linter); and the returns of a step to
+// itself (phase.IsMovePair): testing-testing and reviewing-reviewing, the fail of the tester
+// and of the reviewer of a task that needs another and runs no implementer, and
+// implementing-implementing, an attester's fail that sends such a task's need back to its one
+// implementation step.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -525,7 +529,8 @@ func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 		}
 	}
 	for _, move := range [][2]phase.Phase{{phase.Testing, phase.Reviewing}, {phase.Planning, phase.Implementing}, {phase.Merging, phase.Retro},
-		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step}} {
+		{phase.Step, phase.Implementing}, {phase.Implementing, phase.Step}, {phase.Step, phase.Step},
+		{phase.Testing, phase.Testing}, {phase.Reviewing, phase.Reviewing}, {phase.Implementing, phase.Implementing}} {
 		if !CanMoveBack(move[0], move[1]) {
 			t.Errorf("CanMoveBack(%s, %s) = false, want a move back", move[0], move[1])
 		}

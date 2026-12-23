@@ -1041,7 +1041,8 @@ func TestAPassFinishesNoTaskBeforeTheReadOfItsHead(t *testing.T) {
 // change, so C goes back to its last implementation step through the ordinary start, one pass
 // counted, and the start names the input head-c lacks. C's own pull request did not merge. The move
 // is counted from the step C passed, testing, and a return into the step C stands at, its one
-// implementation step, counts the pass under no move pair, since no hook can name such a move.
+// implementation step, counts the pass under the pair of that step with itself,
+// implementing-implementing, which a hook can name (phase.IsMovePair).
 //
 // The faults it catches are a read that lacks an input leaving C passed, not done and not returned
 // with nothing that can change the answer, and a return counted from C's done standing, under a
@@ -1057,7 +1058,8 @@ func TestAPassedTaskWhoseReadLacksAnInputReturnsToItsImplementation(t *testing.T
 	}{
 		{name: "from its tester", steps: []string{"implementer", "tester"}, agent: []claim.Agent{"impl-c", "test-c"}, place: stepPlace(2),
 			moves: map[string]int{phase.Pair(phase.Testing, phase.Implementing): 1}},
-		{name: "from its one implementation step", steps: []string{"implementer"}, agent: []claim.Agent{"impl-c"}, place: stepPlace(1)},
+		{name: "from its one implementation step", steps: []string{"implementer"}, agent: []claim.Agent{"impl-c"}, place: stepPlace(1),
+			moves: map[string]int{phase.Pair(phase.Implementing, phase.Implementing): 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

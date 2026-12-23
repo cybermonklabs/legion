@@ -148,7 +148,7 @@ type keptWork struct {
 // The faults it catches are a version that removes a task with implementation work (its control:
 // compareVersion without the work check, under which a drawn case whose version removes a waiting
 // or stopped task with work is taken and the task's rows go), and a refusal of a task with no work
-// (its control: issueWork.of naming every task's state as work). A failing case names its seed,
+// (its control: record.IssueWork.Of naming every task's state as work). A failing case names its seed,
 // which LEGION_TEST_PLAN_INTAKE_SEED runs again.
 func TestEachTaskWithImplementationWorkKeepsItsWorkOrTheVersionIsRefused(t *testing.T) {
 	t.Parallel()

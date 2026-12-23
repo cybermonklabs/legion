@@ -4218,7 +4218,8 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
 // each arm and run of its tree); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
+// tree's architect escalated (`held` with reason `escalated`), which an earlier release's queued
+// row still carries; an architect's own escalation (`architect-escalation`, api's escalate); a tree
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
@@ -4992,6 +4993,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 				payload = started
 			}
+			if !retroStartTaskHolds(payload, roleRun) {
+				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
+					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
+				return r.owedRowDropped(ctx, issue.Key, payload)
+			}
 		}
 	}
 	if payload.FirstMessage {
@@ -5596,8 +5602,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// saying so), or one confirmed in the turn the claim is working. The row's own task would
 		// follow it as a second prompt for work already under way, so it is not delivered when it is
 		// the phase's resume task (promotion's) or this row retried a claim that was running nothing —
-		// one that failed, as the architect's retry of the held phase relaunches it, one an operator
-		// stopped, as the operator's retry of its phase relaunches it, or one held for its failed
+		// one that failed, one an operator stopped, as the operator's retry of its phase relaunches
+		// it, or one held for its failed
 		// launches, which a re-admission's start released (releasedHold) — since the retry sends the
 		// kept task itself. A confirmed task on a claim not working is over: the decision above
 		// retired it here, or retires it first when a launch whose outcome was uncertain is released
@@ -7844,10 +7850,15 @@ func (r *outbox) releaseStoppedInRun(ctx context.Context, token claim.Token, pay
 	return started, run, nil
 }
 
-// outboxStartStands applies the run fence to an outbox operation. Only a start with no work may
-// bring back a joined worker that has already reported; a start carrying work must not replay it.
+// outboxStartStands applies the run fence to an outbox operation, on the phase and the plan task
+// the row names, read on the one run (stepStandsIn): two tasks of one role each run on a claim of
+// their own, so a row of one task that names the other's claim stands nowhere, and finishes before
+// StartedBy, whatever the supervisor would drop later. Only a start with no work may bring back a
+// joined worker that has already reported (reportedJoinedStartStands); a start carrying work must
+// not replay it. A numbered start's entry is judged after this, on the run its claim runs
+// (startEntry), and so is the task of a numbered start of the retro phase (retroStartTaskHolds).
 func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue string, token claim.Token, payload record.SuperviseRequest) (bool, error) {
-	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase)
+	stands, err := stepStandsIn(ctx, tx, records, issue, payload.Generation, token, payload.Phase, payload.PlanTask)
 	if err != nil || stands || payload.Op != "start" || payload.Task != "" ||
 		payload.Entry != 0 || payload.News || payload.ResumeTask {
 		return stands, err
@@ -7881,7 +7892,7 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 //     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
 //     claim finishes rather than waits: a merger's start waits too while its news is not recorded
 //     (mergerWaitsForTheDesignGate).
-//  3. Every phase start (an entry's work, the held phase's retry among them) and every news-only
+//  3. Every phase start (an entry's work) and every news-only
 //     start carries the news its role is owed, read from the record as it stands now
 //     (newsForStart), with no Dispatch read: an item whose change set is not recorded is left
 //     owed. A news-only start the record owes nothing now finishes. Any other start carries its
@@ -7951,7 +7962,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
 // phase, by a rule over run, the run the start's claim runs or last ran at the issue's generation
 // (startEntry), rather than a field of the start: a start that names
 // a phase and the entry its task is of, that hands the role no entry it already stood on
-// (record.SuperviseRequest.ResendEntry, the held phase's retry), and whose claim's run stands on
+// (record.SuperviseRequest.ResendEntry), and whose claim's run stands on
 // that entry, raised by the move out of admitted
 // (record.RunEntry.From), which StartFirstPhase's transition (workflow's TriggerGateOpened) alone
 // makes. A later phase's start was raised from the phase before it, the return out of
@@ -8897,7 +8908,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 		if err != nil || issue == nil || generation != 0 && generation != issue.Generation {
 			return err
 		}
-		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging)
+		stands, err := stepStandsIn(ctx, tx, r.records, key, issue.Generation, held.Token, phase.Merging, "")
 		if err != nil || !stands {
 			return err
 		}

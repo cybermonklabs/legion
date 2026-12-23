@@ -905,18 +905,16 @@ type Issue struct {
 	// (record.Issue.RepoChange's Reason), absent with RepoChangePending. It is what tells a reader
 	// of a record that still names the old repository why it does.
 	RepoChangeReason string `json:"repoChangeReason,omitempty"`
-	// HoldReason is why a held issue is held, when its hold has one: `escalated` once its architect
-	// sent it to the controller (record.HoldEscalated), `task-stopped` once its owner stopped the task
-	// it ran (record.HoldTaskStopped), `children` while a parent whose task's last step is not
-	// the owner's acceptance waits, before its retro, for the issues beneath it, the roots that rest
-	// on its approval or its open Dispatch children (record.HoldForChildren), and `plan-sinks` while
-	// its plan of two or more tasks records no needs (record.HoldPlanSinks). A hold of any but
-	// the first is no architect's to retry or escalate: a later version of the plan
-	// starts a stopped task again and ends a plan-sinks hold, and a parent's retro starts once none
-	// of those holds it. A caller below the contract a reason arrived at is served no reason for it
-	// (withoutUnadmittedHoldReason).
-	// Absent otherwise, and absent while the issue's tree lingers or is closed: the record keeps the
-	// reason, and the view shows it again once the tree is re-admitted.
+	// HoldReason is why a held issue is held, when its hold has one: `task-stopped` once its owner
+	// stopped the task it ran (record.HoldTaskStopped), and `plan-sinks` while its plan of two or
+	// more tasks records no needs (record.HoldPlanSinks). Only earlier releases wrote `escalated`
+	// once an architect sent the issue to the controller (record.HoldEscalated) and `children`
+	// while a parent waited before its retro for the issues beneath it (record.HoldForChildren);
+	// store migration 20261223002503_obsolete_holds releases each such hold, and the contract keeps
+	// both values. A caller below the contract a reason arrived at is served no reason for it
+	// (withoutUnadmittedHoldReason). Absent otherwise, and absent while the issue's tree lingers or
+	// is closed: the record keeps the reason, and the view shows it again once the tree is
+	// re-admitted.
 	HoldReason string `json:"holdReason,omitempty"`
 	// HeldFrom is the phase the hold took the issue out of (record.Hold.From), and absent for an
 	// issue that is not held and for a hold whose origin the record does not know: a hold an
@@ -2547,16 +2545,16 @@ func StrandedMoves() []StrandedMove {
 //   - StrandedRetry, a failed architect: the operator's retry (`legion claims retry`), which
 //     relaunches its session with fresh budgets, or a new one once supervise's
 //     Machine.forgetSession has dropped it, and a catch-up follows.
-//   - StrandedWorkflowStart, a failed phase worker: the retry of its held phase — its architect's
-//     retry_or_escalate, or the operator's retry (`legion claims retry`, which applies the same
-//     retry) — since a failed claim ignores resume and deliver.
+//   - StrandedWorkflowStart, a failed phase worker: restart its phase with the operator's
+//     `legion claims retry` or the controller's retry or fresh session. A failed claim ignores
+//     resume and deliver.
 //   - StrandedWorkflowStart, a retired claim, whatever its role: its machine ignores resume and
 //     deliver, and the operator's retry (`legion claims retry`) reaches its agent as it reaches a
 //     failed one (supervise's askedRetry), but the move named is a workflow start. A start of
 //     its phase sends it the retry the daemon's own start executor makes of a retired claim, so
-//     the move is the act that queues such a start: the architect's retry_or_escalate of a held
-//     phase, a transition into the phase, or the tree's close and re-admission for an architect,
-//     whose tree's admission is the only workflow start of it.
+//     the move is the act that queues such a start: a claim retry, a transition into the phase,
+//     or the tree's close and re-admission for an architect, whose admission is its only
+//     workflow start.
 //
 // The retired case is read before every other, because a claim released and then retired keeps
 // `suspendedBy: released` on its row and SuspendersOfOperatorClaims copies that value whatever the

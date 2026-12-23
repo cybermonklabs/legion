@@ -631,7 +631,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly gateRegister: (body: object) => Promise<unknown>;
     readonly waveRelease: (body: object) => Promise<unknown>;
     readonly phaseBackward: (body: object) => Promise<unknown>;
-    readonly phaseRetry: (body: object) => Promise<unknown>;
     readonly signOff: (body: object) => Promise<unknown>;
     readonly childRerun: (body: object) => Promise<unknown>;
     readonly reviewAssign: (body: object) => Promise<unknown>;
@@ -799,12 +798,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/phase/backward",
       { grantId: "grant-208", to: "implementing", reason: "test failed" },
       "phase-backward.json",
-    ],
-    [
-      "phaseRetry",
-      "/legion/v1/phase/retry",
-      { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      "phase-retry.json",
     ],
     [
       "signOff",
@@ -1336,10 +1329,10 @@ test("a 409 refusal keeps its stable code through a key no schema names", async 
 // has no line for any of them, so this guards what both releases do with a code they do not know:
 // the agent is shown it with its sentence after one request, and nothing sends it again. sign_off
 // and register_gate run through the restart retry, as the legion tool runs them; the backward
-// move, retry_or_escalate and close_root go to the daemon once, with no retry around them.
+// move and close_root go to the daemon once, with no retry around them.
 test("a refusal of a stale request is shown with its code and sentence after one request, and is never retried", async () => {
   type Refusable = Record<
-    "signOff" | "gateRegister" | "phaseBackward" | "phaseRetry" | "rootClose",
+    "signOff" | "gateRegister" | "phaseBackward" | "rootClose",
     (body: object) => Promise<unknown>
   >;
   const rows: ReadonlyArray<{
@@ -1394,14 +1387,6 @@ test("a refusal of a stale request is shown with its code and sentence after one
       },
       sentence:
         "the backward move was asked of run 1 of the step at place 2 of task a of LEGION-208, and LEGION-208 stands at no run of a step now. Read the run that stands before you move it back. This move changed nothing.",
-    },
-    {
-      code: "RETRY_STALE_GENERATION",
-      operation: "phaseRetry",
-      route: "/legion/v1/phase/retry",
-      body: { grantId: "grant-208", issue: "LEGION-208", decision: "retry" },
-      sentence:
-        "the retry_or_escalate was asked for generation 1 of LEGION-208, and LEGION-208 is on generation 2 now. Read the issue again before you decide its hold. This decision changed nothing.",
     },
     {
       code: "CLOSE_STALE_GENERATION",
@@ -2023,9 +2008,9 @@ function once<T>(compute: () => T): () => T {
 // The daemon's own table of the answers a plugin parses (`packages/daemon/internal/api/answers.go`)
 // is the rows of `packages/contracts/fixtures/daemon-api/answers.json`, which are the numbered
 // entries' alone, with the rows each entry fixture adds over them (`daemonApiRecords`), one row
-// per response schema. This census reads the client's source and fails when either side names an
-// answer the other does not. The two sides are joined by route and by nothing else: no mapping of
-// schema to row id is written here, so neither side can be taught to agree with the other.
+// per response schema, less the routes retired from the composed request records. This census
+// reads the client's source and fails when either side names an answer the other does not.
+// There is no mapping from schema to row ID: the two sides are joined by route and body presence.
 //
 // What the join does not reach. A row carries its id, its routes, its `since` and its `noBody`
 // (the state's row its typed settings keys too, which the settings census below reads), and no
@@ -2234,16 +2219,28 @@ const clientParseSites = once(() => parseSites(clientSource()));
 /** What the table census finds wrong between the client and the table of the build whose daemon
  * API fixtures are `fixtureDir`: each answer the client parses that no row holds, and each row no
  * parse site of the client parses. */
-function tableMismatches(fixtureDir: string): string[] {
-  const rows = daemonApiRecords(fixtureDir).answers;
+function tableMismatches(
+  fixtureDir: string,
+  sites: readonly ParseSite[] = clientParseSites().sites
+): string[] {
+  const { answers, contract, requests } = daemonApiRecords(fixtureDir);
+  const currentRoutes = new Set<string>();
+  const earlierRoutes = new Set<string>();
+  for (const request of requests) {
+    (request.contract === contract ? currentRoutes : earlierRoutes).add(request.route);
+  }
   const unmatched = new Map<string, AnswerRow[]>();
-  for (const row of rows) {
-    const key = answerKey(row.noBody, row.routes);
-    unmatched.set(key, [...(unmatched.get(key) ?? []), row]);
+  for (const row of answers) {
+    // Request records do not cover routes such as GETs. Keep routes they never recorded, and
+    // keep the refusal row, which was route-less from the start.
+    const routes = row.routes.filter((route) => currentRoutes.has(route) || !earlierRoutes.has(route));
+    if (routes.length === 0 && row.routes.length > 0) continue;
+    const key = answerKey(row.noBody, routes);
+    unmatched.set(key, [...(unmatched.get(key) ?? []), { ...row, routes }]);
   }
 
   const wrong: string[] = [];
-  for (const answer of clientAnswers(clientParseSites().sites)) {
+  for (const answer of clientAnswers(sites)) {
     const key = answerKey(answer.noBody, answer.routes);
     const rowsHere = unmatched.get(key);
     if (rowsHere !== undefined && rowsHere.length > 0) {
@@ -2271,6 +2268,37 @@ test("every answer the client parses is a row of the daemon's table, and every r
   // A pass that read no call at all would leave every comparison below holding vacuously.
   expect(sites.length).toBeGreaterThan(0);
   expect(tableMismatches(DAEMON_API_FIXTURES)).toEqual([]);
+});
+
+test("the answer census requires an active route and rejects its parser after a numbered removal", () => {
+  const route = "POST /legion/v1/waves/release";
+  const withoutWaveRelease = clientParseSites().sites.filter((site) => site.route !== route);
+  expect(tableMismatches(DAEMON_API_FIXTURES, withoutWaveRelease)).toEqual([
+    `answers.json names wave-release on ${route} and no parse site of the client parses it`,
+  ]);
+
+  const root = mkdtempSync(path.join(tmpdir(), "daemon-client-retired-route-"));
+  try {
+    const fixtureDir = path.join(root, "daemon-api");
+    cpSync(DAEMON_API_FIXTURES, fixtureDir, { recursive: true });
+    writeFileSync(
+      path.join(fixtureDir, "contracts", "99991231235959_retire-wave-release.json"),
+      JSON.stringify({
+        answers: [],
+        routes: [{ route, change: "remove" }],
+        answerRows: [],
+        enumeratedRows: [],
+      })
+    );
+    expect(tableMismatches(fixtureDir)).toEqual([
+      expect.stringContaining(
+        `parses LegionWaveReleaseResponse on ${route} and answers.json has no row for it`
+      ),
+    ]);
+    expect(tableMismatches(fixtureDir, withoutWaveRelease)).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /** The state schema's own `settings`, unwrapped as the read-set census walks a schema. */

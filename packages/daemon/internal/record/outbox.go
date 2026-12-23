@@ -305,16 +305,16 @@ func OutboxLanes() []OutboxLane {
 //     (op `release`, whose release the project release took over);
 //   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
 //     a released pod to come back: notice (the architect's notices of a root's design-gate basis
-//     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested,
-//     awaiting-children and retro-held, among them), controller_notice of a wake or an escalation
-//     (a project pause's project-paused and project-resumed notices among them), role_message,
-//     phase_ended (the end of a parent's worker's phase, which wakes a released role as a hook
-//     prompt does), hook_prompt, cap_prompt (a kept prompt to one agent of a task, the review
-//     round cap's or an attestation message, kept as the hook prompt is), agent_message (a message
-//     to an agent whose claim the daemon released, which wakes that claim), merge_queue_removal
-//     and merge_forward, and the two reads of GitHub whose answers write such a message:
-//     merge_queue_read, which writes that removal's message, and conflict_confirm, whose
-//     confirmation writes a merge forward's messages;
+//     and of a parent's wait on its children, basis-ended, basis-changes-requested and
+//     awaiting-children among them), controller_notice of a wake or an escalation (a project
+//     pause's project-paused and project-resumed notices among them), role_message, phase_ended
+//     (the end of a parent's worker's phase, which wakes a released role as a hook prompt does),
+//     hook_prompt, cap_prompt (a kept prompt to one agent of a task, the review round cap's or an
+//     attestation message, kept as the hook prompt is), agent_message (a message to an agent whose
+//     claim the daemon released, which wakes that claim), merge_queue_removal and merge_forward,
+//     and the two reads of GitHub whose answers write such a message: merge_queue_read, which
+//     writes that removal's message, and conflict_confirm, whose confirmation writes a merge
+//     forward's messages;
 //   - the production check's rows, which start and end the checking role's looks: check_wake,
 //     check_look and check_bound;
 //   - the time of a worker's declared wait (wait_due), whose fact ends the wait and hands the
@@ -634,12 +634,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // another delivery in the claim's row — and says what the architect and the controller do. No
 // earlier release decodes it, so a rollback deletes its unsent rows first.
 //
-// The three basis notices (basisNoticeKinds) are of a root's design-gate step on an ancestor's
-// approval: `basis-ended` tells a root's architect that its step's wait on
-// the ancestor's approval request has ended, and what ended it; `basis-changes-requested` tells a
-// root's architect, and the ancestor's, of a person's changes request on the ancestor's version
-// an open step rests on; and `resting-root` tells the ancestor's architect that a root's step
-// rests on it.
+// Basis notices are for a design-gate step that uses an ancestor's approval:
+// `basis-ended` tells the dependent root's architect that its wait ended and why;
+// `basis-changes-requested` tells both architects that a person requested changes
+// on the ancestor's version.
 //
 // `awaiting-children` tells a parent's architect that the parent entered awaiting_children in place
 // of a phase start, because a Dispatch child of it is open (workflow's awaitChildren):
@@ -650,20 +648,11 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
-//
-// `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
-// retro because it passed its last step, or moved back out of merging, while a hold on its
-// acceptance holds it: issues beneath it whose work has still to happen (WorkBeneath), roots that
-// rest on its approval still in the workflow, or its open Dispatch children (workflow's retroHeld,
-// retroHeldNotice; HoldForChildren). Its reason names the move that entered the hold, each issue
-// of the first of them that holds it and what starts the retro: none of them holding it any longer
-// (workflow's StartHeldRetro). It is told once for each of the three holds and each run of the
-// retro (workflow's tellRetroHeld).
+// or by a step whose role the deployment no longer defines, stopped on a move onto it, at the
+// daemon's boot or kept stopped at a person's todo (workflow's lostStop), whose notice names that
+// role. The task's owner reads which task, and which step, which architect or which role, in its
+// reason. A failed step that no step before it of the type implementation can take the work back
+// from stops no task: it runs again, its own step owed, as far as the limit on its runs allows.
 //
 // `plan-not-taken` tells the architect which plans the first step passed over and which plan it
 // chose (workflow's tellPassedOver and tellNotTaken). If passing over a plan would discard work,
@@ -802,13 +791,13 @@ var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "worker-silent", WorkerBackgroundStalledNotice, "held",
 	"pr-merged", PRMergedIntoBaseNotice, "pr-closed-unmerged", "pull-request-missing", "message-refused",
 	"design-approved", "design-changes-requested", "carried-gate-opened",
-	"basis-ended", "basis-changes-requested", "resting-root",
+	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "status-reasserted", VolumeNearFullNotice,
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	"task-stopped", "plan-not-taken", "retro-held",
+	"task-stopped", "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
@@ -828,7 +817,7 @@ var validNoticeKinds = []NoticeKind{
 // registers). basis-changes-requested carries the review's mark and document as well
 // (Notice.Review, Notice.Artifact), as the person's changes request the outbox asks again
 // (ChangesRequest).
-var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "resting-root"}
+var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested"}
 
 // controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
 // kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
@@ -852,7 +841,8 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), or a request awaiting a person's
 // merge evidence (MergeUnreadNotice, workflow's tellMergeUnread). An escalation is an architect's
 // hand-off:
-// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
+// the escalated hold (`held`), which this release still reads where an earlier release queued it,
+// and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm

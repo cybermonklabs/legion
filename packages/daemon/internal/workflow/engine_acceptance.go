@@ -23,11 +23,10 @@ func endChildrenFirst(hold string) string {
 
 // endChildWords is the sentence on a status the daemon has not taken yet, then the rules for
 // ending a child (record.StatusNotTakenYet, record.EndChildRule), which the architect's refusals
-// over children still in the workflow and the retro-held notice carry. endChildrenFirst puts it
-// before its sentence on asking the person (sign_off's and close_root's refusals,
-// acceptanceHolds); the architect's WAITING_ON_CHILDREN refusal (waitingRefusal) and
-// retroHeldNotice end with it. The notices over open children end a child by childrenLeave
-// instead.
+// over children still in the workflow carry. endChildrenFirst puts it before its sentence on
+// asking the person (sign_off's and close_root's refusals, acceptanceHolds); the architect's
+// WAITING_ON_CHILDREN refusal (waitingRefusal) ends with it. The notices over open children end
+// a child by childrenLeave instead.
 const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
@@ -92,22 +91,20 @@ const childrenLeave = otherProjectChild + " A child you released and a child you
 // otherProjectChild is what each text that tells a parent's architect to release and run each
 // open Dispatch child says of a child of another project, which counts as an open child of the
 // parent though no act of the parent's tree moves it: the children-first and the awaiting-children
-// notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child and
-// the retro-held notice of a parent such a child holds (childrenAcceptedAfter, acceptanceHolds),
-// the WAITING_ON_CHILDREN refusal (waitingRefusal).
+// notices (childrenLeave), the sign-off's and the close's refusals over an open Dispatch child
+// (childrenAcceptedAfter, acceptanceHolds), the WAITING_ON_CHILDREN refusal (waitingRefusal).
 const otherProjectChild = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 	"once it has the legion label, and its own architect or a person moves it."
 
-// The three holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
-// work under it, by their refusal codes, in the order the daemon answers them when more than one
-// holds (dispatch://INFRA-3320, R8).
+// The two holds on an issue's acceptance (signOff) and on a root's close (closeRoot) after the
+// work under it, by their refusal codes, in the order the daemon answers them when both hold
+// (dispatch://INFRA-3320, R8).
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
-// acceptanceHold is the first of the three holds that holds an issue's acceptance or its close
+// acceptanceHold is the first of the two holds that holds an issue's acceptance or its close
 // (acceptanceHeld): its refusal code, "" for none, and the issues it names, each as the refusal
 // names it.
 type acceptanceHold struct {
@@ -115,34 +112,19 @@ type acceptanceHold struct {
 	names string
 }
 
-// The words each hold acceptanceHeld answers names its issues with: the clause every text that
-// names the issues of a hold reads before them (holdTexts.holding, and its refusals).
+// The words each hold acceptanceHeld answers names its issues with: the clause each of its
+// refusals reads before them.
 const (
 	beneathHolding   = "these issues beneath it are still in the workflow"
-	restingHolding   = "these roots that rest on its approval are still in the workflow"
 	openChildHolding = "these Dispatch children of it are open"
 )
 
-// holding is what holds the issue h holds, in the words the refusals of h use, followed by each
-// issue h names: "these issues beneath it are still in the workflow: LEGION-209". The retro-held
-// notice (retroHeldNotice), the refusal of a release of that hold and the reason beside a todo
-// set back on a held root (heldParentWait) read it.
-func (h acceptanceHold) holding() string {
-	return acceptanceHolds[h.code].holding + ": " + h.names
-}
-
-// The sentences that more than one text of the holds acceptanceHeld answers says
-// (acceptanceHolds): beneathAccepted, what a parent with issues beneath it is accepted after;
-// restingAfter, a format of the issue's key, the start of why a resting root holds the issue,
-// which restingAcceptedAfter (the sign-off's refusal and the retro-held notice) and the close's
-// refusal end each in its own words; restingTreeMover, who moves a resting root; and
+// The sentences that the sign-off's refusals of the holds acceptanceHeld answers say
+// (acceptanceHolds): beneathAccepted, what a parent with issues beneath it is accepted after; and
 // childrenAcceptedAfter and ownTreeChildMover, what the sign-off's refusal over an open Dispatch
-// child and the retro-held notice of a parent such a child holds tell the owner.
+// child tells the owner, the last of which the close's refusal says too.
 const (
 	beneathAccepted       = "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying"
-	restingAfter          = "The design-gate step of each rests on an approval of %[1]s, so %[1]s"
-	restingTreeMover      = "Each is a tree of its own: its own architect, or a person, moves it."
-	restingAcceptedAfter  = restingAfter + " is accepted after them. " + restingTreeMover
 	childrenAcceptedAfter = "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " + otherProjectChild
 	ownTreeChildMover     = "A child that runs as a tree of its own is moved by its own architect or a person."
 )
@@ -160,20 +142,13 @@ const (
 	actStopTask  architectAct = "stop_task"
 )
 
-// holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
-// clause every text that names the hold's issues reads before them (acceptanceHold.holding).
-// refusals is the refusal text of each act the hold refuses (acceptanceHold.refusal): a format of
-// the issue's key (%[1]s) and the names the hold carries (%[2]s), and a sign-off's of the step a
-// held acceptance goes back to (%[3]s, heldAcceptanceBack); the two holds over children end with
-// endChildrenFirst's words, which carry no formatting verb. retro is what the retro-held notice of
-// a parent the hold holds before its retro tells the owner to do about its issues
-// (retroHeldNotice), a format of the parent's key (%[1]s) that the notice's own format carries,
-// and childRules says that notice ends with the rules for ending a child (endChildWords).
+// holdTexts is what one hold acceptanceHeld answers says wherever it is named. refusals is the
+// refusal text of each act the hold refuses (acceptanceHold.refusal): a format of the issue's key
+// (%[1]s) and the names the hold carries (%[2]s), and a sign-off's of the step a held acceptance
+// goes back to (%[3]s, heldAcceptanceBack); both holds end with endChildrenFirst's words, which
+// carry no formatting verb.
 type holdTexts struct {
-	holding    string
-	refusals   map[architectAct]string
-	retro      string
-	childRules bool
+	refusals map[architectAct]string
 }
 
 // refusal is the refusal of act on the issue key that h makes, and false where h holds nothing:
@@ -204,19 +179,14 @@ func heldAcceptanceBack(w Walk) string {
 	return ""
 }
 
-// acceptanceHeld reads the three holds on issue's acceptance and on its close, in R8's order, and
-// answers the first that holds; each later one is read only when the one before it holds nothing.
-// First, an issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
+// acceptanceHeld reads the two holds on issue's acceptance and on its close, in R8's order, and
+// answers the first that holds; the second is read only when the first holds nothing. First, an
+// issue beneath it in its own tree whose work has still to happen (record.WorkBeneath,
 // SIGNOFF_CHILD_IN_WORKFLOW): a child in verifying has merged its work and holds no acceptance
-// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a root
-// of any tree whose design-gate step rests on its approval and is still in the workflow
-// (record.RestingRoots, SIGNOFF_RESTING_ROOT_IN_WORKFLOW): the checks
-// of the issues under an ancestor prove its requirements together, so it is accepted only after
-// them. Then a Dispatch child of it that is still open, one that runs as a tree of its own included
-// (childrenOpen, SIGNOFF_CHILD_OPEN). A root that rests on the issue's approval and is a Dispatch
-// child of it is named by the second, as it holds there first. It is the one statement of the
-// rule for the sign-off (signOff), the close of a root (closeRoot), and the retro of a parent that
-// no sign-off accepts, which it holds (retroHeld) and releases (StartHeldRetro).
+// (D10), though close_root, which ends the tree, refuses on it first (OpenBeneath). Then a
+// Dispatch child of it that is still open, one that runs as a tree of its own included
+// (childrenOpen, SIGNOFF_CHILD_OPEN). It is the one statement of the rule for the sign-off
+// (signOff) and the close of a root (closeRoot).
 func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (acceptanceHold, error) {
 	members, err := e.treeMembers(ctx, tx, issue)
 	if err != nil {
@@ -231,13 +201,6 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) (acceptanceHold, error) {
 	if open := record.WorkBeneath(issue, members); len(open) > 0 {
 		return acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(open, ", ")}, nil
-	}
-	resting, err := record.RestingRoots(ctx, tx, e.store, issue.Key)
-	if err != nil {
-		return acceptanceHold{}, err
-	}
-	if len(resting) > 0 {
-		return acceptanceHold{code: signOffRestingRoot, names: restingNames(resting)}, nil
 	}
 	children, err := e.childrenOpen(ctx, tx, issue, members)
 	if err != nil || len(children) == 0 {
@@ -300,13 +263,12 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // for a sign-off that comes before that pass, and the hold itself for a parent whose pull request
 // has merged, which the wait leaves where it stands.
 //
-// Past that, it is refused while a root whose step rests on the issue's approval is still in the
-// workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the issue is open
-// (SIGNOFF_CHILD_OPEN), each naming what holds it, in that order (acceptanceHeld,
-// dispatch://INFRA-3320 R8): the issue's requirements are proved by the checks of the issues under
-// it together, so it is accepted after them, before the admission pass that would move it. A
-// parent that the wait has already moved stands in awaiting_children, no phase that sign_off acts
-// on, and is refused with the wait's own code, naming its open children (waitingRefusal, R11).
+// Past that, it is refused while a Dispatch child of the issue is open (SIGNOFF_CHILD_OPEN),
+// naming what holds it (acceptanceHeld, dispatch://INFRA-3320 R8): the issue's requirements are
+// proved by the checks of the issues under it together, so it is accepted after them, before the
+// admission pass that would move it. A parent that the wait has already moved stands in
+// awaiting_children, no phase that sign_off acts on, and is refused with the wait's own code,
+// naming its open children (waitingRefusal, R11).
 // The judgement is SignOffRefusal's, which the sign_off route asks first in a read-only
 // transaction of its own, before it writes anything in Dispatch.
 //
@@ -353,10 +315,10 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 			return intake.Result{}, err
 		}
 	}
-	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
-	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
-	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
-	// completed (the adapter's rows), at the acceptance's place (acceptedReport).
+	// The move into merging this sign-off owes takes the obligation (followsSignOff). The
+	// obligation keeps this fact's moment, which the workflow core reads as the moment the
+	// acceptance step's work completed (the adapter's rows), at the acceptance's place
+	// (acceptedReport).
 	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
 		return intake.Result{}, err
 	}
@@ -498,37 +460,4 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return TaskScope{}, refusal.Refusal, nil
 	}
 	return s, nil, nil
-}
-
-// holdBeforeRetro is the move of a parent into to, its retro, by the pass of its task's last step
-// or by a move back out of merging (TriggerBackward), on a task whose last step is not the owner's
-// acceptance while held, the first of the three holds on its acceptance, holds it (retroHeld): the
-// task moves to its retro's place and the issue stands in held for its children
-// (record.HoldForChildren) instead. The hold writes no status, since held has none, starts no
-// retro, which starts once none of the three holds it (StartHeldRetro), and keeps the last step's
-// handoff for the retro's task, which no clear of a handoff takes. The architect is told the move,
-// for the move of a join the end of each of its steps (reports, endNotices), and the hold, naming
-// what holds the parent and the move that entered the hold (tellRetroHeld, trigger). The hold asks
-// nothing of the merge forward: the retro is where the merge comes next
-// (classify.MergeComesNext), where a move asks nothing (mergeForwardOnEntry). An ask made in
-// implementing stays on the record, neither the hold nor its release (StartHeldRetro) asks it
-// again, and the move into merging asks the merger. On the line of the retro beside the merge, to
-// is merging, which the pass of the last step moves into: the task moves to its merge's place, the
-// hold is from merging, and the parent is held before its merge and its retro, which its release
-// starts together (StartHeldRetro).
-func (e *Engine) holdBeforeRetro(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
-	handoff record.PhaseRow, pr *record.PullRequest, reason string, held acceptanceHold, ended claim.Role, reports []record.PhaseRow) error {
-	from, _, err := e.arrive(ctx, tx, &s, trigger, to, place, &record.Hold{Reason: record.HoldForChildren}, handoff, pr, reason)
-	if err != nil {
-		return err
-	}
-	issue, w := s.issue, s.walk
-	e.logOnCommit(ctx, "workflow: a parent is held before its retro", "issue", issue.Key, "tree", issue.Tree,
-		"task", w.Task, "hold", held.code, "holding", held.names)
-	for _, told := range endNotices(noticeFor(trigger, issue, from, to, handoff, reason, ended), w, from, reports) {
-		if err := e.notice(ctx, tx, issue.Key, told); err != nil {
-			return err
-		}
-	}
-	return e.tellRetroHeld(ctx, tx, issue, w, held, trigger)
 }

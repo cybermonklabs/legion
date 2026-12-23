@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -355,8 +356,7 @@ func testerRetry() Retry { return Retry{Role: Tester, Claim: "t", Reason: "again
 func retryAt(s State, r Retry) (State, []Effect) { return Step(s, NewRetry(200, r)) }
 
 // A retry of a step that can run owes its existing entry again, with a fresh session if requested.
-// If the core already owes the entry, it resends it without a second open effect
-// (entry_test.go's TestAHeldPhasesRetryRaisesNoEntry).
+// If the core already owes the entry, it resends it without a second open effect.
 func TestStepRetryOwesTheEntryAgain(t *testing.T) {
 	t.Parallel()
 	fresh := testerRetry()
@@ -392,7 +392,7 @@ func TestStepRetryRefusals(t *testing.T) {
 	}{
 		// claims_of_a_task_test.go: a retry asked of a claim that no longer works the step.
 		{"another claim works the step", s6At(3), other, "PHASE_NOT_RESTARTED"},
-		// hold_test.go's TestARetryInALingeringTreeKeepsTheHoldAndItsReason.
+		// hold_test.go's TestARestartInALingeringTreeChangesNothing.
 		{"a lingering tree", lingering, testerRetry(), "TREE_LINGERING"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -406,27 +406,26 @@ func TestStepRetryRefusals(t *testing.T) {
 	}
 }
 
-// A parent held before its retro for its children (TaskHeldForChildren) is retried as the engine
-// read it on either line (held_for_children_lines_test.go's TestAParentHeldForItsChildrenIsReadAsOnTheOldLine):
-// it runs the implementer's step of its retro, whether it stands at its retro or, on the line of the
-// retro beside the merge, at its merge. So the implementer's retry is refused HELD_FOR_CHILDREN and
-// the merger's PHASE_NOT_RESTARTED on both lines.
-func TestStepRetryOfAParentHeldForItsChildrenIsTheImplementersOnEitherLine(t *testing.T) {
+func TestRetryDoesNotBypassATerminalChildInputWait(t *testing.T) {
 	t.Parallel()
-	besideMerge := []LineStep{s6Line()[1], s6Line()[3], s6Line()[5]}
-	for _, c := range []struct {
-		name string
-		line []LineStep
-		at   int64
-	}{{"held at its retro", s6Line(), 5}, {"held at its merge, the retro beside it", besideMerge, 3}} {
-		held := s6At(4)
-		held.Tasks[0].Line, held.Tasks[0].At, held.Tasks[0].State = c.line, c.at, TaskHeldForChildren
-		held.Beneath = []string{"L-9"}
-		for role, want := range map[string]string{Implementer: "HELD_FOR_CHILDREN", Merger: "PHASE_NOT_RESTARTED"} {
-			if _, effects := retryAt(held, Retry{Role: role, Reason: "again"}); !slices.Equal(refusalCodes(effects), []string{want}) {
-				t.Errorf("%s: the %s's retry answered %v, want %s", c.name, role, refusalCodes(effects), want)
+	for _, target := range []Phase{Retro, Merging} {
+		t.Run(string(target), func(t *testing.T) {
+			s := s6At(4)
+			place := slices.IndexFunc(s.Tasks[0].Line, func(step LineStep) bool { return step.Phase == target })
+			if place < 0 {
+				t.Fatalf("test line has no %s place", target)
 			}
-		}
+			s.Tasks[0].At, s.Tasks[0].State = int64(place+1), TaskAwaitingChildren
+			s.ChildrenWait = ChildrenWait{Owner: s.Tasks[0].ID, Start: target, Since: 200, Children: []string{"L-9"}}
+			role := s.Tasks[0].Line[place].Role
+			next, effects := retryAt(s, Retry{Task: s.Tasks[0].ID, Role: role, Reason: "again"})
+			if next.Tasks[0].At != int64(place+1) || next.Tasks[0].State != TaskAwaitingChildren ||
+				next.ChildrenWait.Owner != s.ChildrenWait.Owner || next.ChildrenWait.Start != target ||
+				len(effects) != 1 || effects[0].Kind != EffectRefuse || effects[0].Refuse.Code != "PHASE_NOT_RESTARTED" {
+				t.Fatalf("retry must leave the task's %s input wait intact and start nothing: task %+v, wait %+v, effects %+v",
+					target, next.Tasks[0], next.ChildrenWait, effects)
+			}
+		})
 	}
 }
 
@@ -563,6 +562,58 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 				t.Errorf("kept %+v, want %+v", next.LostWorkers, want)
 			}
 		})
+	}
+}
+
+// At S6's per-run loss limit the step stays open and is owed no more automatically: the
+// architect is told, in worker-restarts-stopped, to find the cause and escalate, and the
+// controller's ordinary claims retry owes the same entry once, raising no entry and keeping the
+// count. So a later loss of that run, after the retried start was delivered, is still at the limit.
+func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
+	t.Parallel()
+	const at core.Time = 5 * 60 * 60 * 1000
+	lost := WorkerLost{Claim: "t", Role: Tester, Limit: 3}
+	start := s6At(3)
+	start.LostWorkers = []LostWorker{
+		{Claim: "t", Task: "a", Place: 3, Entry: 1, At: at - 2000, N: 1},
+		{Claim: "t", Task: "a", Place: 3, Entry: 1, At: at - 1000, N: 2},
+	}
+	requireStopped := func(what string, s State, effects []Effect) {
+		t.Helper()
+		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectNotice}) {
+			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
+		}
+		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
+			!strings.Contains(n.Why, "escalate") || !strings.Contains(n.Why, "legion claims retry") {
+			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming escalate and legion claims retry", what, n)
+		}
+		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
+			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])
+		}
+	}
+
+	capped, effects := Step(start, NewWorkerLost(at, lost))
+	requireStopped("the third loss of the run", capped, effects)
+
+	retried, effects := retryAt(capped, testerRetry())
+	if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectOweEntry, EffectOpen}) {
+		t.Fatalf("the controller's retry at the limit emitted %v; want owe_entry and open", got)
+	}
+	if o := effects[0].Owe; o.Claim != "t" || o.Task != "a" || o.Place != 3 || o.Role != Tester || o.Entry != 1 || o.Resent {
+		t.Fatalf("the controller's retry owes %+v; want the tester's same entry 1 at step 3 owed again", o)
+	}
+	if !reflect.DeepEqual(retried.Runs, start.Runs) || !reflect.DeepEqual(retried.LostWorkers, capped.LostWorkers) {
+		t.Fatalf("the retry changed the runs to %+v and the loss points to %+v; want no new entry and the count kept", retried.Runs, retried.LostWorkers)
+	}
+
+	delivered, _ := Step(retried, NewDelivered(at+500, effects[0].ID))
+	if len(delivered.Owed) != 0 {
+		t.Fatalf("the retried start's delivery left %+v owed; want none", delivered.Owed)
+	}
+	again, effects := Step(delivered, NewWorkerLost(at+1000, lost))
+	requireStopped("a loss after the retried start was delivered", again, effects)
+	if len(again.LostWorkers) != 4 {
+		t.Fatalf("the loss after the retry kept %+v; want a fourth point of the same run", again.LostWorkers)
 	}
 }
 

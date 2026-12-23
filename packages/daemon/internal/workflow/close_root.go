@@ -30,13 +30,11 @@ import (
 // than the sign-off's hold, which a child in verifying no longer holds (WorkBeneath), because the
 // sign-off accepts work and this ends the tree. A root at admitted with children running is
 // exactly the shape children-first creates, so this is the common case rather than a corner of
-// it. Past that, it is refused as the sign-off is, in the same order (acceptanceHeld,
-// dispatch://INFRA-3320 R8), while a root whose step rests on the root's approval is still in the
-// workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW), and then while a Dispatch child of the root is open
-// (SIGNOFF_CHILD_OPEN). A child filed and never released is open, so a root at admitted with only
-// such children closes once each of them is closed or in icebox, which the refusal says. The
-// judgement is CloseRootRefusal's, which the route asks first in a read-only transaction of its
-// own, before it writes done in Dispatch.
+// it. Past that, it is refused as the sign-off is (acceptanceHeld, dispatch://INFRA-3320 R8),
+// while a Dispatch child of the root is open (SIGNOFF_CHILD_OPEN). A child filed and never
+// released is open, so a root at admitted with only such children closes once each of them is
+// closed or in icebox, which the refusal says. The judgement is CloseRootRefusal's, which the
+// route asks first in a read-only transaction of its own, before it writes done in Dispatch.
 //
 // A root waiting on a person (phase.AwaitingPerson) closes the same way, because it has started
 // no phase either: a root reaches that phase only from admitted, and it is where the answer

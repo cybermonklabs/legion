@@ -542,9 +542,9 @@ func assertOwedAfterThePass(t *testing.T, pool *pgxpool.Pool, row owedRepairRow)
 	}
 }
 
-// retriedTask stands for the task the operator's retry hands the worker (workflow's retryPhase,
-// through restart). Its wording is the workflow's and no part of what this reads: what matters
-// is that it is the later task, so a row carrying it is a row the retry wrote.
+// retriedTask stands for the task the operator's retry hands the worker (workflow's restartPhase,
+// through the workflow core's retry). Its wording is the workflow's and no part of what this
+// reads: what matters is that it is the later task, so a row carrying it is a row the retry wrote.
 const retriedTask = "Carry on with the phase. The operator retried this phase's worker."
 
 // theOwedStart is the one start key's issue owes, read the way the pass reads it
@@ -577,7 +577,7 @@ func theOwedStart(t *testing.T, pool *pgxpool.Pool, key string) record.OwedStart
 // claims stop` hands the machine RequestStop and applies no fact, so no pass runs between the stop
 // and what follows and the mark the retirement takes is above the row the issue already owes. The
 // retry then reaches the workflow (api's retryStart, restartWorkedPhase, intake.RestartPhase,
-// workflow's restart and started), whose one write is StartOrOwe's, and that takes out the row the
+// workflow's restartPhase and started), whose one write is StartOrOwe's, and that takes out the row the
 // issue already owes and writes its own in its place (record.Store.EnqueueStart): the row written
 // keeps the created_at that holds the issue's place in the waiting line, and takes a write mark of
 // its own. Weighed by that created_at, the retry's start would read as a row from before the

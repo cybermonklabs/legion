@@ -118,9 +118,9 @@ func (c Core) storedPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: the core's settle (workflow.NewSettle: the attestation settle, the end of the
-// issue's own runs that are over, the release of its own retro held for its children, the join of
-// its own carried join waits). The hand-on of each agent the fact freed is AgentAvailable, which
-// the engine raises once the starts this settle made are given (the engine's SettleFact). An issue
+// issue's own runs that are over, the join of its own carried join waits). The hand-on of each
+// agent the fact freed is AgentAvailable, which the engine raises once the starts this settle made
+// are given (the engine's SettleFact). An issue
 // the record does not hold has nothing to settle, and neither has a record key that is no issue
 // key: it records no step (the engine's recordsSteps), and the core loads no state of it, whose
 // claims it names by the key. key names the fact's settle of issue; the event spends no key

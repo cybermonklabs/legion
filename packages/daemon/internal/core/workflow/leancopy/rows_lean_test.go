@@ -220,7 +220,6 @@ var mrRowsEffects = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Effe
 	"Workflow.Rows.count_mootAgentTask",
 	"Workflow.Rows.count_mootOwed",
 	"Workflow.Rows.count_remember",
-	"Workflow.Rows.count_rememberHeld",
 	"Workflow.Rows.count_tellEnded",
 	"Workflow.Rows.enter_starts",
 	"Workflow.Rows.holdsStart_starts",
@@ -230,7 +229,6 @@ var mrRowsEffects = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Effe
 	"Workflow.Rows.starts_enterReady",
 	"Workflow.Rows.starts_enterReady_ge",
 	"Workflow.Rows.starts_enter_ge",
-	"Workflow.Rows.starts_holdRetro_ge",
 	"Workflow.Rows.starts_holdsStart_ge",
 	"Workflow.Rows.starts_mootAgentTask",
 	"Workflow.Rows.starts_mootOwed",
@@ -272,10 +270,6 @@ func TestLean_Rows_Effects_Rows_count_remember(t *testing.T) {
 	mrRowsEffects.Check(t, "Workflow.Rows.count_remember")
 }
 
-func TestLean_Rows_Effects_Rows_count_rememberHeld(t *testing.T) {
-	mrRowsEffects.Check(t, "Workflow.Rows.count_rememberHeld")
-}
-
 func TestLean_Rows_Effects_Rows_count_tellEnded(t *testing.T) {
 	mrRowsEffects.Check(t, "Workflow.Rows.count_tellEnded")
 }
@@ -310,10 +304,6 @@ func TestLean_Rows_Effects_Rows_starts_enterReady_ge(t *testing.T) {
 
 func TestLean_Rows_Effects_Rows_starts_enter_ge(t *testing.T) {
 	mrRowsEffects.Check(t, "Workflow.Rows.starts_enter_ge")
-}
-
-func TestLean_Rows_Effects_Rows_starts_holdRetro_ge(t *testing.T) {
-	mrRowsEffects.Check(t, "Workflow.Rows.starts_holdRetro_ge")
 }
 
 func TestLean_Rows_Effects_Rows_starts_holdsStart_ge(t *testing.T) {
@@ -432,7 +422,6 @@ var mrRowsEnterExact = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.E
 	"Workflow.Rows.EnterExact.owe_owed",
 	"Workflow.Rows.EnterExact.readyTail_owed",
 	"Workflow.Rows.EnterExact.readyTail_shape",
-	"Workflow.Rows.EnterExact.rememberHeld_eq",
 	"Workflow.Rows.EnterExact.remember_eq",
 	"Workflow.Rows.EnterExact.returnInput_counts",
 	"Workflow.Rows.EnterExact.returnInputs_foldl",
@@ -817,10 +806,6 @@ func TestLean_Rows_EnterExact_readyTail_shape(t *testing.T) {
 	mrRowsEnterExact.Check(t, "Workflow.Rows.EnterExact.readyTail_shape")
 }
 
-func TestLean_Rows_EnterExact_rememberHeld_eq(t *testing.T) {
-	mrRowsEnterExact.Check(t, "Workflow.Rows.EnterExact.rememberHeld_eq")
-}
-
 func TestLean_Rows_EnterExact_remember_eq(t *testing.T) {
 	mrRowsEnterExact.Check(t, "Workflow.Rows.EnterExact.remember_eq")
 }
@@ -948,7 +933,6 @@ var mrRowsFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Frame"
 	"Workflow.Rows.forIn_inv",
 	"Workflow.Rows.forIn_inv_mem",
 	"Workflow.Rows.forgetRunningAgent_tasks",
-	"Workflow.Rows.holdRetro_tasks",
 	"Workflow.Rows.holdsStart_frame",
 	"Workflow.Rows.id_bind",
 	"Workflow.Rows.id_pure",
@@ -958,7 +942,6 @@ var mrRowsFrame = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Frame"
 	"Workflow.Rows.mootAgentTask_tasks",
 	"Workflow.Rows.mootOwed_tasks",
 	"Workflow.Rows.owe_tasks",
-	"Workflow.Rows.rememberHeldRetroAgent_tasks",
 	"Workflow.Rows.rememberRunningAgent_tasks",
 	"Workflow.Rows.takeMerge_tasks",
 	"Workflow.Rows.taskIndex_eq",
@@ -1016,10 +999,6 @@ func TestLean_Rows_Frame_Rows_forgetRunningAgent_tasks(t *testing.T) {
 	mrRowsFrame.Check(t, "Workflow.Rows.forgetRunningAgent_tasks")
 }
 
-func TestLean_Rows_Frame_Rows_holdRetro_tasks(t *testing.T) {
-	mrRowsFrame.Check(t, "Workflow.Rows.holdRetro_tasks")
-}
-
 func TestLean_Rows_Frame_Rows_holdsStart_frame(t *testing.T) {
 	mrRowsFrame.Check(t, "Workflow.Rows.holdsStart_frame")
 }
@@ -1054,10 +1033,6 @@ func TestLean_Rows_Frame_Rows_mootOwed_tasks(t *testing.T) {
 
 func TestLean_Rows_Frame_Rows_owe_tasks(t *testing.T) {
 	mrRowsFrame.Check(t, "Workflow.Rows.owe_tasks")
-}
-
-func TestLean_Rows_Frame_Rows_rememberHeldRetroAgent_tasks(t *testing.T) {
-	mrRowsFrame.Check(t, "Workflow.Rows.rememberHeldRetroAgent_tasks")
 }
 
 func TestLean_Rows_Frame_Rows_rememberRunningAgent_tasks(t *testing.T) {
@@ -1238,14 +1213,12 @@ var mrRowsOpenSpec = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.Ope
 	"Workflow.Rows.opensIn_enter",
 	"Workflow.Rows.opensIn_enterReady",
 	"Workflow.Rows.opensIn_forget",
-	"Workflow.Rows.opensIn_holdRetro",
 	"Workflow.Rows.opensIn_holdsStart",
 	"Workflow.Rows.opensIn_ite",
 	"Workflow.Rows.opensIn_mootAgentTask",
 	"Workflow.Rows.opensIn_mootOwed",
 	"Workflow.Rows.opensIn_owe",
 	"Workflow.Rows.opensIn_remember",
-	"Workflow.Rows.opensIn_rememberHeld",
 	"Workflow.Rows.opensIn_takeMerge",
 	"Workflow.Rows.opensIn_tellEnded",
 	"Workflow.Rows.opensIn_waitAgent",
@@ -1285,10 +1258,6 @@ func TestLean_Rows_OpenSpec_Rows_opensIn_forget(t *testing.T) {
 	mrRowsOpenSpec.Check(t, "Workflow.Rows.opensIn_forget")
 }
 
-func TestLean_Rows_OpenSpec_Rows_opensIn_holdRetro(t *testing.T) {
-	mrRowsOpenSpec.Check(t, "Workflow.Rows.opensIn_holdRetro")
-}
-
 func TestLean_Rows_OpenSpec_Rows_opensIn_holdsStart(t *testing.T) {
 	mrRowsOpenSpec.Check(t, "Workflow.Rows.opensIn_holdsStart")
 }
@@ -1311,10 +1280,6 @@ func TestLean_Rows_OpenSpec_Rows_opensIn_owe(t *testing.T) {
 
 func TestLean_Rows_OpenSpec_Rows_opensIn_remember(t *testing.T) {
 	mrRowsOpenSpec.Check(t, "Workflow.Rows.opensIn_remember")
-}
-
-func TestLean_Rows_OpenSpec_Rows_opensIn_rememberHeld(t *testing.T) {
-	mrRowsOpenSpec.Check(t, "Workflow.Rows.opensIn_rememberHeld")
 }
 
 func TestLean_Rows_OpenSpec_Rows_opensIn_takeMerge(t *testing.T) {
@@ -1519,14 +1484,12 @@ var mrRowsReturnWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.
 	"Workflow.Rows.ReturnRule.opensSince_enter",
 	"Workflow.Rows.ReturnRule.opensSince_enterReady",
 	"Workflow.Rows.ReturnRule.opensSince_forget",
-	"Workflow.Rows.ReturnRule.opensSince_holdRetro",
 	"Workflow.Rows.ReturnRule.opensSince_holdsStart",
 	"Workflow.Rows.ReturnRule.opensSince_ite",
 	"Workflow.Rows.ReturnRule.opensSince_mootAgentTask",
 	"Workflow.Rows.ReturnRule.opensSince_mootOwed",
 	"Workflow.Rows.ReturnRule.opensSince_owe",
 	"Workflow.Rows.ReturnRule.opensSince_remember",
-	"Workflow.Rows.ReturnRule.opensSince_rememberHeld",
 	"Workflow.Rows.ReturnRule.opensSince_takeMerge",
 	"Workflow.Rows.ReturnRule.opensSince_tellEnded",
 	"Workflow.Rows.ReturnRule.opensSince_waitAgent",
@@ -1582,10 +1545,6 @@ func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_forget(t *testing.T) {
 	mrRowsReturnWhole.Check(t, "Workflow.Rows.ReturnRule.opensSince_forget")
 }
 
-func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdRetro(t *testing.T) {
-	mrRowsReturnWhole.Check(t, "Workflow.Rows.ReturnRule.opensSince_holdRetro")
-}
-
 func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_holdsStart(t *testing.T) {
 	mrRowsReturnWhole.Check(t, "Workflow.Rows.ReturnRule.opensSince_holdsStart")
 }
@@ -1608,10 +1567,6 @@ func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_owe(t *testing.T) {
 
 func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_remember(t *testing.T) {
 	mrRowsReturnWhole.Check(t, "Workflow.Rows.ReturnRule.opensSince_remember")
-}
-
-func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_rememberHeld(t *testing.T) {
-	mrRowsReturnWhole.Check(t, "Workflow.Rows.ReturnRule.opensSince_rememberHeld")
 }
 
 func TestLean_Rows_ReturnWhole_Rows_ReturnRule_opensSince_takeMerge(t *testing.T) {
@@ -1669,7 +1624,6 @@ var mrRowsStartsExact = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.
 	"Workflow.Rows.opensAfter_enter",
 	"Workflow.Rows.opensAfter_enterReady",
 	"Workflow.Rows.opensAfter_forget",
-	"Workflow.Rows.opensAfter_holdRetro",
 	"Workflow.Rows.opensAfter_holdsStart",
 	"Workflow.Rows.opensAfter_ite",
 	"Workflow.Rows.opensAfter_mootAgentTask",
@@ -1677,7 +1631,6 @@ var mrRowsStartsExact = leanlink.NewTheorems("../../lean", "Cores.Workflow.Rows.
 	"Workflow.Rows.opensAfter_owe",
 	"Workflow.Rows.opensAfter_oweFailedFrom",
 	"Workflow.Rows.opensAfter_remember",
-	"Workflow.Rows.opensAfter_rememberHeld",
 	"Workflow.Rows.opensAfter_set",
 	"Workflow.Rows.opensAfter_takeMerge",
 	"Workflow.Rows.opensAfter_tellEnded",
@@ -1769,10 +1722,6 @@ func TestLean_Rows_StartsExact_Rows_opensAfter_forget(t *testing.T) {
 	mrRowsStartsExact.Check(t, "Workflow.Rows.opensAfter_forget")
 }
 
-func TestLean_Rows_StartsExact_Rows_opensAfter_holdRetro(t *testing.T) {
-	mrRowsStartsExact.Check(t, "Workflow.Rows.opensAfter_holdRetro")
-}
-
 func TestLean_Rows_StartsExact_Rows_opensAfter_holdsStart(t *testing.T) {
 	mrRowsStartsExact.Check(t, "Workflow.Rows.opensAfter_holdsStart")
 }
@@ -1799,10 +1748,6 @@ func TestLean_Rows_StartsExact_Rows_opensAfter_oweFailedFrom(t *testing.T) {
 
 func TestLean_Rows_StartsExact_Rows_opensAfter_remember(t *testing.T) {
 	mrRowsStartsExact.Check(t, "Workflow.Rows.opensAfter_remember")
-}
-
-func TestLean_Rows_StartsExact_Rows_opensAfter_rememberHeld(t *testing.T) {
-	mrRowsStartsExact.Check(t, "Workflow.Rows.opensAfter_rememberHeld")
 }
 
 func TestLean_Rows_StartsExact_Rows_opensAfter_set(t *testing.T) {

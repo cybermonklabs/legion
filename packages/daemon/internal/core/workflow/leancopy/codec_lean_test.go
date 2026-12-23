@@ -83,8 +83,7 @@ func (g *codecGen) state() workflow.State {
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
 		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
 		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
-		Resting: codecList(g, (*codecGen).restingRoot),
-		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
+		Linked: codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
@@ -152,19 +151,13 @@ func (g *codecGen) openChild() workflow.OpenChild {
 	return workflow.OpenChild{Key: g.text(), Status: g.text(), Cycle: g.text()}
 }
 
-func (g *codecGen) restingRoot() workflow.RestingRoot {
-	return workflow.RestingRoot{Key: g.text(), Steps: codecList(g, (*codecGen).text),
-		Phase: workflow.Phase(g.text())}
-}
-
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
-		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
-		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
+		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		RetroHeldMovedBack: g.flag(), PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
+		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input),
 		ReadComparedKnown: g.flag(), Forward: g.forward()}
 }
 
@@ -397,8 +390,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.PutChildrenWait, leancopy.GetChildrenWait, leancopy.MarkChildrenWait)},
 		{"OpenChild", codecRoundTrip(leancopy.KindOpenChild, (*codecGen).openChild, leancopy.PutOpenChild,
 			leancopy.GetOpenChild, leancopy.MarkOpenChild)},
-		{"RestingRoot", codecRoundTrip(leancopy.KindRestingRoot, (*codecGen).restingRoot, leancopy.PutRestingRoot,
-			leancopy.GetRestingRoot, leancopy.MarkRestingRoot)},
 		{"Input", codecRoundTrip(leancopy.KindInput, (*codecGen).input, leancopy.PutInput, leancopy.GetInput,
 			leancopy.MarkInput)},
 		{"ReviewRead", codecRoundTrip(leancopy.KindReviewRead, (*codecGen).reviewRead, leancopy.PutReviewRead,

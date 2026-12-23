@@ -58,7 +58,7 @@ func TestComposedApplyReplaysItsResultUnderItsTreeFence(t *testing.T) {
 
 func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	seedOtherTree(t, r)
 
 	stop := errors.New("do not retry this test's write")

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // waitingSteps is a plan whose tasks y and d wait at their steps: task m runs its step of the
@@ -61,10 +62,11 @@ func stoppedWaiters(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, func(st
 // step_stop is queued (a step that waited was never delivered, so there is no process of it to
 // stop), and m's step goes on, since k still does it. The end of d's join, which arrives after the
 // stop, starts nothing. The end of d's join while d is held, its step still waiting for that join
-// (a hold keeps the wait, record's HoldTask), starts nothing and leaves d held and waiting; after
-// d's release, which keeps the wait too, the same end starts d's step. A later version that changes
-// y and d starts each again at its first step, where each waits for its join, since each starts on
-// a branch of its own: d again, and y, whose step waited for agent k.
+// (a hold keeps the wait, as an earlier release's hold left it: recordtest.SeedHeldTask), starts
+// nothing and leaves d held and waiting; after d's release, which keeps the wait too, the same end
+// starts d's step. A later version that changes y and d starts each again at its first step, where
+// each waits for its join, since each starts on a branch of its own: d again, and y, whose step
+// waited for agent k.
 //
 // The faults it catches are a stop that keeps the wait, so the row of y still waits for agent k
 // (its control: StopTask without the clearing of the wait, record's endsStepWait), and an end of a
@@ -108,7 +110,7 @@ func TestAStopOfAStepThatWaitsStartsNothingAndStopsNothingElse(t *testing.T) {
 		pool, engine, root, apply := waitingSteps(t)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			records := record.NewStore()
-			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldEscalated)
+			return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "d"), record.HoldEscalated)
 		})
 		heldAndWaiting := func(when string) {
 			t.Helper()

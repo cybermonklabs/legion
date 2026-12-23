@@ -181,9 +181,10 @@ func TestAResumedStepNamesItsTasksPullRequest(t *testing.T) {
 // Every read and write is the real store's.
 type pullReads struct {
 	record.Store
-	key     string
-	reads   int
-	started bool
+	key      string
+	reads    int
+	byNumber []int
+	started  bool
 }
 
 // read counts a read of issue's pull requests, where issue is s's and no start of it was written.
@@ -214,6 +215,15 @@ func (s *pullReads) PullRequestOfLatestRun(ctx context.Context, tx pgx.Tx, task 
 func (s *pullReads) PullRequestRowOfTask(ctx context.Context, tx pgx.Tx, task record.TaskID) (*record.PullRequest, error) {
 	s.read(task.Issue())
 	return s.Store.PullRequestRowOfTask(ctx, tx, task)
+}
+
+// A native terminal wait reads its saved selection by identity, after reading task standing.
+func (s *pullReads) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	pr, err := s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
+	if !s.started && pr != nil && pr.Issue == s.key {
+		s.byNumber = append(s.byNumber, number)
+	}
+	return pr, err
 }
 
 func (s *pullReads) PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref record.StepRef) (*record.PullRequest, error) {
@@ -282,25 +292,10 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 // A start reads the pull request of its task once in its transaction, up to the start it writes:
 // a handler that judged its move on that row hands it on (readPull), and the started step's task
 // names that row (Standing.pull) with no read of its own; a start whose handler read none reads it
-// once where its standing is composed (standingPart). Of the example plan, the implementer's
-// completion of c, which starts c's review through the transition, reads c's row once; so does the
-// tester's pass of an issue with no plan rows, which starts its review on the row of the issue's
-// merge; the retry of its held implementing, which starts its implementer again (retryPhase,
-// restart); and a person's todo on the root a plan of one task holds for its stopped task, which
-// restarts the task at its first step on the row the guard of open children read
-// (startAtFirstStep, childrenHoldingTaskStart). The release of the example plan's task that merges,
-// e, held for its children at its retro, reads e's row once, at its standing (StartHeldRetro, which
-// reads none of its own), and names e's #5, not a's #1 on the issue's own branch. Each start names
-// the row it read, once. The merge forward a move asks after its start reads the whole record of
-// that pull request again (mergeForwardOnEntry), which it writes; that read is the merge forward's,
-// after the start, and the count stops at the start.
-//
-// The fault it catches is a start that reads the row again for its text after its handler read
-// it, two reads of one row up to one start (its control: standingPart reading the row whatever its
-// caller read, under which the first four each read it twice), and a release of a held retro that
-// names the issue's own pull request in place of its task's (its control: StartHeldRetro reading the
-// pull request on the issue's own branch, record.Store.PullRequestRowOnBranch, and handing it to
-// its start, under which it reads twice and names #1).
+// once where its standing is composed (standingPart). Exercise a review transition, an
+// operator's resend of a textless entry, and a person's todo restarting its owner-stopped
+// task. A saved terminal wait separately reads the task's standing and its saved pull request
+// by identity. It must not select another pull request when it renders the start.
 func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 	t.Parallel()
 	readsOnce := func(t *testing.T, who string, reads *pullReads, task string, number int) {
@@ -341,17 +336,24 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 		readsOnce(t, "tester's pass", reads, lastStart(t, pool, root.Key, claim.RoleReviewer), 42)
 	})
 
-	t.Run("the retry of a held phase of an issue with no plan rows", func(t *testing.T) {
+	t.Run("the operator's retry of a textless implementing entry", func(t *testing.T) {
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Implementing)
-		root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-		seedAt(t, pool, root, phase.Held)
+		seedAt(t, pool, root, phase.Implementing)
+		run := seedStandingEntry(t, pool, root.Key, claim.RoleImplementer, record.RunEntry{Entry: 1}, engine.now())
+		if run.Claim == "" || run.Entry.Entry != 1 || run.Entry.Task != "" {
+			t.Fatalf("want an entered implementer without stored task text, got %+v", run)
+		}
 		reads := countsPullReads(engine, root.Key)
 
-		mustTake(t, "the retry", applyFacts(t, pool, engine)("retry", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.RetryDecision,
-			Reason: "the claim failed"}))
+		mustTake(t, "the operator's retry", applyFacts(t, pool, engine)("retry",
+			intake.RestartPhase{Issue: root.Key, Role: claim.RoleImplementer, Claim: run.Claim}))
 
-		readsOnce(t, "retry", reads, lastStart(t, pool, root.Key, claim.RoleImplementer), 42)
+		starts := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
+		if len(starts) != 1 || starts[0].Entry != run.Entry.Entry || !starts[0].ResendEntry {
+			t.Fatalf("retry queued %+v, want one resend of entry %d", starts, run.Entry.Entry)
+		}
+		readsOnce(t, "retry", reads, starts[0].Task, 42)
 	})
 
 	t.Run("the restart of the stopped task of a plan of one", func(t *testing.T) {
@@ -366,40 +368,5 @@ func TestAStartReadsItsTasksPullRequestOnce(t *testing.T) {
 			t.Fatalf("the implementer's start = %q, want the restart's, holding %q", implementer, restartedBy)
 		}
 		readsOnce(t, "todo's restart", reads, implementer, 42)
-	})
-
-	t.Run("the release of a held retro of the task that merges", func(t *testing.T) {
-		pool, engine := migratedPool(t), textEngine()
-		root := seedExamplePlan(t, pool, phase.Admitted, map[string]exampleStand{"a": done(2), "b": done(3), "c": done(2), "d": done(2),
-			"e": {state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceRetro}}})
-		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			records := record.NewStore()
-			if err := records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "e"), record.HoldForChildren); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `update issues set phase = 'held', held_from = 'retro', hold_reason = 'children' where key = $1`, root.Key)
-			return err
-		})
-		reads := countsPullReads(engine, root.Key)
-
-		var started bool
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			issue, err := engine.store.Issue(ctx, tx, root.Key)
-			if err != nil {
-				return err
-			}
-			started, err = engine.StartHeldRetro(ctx, tx, *issue)
-			return err
-		})
-
-		if !started {
-			t.Fatalf("StartHeldRetro(%s) = false, want true: e's held retro is released, nothing holding it", root.Key)
-		}
-		retro := lastStart(t, pool, root.Key, claim.RoleImplementer)
-		if !strings.Contains(retro, " Phase: retro. Task: e.") {
-			t.Fatalf("the implementer's start = %q, want e's retro", retro)
-		}
-		readsOnce(t, "release of e's held retro", reads, retro, 5)
 	})
 }

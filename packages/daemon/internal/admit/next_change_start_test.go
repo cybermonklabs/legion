@@ -148,8 +148,8 @@ func taskedStarts(t *testing.T, pool *pgxpool.Pool, key string) []record.Supervi
 // was written and never given that entry. The pass ends the waiting start, because the stop
 // outlived it (admit's stopOutlivedStart), so the issue owes no row when the retry comes, and the
 // retry's start is no replacement of the first one that could carry its place over
-// (record.Store.EnqueueStart): it is a row of its own, which the retry (workflow's restart) built.
-// Built naming no place, it would leave the worker on whatever working copy it held — the
+// (record.Store.EnqueueStart): it is a row of its own, which the retry (workflow's restartPhase)
+// built. Built naming no place, it would leave the worker on whatever working copy it held — the
 // generation that merged — with no task telling it to start its working copy at the branch the
 // merge moved.
 //
@@ -197,7 +197,7 @@ func TestTheRetryOfANextChangesStoppedFirstWorkerStartsAtTheBranch(t *testing.T)
 
 	starts := taskedStarts(t, pool, key)
 	// The retry's start is the one start of a phase worker that hands the entry its run already
-	// stands on, at a person's request (workflow's restart): marked a resend.
+	// stands on, at a person's request (workflow's restartPhase): marked a resend.
 	if len(starts) != 1 || !starts[0].ResendEntry ||
 		starts[0].Entry != seededEntry || starts[0].Generation != changeGeneration {
 		t.Fatalf("the worker starts of %s after the retry = %+v, want the one the retry wrote, a resend of the entry %d its run stands on in generation %d",
@@ -253,7 +253,7 @@ func TestTheOwedFirstEntryOfANextChangeStartsAtTheBranch(t *testing.T) {
 // the change's first entry ran — its claim was given that entry and took its task — and the issue
 // then moved back into implementing, which raised a second entry of the same role (laterEntry).
 // The start of that entry, whether an admission pass's send of it to the claim behind it
-// (workflow's SendOwedEntry) or the operator's retry (workflow's restart), names the branch.
+// (workflow's SendOwedEntry) or the operator's retry (workflow's restartPhase), names the branch.
 //
 // Both rows are one pool and one admission pass, the controller tick: the send's claim is
 // suspended by the daemon in a slot its issue holds, so the pass's repair sends it the entry; the
