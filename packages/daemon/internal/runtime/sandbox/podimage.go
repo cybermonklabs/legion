@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +15,7 @@ import (
 var (
 	_ runtime.IssuePodReader    = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader = (*Runtime)(nil)
+	_ runtime.WorkerImageReader = (*Runtime)(nil)
 )
 
 // IssuePodImage says which image the pod of issue's Sandbox runs, read from the pod the runtime's
@@ -35,22 +37,43 @@ var (
 // It is the informer's store and never an API call, as IssueSandbox is: the idle pass asks this
 // of every pod of the project on every tick.
 func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return runtime.PodImageUnread
-	}
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return runtime.PodImageUnread
-	}
-	pod := r.storedPod(name)
-	if !ownedBy(pod, s.UID) || terminal(pod) {
+	pod := r.liveIssuePod(issue)
+	if pod == nil {
 		return runtime.PodImageUnread
 	}
 	if _, drifted := imageDrift(pod, r.image); drifted {
 		return runtime.PodImageOther
 	}
 	return runtime.PodImageConfigured
+}
+
+func (r *Runtime) WorkerImageReference(issue string) (string, bool) {
+	pod := r.liveIssuePod(issue)
+	if pod == nil {
+		return "", false
+	}
+	for _, container := range pod.Spec.Containers {
+		if container.Name == runtime.IssuePodContainer && container.Image != "" {
+			return container.Image, true
+		}
+	}
+	return "", false
+}
+
+func (r *Runtime) liveIssuePod(issue string) *corev1.Pod {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil
+	}
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return nil
+	}
+	pod := r.storedPod(name)
+	if !ownedBy(pod, s.UID) || terminal(pod) {
+		return nil
+	}
+	return pod
 }
 
 // podLiveness is how a launch reads the pod a Sandbox holds, by the Sandbox's uid, whether it is
@@ -246,4 +269,21 @@ func (r *Runtime) IssuePod(issue string) (string, bool) {
 		return "", true
 	}
 	return string(pod.UID), true
+}
+
+// VirtualWorkspaceOf reads the workspace kind from the pod that owns loc's process.
+func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {
+	if loc.Sandbox == nil || loc.Sandbox.Namespace != r.namespace || loc.Sandbox.Container != runtime.IssuePodContainer {
+		return false, fmt.Errorf("locator does not name an issue pod in %s", r.namespace)
+	}
+	place := loc.Sandbox
+	owner, err := r.storedObject(place.Name)
+	if err != nil || owner == nil {
+		return false, fmt.Errorf("read sandbox %s for workspace kind: %v", place.Name, err)
+	}
+	pod := r.storedPod(place.Name)
+	if !ownedBy(pod, owner.GetUID()) || string(pod.UID) != place.PodUID {
+		return false, fmt.Errorf("pod %s with uid %s is not the live pod of %s", place.Name, place.PodUID, place.Name)
+	}
+	return pod.Labels[labelWorkspace] == workspaceVirtual, nil
 }

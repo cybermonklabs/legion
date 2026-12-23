@@ -633,7 +633,7 @@ func (s *server) queueApprovalReviews(
 // /api/v2/artifacts/{id}/approval-requests.
 type approvalRequestInput struct {
 	Actor   *model.Actor `json:"actor"`
-	Summary *string      `json:"summary"`
+	Summary *string      `json:"summary" description:"The summary, at most 1,000 UTF-16 code units. Put supporting facts in the issue or in a document it links to."`
 	// IncludeVerification asks the human to approve the issue's Verification document in the
 	// same request, each document at its own current settled version.
 	IncludeVerification bool `json:"include_verification"`
@@ -689,6 +689,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// reads it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is.
 	var summary string
 	if input.Summary != nil {
+		if err := validateAskInputLength(*input.Summary, "summary"); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		summary = strings.TrimSpace(pmdoc.LineFeeds(*input.Summary))
 		if summary == "" {
 			writeError(w, r, apicode.SummaryInput, "summary is blank; say what the human is approving, or omit it")

@@ -59,28 +59,19 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// refsPackage is the package whose source and test files the rule reads.
 	refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"
-	// census is the test files' variable that names each read taking no acting person.
-	census = "readsWithoutAViewer"
-	// signers is the test files' variable that names each read whose model.Actor is the writer
-	// that signs what it answers.
-	signers = "writerSigned"
-	// families is the test files' function whose record calls name the viewer reads the census
-	// runs, and record the name of the function each of its calls is made through.
-	families = "graphReads"
-	record   = "record"
+	census      = "readsWithoutAViewer"
+	signers     = "writerSigned"
+	families    = "graphReads"
+	record      = "record"
 )
 
-// read is one exported read of the store the package declares: its name, as the census names it,
-// where it is declared, and whether it takes an acting person.
 type read struct {
 	name   string
 	at     token.Pos
 	viewer bool
 }
 
-// entry is one name readsWithoutAViewer holds, and where it holds it.
 type entry struct {
 	name string
 	at   token.Pos
@@ -135,12 +126,8 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// nodeRead is the read of one node, which must take the acting person, so no read of a node
-// learns its reader from anywhere else.
 const nodeRead = "Node"
 
-// judgeNode reports a package whose Node is no viewer read, at Node's declaration, or at the
-// package clause where the non-test files declare no function Node, naming the viewer reads.
 func judgeNode(pass *analysis.Pass, source []*ast.File, reads []read) {
 	var viewing []string
 	for _, r := range reads {
@@ -163,9 +150,6 @@ func judgeNode(pass *analysis.Pass, source []*ast.File, reads []read) {
 	report.Absence(pass, at, "%s is no read of the graph that takes the acting person as an argument, so a read of a node could learn its reader from elsewhere: the reads that do are %v", nodeRead, viewing)
 }
 
-// storeReads is every exported function and method of the non-test files that takes a
-// store.Queryer or a *pgx.Batch, each a viewer read where it also takes a model.Actor or a
-// *model.Actor and signed does not name it.
 func storeReads(source []*ast.File, signed []string) []read {
 	var reads []read
 	for _, file := range source {
@@ -193,8 +177,6 @@ func storeReads(source []*ast.File, signed []string) []read {
 	return reads
 }
 
-// writerSigned is each name writerSigned holds, a slice literal of string constants. A census or
-// a name in a form the rule cannot read is reported where it is.
 func writerSigned(pass *analysis.Pass) []string {
 	value := astread.Value(pass.Files, signers)
 	if value == nil {
@@ -216,10 +198,6 @@ func writerSigned(pass *analysis.Pass) []string {
 	return signed
 }
 
-// censusEntries is each name readsWithoutAViewer holds: each key of its literal, and the key of
-// each readsWithoutAViewer[<name>] = <reason> assignment of an init function of a test file. A
-// census or a key in a form the rule cannot read is reported where it is, never passed over, and
-// ok is false when the census itself is such.
 func censusEntries(pass *analysis.Pass, tests []*ast.File) (listed []entry, ok bool) {
 	variable, _ := pass.Pkg.Scope().Lookup(census).(*types.Var)
 	if variable == nil {
@@ -274,9 +252,6 @@ func censusEntries(pass *analysis.Pass, tests []*ast.File) (listed []entry, ok b
 	return listed, true
 }
 
-// recordedReads is the name each record("<name>", ...) call of graphReads gives the read it
-// records: the viewer reads the census runs. A call whose name the rule cannot read as a string
-// constant is reported where it is.
 func recordedReads(pass *analysis.Pass, tests []*ast.File) map[string]bool {
 	recorded := map[string]bool{}
 	for _, file := range tests {

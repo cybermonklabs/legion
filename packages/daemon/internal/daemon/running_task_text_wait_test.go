@@ -1,12 +1,13 @@
 // A later version of an owner's plan that changes only the text of a task, given while the task's
 // next start waits: on a parent's open children in awaiting_children, on an admission slot, or,
-// for an owner-step, on the outbox's retry of its publish.
+// for an owner-step, on the outbox's retry of its first publish.
 // Each test boots the whole daemon over the real Dispatch of this package's tests (ownerStepsRig,
 // owner_steps_rig_test.go), makes its issue a parent with a real Dispatch child filed under it and
 // released by its architect, and reads what the daemon delivers after the version: the prompt the
 // start sends the role's own connection (takeText), or the owner-step notice the outbox publishes
 // to the owner's role topic. Each ends with the new text in the owner's part and the line the
-// workflow adds after that part, and holds no old text. A parent's held testing start, whose task
+// workflow adds after that part, and holds no old text, but for an owner-step's retry after its
+// first publish, which sends that publish's text again. A parent's held testing start, whose task
 // ends with the base-merge sentence, is running_task_text_parent_test.go's.
 package daemon
 
@@ -343,17 +344,19 @@ func TestTheOwnersAcceptanceAfterAMergeDuringTheWaitTellsTheLaterText(t *testing
 	holdsTextThen(t, "returned owner-step", after[0].Payload, two, mergedDuringTheWait(r.key, child, number), one)
 }
 
-// A version given after the return and before the publish of the owner-step. Issue A waits in
-// awaiting_children holding accepting after its own pull request merged, and the owner has given
-// version 2, "Text two" (acceptingWaitsAfterItsMerge). The owner's role topic refuses every publish
-// of A's owner-step from then on. A's child merges and A goes back to accepting: the return queues
-// its owner-step, and the publish the topic refuses holds "Text two". Then the owner gives version
-// 3, "Text three", and a later publish the topic still refuses holds "Text three": the row is
-// leased to one attempt at a time, so every attempt after that one reads version 3. Then the topic
-// takes publishes again: the owner-step the outbox publishes on its retry holds "Text three", then
-// the sentence that names the child that merged, and neither earlier text. A notice that took its
-// text when the return queued it, rather than at its publish, goes out with "Text two".
-func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) {
+// A version given after the owner-step's first publish leaves its retries as they were. Issue A
+// waits in awaiting_children holding accepting after its own pull request merged, and the owner
+// has given version 2, "Text two" (acceptingWaitsAfterItsMerge). The owner's role topic refuses
+// every publish of A's owner-step from then on. A's child merges and A goes back to accepting: the
+// return queues its owner-step, and its first publish, which the topic refuses, holds "Text two",
+// the text the plan in force gives at that publish. Then the owner gives version 3, "Text three".
+// A publish the topic refuses can still have been stored by the listener, which names a daemon's
+// message by its key and its bytes, so every later attempt of the row sends the bytes of its first
+// publish (firstPublish): the publishes refused after version 3, and the one the outbox publishes
+// once the topic takes publishes again, hold "Text two", then the sentence that names the child
+// that merged, and neither "Text one" nor "Text three". A row that took its text again at each
+// attempt would send "Text three", which the listener stores as a second owner-step.
+func TestAnOwnerStepRetriedAfterALaterVersionSendsTheTextOfItsFirstPublish(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	const one, two, three = "Text one", "Text two", "Text three"
@@ -377,18 +380,18 @@ func TestAVersionBetweenTheReturnAndThePublishReachesTheOwnerStep(t *testing.T) 
 	holdsTextThen(t, "refused owner-step", reason, two, merged, one)
 
 	r.textVersion(plan, two, three, 3)
-	var refusedLater string
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused publish of "+r.key+"'s owner-step that holds "+three, func() bool {
-		for _, publish := range r.notices.refusedOn(topic)[refused+1:] {
-			if _, reason := decodeNotice(t, publish.Payload); strings.Contains(reason, "\n"+three+"\n") {
-				refusedLater = reason
-				return true
-			}
-		}
-		return false
+	before := len(r.notices.refusedOn(topic))
+	var retried []listenerPublish
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "a refused publish of "+r.key+"'s owner-step after version 3", func() bool {
+		retried = r.notices.refusedOn(topic)[before:]
+		return len(retried) > 0
 	})
-	holdsTextThen(t, "refused owner-step after version 3", refusedLater, three, merged, one)
+	for _, publish := range retried {
+		_, reason := decodeNotice(t, publish.Payload)
+		holdsTextThen(t, "owner-step refused after version 3", reason, two, merged, one)
+		holdsTextThen(t, "owner-step refused after version 3", reason, two, merged, three)
+	}
 	r.notices.refuseFirstOf(topic, summary, 0)
-	after := r.ownerStepsAfter(told, two)
-	holdsTextThen(t, "returned owner-step published after version 3", after[0].Payload, three, merged, one)
+	after := r.ownerStepsAfter(told, three)
+	holdsTextThen(t, "returned owner-step published after version 3", after[0].Payload, two, merged, one)
 }

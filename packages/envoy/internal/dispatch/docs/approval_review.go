@@ -155,16 +155,6 @@ func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, ar
 	})
 }
 
-// queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
-// the insert's callback, as the batch runs, rather than as the review is queued, and with
-// carriesVersion, the version of the approval a carry stands for (approvalOrigin), which
-// writeCarriedReview alone passes, and nil for every other review.
-//
-// The insert names carries_version every time, null included: the column's default, 0, is for the
-// release before this one, whose insert names no carries_version, and its insert trigger
-// (migration 20261130181700) gives such a row its carry by the rule that reads that release's
-// carries. A review of this release is a carry only where its own carry says so, whatever its
-// reason's words, so its insert never takes the default.
 func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
@@ -204,18 +194,10 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			Reason:         reason,
 			AskID:          askID,
 			ParentIssueKey: parentIssueKey,
-			// content_sha256 and content_sha256_source are not set here: the insert's trigger
-			// derives them, and the statement after this append writes them into this payload.
 		},
 	), func(appended model.Event) { event = appended }); err != nil {
 		return fmt.Errorf("append %s: %w", eventType, err)
 	}
-	// The digest of the bytes the review approves is the row's, which the insert's trigger wrote
-	// (migration 20261105084017), and the event's payload must carry the same two values. Nothing
-	// of this batch is read in Go before the event is appended - the write phase sends every
-	// statement back to back - so the payload takes them in SQL, from the row this batch
-	// inserted, as the event's own sequence is taken. A carry needs it that way: it pins a
-	// version this same batch writes, so no read before the batch could know the digest at all.
 	b.Queue("record the approved bytes' digest on "+eventType, `
 		update events set payload = payload || jsonb_build_object(
 			'content_sha256', review.content_sha256,
@@ -284,8 +266,6 @@ func FillReviewContentHashes(ctx context.Context, q store.Queryer) (ReviewHashFi
 	return result, nil
 }
 
-// latestApprovedReviewQuery selects the newest approval by a person of the document $1 names.
-// It reads artifact_reviews_by_artifact_event_seq in ReviewOrder rather than sorting reviews.
 const latestApprovedReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
@@ -294,9 +274,6 @@ const latestApprovedReviewQuery = `
 	limit 1
 `
 
-// newestReviewQuery selects the newest review of the document $1 names, in any state. Like the
-// one above it reads one row from artifact_reviews_by_artifact_event_seq (migration 0120), the
-// index in ReviewOrder's own order, rather than sorting every review of the document.
 const newestReviewQuery = `
 	select ` + ReviewColumns + `
 	from artifact_reviews
@@ -335,9 +312,6 @@ func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
 
-// namedDocumentsApproved is NamedDocumentsApproved with the reviews ledger has queued and not yet
-// written (Ledger.PendingReview) read in place of the stored newest review of the documents they
-// review: a queued review is newer than every stored one. A nil ledger queues none.
 func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool, ledger *Ledger) (bool, error) {
 	for _, document := range documents {
 		if document.ArtifactID == known {
@@ -363,10 +337,6 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 	return true, nil
 }
 
-// changesRequestedSince reports whether anyone requested changes on review's document after
-// review was given, in the order the two events committed: by their sequences when both carry one,
-// else a sequenced request after one that carries none, and by time and id when neither does
-// (ReviewOrder's rule, read one row at a time).
 func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
 	var requested bool
 	if err := q.QueryRow(ctx, `
@@ -386,10 +356,6 @@ func changesRequestedSince(ctx context.Context, q store.Queryer, review model.Ar
 	return requested, nil
 }
 
-// reviewedArtifact is the document a carry reviews, by its name and issue, and the spec of that
-// issue ("" for a project document and for an issue that holds none), read in the same statement:
-// the question map document of an approval request of the issue, which the ask.answered of a
-// carry that answers the request names (answerApprovalAsk, refs.AskScopeOf).
 func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, string, error) {
 	artifact := model.Artifact{ID: artifactID}
 	var spec *string
@@ -400,8 +366,6 @@ func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (
 	return artifact, stringOf(spec), nil
 }
 
-// newestReview runs a query selecting ReviewColumns of at most one row and returns that review,
-// nil when the query selects none; what names the read in the error any other failure wraps.
 func newestReview(ctx context.Context, q store.Queryer, what, query string, args ...any) (*model.ArtifactReview, error) {
 	review, err := ScanReview(q.QueryRow(ctx, query, args...))
 	if err == nil {

@@ -429,14 +429,17 @@ placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:toke
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
-when the placeholder it answers is not of the form the broker mints a result grant's in
-(`agent-secrets-placeholder-result-` and 32 letters and digits), since it goes into the child's
-environment and, in a GitHub job, into the job's log, and nothing when `DISPATCH_URL` names a host
-the grant does not bind, or is not `https` on port 443,
+when the placeholder it answers is not of the form the broker mints a result grant's in, and
+nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
-(`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
-for the proxy's password. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
+(`GITHUB_ACTIONS=true`) it first prints an `::add-mask::` line for the placeholder, one for the
+proxy's password where the broker answers a password of its own, and one for the proxy's basic
+credential, so the job's log shows `***` for each. The broker client that makes the trade
+(`internal/cipherclient`) refuses a placeholder not of that form, `agent-secrets-placeholder-result-`
+and 32 letters and digits, and a proxy password of its own that is not 22 to 43 letters, digits and
+dashes: a line break in either would end its `::add-mask::` line and let the broker's answer write
+workflow commands of its own after it. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
 proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
 proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
 approval is used. A refused, expired or lost grant never changes to a session's identity.
@@ -828,9 +831,15 @@ cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
-To exercise the pilot socket with both stock clients on Linux, set
-`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
-`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
+
+```sh
+bazel test //packages/envoy/cmd/cipher:cipher_github_session_test
+```
+
+For a native Go run on Linux, set `GH_PILOT_TEST_BIN` to the absolute paths of both stock
+clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL` to a test
+PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
 go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v

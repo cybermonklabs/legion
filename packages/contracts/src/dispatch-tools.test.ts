@@ -170,12 +170,12 @@ const validCalls = {
   dispatch_read: { issue: "DSP-1" },
   dispatch_search: { query: "astrolabe" },
   dispatch_related: { project: "CORE", title: "Retry failed webhook deliveries" },
+  dispatch_config: { action: "get", setting: "legion-daemon", project: "CORE" },
   dispatch_next_issue: { project: "CORE" },
   dispatch_delivery_rank: { project: "CORE", body: { returned: [], starting: [] } },
   dispatch_issues: { project: "ACME" },
   dispatch_project: { key: "CORE", name: "Core" },
   dispatch_projects: {},
-  dispatch_project_update: { project: "CORE", proven_sessions: "off" },
   dispatch_priorities: { project: ["DSP"] },
   dispatch_architecture_sync: { project: "CORE" },
   dispatch_architecture_source: specFor("dispatch_architecture_source").example,
@@ -322,12 +322,12 @@ describe("dispatchToolSpecs", () => {
       "dispatch_read",
       "dispatch_search",
       "dispatch_related",
+      "dispatch_config",
       "dispatch_next_issue",
       "dispatch_delivery_rank",
       "dispatch_issues",
       "dispatch_project",
       "dispatch_projects",
-      "dispatch_project_update",
       "dispatch_priorities",
       "dispatch_architecture_sync",
       "dispatch_architecture_source",
@@ -360,6 +360,56 @@ describe("dispatchToolSpecs", () => {
     >) {
       expect(schemaFor(name).safeParse(args).success, name).toBe(true);
     }
+  });
+
+  test("config validates new-issue values and has no per-project rank order", () => {
+    const schema = schemaFor("dispatch_config");
+    for (const call of [
+      { action: "get", setting: "delivery-rank-order", project: "CORE" },
+      { action: "set", setting: "delivery-rank-order", value: "priority_first", project: "CORE" },
+      { action: "unset", setting: "delivery-rank-order", project: "CORE" },
+    ]) {
+      expect(
+        schema.safeParse(call).error?.issues.map((issue) => issue.message),
+        JSON.stringify(call)
+      ).toEqual(["Unknown setting delivery-rank-order."]);
+    }
+    for (const value of ['{"label":"new","session":"sess-1"}', '{"label":"","session":""}']) {
+      expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(true);
+    }
+    for (const value of [
+      "{}",
+      '{"label":"new"}',
+      '{"label":1,"session":""}',
+      "[]",
+      "null",
+      "bad",
+      '{"label":"new","session":"sess-1","actor":0}',
+      '{"label":"new","session":"sess-1","Actor":{"kind":"session","id":"S2"}}',
+      '{"label":"new","session":"sess-1","ACTOR":{"kind":"session","id":"S2"}}',
+      '{"label":"new","session":"sess-1","Label":"other"}',
+      '{"label":"new","session":"sess-1","__proto__":{"actor":"S2"}}',
+      '{"label":"new","session":"sess-1","constructor":"x"}',
+      '{"label":"new","session":"sess-1","write_recipients":[]}',
+    ]) {
+      expect(schema.safeParse({ action: "set", setting: "new-issue", value }).success).toBe(false);
+    }
+    expect(schema.safeParse({ action: "unset", setting: "new-issue" }).success).toBe(true);
+  });
+
+  test("config validates project scope at the command boundary", () => {
+    const schema = schemaFor("dispatch_config");
+    expect(schema.safeParse({ action: "get", setting: "legion-daemon" }).success).toBe(false);
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "bad" }).success
+    ).toBe(false);
+    expect(schema.safeParse({ action: "get", setting: "new-issue", project: "CORE" }).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "CORE" }).success
+    ).toBe(true);
+    expect(schema.safeParse({ action: "list", project: "bad" }).success).toBe(false);
   });
 
   // An empty key is the value where this rule and `dispatch_search`'s differ: a search takes `""`
@@ -464,26 +514,10 @@ describe("dispatchToolSpecs", () => {
     expectNotAProjectKey(schema, [{ project: "infra" }, { project: "" }]);
   });
 
-  test("dispatch_project_update takes a project key and on or off, and nothing else", () => {
-    const schema = schemaFor("dispatch_project_update");
-
-    for (const proven_sessions of ["on", "off"]) {
-      expect(schema.safeParse({ project: "CORE", proven_sessions }).success, proven_sessions).toBe(
-        true
-      );
-    }
-    expect(schema.safeParse({ project: "CORE" }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: true }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: "yes" }).success).toBe(false);
-    expect(schema.safeParse({ project: "CORE", proven_sessions: "on", name: "Core" }).success).toBe(
-      false
+  test("project-update is not offered as a tool", () => {
+    expect(dispatchToolSpecs.map((spec): string => spec.name)).not.toContain(
+      "dispatch_project_update"
     );
-    // An empty key would send `PUT /api/v1/projects//proven-sessions`, so it is refused like any
-    // other.
-    expectNotAProjectKey(schema, [
-      { project: "core", proven_sessions: "on" },
-      { project: "", proven_sessions: "off" },
-    ]);
   });
 
   test("dispatch_search rejects a one-character query and a limit above 50", () => {
@@ -578,37 +612,18 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  // Each mode of the cross-field check takes its own valid call and refuses, by the check's one
-  // message, a field its mode does not take or a repository that is not owner/name.
   test.each(["dispatch_architecture_source", "dispatch_spec_source"] as const)(
-    "%s takes add, list and remove each with its own fields, refusing anything else by name",
+    "%s lists sources but refuses writes and write-only fields",
     (name) => {
       const schema = schemaFor(name);
-
+      expect(schema.safeParse({ action: "list", project: "CORE" }).success).toBe(true);
       for (const call of [
         { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-        { action: "list", project: "CORE" },
         { action: "remove", project: "CORE", repo: "acme/infra" },
-      ]) {
-        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(true);
-      }
-      for (const call of [
         { action: "list", project: "CORE", repo: "acme/infra" },
         { action: "list", project: "CORE", branch: "main" },
-        { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
-        { action: "add", project: "CORE", repo: "acme/infra" },
-        { action: "add", project: "CORE", repo: "acme/infra", branch: " " },
-        { action: "add", project: "CORE", repo: "acme", branch: "main" },
-        { action: "remove", project: "CORE", repo: "acme" },
-        { action: "add", project: "CORE", repo: "acme/infra/extra", branch: "main" },
       ]) {
-        const refused = schema.safeParse(call);
-        expect(
-          refused.error?.issues.map((issue) => issue.message),
-          JSON.stringify(call)
-        ).toEqual([
-          "add names repo as owner/name and a branch; remove names repo alone; list names neither.",
-        ]);
+        expect(schema.safeParse(call).success, JSON.stringify(call)).toBe(false);
       }
     }
   );
@@ -1382,11 +1397,12 @@ describe("dispatchToolSpecs", () => {
   // beside the count and the form.
   test("dispatch_comment refuses a repeated mention target in Dispatch's words", () => {
     const repeat = "mentions must not repeat a target";
-    const form = "mention target must be role:<name> or session:<id>";
+    const form = "mention target must be role:<name>, session:<id>, or person:<login>";
     const schema = schemaFor("dispatch_comment");
     for (const [mentions, refusal] of [
       [["role:architect", "role:architect"], repeat],
       [["session:s1", "role:architect", "session:s1"], repeat],
+      [["person:bob@example.com", "role:architect", "person:bob@example.com"], repeat],
       [["role:architect", "role:architect", "user:alice"], repeat],
       [["role:architect", "user:alice", "role:architect"], form],
     ] as const) {
@@ -1406,6 +1422,54 @@ describe("dispatchToolSpecs", () => {
     ).toBe(true);
     const comment: DispatchToolSpec = specFor("dispatch_comment");
     expect(comment.validation?.message).toContain(`and ${repeat}.`);
+  });
+
+  test("dispatch_comment accepts person targets with canonical logins", () => {
+    const schema = schemaFor("dispatch_comment");
+    const mentions = [
+      "role:architect",
+      "person:bob@example.com",
+      "session:ses_01-AB",
+      "person:bo.b_2%+'-@eng.example.com",
+    ];
+    expect(schema.safeParse({ issue: "DSP-1", body: "Over to you.", mentions })).toMatchObject({
+      success: true,
+      data: { mentions },
+    });
+  });
+
+  test.each([
+    "person:Bob@example.com",
+    "person:bob@Example.com",
+    "person:bob@example",
+    "person:@example.com",
+    "person:bob@example..com",
+    "person:bob@example.com\n",
+    "person:bob@example.com/path",
+  ])("dispatch_comment refuses a malformed login: %j", (target) => {
+    const result = schemaFor("dispatch_comment").safeParse({
+      issue: "DSP-1",
+      body: "Over to you.",
+      mentions: [target],
+    });
+    expect(result.error?.issues.map((issue) => issue.message)).toEqual([
+      "mention target must be role:<name>, session:<id>, or person:<login>",
+    ]);
+  });
+
+  test("dispatch_comment applies its delivery cap only to roles and sessions", () => {
+    const schema = schemaFor("dispatch_comment");
+    const comment = { issue: "DSP-1", body: "Over to you." };
+    const people = Array.from({ length: 11 }, (_, index) => `person:member${index}@example.com`);
+    const agents = Array.from({ length: 9 }, (_, index) => `session:s${index}`);
+    const mentions = [...agents, ...people, "role:architect"];
+    expect(schema.safeParse({ ...comment, mentions: people }).success).toBe(true);
+    expect(schema.safeParse({ ...comment, mentions }).success).toBe(true);
+    expect(
+      schema
+        .safeParse({ ...comment, mentions: [...mentions, "role:controller"] })
+        .error?.issues.map((issue) => issue.message)
+    ).toEqual(["mentions allow at most 10 targets"]);
   });
 
   // The reason is the close's note, so the tool takes it in the same call, posts it before the

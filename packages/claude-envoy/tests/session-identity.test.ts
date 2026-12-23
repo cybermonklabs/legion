@@ -57,9 +57,6 @@ test("writes a separate role record for each session, including dotted and slash
   }
 })
 
-// The file name carries the session id alone, so the writing process has to be in the record:
-// two `claude` processes share one state directory the moment a second resumes a live session's
-// id (dispatch://INFRA-783).
 test("a role record carries the process that wrote it, and one written before it still loads", async () => {
   const stateDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-role-record-"))
   try {
@@ -114,10 +111,6 @@ test("pruning removes handoff directories whose Claude process is gone and keeps
   const stateDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-prune-"))
   try {
     const live = sessionHandoffDirectory(stateDirectory, process.pid)
-    // The id of a process that is gone: a child this test started and waited for. The machine
-    // answers that id gone (ESRCH) until it hands the id to another process, which it does only
-    // once its ids have wrapped around. The id is below pid_max, as every id the machine hands out
-    // is, so a sweep that calls an id gone by its range and not by asking the machine keeps it.
     const dead = sessionHandoffDirectory(stateDirectory, Bun.spawnSync(["true"]).pid)
     const junk = join(stateDirectory, "sessions", "not-a-pid")
     for (const directory of [live, dead, junk]) await mkdir(directory, { recursive: true })
@@ -153,12 +146,6 @@ test("pruning drops title files older than the age, keeps fresh ones, and tolera
   }
 })
 
-// Only one path removes a role file by hand (a soft setRole another live session holds off,
-// never any answer of the publish route), and the handoff prune cannot reach one: it walks
-// `sessions/<pid>/` and asks about a pid, while a role file is keyed by session id. The record
-// of the session running the sweep is never dropped, whatever its age: at startup, before any
-// heartbeat has touched it, age alone would expire the record of the very session that is
-// running.
 test("pruning drops role files older than the age, keeps fresh ones and the sweeper's own, and tolerates no directory", async () => {
   const stateDirectory = await mkdtemp(join(tmpdir(), "claude-envoy-roles-"))
   try {

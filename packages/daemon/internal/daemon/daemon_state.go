@@ -208,10 +208,8 @@ type source struct {
 	// noPluginInstall over this daemon's configuration), the term of the stale-plugin lane's
 	// rule that the claim itself does not carry and that State needs to count the lane's work
 	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only a source
-	// a test builds by hand reads as: serve sets it over the daemon's own configuration. It reads
-	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
-	// since State runs inside that transaction.
-	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
+	// a test builds by hand reads as: serve sets it over the daemon's own configuration.
+	noPluginInstall func(c supervise.Claim) bool
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -270,7 +268,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
-		noPluginInstall: stateNoPluginInstall(cfg),
+		noPluginInstall: noPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
@@ -418,13 +416,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	var noInstall func(context.Context, supervise.Claim) (bool, error)
-	if s.noPluginInstall != nil {
-		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
-	}
-	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall); err != nil {
-		return api.State{}, nil, fmt.Errorf("count the claims the stale-plugin lane has left to refresh: %w", err)
-	}
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended.

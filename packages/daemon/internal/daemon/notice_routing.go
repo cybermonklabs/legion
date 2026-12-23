@@ -246,7 +246,9 @@ type recomposedCatchUp struct {
 // from and in the same snapshot, so the answer is this attempt's text's own, and the delivery
 // marks it before that text is published (withheldKept, which says why the mark cannot wait for
 // the answer). A catch-up an earlier release queued with Decided and no Kept is told as its row
-// holds it. It is nil for every other notice. The transaction stays read-only.
+// holds it. It is nil for every other notice, and for a row that kept its first publish
+// (record.OutboxRow.FirstPublish), which sends that again (firstPublish). The transaction stays
+// read-only.
 func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, payload record.Notice) (record.Issue, treeSnapshot, *recomposedCatchUp, error) {
 	var issue record.Issue
 	var tree treeSnapshot
@@ -282,7 +284,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 			return err
 		}
-		if payload.CatchUp == nil {
+		if payload.CatchUp == nil || row.FirstPublish != nil {
 			return nil
 		}
 		state, reason, err := workflow.TreeCatchUp(ctx, tx, r.records, r.gatedSteps, issue)
