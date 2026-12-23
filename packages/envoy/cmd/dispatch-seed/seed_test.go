@@ -810,7 +810,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 // version, so a server of that release counts no seeded issue again; and the run ends owing
 // nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that
 // migration made from a database migrated to the head, since a test process has no checkout of
-// that release to migrate from: the one table, which no trigger, view or function names.
+// that release to migrate from: the one table, and what the later migrations made that reads it,
+// task_progress_owed (20261222175304), its owing function (20261222175306) and that function's two
+// triggers (20261222175307, 20261222175308), which a schema of that release has none of.
 //
 // Negative control: with writeDocument recording through docs.RecordTaskProgress whatever
 // the schema holds, the seed fails on the issue_task_progress_rules the database does not hold.
@@ -818,8 +820,13 @@ func TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table issue_task_progress_rules`); err != nil {
-		t.Fatalf("drop what 20261209152803 made: %v", err)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger task_progress_owe_versions on artifact_versions;
+		drop trigger task_progress_owe_issues on issues;
+		drop function task_progress_owe();
+		drop table task_progress_owed;
+		drop table issue_task_progress_rules`); err != nil {
+		t.Fatalf("drop what 20261209152803 and the migrations that read its table made: %v", err)
 	}
 	runs := seedAtOnce(t, oldSchemaScale, database)
 	if runs[0].taskProgressRules {
@@ -1076,9 +1083,9 @@ func assertSameRowCounts(t *testing.T, first, second *store.Store) {
 
 // readsAtOnce bounds the queries rowCountsOf, checksumsOf and assertNoSeededTimeAfterTheRead run
 // at once on one database, each on a connection of its pool, so a read waits on its slowest few
-// queries and not on the sum of them all. Eight is well under the 64 connections store.Open gives
-// a pool, and keeps the pair a comparison reads at once (readBothAtOnce) to 16 connections of the
-// server's limit, which the package's parallel tests share.
+// queries and not on the sum of them all. Eight is well under the shared pool's size
+// (store.sharedPoolSize), and keeps the pair a comparison reads at once (readBothAtOnce) to 16
+// connections of the server's limit, which the package's parallel tests share.
 const readsAtOnce = 8
 
 // rowCountsOf is the count of rows of each table of database's public schema, by table. The

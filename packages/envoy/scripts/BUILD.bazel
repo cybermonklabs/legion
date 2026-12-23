@@ -366,6 +366,11 @@ harness_test(
     ],
 )
 
+exports_files(
+    ["database-skips.sh"],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test-arm64: the reader contract of database-skips.sh, over the recorded test2json reports in
 # fixtures/database-skips/ (no go command, database or network).
 harness_test(
@@ -392,7 +397,8 @@ harness_test(
 )
 
 # Job test-arm64: forced-order.sh's refusal harness. The skip-only case runs go test -race
-# on hooktest/skiponly against a hooked NATS server. The other cases use a temporary module
+# on hooktest/skiponly against a hooked NATS server, and the -prepare cases build the hooked copy
+# for packages/envoy's workspace and run no test. The other cases use a temporary module
 # and a stand-in Go command for test output. Like the other forced-order targets, this runs
 # with declared Go and jq tools, the declared module proxy, and a copy of its declared sources.
 # keep
@@ -547,6 +553,7 @@ filegroup(
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
+        "database-skips.sh",
         "lib/exec-env.sh",
         "lib/nats-host.sh",
         "lib/pg-url.sh",
@@ -648,6 +655,15 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+# forced-order.sh, whose -prepare mode the sleep check runs, for its target
+# (//.github/scripts:check_test_sleeps).
+exports_files(
+    ["forced-order.sh"],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 
@@ -1091,7 +1107,8 @@ sh_binary(
 # The releases the cacheable two-build targets of //packages/envoy/cmd/dispatch hold, each the
 # directory build-dispatch-build.sh writes for the commit dispatch-build-pins.txt pins: the previous
 # release, which release-envoy-listener.yaml's release_publish moves on the branch release-pin, the
-# first-rollout release, the keyed-write rollback build, the rank-first build and the base release.
+# first-rollout release, the keyed-write rollback build, the rank-first build, the rollback floor and
+# the base release.
 # Each commit is fetched first, with its install and its Go modules (dispatch_release_source, the
 # one action that reads the network), and refused there unless it is a commit of main at or after
 # the floor release (FLOOR_COMMIT), then built from that alone with no network
@@ -1122,6 +1139,7 @@ sh_binary(
         ("previous", "PREVIOUS_RELEASE_COMMIT"),
         ("rank_first", "RANK_FIRST_COMMIT"),
         ("retry_rollback", "RETRY_ROLLBACK_COMMIT"),
+        ("rollback_floor", "ROLLBACK_FLOOR_COMMIT"),
     ]
 ]
 

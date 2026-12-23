@@ -38,11 +38,13 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
+# The configurations of the boundary check and the sleep check (//.github/scripts:dispatch_boundary,
+# //.github/scripts:check_test_sleeps).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
+        ".golangci-test-sleep.yml",
     ],
     visibility = [
         "//.github/scripts:__pkg__",

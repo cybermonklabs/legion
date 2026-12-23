@@ -2335,13 +2335,13 @@ on one Postgres and one NATS, and for the browser suite's cross-build run
 (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`), which drives one build's page against
 the other build's server. It extracts `git archive <commit>` into `<dir>/src`, so it makes no
 worktree or branch, and runs `bun install --frozen-lockfile --ignore-scripts`, the contracts'
-explicit `gen:go` and `build`, `bun run build:web`, the commit's own
+explicit `gen:go` and `build`, `bun --bun run build:web`, the commit's own
 `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go build -tags testhooks ./cmd/dispatch`
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`. The install, the codegen and
 the web app take the steps of that commit's own image build. The server does not: the image builds
 it untagged, as production runs it, and a two-build test starts the testhooks build.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
-`bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+`bun --bun run build:web` runs Vite on Bun, as the image does, whatever the commit's script says, and is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous" [--receipt <file>]
@@ -2471,8 +2471,8 @@ script or the tools change. The fetch is an action, not a repository rule, for t
 `go_module_proxy` is one: a repository is fetched again in every output base that analyzes a target
 holding it (measured: 2.7 GB and 247 s for one release), while an action's output is served from
 the cache. `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release` and `:dispatch_base_release` are
-the releases.
+`:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`, `:dispatch_rollback_floor_release`
+and `:dispatch_base_release` are the releases.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build` builds release
 N+1, this tree with shipped migrations edited, offline in one action from `dispatch_go_sources`, the
@@ -2492,10 +2492,11 @@ the target starts its own servers first (`bazel/go/services.bzl`).
 
 `//packages/envoy/cmd/dispatch` holds four. `dispatch_twobuild_previous_test` pairs this tree with
 the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build. It, `dispatch_twobuild_same_test` (this tree beside its own build) and
-`dispatch_basebuild_test` (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release,
-which `--base-build` links as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with
-a Postgres server of their own, and are cacheable.
+first-rollout build and the step rows against the pinned rollback floor. It,
+`dispatch_twobuild_same_test` (this tree beside its own build) and `dispatch_basebuild_test`
+(`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links
+as `$TMPDIR/base-dispatch`) hold every build, run in the sandbox with a Postgres server of their
+own, and are cacheable.
 `dispatch_twobuild_newest_release_test` pairs this tree with the newest release in its history (or
 the one a release dispatch names) and runs in the schedule and the release route. The two builders
 (`dispatch_previous_build`, `dispatch_first_rollout_build`) prepare a build no merge-group target
