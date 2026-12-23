@@ -61,7 +61,9 @@ const objectsPerPage = 100
 // either status is the *RateLimitError instead. Any other status is the error CheckResponse
 // makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
 // A rate limit's wait is read against time.Now; the client's own reads take it against its clock
-// (checkRepositoryResponseAt, limitNow).
+// (checkRepositoryResponseAt, limitNow). A raw read's caller that needs to know whether GitHub
+// refused the request's own credential, and when the hold the client recorded ends, reads with
+// Client.ReadLimited, since a raw answer this classifies says neither.
 func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }

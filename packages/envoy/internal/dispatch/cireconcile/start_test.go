@@ -511,6 +511,61 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 	}
 }
 
+// The CI rollups' read checks the shared limits on the App's scope and the installation's own,
+// exactly (Reconciler.limited, InForce), as GitHub budgets a query: a REST window's refusal, held
+// under its window scope (githubapp.WindowScope), holds only the REST routes that last answered on
+// that window, and stops no rollup query, while a row of the installation's own scope, a secondary
+// limit or a refusal that named no window, stops the rollups' read before its query, which names
+// that stop.
+func TestARollupReadIsHeldByTheInstallationsOwnRowAlone(t *testing.T) {
+	t.Parallel()
+	noCI, completed, uncarried := head(401), head(402), head(403)
+	for _, row := range []struct {
+		name   string
+		window bool
+	}{
+		{"a REST window's row", true},
+		{"the installation's own row", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			h.staleHead(uncarried, longAgo, h.runningRecord())
+			h.seedHead(gitHubRepository, completed.number, completed.sha, "open", longAgo.Add(time.Hour))
+			h.seedHead(gitHubRepository, noCI.number, noCI.sha, "open", longAgo.Add(2*time.Hour))
+			h.github.setCheckRuns(gitHubRepository, completed.sha,
+				atHead(gitHubRepository, completed.sha, checkRun(2, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:01:00Z")))
+			scope := githubapp.InstallationScope(h.github.installationID())
+			if row.window {
+				scope = githubapp.WindowScope(scope, "core", time.Now().Add(time.Hour))
+			}
+			if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+				t.Fatalf("record a limit under %s: %v", scope, err)
+			}
+			from := h.github.count()
+
+			h.pass()
+
+			queried := len(h.github.sincePath(from, graphQLPath))
+			rollups := startRollups(t, h)
+			failure, _ := rollups["error"].(string)
+			if row.window {
+				if queried != 1 {
+					t.Fatalf("the first pass sent %d rollup queries under %s, want its one", queried, scope)
+				}
+				return
+			}
+			if queried != 0 {
+				t.Fatalf("the first pass sent %d rollup queries under %s, want none", queried, scope)
+			}
+			if !strings.Contains(failure, "rate limit on "+scope) || !strings.Contains(failure, rollupsRead) {
+				t.Fatalf("the rollups line's error is %q, want the limit on %s ending the %s", failure, scope, rollupsRead)
+			}
+		})
+	}
+}
+
 // A new process's first pass reads a lone carried head whose record waits on an end GitHub's CI
 // rollup says has come, rather than stamping it. Beside a listener that marks records, the only
 // head an event left unread has a marked record that holds its run in progress, which carries the
@@ -763,7 +818,7 @@ func TestARollupQueryCanceledWaitingForItsSlotIsNotCounted(t *testing.T) {
 	go func() {
 		var read rollupRead
 		batch := []rollupHead{{owner: rowOwner, name: rowName, sha: "head"}}
-		_, more := r.queryRollups(ctx, token, r.GitHub.TokenScope(token), batch, &c, &read)
+		_, more, _ := r.queryRollups(ctx, token, r.GitHub.TokenScope(token), batch, &c, &read)
 		done <- more
 	}()
 	testwait.Receive(t, "the rollup read waiting to acquire a slot", limits.waiting)

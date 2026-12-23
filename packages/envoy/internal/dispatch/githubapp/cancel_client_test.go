@@ -575,7 +575,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 	}
 
 	// A limit on the primary App holds its JWT calls and none of the cancel App's.
-	if err := ledger.Record(ctx, AppScope, time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, AppScope, time.Hour); err != nil {
 		t.Fatalf("record the primary App's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, AppScope)
@@ -622,7 +622,7 @@ func TestCancelAppLimitsAreIndependent(t *testing.T) {
 
 	// Each App's token calls are held under its own installation's scope.
 	ratelimittest.PassLimits(t, database)
-	if err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour); err != nil {
+	if _, err := ledger.Record(ctx, InstallationScope(cancelTestInstallation), time.Hour); err != nil {
 		t.Fatalf("record the cancel installation's limit: %v", err)
 	}
 	ratelimittest.HoldLimits(t, database, stagedAhead, InstallationScope(cancelTestInstallation))

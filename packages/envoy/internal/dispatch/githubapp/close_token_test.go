@@ -208,9 +208,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"CreateCheckRun": true, "CreateIssueComment": true, "DeliveryPage": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "GraphQLTimed": true, "HasCommit": true,
 		"Repository": true, "RepositoryAuthority": true, "RepositoryAuthorityREST": true,
-		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
+		"Installation": true, "Installed": true, "KnownRepositoryInstallation": true, "ListInstallations": true, "ListIssueCommentsSince": true,
+		"NewestIssueCloseEventSince": true, "RateBucket": true, "RateSnapshot": true, "Read": true, "ReadConditionalWithin": true,
+		"ReadInstallations": true, "ReadLimited": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
 		"Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
@@ -268,6 +268,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListWorkflowRunJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunJobs(ctx, "acme", "web", 5, 100, nil, noActionsItems)
+		}},
+		{"ListWorkflowRunJobsOfEveryAttempt", "", "", func(ctx context.Context, c *Client) error {
+			return c.ListWorkflowRunJobsOfEveryAttempt(ctx, "acme", "web", 5, 100, nil, noActionsItems)
 		}},
 		{"ListWorkflowRunAttemptJobs", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunAttemptJobs(ctx, "acme", "web", 5, 1, 100, nil, noActionsItems)

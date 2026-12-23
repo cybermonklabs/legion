@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -155,8 +156,13 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send(200, "/repos/fixture/private", "fixture-first-token", "core", 0, 0, reset)
 	send(200, "/repos/fixture/private", "fixture-invalid-token", "core", 99, 100, reset)
 	send(200, "/repos/fixture/private", "fixture-first-token", "private-resource-label", 99, 100, reset)
-	if own, _ := counter.Own("101"); own[githubrate.Other] != 4 {
-		t.Errorf("legacy core count = %v, want the three in-window calls and the idle answer", own)
+	windows, _, _, _ := counter.Snapshot("101")
+	if len(windows) != 2 || !windows[0].Reset.Equal(reset) || windows[0].Own[githubrate.Other] != 4 ||
+		!windows[1].Reset.Equal(otherReset) || windows[1].Own[githubrate.Other] != 2 {
+		t.Errorf("core windows = %+v, want four calls on the first reset (including the idle answer) and two on the second", windows)
+	}
+	if own, _ := counter.Own("101"); own[githubrate.Other] != 6 {
+		t.Errorf("legacy core count = %v, want the sum of both live windows", own)
 	}
 
 	first := `{installation="101",resource="core",source="response",window_slot="0"}`
@@ -779,18 +785,27 @@ func requireQuotaLine(t *testing.T, text, want string) {
 type quotaTestHold struct {
 	scope string
 	wait  time.Duration
+	until time.Time
 }
 
-func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
-	if h.scope == scope {
-		return h.wait, time.Time{}, nil
+func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	if h.wait > 0 && slices.Contains(scopes, h.scope) {
+		return ratelimit.Limit{Scope: h.scope, Wait: h.wait, Until: h.until}, true, nil
 	}
-	return 0, time.Time{}, nil
+	return ratelimit.Limit{}, false, nil
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) error {
-	h.scope, h.wait = scope, wait
-	return nil
+func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	limit, found, err := h.InForce(ctx, scope)
+	if found {
+		return []ratelimit.Limit{limit}, nil
+	}
+	return nil, err
+}
+
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
+	h.scope, h.wait, h.until = scope, wait, time.Now().Add(wait)
+	return ratelimit.Limit{Scope: scope, Wait: wait, Until: h.until}, nil
 }
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {

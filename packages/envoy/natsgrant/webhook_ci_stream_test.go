@@ -8,6 +8,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -18,14 +19,16 @@ func ciEventsAdmits(publish []string, subject string) bool {
 }
 
 // The webhook listener's two grants end their publish list with the CI events stream's info and
-// create, after Listener's and ListenerHost's lists, since the webhook listener creates that
-// stream when it is absent. No entry admits the stream's update, which would let the listener
-// change a stream the topology table owns, nor its stored-message get, delete or purge. The
-// control is a grant of every stream call, which admits each of them.
+// create, after Listener's and ListenerHost's lists and the webhook redelivery bucket's KV calls
+// (KVWrite), since the webhook listener creates that stream when it is absent. No entry admits the
+// stream's update, which would let the listener change a stream the topology table owns, nor its
+// stored-message get, delete or purge. The control is a grant of every stream call, which admits
+// each of them.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
 	created := []string{"$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	redelivery := KVWrite(bus.WebhookRedeliveryBucket)
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
@@ -37,9 +40,11 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 		"WebhookListenerHost": {ListenerHost("example-hub"), WebhookListenerHost("example-hub")},
 	} {
 		base, grant := pair[0], pair[1]
-		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(created), "%s publish adds nothing to its listener set's", name)
+		require.GreaterOrEqual(t, len(grant.Publish), len(base.Publish)+len(redelivery)+len(created), "%s publish adds nothing to its listener set's", name)
 		require.Equal(t, base.Publish, grant.Publish[:len(base.Publish)], "%s publish begins with its listener set's", name)
-		require.Equal(t, created, grant.Publish[len(base.Publish):len(base.Publish)+len(created)], "%s publish after its listener set's", name)
+		added := grant.Publish[len(base.Publish):]
+		require.Equal(t, redelivery, added[:len(redelivery)], "%s publish after its listener set's", name)
+		require.Equal(t, created, added[len(redelivery):len(redelivery)+len(created)], "%s publish after the redelivery bucket's", name)
 		for _, subject := range forbidden {
 			require.False(t, ciEventsAdmits(grant.Publish, subject), "%s publish admits %s", name, subject)
 		}

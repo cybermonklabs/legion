@@ -428,8 +428,8 @@ func leaveSpendsStackedWaits(status string) bool { return status != record.DoneS
 
 // Admission records the observed status after the workflow. A close at done still holds its
 // earlier status here, but its production check already needs the carry read it queued.
-// Deleting a leased row would not stop a call already on the wire; its lane would log it as
-// a row another lane finished.
+// Only rows not claimed since their last attempt may be dropped. A claimed row, with a
+// live or lapsed lease, ends in its own executor if nothing uses its read.
 func (e *Engine) dropUnreadRows(ctx context.Context, tx pgx.Tx, key, status string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

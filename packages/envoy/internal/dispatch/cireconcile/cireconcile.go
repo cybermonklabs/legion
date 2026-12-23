@@ -283,6 +283,7 @@ type Reconciler struct {
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
+	// one whose read a rate limit on its installation or one of its windows stopped (headHeld),
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
 	// beside the older listener, one it stamped, which its round reads again in turn (waits.go).
 	// markedAt is the newest time a
@@ -310,10 +311,22 @@ type Reconciler struct {
 	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
 	// repositories projects default to with the App's installations (checkApp). startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
-	// takes up. Only Pass touches them.
-	githubNames  map[string]string
-	appCheckedAt time.Time
-	startRead    bool
+	// takes up. carriedRepairs is the heads a start read found carried whose record waits on an
+	// end GitHub's rollup says has come (unreadHead.readCarried), each with when a read of the
+	// heads last listed it, which every pass reads whole until one wrote what it read
+	// (takeUpHead), whichever pass takes them up, and forgets once no read of the heads has listed
+	// it for heldForget and the pass waits on it no more (forgetRepairs). deferredRollups is
+	// the heads whose rollup a rate limit kept the start read from asking, each with the limit's
+	// end, which a later pass's start read asks at or after it (dueRollups). Only Pass touches
+	// them.
+	githubNames     map[string]string
+	appCheckedAt    time.Time
+	startRead       bool
+	carriedRepairs  map[headKey]time.Time
+	deferredRollups map[headKey]time.Time
+	// held is the rate limits that stopped a read of a head, which the pass and the verify loop
+	// both wait out (heldHeads). It keeps its own lock.
+	held heldHeads
 	// ciRuns is the state of each listing of a CI-results workflow's runs of a repository: its
 	// watermark, the creation time a pass lists that workflow's runs from (readRunsOf), never before
 	// CIResultsRetention ago, an unfinished sweep's resume position, when a listing last finished a
@@ -389,10 +402,16 @@ func (s *stop) endedThe(what string) error {
 // limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is
 // given, nil when none is. A read that fails leaves the pass to GitHub's own answers, as
 // githubapp.Client's own read before every request does: the limits are the database's, and
-// GitHub still answers each process's requests with the limit.
+// GitHub still answers each process's requests with the limit. The stop ends the row's wait left
+// (ratelimit.Limit.Wait, the database's own reckoning) after the Reconciler's clock (clock), as
+// every stop does (stopAt), so a head the row holds is read again on the clock every wait of the
+// Reconciler keeps, a test's included.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 	if r.Limits == nil {
 		return nil
+	}
+	if hooks := r.hooks; hooks != nil && hooks.ledgerRead != nil {
+		hooks.ledgerRead(under)
 	}
 	limit, found, err := r.Limits.InForce(ctx, under...)
 	if err != nil {
@@ -402,15 +421,19 @@ func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 	if !found {
 		return nil
 	}
-	return &stop{scope: limit.Scope, until: limit.Until}
+	return &stop{scope: limit.Scope, until: r.clock().Add(limit.Wait)}
 }
 
 // stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
 // githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
-// records nothing here; scope is what the request was budgeted under, which a limit GitHub
-// answered with rather than one already held does not carry. The stop ends the limit's wait after
-// the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a
-// moment of the test's own.
+// records nothing here. The stop's scope is the one the error carries, the window's where GitHub's
+// primary refusal named its window (githubapp.WindowScope); scope, what the request was budgeted
+// under, stands for an error that carries none. The stop ends the error's wait after the
+// Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a moment of
+// the test's own. That wait is the ledger row's (githubapp.RateLimitError.Wait): the row a hold
+// matched, or the row GitHub's answer was written to, whose end another process's longer wait for
+// the same limit may have moved past GitHub's own wait. It is read at the client's call, so the
+// stop can end a moment after the row, never before it.
 func (r *Reconciler) stopAt(err error, scope string) *stop {
 	limited, ok := githubapp.AsRateLimit(err)
 	if !ok {

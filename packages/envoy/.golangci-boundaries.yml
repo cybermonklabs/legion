@@ -162,12 +162,6 @@ linters:
       - path: ^cmd/dispatch/cireconcile\.go$ # bus.Client's Connection() and JS(): dispatch://INFRA-7179
         linters: [forbidigo]
         text: ^use of `[^`]*\.(Connection|JS)`
-      - path: ^cmd/dispatch/redeliver\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^cmd/dispatch/redeliver\.go$ # bus.Client's JS() and Conn: dispatch://INFRA-7179
-        linters: [forbidigo]
-        text: ^use of `[^`]*\.(JS|Conn)`
       - path: ^internal/dispatch/cireconcile/cireconcile\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
@@ -175,15 +169,6 @@ linters:
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|cistore)'
       - path: ^internal/dispatch/cireconcile/verify\.go$ # bus: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
-      - path: ^internal/dispatch/redeliver/index\.go$ # kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(kvwatch)'
-      - path: ^internal/dispatch/redeliver/state\.go$ # bus and kvwatch: dispatch://INFRA-7179
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|kvwatch)'
-      - path: ^internal/dispatch/redeliver/sweep\.go$ # bus: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
       - path: ^internal/dispatch/delivery/window_checks\.go$ # cistore: dispatch://INFRA-7179
@@ -198,6 +183,18 @@ linters:
       - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
+      # The carry of the webhook redelivery hold between the GitHub rate limits and the listener's
+      # bucket, and the gate that keeps the earlier Dispatch's sweep and the listener's from running
+      # at once, which go once no Dispatch build that runs the sweep itself may serve.
+      - path: ^cmd/dispatch/redelivery_hold\.go$ # bus and redeliver
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|redeliver)'
+      - path: ^cmd/dispatch/redelivery_hold\.go$ # bus.Client's JS()
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(JS)`
+      - path: ^cmd/dispatch/redelivery_gate\.go$ # bus and redeliver
+        linters: [depguard]
+        text: ^import 'github\.com/sjawhar/envoy/internal/(bus|redeliver)'
       # dispatch://INFRA-7401 moves the check states settler's one read of CI onto the copy of
       # the record the intake keeps, and with it the intake's watch of the record's writes.
       - path: ^internal/dispatch/api/check_states_ci\.go$ # cistore: dispatch://INFRA-7401

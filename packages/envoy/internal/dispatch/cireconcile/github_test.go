@@ -42,7 +42,10 @@ type fakeGitHub struct {
 
 	mu        sync.Mutex
 	installID int64
-	mints     int
+	// installs is the installation the lookup answers for a repository, keyed by the owner/repo a
+	// request names, installID for one it does not hold (installOn).
+	installs map[string]int64
+	mints    int
 	// repos answers GET /repos/{owner}/{repo}, keyed by the owner/repo the request names, which
 	// is not always the full_name the answer gives: a repository read under a name it has been
 	// renamed from answers with the name GitHub gives it now.
@@ -102,13 +105,24 @@ type fakeGitHub struct {
 	// answerCodes is the status one path is answered with in place of its route's answer, which
 	// is how a test makes GitHub give up on or refuse that one read (answerStatus).
 	answerCodes map[string]int
-	// countable makes every answer a route gives name GitHub's core counter and its reset, as
-	// GitHub's own answers do, so a client's rate counter counts the call (githubrate.Counter).
+	// countable makes every answer a route gives name GitHub's core counter and its reset, an
+	// hour on unless windows names its path, as GitHub's own answers do, so a client's rate
+	// counter counts the call (githubrate.Counter); its refusal (rateLimitNext) then names the
+	// same reset, the window its path's answers name, as GitHub's does. used, where above 0, is
+	// the X-RateLimit-Used each such answer names, which makes it the window its route last
+	// answered on (Counter.LastWindow). windows is how long after the stand-in's clock the
+	// window of a path resets (answerOnWindow): GitHub keeps several windows of one counter, the
+	// endpoint choosing which one charges a call.
 	countable  bool
+	used       int
+	windows    map[string]time.Duration
 	unmintable map[string]unmintableInstallation
 	// arrived is what runs when the next request to one path arrives, before it is answered
 	// (onRequest): a test's step taken while a read of GitHub is in flight.
 	arrived map[string]func()
+	// once is what answers the next request to one path in place of every other answer the
+	// stand-in gives it, its routes, limits and failures among them (answerOnce).
+	once map[string]http.HandlerFunc
 }
 
 type unmintableInstallation struct {
@@ -188,6 +202,9 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		f.mu.Lock()
 		_, known := f.repos[r.PathValue("owner")+"/"+r.PathValue("repo")]
 		installID := f.installID
+		if id, own := f.installs[r.PathValue("owner")+"/"+r.PathValue("repo")]; own {
+			installID = id
+		}
 		granted := maps.Clone(f.granted)
 		f.mu.Unlock()
 		if !known {
@@ -526,13 +543,23 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		queried = f.queried
 	}
 	status := f.answerCodes[r.URL.Path]
-	countable := f.countable
+	countable, used := f.countable, f.used
+	reset := f.coreReset()
+	if after, named := f.windows[r.URL.Path]; named {
+		reset = f.clock.Now().Add(after)
+	}
 	arrived := f.arrived[r.URL.Path]
 	delete(f.arrived, r.URL.Path)
+	once := f.once[r.URL.Path]
+	delete(f.once, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
 	if arrived != nil {
 		arrived()
+	}
+	if once != nil {
+		once(w, r)
+		return
 	}
 	if beforeAnswer != nil {
 		beforeAnswer(r)
@@ -542,7 +569,10 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+		if used > 0 {
+			w.Header().Set("X-RateLimit-Used", strconv.Itoa(used))
+		}
 	}
 	if stall {
 		if stalled != nil {
@@ -555,9 +585,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if limited {
-		// GitHub's own answer to an exhausted rate limit.
+		// GitHub's own answer to an exhausted rate limit: a countable answer's refusal names the
+		// window its answers name, and any other a reset 90 s on.
 		w.Header().Set("X-RateLimit-Remaining", "0")
-		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		if !countable {
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(90*time.Second).Unix(), 10))
+		}
 		w.WriteHeader(http.StatusForbidden)
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 		return
@@ -575,6 +608,21 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mux.ServeHTTP(w, r)
+}
+
+// coreReset is the reset a countable answer names, its refusal's too, where windows names no
+// window of its path: an hour after the stand-in's clock, which no test moves, so every such
+// answer names one window.
+func (f *fakeGitHub) coreReset() time.Time {
+	return f.clock.Now().Add(time.Hour)
+}
+
+// answerOnWindow makes every countable answer to path name a window of its own, which resets
+// after the stand-in's clock, its refusal's too.
+func (f *fakeGitHub) answerOnWindow(path string, after time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.windows, path, after)
 }
 
 // answer writes one JSON answer with the ETag of its body, or 304 and no body when the request
@@ -663,6 +711,14 @@ func (f *fakeGitHub) setRepository(name, fullName string, id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.repos[name] = fakeRepository{fullName: fullName, id: id}
+}
+
+// installOn makes the installation lookup of repository, the owner/repo a request names it by,
+// answer installation id: an App installed on two accounts, each with its own budget.
+func (f *fakeGitHub) installOn(repository string, id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.installs, repository, id)
 }
 
 // setPull makes one named-pull read answer with these fields.
@@ -766,6 +822,30 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// answerOnce answers the next request to path with answer alone, in place of every other answer
+// the stand-in gives it.
+func (f *fakeGitHub) answerOnce(path string, answer http.HandlerFunc) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	remember(&f.once, path, answer)
+}
+
+// cutShort answers with status, header and the first bytes of body, and then breaks the
+// connection: the answer declares body's whole length, and the reader meets an unexpected end of
+// its body, as an answer cut short in transit is.
+func cutShort(status int, header http.Header, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		for name, values := range header {
+			w.Header()[name] = values
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body[:len(body)/3])
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // onRequest runs step when the next request to path arrives, on the stand-in's own goroutine and

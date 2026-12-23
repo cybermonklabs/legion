@@ -52,9 +52,9 @@ type Shipping struct {
 //
 // A deploy's commit is its run's head where that is a whole commit, else the run id in hexadecimal,
 // padded to 40 (deployCommit); a pull request with no merge commit is attributed at its number in
-// hexadecimal, padded the same. An apply the timeline recorded already
-// (delivery.RecordProductionDeploys, which legionbench's load runs first) keeps its row, and its
-// pull requests are attributed to that row.
+// hexadecimal, padded the same. An apply the timeline recorded already (delivery.RecordProductionDeploys,
+// or the preceding build's pass on a schema before job observations) keeps its row, and its pull
+// requests are attributed to that row.
 //
 // It is the one writer of a linear history's attribution: deliveryseed.Write,
 // deliverytest.ShipAsALinearHistory and legionbench's load call it. The tests of package delivery

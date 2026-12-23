@@ -5,7 +5,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
   `internal/dispatch/mergebot/mergebotstore`,
-  `internal/dispatch/processes`, `internal/dispatch/redeliver`,
+  `internal/dispatch/processes`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/store/dpopreplay`, `internal/dispatch/store/peoplestore`,
   `internal/dispatch/store/projectowners`,
@@ -16,9 +16,9 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
+Those whose tests open a database (architecture, duty, events, files, mergebotstore, processes, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.MainEagerBuilt`, `storetest.Run`, `storetest.RunEager` or `storetest.RunEagerBuilt`, and `storetest.DefaultParallel` says why it is 4.
-Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
+Each test has a database of its own (`storetest.Open`) or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:
 Go resumes no parallel top-level test until every serial one has run.
 Each of these `storetest` harnesses has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
@@ -58,7 +58,7 @@ Each test reads the same memo's keys and generation error, but keeps its own Git
 `storetest.MainEager` makes `issueSessionsBootTemplate`, the filled template of `TestDispatchBootFillsIssueSessionsBeforeItStartsAReader`, before the tests run.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process shares:
-the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, `redeliver.FixJitter`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
+the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start` through it), the default logger or the log package's output (`logtest.SetDefault`), or a package variable (`fixJitter`'s `duty.JitterN`, processes' `HeartbeatInterval`, `PruneInterval` and `LiveWindow` through `setInterval` and `quickRegistry`, contracts' `githubEventKinds`).
 It also stays serial when it holds a wall-clock bound, a quiet window or a step a sleep orders, which the parallel tests' load could make it miss on a correct product or pass with the defect present; the comment names the span.
 A seam that takes the deciding clock out lets the test run beside the others.
 A wait for an event takes `testwait` (`Receive`, `Until`, `Context`), bounded only by the test binary's deadline, and a product bound the test does not mean to race takes `testwait.PastTheRun`.

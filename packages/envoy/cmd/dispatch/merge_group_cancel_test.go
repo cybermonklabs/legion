@@ -28,7 +28,8 @@ import (
 //     replacement are force-cancelled, each once across both processes, after one process alone
 //     read B's run by its ID; no process lists the workflow's runs, since every run's delivery was
 //     recorded. Every read and write of the cancel goes as the cancel App, on its installation,
-//     never as the primary App, whose own webhook redelivery sweep still goes as the primary App.
+//     never as the primary App, whose own rate reading still lists its installations as the
+//     primary App.
 //   - D, destroyed because it merged, makes no request at all.
 //   - C (dequeued) and F (no reason) are destroyed with their branches already gone. Once each has
 //     its first snapshot persisted, the process that took C's is stopped, mid-wait; the other takes
@@ -195,16 +196,16 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 		}
 	}
 
-	// The primary App stays configured, and its webhook redelivery sweep still goes as the primary
-	// App.
-	sweeps := run.awaitRequests(t, "the webhook redelivery sweep's listing", func(r groupCancelRequest) bool { return r.Kind == "sweep" })
-	for _, r := range sweeps {
+	// The primary App stays configured, and its rate reading, whose first pass runs at start,
+	// still lists the App's installations as the primary App.
+	listings := run.awaitRequests(t, "the rate reading's installation listing", func(r groupCancelRequest) bool { return r.Kind == "installations" })
+	for _, r := range listings {
 		if r.App != "primary" || r.Auth != "app_jwt" {
 			t.Errorf("%s went as %s %s, want the primary App's JWT", r, r.App, r.Auth)
 		}
 	}
 	for _, name := range groupCancelProcesses {
-		if line := `msg="dispatch: redelivering the GitHub App webhook's failed deliveries" client_id=` + groupCancelPrimaryClientID; !strings.Contains(run.processes[name].Output.String(), line) {
+		if line := `msg="dispatch: reading the GitHub rate counters of each installation of the App" client_id=` + groupCancelPrimaryClientID; !strings.Contains(run.processes[name].Output.String(), line) {
 			t.Errorf("%s did not log %s", name, line)
 		}
 	}

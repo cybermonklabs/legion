@@ -1,11 +1,19 @@
 // Package githubrate is the GitHub rate reading the Legion daemon and Dispatch both log: one JSON
 // line, github_rate_reading, for each installation of a GitHub App, with the used count, the limit
-// and the reset of the installation's REST core counter and its GraphQL counter, and the count of
-// the program's own calls on each counter since that counter's last reset, by caller kind. A
-// program may add to the line the GraphQL points its own calls spent on the installation since
-// that counter's last reset, as measured points and a point bound, and its calls under the App's
-// JWT since it started, each by caller kind (Reading.GraphQLPoints, Reading.GraphQLPointsBound,
-// Reading.AppJWT).
+// and the reset of the installation's REST core counter and its GraphQL counter as the reading's
+// own answer named them, the program's own calls on each counter by caller kind, summed over every
+// live window of that counter, and each live window apart (core_windows, graphql_windows). A
+// program may add to the line the GraphQL points its own calls spent on the installation in those
+// windows, as measured points and a point bound, and its calls under the App's JWT since it
+// started, each by caller kind (Reading.GraphQLPoints, Reading.GraphQLPointsBound, Reading.AppJWT).
+//
+// GitHub keeps several windows of one installation's counter at once, the endpoint choosing which
+// one charges a call, each with its own used count, limit and reset. A Counter keeps every live
+// window, each answer counted in the window whose first reset lies within ResetDrift of the
+// answer's reset, and each window until its own reset; an answer that names no window (an idle
+// one, one with no reset) opens none. It also remembers the window the last answer of each route
+// named (Route, Counter.LastWindow), the one thing a caller can know before a call of which window
+// that call lands on.
 //
 // GitHub budgets each installation, not each program, and gives no breakdown by caller. Its used
 // counts are REST requests or GraphQL points; the own counts are answered calls (Counter), a 304
@@ -15,11 +23,13 @@
 // program's own answers named, so a rise can hold points another holder spent between two of them.
 // An answer with no earlier used count of the program's own in its window to rise from, such as
 // the first of a window, adds its whole used count to the point bound instead: GitHub's count
-// since the reset includes that answer's own cost and every other holder's points. So each is an
-// upper bound of the points of the answers it counts, not their exact cost. Their sum is the
-// largest used count the program's own answers named in the window, so it bounds the points of
-// every own call GitHub charged up to that answer; a call charged after it, one whose answer named
-// no used count or never came, is in neither.
+// since the reset includes that answer's own cost and every other holder's points. Each rise and
+// each bound goes to the caller kind of the answer that made it, so a kind's figures are the rises
+// and bounds its answers made, not its own cost: a costly answer that arrives after another kind's
+// higher count adds nothing. Their sum over every kind, in each window, is the largest used count
+// the program's own answers named in it, so it bounds the points of every own call GitHub charged
+// up to that answer; a call charged after it, one whose answer named no used count or never came,
+// is in neither.
 //
 // Beside the reading, a Counter tells a recorder of every call it sees (Counter.SetRecorder),
 // whatever signs it and whatever budget GitHub names, for a program's metrics. A call whose
@@ -64,15 +74,13 @@ const (
 	BeforeReset = 45 * time.Second
 )
 
-// resetDrift bounds every accepted reset against the first reset of its still-live window.
-// A different window can begin only after the established window expires.
-const resetDrift = 5 * time.Minute
+// ResetDrift bounds how far an answer's reset may lie from a live window's first reset for the
+// answer to be that window's: an answer whose reset lies within ResetDrift of no live window's first
+// reset opens a window of its own.
+const ResetDrift = 5 * time.Minute
 
 // Msg is the message of the reading line, the name a log query filters on.
 const Msg = "github_rate_reading"
-
-// ConflictMsg is a diagnostic line, separate from a successful rate reading.
-const ConflictMsg = "github_rate_conflict"
 
 // Other is the caller kind of a call whose context no caller tagged (CallerOf).
 const Other = "other"
@@ -166,18 +174,22 @@ var rateLimitPaths = map[string]bool{"/rate_limit": true, "/api/v3/rate_limit": 
 
 // Counter counts the calls a program makes to GitHub. For the installation tokens it registered,
 // it counts the calls on each installation's core and GraphQL counters by caller kind, and the
-// GraphQL points they cost, measured or bounded, since each counter's last reset as GitHub's
-// answers name it (Own, OwnWithPoints), and notes the secondary limits GitHub answers those
-// tokens with (SecondaryUntil). It counts the calls the App's JWT signs by caller kind since it
-// was made (AppJWT), and tells its recorder of every call (SetRecorder). It keeps the SHA-256 of
-// each token it is given, never the token. It is the program's own: a secondary limit another
-// program, or another process of the same program, met is not in it.
+// GraphQL points they cost, measured or bounded, in each live window of each counter as GitHub's
+// answers name it (Own, Snapshot), and notes the secondary limits GitHub answers those tokens with
+// (SecondaryUntil). It keeps every live window of each counter, those of search and GitHub's other
+// resources among them, each until its own reset, remembers which window the last answer of each
+// route of each installation named (LastWindow), and matches a hold's window to it (MatchesWindow).
+// It counts the calls the App's JWT signs by caller kind since it was made (AppJWT), and tells its
+// recorder of every call (SetRecorder). It keeps the SHA-256 of each token it is given, never the
+// token. It is the program's own: a secondary limit another program, or another process of the
+// same program, met is not in it.
 type Counter struct {
 	mu        sync.Mutex
 	now       func() time.Time
 	tokens    map[[sha256.Size]byte]registration
-	counts    map[window]*counted
+	counts    map[counterKey][]*counted
 	secondary map[string]time.Time
+	routes    map[routeKey]routeWindow
 	// appJWT is the answered calls the App's JWT signed (WithApp) by caller kind, never reset.
 	appJWT map[string]int
 	// recorder is told of each call (SetRecorder); nil records nothing.
@@ -201,24 +213,6 @@ type registration struct {
 	credential string
 }
 
-// window is one counter of one installation.
-type window struct {
-	installation, counter string
-}
-
-// counted is one window's first reset, bounded expiry, calls and largest observed used count, and
-// for a GraphQL window the largest used count its counted answers named (ownUsed), and by caller
-// kind the points their rises measured and the point bound of those that had none to rise from,
-// each map nil until it holds a kind.
-type counted struct {
-	first, reset time.Time
-	used, limit  int
-	byKind       map[string]int
-	ownUsed      int
-	points       map[string]int
-	bound        map[string]int
-}
-
 // NewCounter makes an empty Counter.
 func NewCounter() *Counter {
 	return NewCounterWithClock(time.Now)
@@ -228,8 +222,8 @@ func NewCounter() *Counter {
 // A reader using a different clock must give the Counter that same clock.
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
-		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{},
-		secondary: map[string]time.Time{}, appJWT: map[string]int{},
+		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[counterKey][]*counted{},
+		secondary: map[string]time.Time{}, routes: map[routeKey]routeWindow{}, appJWT: map[string]int{},
 	}
 }
 
@@ -276,19 +270,24 @@ func (c *Counter) SetRecorder(record func(Call)) {
 // carries, else app-<id> where the App's JWT signs it (WithApp), else None; under the budget the
 // answer's X-RateLimit-Resource names, None where it names none; and under the caller kind of the
 // request's context (CallerOf). A call that gets no answer is counted with status class
-// StatusError and resource None. Only an answer to a registered installation token on core or
-// graphql moves that installation's window, its own counts and its GraphQL points: a different
-// reset starts a new window only after the held window expires; conflicting non-idle answers are
-// ignored; idle answers count in a live window but move none. A GraphQL answer there costs the
-// rise of its X-RateLimit-Used over the largest used count the window's earlier counted answers
-// named (countWindow), none for an equal or a lower count; an answer with no such count before
-// it, the first of a window among them, costs none and adds its whole used count to the window's
-// point bound (OwnWithPoints). Neither GitHub's GET /rate_limit endpoint under the client's API
-// base URL api ("https://api.github.com" puts it at /rate_limit, a GitHub Enterprise Server's
-// "https://host/api/v3" at /api/v3/rate_limit), which costs nothing (GitHub's rate-limit page:
-// "Calling this endpoint does not count against your REST API rate limit"), nor an answer of 304
-// Not Modified, which GitHub charges an authenticated request nothing for, is ever counted; a
-// repository named rate_limit, GET …/repos/OWNER/rate_limit, is a charged read like any other. It
+// StatusError and resource None. An answer to a registered installation token moves one of that
+// installation's windows of the counter its X-RateLimit-Resource names, and, on core or graphql,
+// its own counts and its GraphQL points (observe): an answer goes to the live window whose first
+// reset lies within ResetDrift of its reset, and opens a window of its own where none does and its
+// reset is still ahead; each window leaves at its own reset. An answer that names no window opens
+// none: an idle answer (X-RateLimit-Used 0) counts in the window its reset matches, else in the
+// only live window, and moves none; an answer with no reset counts in the only live window; and a
+// non-idle one whose reset has passed counts in none. A GraphQL answer costs the rise of its
+// X-RateLimit-Used over the largest used count its window's earlier counted answers named
+// (countWindow), none for an equal or a lower count; an answer with no such count before it, the
+// first of a window among them, costs none and adds its whole used count to the window's point
+// bound (Snapshot). The final answer of a call to a registered installation token that names a
+// window (NamedWindow) and either a used count above 0, and is no secondary limit, or is GitHub's
+// primary refusal (ClassifyLimit), is also the window its route last answered on (LastWindow),
+// credited to the route of the call's first request (WithRoute); a redirect's own answer, and an
+// answer whose body was not read whole (Incomplete), names none. Neither GET /rate_limit under
+// the client's API base URL nor a 304 Not Modified is counted: GitHub charges neither for an
+// authenticated request. A repository named rate_limit is still counted. The transport
 // also notes each secondary limit GitHub answers a registered installation token with
 // (SecondaryUntil). An App JWT registered with RegisterApp is no installation token: its calls are
 // counted under the App only where WithApp marks them, and under None otherwise. Nor is a user
@@ -358,7 +357,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if err != nil {
 		// A closed receipt stream sent nothing, so there is no call to count.
 		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, nil, took, span, true, digestBearer(request.Header))
+			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
 		}
 		return response, err
 	}
@@ -376,22 +375,27 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		digest = span.quotaDigest
 	}
+	var kind LimitKind
 	if refusal && digest.present {
 		// The hold uses the registration before the body peek; count resolves it again.
-		t.counter.noteSecondary(digest.sum, response)
+		var whole bool
+		kind, whole = t.counter.noteSecondary(digest.sum, response)
+		span.incomplete = span.incomplete || !whole
 	}
 	if counted && (paid || span.quota != nil && refusal) {
-		t.counter.count(request, response, took, span, paid, digest)
+		t.counter.count(request, response, took, span, paid, kind, digest)
 	}
 	return response, nil
 }
 
 // callSpan is where a ReceiptTransport marks, for the CountingTransport outside it, when it sent a
 // call and when the call's answer headers arrived, so neither a body that a layer between the two
-// reads nor the receipts' own writes count toward the call's duration.
+// reads nor the receipts' own writes count toward the call's duration. It also carries quota
+// attribution at header arrival and whether the answer's body was not read whole (Incomplete).
 type callSpan struct {
 	sent, answered time.Time
 	free           bool
+	incomplete     bool
 	quota          *QuotaObserver
 	quotaAt        time.Time
 	quotaDigest    bearerDigest
@@ -399,6 +403,18 @@ type callSpan struct {
 }
 
 type callSpanKey struct{}
+
+// Incomplete marks the call ctx carries, under a CountingTransport, as answered with a body that
+// was not read whole: a transport below the counter that read the body and met a read error, or
+// its own bound, calls it. The call still counts, by the answer's headers, but its answer teaches
+// its route no window (count): what the cut body would have said, a secondary limit's wording
+// among it, is lost, and the caller gets the read error, not the answer. A ctx no CountingTransport
+// marked is left as it is.
+func Incomplete(ctx context.Context) {
+	if span, _ := ctx.Value(callSpanKey{}).(*callSpan); span != nil {
+		span.incomplete = true
+	}
+}
 
 type receiptTransport struct {
 	counter *Counter
@@ -446,15 +462,25 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 // read.
 const limitPeek = 64 << 10
 
-func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
+// noteSecondary records a local hold for a registered installation and tells the route ledger
+// whether the refusal was complete. Quota observation classifies its own evidence separately.
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) (LimitKind, bool) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
 	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
-		return
+		return NoLimit, true
 	}
-	if classifyRefusal(response) == SecondaryLimit {
+	kind := classifyRefusal(response)
+	whole := true
+	if refusalNeedsBody(response) && response.Body != nil {
+		whole = false
+		if body, ok := response.Body.(quotaBodySnapshotter); ok {
+			_, whole = body.QuotaBodySnapshot()
+		}
+	}
+	if kind == SecondaryLimit {
 		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		if until.After(c.secondary[held.installation]) {
@@ -462,10 +488,11 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 		}
 		c.mu.Unlock()
 	}
+	return kind, whole
 }
 
-// peekBody uses the answer already buffered by a transport when available. Otherwise it
-// reads the first limitPeek bytes and puts them and any read error back for the caller.
+// peekBody reads a bounded refusal prefix and retains the bytes, completeness and any read
+// error for quota observation and the caller's own body read.
 func peekBody(response *http.Response) []byte {
 	if body, ok := response.Body.(quotaBodySnapshotter); ok {
 		head, _ := body.QuotaBodySnapshot()
@@ -474,21 +501,23 @@ func peekBody(response *http.Response) []byte {
 	if response.Body == nil {
 		return nil
 	}
-	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
+	// Read one byte past the peek bound to distinguish EOF at the bound from a cut.
+	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek+1))
 	var rest io.Reader = response.Body
 	if err != nil {
 		// Reading the prefix must not consume a transfer failure: GraphQL keeps the bytes it
 		// received and their price beside that same error.
 		rest = peekReadError{err}
 	}
+	prefix := head[:min(len(head), limitPeek)]
+	if err != nil {
+		prefix = nil
+	}
 	response.Body = &peekedRefusalBody{
 		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
-		head: head, complete: err == nil && len(head) < limitPeek,
+		head: prefix, complete: err == nil && len(head) <= limitPeek,
 	}
-	if err != nil {
-		return nil
-	}
-	return head
+	return prefix
 }
 
 type peekedRefusalBody struct {
@@ -515,7 +544,10 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, digest bearerDigest) {
+// count records the call and gives a paid, complete, final answer to its installation's route
+// when that answer names a window it used or that refused it. Quota telemetry uses the
+// installation captured at header arrival and does not teach routes.
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
 	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: CallerOf(ctx), StatusClass: StatusError, Duration: took}
 	var headers http.Header
@@ -523,12 +555,22 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		headers = response.Header
 	}
 	var answer Bucket
+	var named routeWindow
+	names := false
 	if headers != nil {
 		call.StatusClass = statusClass(response.StatusCode)
 		if resource := headers.Get("X-RateLimit-Resource"); resource != "" {
 			call.Resource = resource
 		}
 		answer = answerBucket(headers)
+	}
+	var route string
+	if paid && headers != nil && digest.present && !span.incomplete && !isRedirect(response.StatusCode, headers) &&
+		(answer.Used > 0 && kind != SecondaryLimit || kind == PrimaryLimit) {
+		named.resource, named.reset, names = NamedWindow(headers)
+		if names {
+			route = routeOf(request)
+		}
 	}
 	app, _ := ctx.Value(appKey{}).(string)
 	c.mu.Lock()
@@ -537,8 +579,11 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	switch {
 	case digest.present && registered && held.credential == "" && now.Sub(held.at) <= tokenLife:
 		call.Installation = held.installation
-		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
+		if paid && headers != nil && call.Resource != None {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+		}
+		if names {
+			c.noteRoute(routeKey{installation: held.installation, route: route}, named)
 		}
 	case app != "":
 		call.Installation = app
@@ -571,38 +616,40 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	}
 }
 
-// countWindow counts an answer to one of installation's registered tokens on its resource's
-// window, core or graphql, under kind, and answers the GraphQL points it measured. The caller
-// holds c.mu. A graphql answer the window takes costs the rise of its used count over the largest
-// that the window's earlier counted answers named, never over a reading's (Observe): a reading
-// holds every holder's points, among them those of an answer GitHub charged before the reading and
-// answered after it, whose cost a rise from the reading would leave out. An answer with none of
-// those counts before it, the first of a window among them, has nothing to rise from: its whole
-// used count, which includes its own cost, goes to the window's point bound, and it measures
-// nothing.
+// countWindow counts an answer to one of installation's registered tokens in the window of its
+// resource's counter that observe takes it into, under kind, and answers the GraphQL points it
+// measured. The caller holds c.mu. Every resource's windows are kept, so a hold on a search or
+// other window is matched to its first reset as a core one is (MatchesWindow); only core's and
+// graphql's are read (Snapshot). A graphql answer costs the rise of its used count over the
+// largest that its window's earlier counted answers named, never over a reading's (Observe): a
+// reading holds every holder's points, among them those of an answer GitHub charged before the
+// reading and answered after it, whose cost a rise from the reading would leave out. An answer
+// with none of those counts before it in its window, the one that opened the window among them,
+// has nothing to rise from: its whole used count, which includes its own cost, goes to the
+// window's point bound, and it measures nothing. Any other answer costs no points.
 func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
-	counts, accepted := c.observe(installation, resource, answer, now)
-	if !accepted || counts == nil {
+	w, accepted := c.observe(installation, resource, answer, now)
+	if !accepted || w == nil {
 		return 0
 	}
-	counts.byKind[kind]++
-	if resource != GraphQL || answer.Used <= counts.ownUsed {
+	w.byKind[kind]++
+	if resource != GraphQL || answer.Used <= w.ownUsed {
 		return 0
 	}
-	rise := answer.Used - counts.ownUsed
-	measured := counts.ownUsed > 0
-	counts.ownUsed = answer.Used
+	rise := answer.Used - w.ownUsed
+	measured := w.ownUsed > 0
+	w.ownUsed = answer.Used
 	if !measured {
-		if counts.bound == nil {
-			counts.bound = map[string]int{}
+		if w.bound == nil {
+			w.bound = map[string]int{}
 		}
-		counts.bound[kind] += rise
+		w.bound[kind] += rise
 		return 0
 	}
-	if counts.points == nil {
-		counts.points = map[string]int{}
+	if w.points == nil {
+		w.points = map[string]int{}
 	}
-	counts.points[kind] += rise
+	w.points[kind] += rise
 	return rise
 }
 
@@ -618,88 +665,6 @@ func statusClass(status int) string {
 		return "3xx"
 	}
 	return "2xx"
-}
-
-// observe holds one installation's counter to its established hour until that hour ends.
-// The caller holds c.mu. Missing resets retain the held window, as headers without one do.
-func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
-	key := window{installation: installation, counter: resource}
-	counts := c.counts[key]
-	if bucket.Used == 0 {
-		if counts != nil && now.Before(counts.reset) {
-			return counts, true
-		}
-		return nil, true
-	}
-	if counts != nil && !counts.reset.IsZero() {
-		if now.Before(counts.reset) {
-			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
-				return counts, false
-			}
-		} else {
-			if !bucket.Reset.After(now) {
-				return counts, false
-			}
-			counts = nil
-		}
-	}
-	if counts == nil {
-		counts = &counted{byKind: map[string]int{}}
-		c.counts[key] = counts
-	}
-	if counts.first.IsZero() {
-		counts.first = bucket.Reset
-	}
-	if bucket.Reset.After(counts.reset) {
-		counts.reset = bucket.Reset
-	}
-	counts.used = max(counts.used, bucket.Used)
-	if bucket.Limit > 0 {
-		counts.limit = bucket.Limit
-	}
-	return counts, true
-}
-
-// Observe returns the largest used count in the accepted answer's window, with that answer's
-// reset so its last-minute reading is scheduled there. An idle answer moves no window and
-// returns the held counter when live, else itself. A non-idle conflict returns the held
-// counter and a diagnostic, which a reader logs separately from its normal reading.
-func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	counts, accepted := c.observe(installation, resource, bucket, c.now())
-	if counts == nil {
-		return bucket, nil
-	}
-	held := Bucket{Used: counts.used, Limit: counts.limit, Reset: counts.reset}
-	if !accepted {
-		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
-			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
-	}
-	if bucket.Used > 0 && !bucket.Reset.IsZero() {
-		held.Reset = bucket.Reset
-	}
-	return held, nil
-}
-
-// WriteConflict logs the reading's conflicting answer and identity, without marking the normal
-// reading as failed. The raw counter values remain evidence even when the held window is lower.
-func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
-	if conflict == nil {
-		return
-	}
-	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
-		slog.String("program", reading.Program),
-		slog.String("process", reading.Process),
-		slog.String("process_started_at", processStartedAt),
-		slog.String("app_id", reading.AppID),
-		slog.String("owner", reading.Owner),
-		slog.String("installation_id", reading.InstallationID),
-		slog.String("counter", resource),
-		slog.Int(resource+"_used", answer.Used),
-		slog.Int(resource+"_limit", answer.Limit),
-		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
-		slog.String("conflict", conflict.Error()))
 }
 
 // bearer is the token an Authorization header carries under the two schemes GitHub reads an
@@ -733,52 +698,6 @@ func epoch(value string) (time.Time, bool) {
 	return time.Unix(seconds, 0).UTC(), true
 }
 
-// Own is installation's own counts on each counter by caller kind in its established window:
-// empty, never nil, for a counter with no call counted, and for one whose reset has passed with
-// no call counted since.
-func (c *Counter) Own(installation string) (core, graphql map[string]int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.own(installation, Core), c.own(installation, GraphQL)
-}
-
-func (c *Counter) own(installation, counter string) map[string]int {
-	counts := c.established(installation, counter)
-	if counts == nil {
-		return map[string]int{}
-	}
-	return maps.Clone(counts.byKind)
-}
-
-// established is installation's window on counter, nil where none is held or its reset has
-// passed. The caller holds c.mu.
-func (c *Counter) established(installation, counter string) *counted {
-	counts := c.counts[window{installation: installation, counter: counter}]
-	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
-		return nil
-	}
-	return counts
-}
-
-// OwnWithPoints is Own, the GraphQL points installation's own calls measured in its established
-// GraphQL window by caller kind, and the point bound of those it could not measure (Transport),
-// all read under one lock, so the points are those of the calls the GraphQL counts hold.
-// If includeCore is false, core is nil because the reading refers to a different window.
-// The GraphQL maps are never nil. Only a registered installation token's answers hold a window.
-func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	points, bound = map[string]int{}, map[string]int{}
-	if counts := c.established(installation, GraphQL); counts != nil {
-		maps.Copy(points, counts.points)
-		maps.Copy(bound, counts.bound)
-	}
-	if includeCore {
-		core = c.own(installation, Core)
-	}
-	return core, c.own(installation, GraphQL), points, bound
-}
-
 // AppJWT is the answered calls the App's JWT signed (WithApp) since the Counter was made, by
 // caller kind: empty, never nil, where there was none. It is never reset: GitHub charges those
 // calls to no installation, so there is no installation's counter whose reset would end them.
@@ -789,7 +708,7 @@ func (c *Counter) AppJWT() map[string]int {
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (nil when unknown).
+// reset, and the program's own calls by caller kind summed across its live windows.
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time
@@ -848,34 +767,25 @@ type Reading struct {
 	Installations             int               // how many installations GET /app/installations listed for the App
 	Permissions               map[string]string // the installation's permissions as GET /app/installations answered them to the App's JWT
 	BeforeReset               bool              // the reading in the last minute before a reset
-	Core, GraphQL             Bucket
-	GraphQLPoints             map[string]int // the GraphQL points the program's own calls measured in the window, by caller kind (Counter.OwnWithPoints); nil writes none
-	GraphQLPointsBound        map[string]int // the point bound of the program's own GraphQL calls it could not measure in the window, by caller kind (Counter.OwnWithPoints); nil writes none
-	AppJWT                    map[string]int // the program's calls under the App's JWT since it started, by caller kind (Counter.AppJWT); nil writes none
-	Error                     string         // set on a failed reading, which then carries no Bucket
+	Core, GraphQL             Bucket            // as the reading's own answer named each counter, Own summed over every live window
+	CoreWindows               []Window          // each live window of the core counter (Counter.Snapshot); nil writes []
+	GraphQLWindows            []Window          // each live window of the GraphQL counter (Counter.Snapshot); nil writes []
+	GraphQLPoints             map[string]int    // the GraphQL points the program's own calls measured in the live windows, by caller kind (Counter.Snapshot); nil writes none
+	GraphQLPointsBound        map[string]int    // the point bound of the program's own GraphQL calls it could not measure in the live windows, by caller kind (Counter.Snapshot); nil writes none
+	AppJWT                    map[string]int    // the program's calls under the App's JWT since it started, by caller kind (Counter.AppJWT); nil writes none
+	Error                     string            // set on a failed reading, which then carries no Bucket
 }
 
-// processStartedAt is when this process started, in RFC 3339 with nanoseconds: when the program
-// initialized this package, before its main ran. Every line Write and WriteConflict log names it,
-// since a host name alone is no run: a pod or a daemon restarted under the same name counts its
-// own calls from zero again, and a reader that splits the lines by (process, process_started_at)
-// never adds one run's counts to another's.
+// processStartedAt distinguishes processes that log under the same host name, so a reader
+// does not sum the own calls of one run with the next.
 var processStartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 
-// Write logs r as one record at info, Msg its message: the program, the process and when it
-// started (processStartedAt), the project, the App's id and slug, the installation's owner and
-// id, how many installations the App's list held, the installation's permissions as the list
-// named them, whether it is the reading before a reset, and each counter's used count, limit,
-// reset (RFC 3339) and own counts by caller kind. Optional GraphQL point fields carry measured
-// points (graphql_points_own) and a bound for unmeasured points (graphql_points_bound), by kind.
-// A failed reading carries its error instead of the counters and their
-// points, held to ErrorLimit bytes (errorText), so a pass still writes a line for each
-// installation it reads; it names the installation's permissions all the same, since the list named
-// them whatever the reading did after it. A line that names no installation, a failed or empty
-// list's, names no permissions; one that does names them as an object, {} where the list named
-// none. Where AppJWT is set, every line ends with app_jwt_own, the program's calls under the App's
-// JWT by caller kind, a failed one's too, since those calls are the App's and not the
-// installation's.
+// Write logs one rate reading at info (Msg), with its process and start time, project, App,
+// installation, permissions and whether a reset is in its last minute. For each counter it logs
+// the probe's used count, limit and reset, own calls summed by caller kind, and each live window
+// separately. GraphQL points and their bound are optional. A failed reading carries the error
+// instead of the counters, windows and points. A line with an installation includes permissions
+// even on failure. AppJWT, if set, counts the App's calls on both successful and failed readings.
 func Write(log *slog.Logger, r Reading) {
 	attrs := []slog.Attr{
 		slog.String("program", r.Program),
@@ -900,7 +810,9 @@ func Write(log *slog.Logger, r Reading) {
 		attrs = append(attrs, slog.String("error", errorText(r.Error)))
 	} else {
 		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
+		attrs = append(attrs, slog.Any(Core+"_windows", windowsOf(r.CoreWindows)))
 		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
+		attrs = append(attrs, slog.Any(GraphQL+"_windows", windowsOf(r.GraphQLWindows)))
 		if r.GraphQLPoints != nil {
 			attrs = append(attrs, slog.Any("graphql_points_own", r.GraphQLPoints))
 		}
@@ -937,15 +849,38 @@ func errorText(value string) string {
 }
 
 func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	attrs := []slog.Attr{
+	own := b.Own
+	if own == nil {
+		own = map[string]int{}
+	}
+	return []slog.Attr{
 		slog.Int(counter+"_used", b.Used),
 		slog.Int(counter+"_limit", b.Limit),
 		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
+		slog.Any(counter+"_own", own),
 	}
-	if b.Own != nil {
-		attrs = append(attrs, slog.Any(counter+"_own", b.Own))
+}
+
+// windowLine is one window as a reading line writes it (core_windows, graphql_windows).
+type windowLine struct {
+	Used  int            `json:"used"`
+	Limit int            `json:"limit"`
+	Reset string         `json:"reset"`
+	Own   map[string]int `json:"own"`
+}
+
+// windowsOf is windows as a reading line writes them: each window's used count, limit, reset (RFC
+// 3339) and own counts ({} where it has none), and [] for none.
+func windowsOf(windows []Window) []windowLine {
+	lines := make([]windowLine, 0, len(windows))
+	for _, w := range windows {
+		own := w.Own
+		if own == nil {
+			own = map[string]int{}
+		}
+		lines = append(lines, windowLine{Used: w.Used, Limit: w.Limit, Reset: w.Reset.UTC().Format(time.RFC3339), Own: own})
 	}
-	return attrs
+	return lines
 }
 
 // Next is NextWithin with the default BeforeReset lead.

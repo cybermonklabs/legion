@@ -1,5 +1,5 @@
 // Package appops is the broker's typed GitHub App operations, POST /v1/github/app-operations: the
-// seven operations a caller may name (wire.AppOperationRequest), each one fixed request to GitHub's
+// four operations a caller may name (wire.AppOperationRequest), each one fixed request to GitHub's
 // API made as the App its caller's binding names (BROKER_GITHUB_APP_OPERATIONS), with a JSON Web
 // Token the broker signs and keeps (secrets.GitHubApp.AppOperation). The caller is answered
 // GitHub's status, the headers it pages and waits by, and the body, and no token, key or other
@@ -28,30 +28,17 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// Reads are the operations that read the App and its installations, which the daemons may name:
-// GET /app, GET /app/installations, GET /app/installations/{id} and
-// GET /repos/{owner}/{repo}/installation.
-var Reads = []string{
+// All is every operation, each a read of the App and its installations: GET /app,
+// GET /app/installations, GET /app/installations/{id} and GET /repos/{owner}/{repo}/installation.
+var All = []string{
 	wire.AppOperationGetApp,
 	wire.AppOperationListInstallations,
 	wire.AppOperationGetInstallation,
 	wire.AppOperationGetRepositoryInstallation,
 }
 
-// All is every operation: Reads, and the App webhook's delivery list, a delivery and its
-// redelivery, which Dispatch alone may name.
-var All = append(slices.Clone(Reads),
-	wire.AppOperationListHookDeliveries,
-	wire.AppOperationGetHookDelivery,
-	wire.AppOperationRedeliverHookDelivery,
-)
-
-// maxPerPage is the most entries GitHub lists on one page of installations or deliveries.
+// maxPerPage is the most installations GitHub lists on one page.
 const maxPerPage = 100
-
-// maxCursorBytes bounds a delivery listing's cursor, which GitHub writes as a short token
-// ("v1_12077215967"): text of that kind, and never long enough to carry anything else.
-const maxCursorBytes = 256
 
 // ErrInvalid is a body naming no operation, or arguments its operation does not take or refuses.
 var ErrInvalid = errors.New("not an App operation the broker makes")
@@ -138,40 +125,6 @@ var operations = map[string]operation{
 			}, nil
 		},
 	},
-	wire.AppOperationListHookDeliveries: {
-		takes: []string{"per_page", "cursor"},
-		call: func(body wire.AppOperationRequest) (Call, error) {
-			if err := perPage(body); err != nil {
-				return Call{}, err
-			}
-			query := url.Values{"per_page": {strconv.Itoa(body.PerPage)}}
-			if body.Cursor != "" {
-				if len(body.Cursor) > maxCursorBytes || strings.ContainsFunc(body.Cursor, func(r rune) bool { return r <= ' ' || r > '~' }) {
-					return Call{}, fmt.Errorf("%w: listHookDeliveries takes a cursor of at most %d printable ASCII characters with no space, as a rel=\"next\" link names it", ErrInvalid, maxCursorBytes)
-				}
-				query.Set("cursor", body.Cursor)
-			}
-			return Call{Request: get("/app/hook/deliveries", query)}, nil
-		},
-	},
-	wire.AppOperationGetHookDelivery: {
-		takes: []string{"delivery_id"},
-		call: func(body wire.AppOperationRequest) (Call, error) {
-			if body.DeliveryID < 1 {
-				return Call{}, fmt.Errorf("%w: getHookDelivery needs a delivery_id from 1", ErrInvalid)
-			}
-			return Call{Request: get("/app/hook/deliveries/"+strconv.FormatInt(body.DeliveryID, 10), nil)}, nil
-		},
-	},
-	wire.AppOperationRedeliverHookDelivery: {
-		takes: []string{"delivery_id"},
-		call: func(body wire.AppOperationRequest) (Call, error) {
-			if body.DeliveryID < 1 {
-				return Call{}, fmt.Errorf("%w: redeliverHookDelivery needs a delivery_id from 1", ErrInvalid)
-			}
-			return Call{Request: secrets.AppRequest{Method: http.MethodPost, Path: "/app/hook/deliveries/" + strconv.FormatInt(body.DeliveryID, 10) + "/attempts", Once: true}}, nil
-		},
-	},
 }
 
 func get(path string, query url.Values) secrets.AppRequest {
@@ -194,8 +147,6 @@ func given(body wire.AppOperationRequest) []string {
 		name  string
 		isSet bool
 	}{
-		{"cursor", body.Cursor != ""},
-		{"delivery_id", body.DeliveryID != 0},
 		{"installation_id", body.InstallationID != 0},
 		{"owner", body.Owner != ""},
 		{"page", body.Page != 0},

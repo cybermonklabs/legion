@@ -35,8 +35,6 @@ Add no heading, list entry or link to this README; a new server guide adds only 
 
 Each heading from here to "Build and run" is a section this README held, at the level and in the order it had here, so an old link to that section still lands here; its link points at the section's new home.
 
-## [Webhook redelivery](../../../../docs/site/src/content/docs/dispatch/server/webhook-redelivery.md)
-
 ## [Closing stale pull requests](../../../../docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md)
 
 ## [Merge window](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md)

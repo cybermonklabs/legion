@@ -431,3 +431,52 @@ func TestATimeoutAndAnAnswerAreReadFromGitHubsAnswer(t *testing.T) {
 		}
 	}
 }
+
+// WindowLimit names the window of GitHub's primary rate limit an error carries, wrapped or not: an
+// *Answer that is a rate limit, not the secondary one, with no request left, that names its window
+// by X-RateLimit-Resource and X-RateLimit-Reset. GitHub keeps several windows of one
+// installation's counter at once, so that window is the one that refused. A secondary limit that
+// happens to meet a spent counter names those headers too, and its body names the secondary limit:
+// it is no window's limit. Nor is a 403 that is no limit, nor an error that is no answer of GitHub's.
+func TestWindowLimit(t *testing.T) {
+	reset := time.Now().Add(10 * time.Minute).Truncate(time.Second)
+	spent := map[string]string{"X-RateLimit-Limit": "5000", "X-RateLimit-Used": "5000", "X-RateLimit-Remaining": "0",
+		"X-RateLimit-Reset": strconv.FormatInt(reset.Unix(), 10), "X-RateLimit-Resource": "core"}
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+		body    string
+		window  bool
+	}{
+		{"GitHub's primary refusal", spent, `{"message":"API rate limit exceeded for installation ID 7."}`, true},
+		{"a secondary refusal that meets a spent counter", spent,
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`, false},
+		{"a 403 that is no limit", map[string]string{"X-RateLimit-Limit": "5000", "X-RateLimit-Used": "679", "X-RateLimit-Remaining": "4321",
+			"X-RateLimit-Reset": strconv.FormatInt(reset.Unix(), 10), "X-RateLimit-Resource": "core"}, `{"message":"Resource not accessible by integration"}`, false},
+		{"a primary refusal whose reset is no time", map[string]string{"X-RateLimit-Limit": "5000", "X-RateLimit-Used": "5000",
+			"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "0", "X-RateLimit-Resource": "core"},
+			`{"message":"API rate limit exceeded for installation ID 7."}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				for name, value := range tc.headers {
+					w.Header().Set(name, value)
+				}
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			err := Client{Token: "token", API: server.URL + "/repos/acme/widgets"}.Get(context.Background(), "/issues/7", nil)
+			resource, at, ok := WindowLimit(fmt.Errorf("wrapped: %w", err))
+			if tc.window && (!ok || resource != "core" || !at.Equal(reset)) {
+				t.Fatalf("WindowLimit(%v) = %q, %s, %t; want core, %s, true", err, resource, at, ok, reset)
+			}
+			if !tc.window && (ok || resource != "" || !at.IsZero()) {
+				t.Fatalf("WindowLimit(%v) = %q, %s, %t; want no window", err, resource, at, ok)
+			}
+		})
+	}
+	if resource, at, ok := WindowLimit(errors.New("not GitHub's")); ok || resource != "" || !at.IsZero() {
+		t.Fatalf("WindowLimit of another error = %q, %s, %t; want no window", resource, at, ok)
+	}
+}

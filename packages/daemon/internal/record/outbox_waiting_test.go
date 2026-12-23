@@ -14,13 +14,15 @@ import (
 
 // One close_read and one close_wait_publish row wait for an issue at a time, and each reads the
 // record when it runs. Their writers ask for the row of the kind that still waits (OutboxWaiting):
-// none where there is none, the row itself where no lane holds it, and none for a row a lane runs
-// now under a live lease, since the close read applies its fact while its own row is leased and
-// that fact can owe the next read. A row whose lane died mid-run, whose lease lapsed, waits again:
-// the lane runs it again from the start. Another issue's row and another kind's row answer none.
-// The row answered is the waiting row itself, with its id and its next_at, which is what a caller
-// that makes the read it asks for due (ExpediteOutbox) names.
-func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
+// none where there is none, the row itself where no runner has claimed it since its last attempt
+// settled, and none for a row a runner claimed, since the close read applies its fact while its own
+// row is claimed and that fact can owe the next read. That holds past the claim's lease too: a run
+// whose lease lapsed may still be going, may have read before the writer's change, and may still
+// finish the row. A row whose attempt settled, which clears its lease token, waits again. Another
+// issue's row and another kind's row answer none. The row answered is the waiting row itself, with
+// its id and its next_at, which is what a caller that makes the read it asks for due
+// (ExpediteOutbox) names.
+func TestOutboxWaitingCountsOnlyARowNoRunnerHasClaimed(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -79,8 +81,15 @@ func TestOutboxWaitingCountsOnlyARowNoLiveLeaseHolds(t *testing.T) {
 		t.Error("the close_read row of ACME-1 a lane runs now under a live lease waits, want it not waiting: the fact its run applies could never queue the next read")
 	}
 	lease("-5 minutes")
+	if _, got := waiting("ACME-1", OutboxKindCloseRead); got {
+		t.Error("the close_read row of ACME-1 whose lease lapsed while its run goes on waits, want it not waiting: that run may have read before the writer's change, and may still finish the row")
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(ctx, `update outbox set lease_token = '', lease_until = null where issue = 'ACME-1' and kind = $1`, string(OutboxKindCloseRead))
+		must(t, err)
+	})
 	if _, got := waiting("ACME-1", OutboxKindCloseRead); !got {
-		t.Error("the close_read row of ACME-1 whose lease lapsed does not wait, want it waiting: its lane runs it again from the start")
+		t.Error("the close_read row of ACME-1 whose attempt settled, its lease token cleared, does not wait, want it waiting")
 	}
 }
 

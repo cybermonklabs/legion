@@ -208,6 +208,62 @@ func withoutStreamConfiguration(t *testing.T, host set) set {
 	return set{Publish: publish, Subscribe: host.Subscribe}
 }
 
+// redeliveryCalls are literal subjects of the calls the redelivery sweep sends on the webhook
+// redelivery bucket, one for each entry of KVWrite(bus.WebhookRedeliveryBucket) in its order: the
+// stream's info, create and update, a direct get of the cursor's key, the leader read of a key, a
+// write of an index entry's key, the create of a watch's consumer over several key patterns,
+// whose subject names no filter, the consumer's delete and its flow-control reply.
+var redeliveryCalls = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+	"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+	"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+	"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.$KV.envoy_webhook_redelivery.cursor",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+	"$KV.envoy_webhook_redelivery.pending.20261220.22.55.0f6e7d70-1b2c-11f0-8e3a-7d1f5c2b9a10",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.example-watch",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.example-watch",
+	"$JS.FC.KV_envoy_webhook_redelivery.example-watch.1",
+}
+
+// Only the webhook listener's grants and Dispatch's reach the webhook redelivery bucket:
+// WebhookListener and WebhookListenerHost publish every call the listener's redelivery sweep sends
+// on it (redeliveryCalls), and so does Dispatch, whose grant keeps them for the broker's release
+// order (natsgrant.Dispatch says why). The grant of a listener without GitHub's webhook, of an
+// edge listener, of a host and of a session publish none of them. The control is KVWrite of the
+// bucket, which publishes each call, so a call no grant could publish fails there and not as a
+// refusal the rows below would read as a pass.
+func TestOnlyTheWebhookListenersAndDispatchsGrantsReachTheRedeliveryBucket(t *testing.T) {
+	t.Parallel()
+	control := natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.WebhookRedeliveryBucket)}
+	require.Len(t, redeliveryCalls, len(control.Publish), "redeliveryCalls has no call for some entry of KVWrite")
+	for i, call := range redeliveryCalls {
+		require.True(t, bus.SubjectContains(control.Publish[i], call), "KVWrite's entry %s does not publish %s", control.Publish[i], call)
+	}
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	refused := map[string]natsgrant.Permissions{"SessionPattern()": natsgrant.SessionPattern(), "Session(ses_a)": session}
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for name, grant := range map[string]natsgrant.Permissions{
+			"WebhookListener":     natsgrant.WebhookListener(id),
+			"WebhookListenerHost": natsgrant.WebhookListenerHost(id),
+			"Dispatch":            natsgrant.Dispatch(id),
+		} {
+			for _, call := range redeliveryCalls {
+				require.True(t, publishes(grant, call), "%s(%q) does not publish %s", name, id, call)
+			}
+		}
+		refused["Listener("+id+")"] = natsgrant.Listener(id)
+		refused["ListenerHost("+id+")"] = natsgrant.ListenerHost(id)
+		refused["Host("+id+")"] = natsgrant.Host(id)
+		refused["Edge("+id+", PRIV)"] = edge(t, id, "PRIV")
+	}
+	for name, grant := range refused {
+		for _, call := range redeliveryCalls {
+			require.False(t, publishes(grant, call), "%s publishes %s", name, call)
+		}
+	}
+}
+
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
 // Dispatch gained after the merge base: the Legion state intake's durable legion-state-events,
 // which DispatchDurables names after the two the fixture holds, so its

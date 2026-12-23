@@ -187,6 +187,21 @@ var lifeRows = []traceCase{
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
+	{"repeat-past-the-purge-cancels-nothing-again", func(t *testing.T, r *rig) {
+		// The older group the first decision cancelled has completed by the time the repeat comes,
+		// so the repeat's decision cancels nothing and GitHub is asked for no force-cancel again.
+		a, again := repeatPastThePurge(t, r, 3011, true)
+		r.requirePosts(a.ID)
+		r.requireOutcome(again, "guid-b", cancel.OutcomeKept)
+	}},
+	{"repeat-past-the-purge-retries-an-unfinished-run", func(t *testing.T, r *rig) {
+		// The control of the row above: where the older group still runs when the repeat comes,
+		// as it would only if GitHub never acted on the accepted force-cancel, the repeat's
+		// decision cancels it again, so the row above passes only because the run completed.
+		a, again := repeatPastThePurge(t, r, 3021, false)
+		r.requirePosts(a.ID, a.ID)
+		r.requireOutcome(again, "guid-b", cancel.OutcomeCancelled)
+	}},
 	{"two-live-workers-one-event", func(t *testing.T, r *rig) {
 		// The started event of pull request 7's group, beside a group of it queued after the
 		// asking group, then the destroyed event of pull request 9's, whose first and second
@@ -663,7 +678,7 @@ var lifeRows = []traceCase{
 		_, b := r.olderAndAsking(3801, 3802)
 		w := r.worker("a", r.db.Pool)
 		for _, scope := range []string{githubapp.AppIDScope(testAppID), githubapp.InstallationScope(testInstallation)} {
-			if err := r.limits.Record(t.Context(), scope, 30*time.Second); err != nil {
+			if _, err := r.limits.Record(t.Context(), scope, 30*time.Second); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -685,7 +700,7 @@ var lifeRows = []traceCase{
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 
 		r.clock.Advance(time.Minute)
-		if err := r.limits.Record(t.Context(), githubapp.InstallationScope(testInstallation), time.Hour); err != nil {
+		if _, err := r.limits.Record(t.Context(), githubapp.InstallationScope(testInstallation), time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		c := groupRun(3803, 7, 3, 3803, ago(1))
@@ -796,4 +811,33 @@ func unknownRow(completed bool) func(t *testing.T, r *rig) {
 		}
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}
+}
+
+// repeatPastThePurge records pull request 7's group asking at run older+1 after an older group at
+// run older, and has a worker decide it, which cancels the older run; completes that run where
+// completed says; then purges past cancel.Retention, which forgets the GUID's event and calls, and
+// records the same delivery again, as the intake records a repeat the notifications stream stored
+// past its 72-hour duplicate window, and has the worker decide that. It answers the older run and
+// the repeat's event.
+func repeatPastThePurge(t *testing.T, r *rig, older int64, completed bool) (*fakeRun, int64) {
+	t.Helper()
+	a, b := r.olderAndAsking(older, older+1)
+	w := r.worker("a", r.db.Pool)
+	first := r.record(startedOf("guid-b", b))
+	r.drain(w)
+	r.requirePosts(a.ID)
+	r.requireOutcome(first, "guid-b", cancel.OutcomeCancelled)
+	if completed {
+		r.gh.change(func(*fakeGitHub) { a.Status = "completed" })
+	}
+	r.clock.Advance(cancel.Retention + time.Hour)
+	if events, _, _, err := cancel.Purge(t.Context(), r.db.Pool, r.clock.Now()); err != nil || events != 1 {
+		t.Fatalf("the purge deleted %d events (%v), want guid-b's", events, err)
+	}
+	if recorded := record(t, r.db.Pool, startedOf("guid-b", b), r.clock.Now()); recorded != cancel.EventInserted {
+		t.Fatalf("the repeat past the purge was %s, want inserted", recorded)
+	}
+	again := r.recordAt(startedOf("guid-b", b), r.clock.Now())
+	r.drain(w)
+	return a, again
 }

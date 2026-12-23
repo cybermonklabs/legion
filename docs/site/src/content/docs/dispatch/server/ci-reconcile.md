@@ -4,7 +4,7 @@ title: CI reconcile
 ## CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
-The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
+The [redelivery sweep](/legion/dispatch/envoy-webhook-redelivery/) sends again each delivery the listener failed, for the 72 hours GitHub keeps one.
 Past that, a run whose end the listener missed holds the head for ever, and a head no webhook or read reached has no record and never settles.
 A check run or completed check suite that names no pull request can update records the listener already holds for its commit, including those for a fork or merged head.
 It cannot create or restore a record after expiry.
@@ -108,7 +108,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Before taking up its first batch of heads, the process reads their records from KV alone (`readStart` in [`cireconcile/start.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cireconcile/start.go)).
   It logs each missing head as `ci reconcile start: no record for head` with `repository`, `pr` and `sha`, then logs `ci reconcile start: records read` with inspected, missing and uncarried counts and completeness.
   The counts judge records one at a time and fold none: a head the start read counts carried can still be one whose fold the pass's look before a read answers uncarried (A head an event left unread, above), and that look, not the start read, decides whether the pass reads it.
-  A batch with no head logs zero counts and `complete=true`; no later pass repeats these lines.
+  A batch with no head logs zero counts and `complete=true`; a later pass logs these lines again only for the heads whose rollup a rate limit deferred, once that limit has ended.
   KV metadata supplies every recorded spelling of a repository; the read tries matching spellings without case until it finds a carried record.
   A head is missing only when every matching read misses, and uncarried only when every record found carries nothing on by itself, each judged alone (`cistore.HeadRecord`'s `Carried`).
   Where the marks scan did not read every key, only a carried record found under the row's spelling is conclusive; every other head remains unjudged, is counted as neither missing nor uncarried, and leaves `complete=false`.
@@ -123,7 +123,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The pass deadline still applies.
   With nothing to decide, no heads or one uncarried head, it sends and logs nothing; a lone carried head waiting on an end is still queried.
   `ci reconcile start: rollups read` reports queried heads, queries, concluded, pending, null and unread rollups and the first error.
-  A whole-query failure, a rate limit or the pass's end stops the rollup read.
+  A whole-query failure or the pass's end stops the rollup read, and so does a rate limit on the App's budget, which defers every head the read had not asked about yet; a rate limit on one installation's budget or GraphQL points defers that installation's heads alone, and the read goes on with the next installation's.
+  A later pass whose heads include deferred ones runs the start read again for them once the limit has ended, and the rollups line counts the heads it deferred (`deferred`).
+  A carried head whose rollup a limit deferred is left unread, with no failure counted, until its rollup is due, rather than stamped on the record it found, which would keep a listener that marks records from ever offering it again.
   An error attributable to one head leaves that head unread; a non-rate-limit token failure leaves that repository unread while others continue.
   A null field or missing commit is unread, not a null rollup.
 
@@ -132,7 +134,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Within each class, missing records precede other records, newest first; among existing concluded records, those waiting on an end precede the rest.
   A carried record whose rollup concluded while it still waits on an end is read again; other carried records are stamped.
   If no rollup could be read, the fallback order is missing records first, newest first, then every other head newest first, dropping none.
-  Later passes keep newest-first order, stamp carried heads and send no startup rollup query.
+  Later passes keep newest-first order and stamp carried heads, but for those whose rollup a limit deferred; each sends a startup rollup query only for heads a limit deferred, and reads whole every head a start read marked to repair until one read of it lands, whichever pass that is, forgetting a repair whose head no read of the heads has listed for the hours `UnrecordedRetryMax` names and that neither the pass's own wait nor another reader's hold (the verify loop's among them) still holds, judged at the moment and against the holds the pass chose its heads by, so a hold that ends while the start read asks GitHub keeps its head's repair.
 
 - **The listener the pass runs beside.**
   The pass tells it by what that listener writes, with no setting (`besideMarks`, `waits.go`): a listener of #6376's release or later sets the mark when it writes a webhook that names the pull request, and one of the release before neither writes it nor keeps it.
@@ -321,6 +323,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A read that fails, a listing that does not end, and a write that does not land write no `verified_rev`; an answer read whole counts even when it is empty.
   The loop reads a head it failed on again 1 minute later, and after each further failure of the episode waits twice as long, up to 8 minutes (`verifyRetryAfter`); a new episode is read at once.
   A status listing GitHub refuses costs the answer the head's statuses alone; a rate limit counts as no failure, and only a limit on the App's budget ends the loop's pass.
+  A limit on the installation, or on one of its windows, that stopped a head's read holds that head, for verify and read requests alike, until the limit ends, with no failure counted: neither a new episode of the head, nor a request written again, nor the hour after which the loop forgets a failed head reads it sooner.
+  For a verify request so held the loop writes the limit's end on the head's record once, and again only where the end moves on (`cistore.Writer.MarkDeferred`), so the listener waiting on the request logs no ERROR of it and gives its episode up neither for silence nor for the age of the head's last observation until that end; a write that fails is named at WARN, `ci verify did not write that it defers its answer to a rate limit's end`, and tried again at the loop's next pass.
 
 - While another App's check suite of the head has not completed and has a positive `latest_check_runs_count`, the loop writes what it read and no answer.
   A GitHub Actions suite that has not completed and has a positive `latest_check_runs_count` holds the answer while one of its runs on the head is unfinished, while its newest change is inside `actionsSuiteQuiet`, or while one of those times is missing.
@@ -424,6 +428,12 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A stream it cannot read logs `checks verify stream not read` at WARN; the wait still gets its request, counts no hold, and reads the stream again at its next look, so until a read succeeds its ERROR comes as for a request Dispatch never answered.
   So a head whose suite GitHub still runs logs no ERROR however long the suite runs, and the ERROR means 10 minutes in which Dispatch neither answered nor held the request: its loop is down or behind, or cannot read the head.
 
+  A GitHub rate limit can defer a verify answer without a whole read of the head.
+  When the record carries a deferral for the request's stream and at or past its revision, the listener keeps checking for the request and refreshing the claim, but counts no unanswered timeouts and does not give up because of the observation's age before `verify_deferred_until`.
+  On the first look that finds the active deferral and whenever its deadline changes, the listener logs `checks verify request deferred; Dispatch waits for a GitHub rate limit to end` at INFO with the deadline in RFC 3339.
+  Dispatch can still answer or delete the request during the deferral.
+  After the deadline, or after Dispatch reads the head whole and replaces the deferral with a running-suite hold, the normal timeout and give-up checks apply.
+
 - When the bucket no longer holds the request, the listener reads the record fresh, since Dispatch writes its answer before it deletes the request it answered.
   If Dispatch already retired the episode with a guarded stop (A running-suite request whose head is no longer current, above), the claim is gone: the listener drops its wait without publication or an ERROR.
   Even if the listener reads the deleted request before its cache sees the stop, its own guarded give-up finds the claim gone and writes and logs nothing.
@@ -463,8 +473,17 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Deploy the listener first, then each Legion daemon, then Dispatch.
   A rollback of the listener below the release that records commit statuses goes with a rollback of Dispatch: an earlier listener drops the statuses of each record it writes, and nothing writes them back while GitHub's answer for that head stays the same.
 
-- The shared GitHub rate limits in `github_rate_limits` are read before the pass, before each head it reads from GitHub, and before each page of a listing of CI-results runs and each read of such a run, and the first limit — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads and the runs it did not reach left for the pass after it.
-  Reads are held under the App's scope and the installation's.
+- The shared GitHub rate limits in `github_rate_limits` are read before the pass, before each head it reads from GitHub, and before each page of a listing of CI-results runs and each read of such a run, and the first limit on the App's budget or on an installation's own — one this process read, or one GitHub answered with — ends the pass where it stands, with the heads and the runs it did not reach left for the pass after it.
+  Reads are held under the App's scope and the installation's; the GitHub client holds a call on a window of the installation where its route last answered on that window ([Credentials and scopes](/legion/dispatch/server/credentials-and-scopes/)).
+  A head whose read such a window's hold stopped is read again at the first pass at or after the limit ends, with no failure counted, however long GitHub's wait is.
+  The pass then takes up no more heads of that installation, in either of its head phases, which a whole read would each send a call on another window before the held one stopped it; it leaves those heads for the next pass, with no read, no failure and no wait of their own, and goes on with the other installations' heads and the CI-results runs.
+  It finds a head's installation by its ID from the client's cache of each repository's installation, with no token mint; a head whose installation it cannot find while it holds an installation is left for the next pass in the same way.
+  Neither the age cut-offs of the heads it remembers nor the expiry of a head's CI record forget a head such a hold still holds.
+  A limit one reader of a head met holds every reader of that head in the process: the pass, the verify loop's verify requests and its read requests, the repository's name compared without case, so a request that spells it otherwise is held too, and the pass leaves a head the verify loop's limit holds out of its read of the heads (`heldHeads`).
+  When such a hold comes due, the reader reads the limit's own row in `github_rate_limits` once before it sends any page of the head's read, and holds the head to the row's end where another process's answer moved it on.
+  A limit's end is the row's: a refusal another process recorded for longer than GitHub's answer to this one asked is waited out whole.
+  Where the client's cache already knows a repository's installation, the App's and that installation's own rows are read before the head's token is asked for, so a hold on the installation costs no mint, and the head is remembered until the row ends.
+  A refusal GitHub answers with a body cut short in transit still stops the read where its status and headers say it is a limit, a 429 or a `Retry-After` among them, and is waited out whole; a refusal of the named pull request read that came from a host off the API origin, which the request reached with no credential, stops nothing and counts as an inconclusive read.
   The pass records no limit of its own beyond that: the App client records GitHub's own answer, as every process's App call does.
 
 - A deployment bounds each pass at its loop's interval.

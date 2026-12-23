@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,7 +159,11 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 	var validators []string
 	fake.read = func(w http.ResponseWriter, r *http.Request) {
 		validators = append(validators, r.Header.Get("If-None-Match"))
+		// GitHub names the window that charged the call on every answer; an answer that names no
+		// reset opens no window, so it would count in none.
 		w.Header().Set("X-RateLimit-Resource", "core")
+		w.Header().Set("X-RateLimit-Used", "1")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Hour).Unix(), 10))
 		if r.Header.Get("If-None-Match") == `W/"pull-1"` {
 			// Deliberately no ETag or Content-Type specific to the representation on 304.
 			w.WriteHeader(http.StatusNotModified)
@@ -643,19 +648,27 @@ type stallingLimits struct {
 	released chan struct{}
 }
 
-func (l *stallingLimits) Wait(ctx context.Context, _ string) (time.Duration, time.Time, error) {
+func (l *stallingLimits) InForce(ctx context.Context, _ ...string) (ratelimit.Limit, bool, error) {
 	if !l.stall.Load() {
-		return 0, time.Time{}, nil
+		return ratelimit.Limit{}, false, nil
 	}
 	select {
 	case <-ctx.Done():
-		return 0, time.Time{}, ctx.Err()
+		return ratelimit.Limit{}, false, ctx.Err()
 	case <-l.released:
-		return 0, time.Time{}, nil
+		return ratelimit.Limit{}, false, nil
 	}
 }
 
-func (*stallingLimits) Record(context.Context, string, time.Duration) error { return nil }
+// Held stalls as InForce does.
+func (l *stallingLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	_, _, err := l.InForce(ctx, scope)
+	return nil, err
+}
+
+func (*stallingLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (*stallingLimits) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil

@@ -139,9 +139,9 @@ type windowTestSlot struct {
 	takes *int
 }
 
-func (s windowTestSlot) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+func (s windowTestSlot) InForce(ctx context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
 	s.clock.Advance(2 * time.Second)
-	return s.Limits.Wait(ctx, scope)
+	return s.Limits.InForce(ctx, scopes...)
 }
 
 func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {

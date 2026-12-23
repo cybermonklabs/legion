@@ -26,9 +26,8 @@ import (
 // keep those calls (listenerStreamOwners), whose listeners own the notification stream
 // (cmd/listener's connectListenerBus, bus.ConnectOwningStream) and open their buckets with
 // bus.EnsureKeyValue, whose keeper raises them, the webhook listener's also creating the CI events
-// stream, and Dispatch's server opening the webhook redelivery bucket; the topology service
-// (Topology), which makes the stores topology declares; and the operator inside a writer hold
-// (Operator(held)).
+// stream and opening the webhook redelivery bucket; the topology service (Topology), which makes
+// the stores topology declares; and the operator inside a writer hold (Operator(held)).
 func streamOwners() map[string]bool {
 	owners := map[string]bool{"Topology()": true, "Operator(held)": true}
 	for _, name := range listenerStreamOwners() {

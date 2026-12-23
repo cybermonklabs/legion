@@ -202,12 +202,26 @@ Otherwise a nonempty answer holds for an hour and an empty answer holds for five
 After a rename, the writer records a new answer under those short deadlines unless the old hold is already in its final hour.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
 The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
-While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
+GitHub keeps several REST windows of one installation at once, the endpoint choosing which one charges a call, and its primary refusal names its window in `X-RateLimit-Resource` and `X-RateLimit-Reset`.
+Such a refusal of a call with an installation token is recorded under `installation:<id>/<resource>/<reset>`, and refuses only the calls whose route last answered in that process on that window: the route is the method and the endpoint, with the owner, repository, commit, numbered items and refs folded for each endpoint `githubrate.Route` knows, and the path as it came for any other.
+A route's last answer is on the row's window where it named the same resource and the same reset, for as long as the row is in force; or, failing that, where both resets lie nearest to one first reset the process holds of that window, within five minutes, while both resets are still ahead (`githubrate.Counter.MatchesWindow`).
+A route learns its window only from GitHub's answer to the process's own call, read whole: an answer that names a used count, or a primary refusal; a redirect's own answer, a secondary limit, an idle answer, an answer whose body was cut short and `GET /rate_limit` teach nothing, and a redirected call's answer is credited to the route it was asked on.
+The process sends every other call: a route no answer of that process named, after a restart among them, is sent, and GitHub's refusal, if it comes, is recorded and teaches the route its window.
+A secondary REST limit, a refusal that names no window, or an incomplete refusal whose status and available headers or body bytes establish a limit is recorded under `installation:<id>`.
+This installation hold stops every call with that token except the rate reader's `ReadPastHold` probe; a window's row does not hold GraphQL queries.
+An incomplete GraphQL refusal that still establishes a limit stops queries on that GraphQL scope only: its bytes cannot show which limit GitHub meant, since the cut may have taken GitHub's secondary-limit wording from its envelope or a `RATE_LIMITED` entry that makes a whole answer a limit on the points, and the same words in the bytes received may be a repository's own `data`, which no answer reads; a whole answer decides.
+A refusal from a host off the API's origin carries no installation credential and holds none of its budget.
+Of the applicable rows, the one that ends last determines the hold; a new refusal cannot shorten a deadline another process already recorded.
+A window's row is deleted by a limit write a day or more after the window's hold ended; that cleanup runs after the write and can fail, which leaves the row for a later write.
 The App's own installation lookups and token mints use the separate `app` scope.
-While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery:
+A hold that covers a results read of the repository or a commit's pull requests makes discovery fail:
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
-A failed read of the repository holds no later read off GitHub, so the next read asks again, while a writer's failed ask of a commit's pull requests ends its claim failed, and until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`) a read of that commit asks GitHub nothing and reads its discovery as failed;
-a check CI proves answers `unread` (`github_unreadable`); the CI reconcile's pass ends at the limit; and each step of the delivery reconcile is refused.
+A failed read of the repository holds no later read off GitHub, so the next read asks again.
+A writer's failed ask of a commit's pull requests ends its claim failed.
+Until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`), a read of that commit asks GitHub nothing and reads its discovery as failed.
+A check CI proves answers `unread` (`github_unreadable`).
+The CI reconcile's pass ends at a limit on the installation and leaves the installation's heads at a window's hold ([CI reconcile](/legion/dispatch/server/ci-reconcile/)).
+A delivery reconcile step is refused when its call is covered by a hold.
 No cap bounds a read-only caller's reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 

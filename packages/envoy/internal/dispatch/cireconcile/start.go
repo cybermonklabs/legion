@@ -162,7 +162,48 @@ func (r *Reconciler) readStart(ctx context.Context, writer Writer, heads []unrea
 		attrs = append(attrs, "error", failure)
 	}
 	r.Logger.Info("ci reconcile start: records read", attrs...)
-	return startOrder(heads, records, r.readRollups(ctx, heads, records, c))
+	read := r.readRollups(ctx, heads, records, c)
+	ordered := startOrder(heads, records, read.classes)
+	// A head a limit kept the read from asking about is asked about at a later pass, once the
+	// limit ends (dueRollups); a head asked about, or with nothing to ask, is done with. A head to
+	// repair is read whole by whichever pass takes it up until one read of it lands (takeUpHead),
+	// not by this pass's order alone.
+	for i, head := range heads {
+		if until, deferred := read.deferred[i]; deferred {
+			remember(&r.deferredRollups, head.key(), until)
+		} else {
+			delete(r.deferredRollups, head.key())
+		}
+	}
+	found := r.clock()
+	for _, head := range ordered {
+		if head.readCarried {
+			remember(&r.carriedRepairs, head.key(), found)
+		}
+	}
+	return ordered
+}
+
+// dueRollups answers the heads of heads whose rollup a rate limit kept a start read from asking
+// about (deferredRollups) and whose limit has ended at now, for a start read of their own
+// (headsToTakeUp). It forgets each deferral heldForget past its end that no pass has taken its
+// head up since: the head closed, moved to another commit, or was stamped.
+func (r *Reconciler) dueRollups(heads []unreadHead, now time.Time) []unreadHead {
+	if len(r.deferredRollups) == 0 {
+		return nil
+	}
+	var due []unreadHead
+	for _, head := range heads {
+		if until, deferred := r.deferredRollups[head.key()]; deferred && !now.Before(until) {
+			due = append(due, head)
+		}
+	}
+	for key, until := range r.deferredRollups {
+		if now.Sub(until) > heldForget {
+			delete(r.deferredRollups, key)
+		}
+	}
+	return due
 }
 
 // startRecord is what the start read found of one head's record (readStart): none at all
@@ -251,10 +292,13 @@ type rollupHead struct {
 }
 
 // rollupRead is what one read of the CI rollups found (readRollups): each head's class by its
-// index in the batch, and its first failure.
+// index in the batch, its first failure, and the heads a rate limit kept it from asking about,
+// each by its index in the batch with the limit's end (deferred), which a later pass asks about at
+// or after it (dueRollups).
 type rollupRead struct {
-	classes []rollupClass
-	failure error
+	classes  []rollupClass
+	failure  error
+	deferred map[int]time.Time
 }
 
 // fail keeps err as the read's failure where it is the first.
@@ -262,6 +306,21 @@ func (read *rollupRead) fail(err error) {
 	if read.failure == nil {
 		read.failure = err
 	}
+}
+
+// deferAll remembers that the limit at kept the read from asking about each of heads (deferred).
+func (read *rollupRead) deferAll(heads []rollupHead, at *stop) {
+	for _, head := range heads {
+		remember(&read.deferred, head.index, at.until)
+	}
+}
+
+// heldByInstallation is whether the limit at holds the queries of one installation alone: a limit
+// on its REST budget or on its GraphQL points (githubapp.GraphQLInstallationScope). A limit on the
+// App's REST budget, or on the App's GraphQL scope, which a token that names no installation
+// meets, holds every installation's queries.
+func heldByInstallation(at *stop) bool {
+	return at.scope != githubapp.AppScope && at.scope != githubapp.GraphQLScope
 }
 
 // readRollups asks GitHub, on its GraphQL API, for the CI rollup (statusCheckRollup) of the
@@ -293,7 +352,7 @@ func (read *rollupRead) fail(err error) {
 // pending and none, the heads of each of those classes; unread, the rest of the heads it asked
 // about; and error, the first failure, where a token, a query or an entry failed, or the read's
 // share, where that ended the read first.
-func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, records []startRecord, c *counts) []rollupClass {
+func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, records []startRecord, c *counts) rollupRead {
 	var asked []rollupHead
 	for i, head := range heads {
 		if records[i].carried && !records[i].waits {
@@ -306,7 +365,7 @@ func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, record
 		asked = append(asked, rollupHead{index: i, owner: owner, name: name, sha: head.sha})
 	}
 	if len(asked) == 0 || (len(asked) == 1 && !records[asked[0].index].carried) {
-		return nil
+		return rollupRead{}
 	}
 	read := rollupRead{classes: slices.Repeat([]rollupClass{rollupUnread}, len(heads))}
 	r.askRollups(ctx, asked, c, &read)
@@ -321,18 +380,23 @@ func (r *Reconciler) readRollups(ctx context.Context, heads []unreadHead, record
 		"pending", counted[rollupPending],
 		"none", counted[rollupNone],
 		"unread", counted[rollupUnread],
+		"deferred", len(read.deferred),
 	}
 	if read.failure != nil {
 		attrs = append(attrs, "error", read.failure)
 	}
 	r.Logger.Info("ci reconcile start: rollups read", attrs...)
-	return read.classes
+	return read
 }
 
 // askRollups takes the tokens of asked and sends the queries of readRollups, writing in read each
 // head's class and the read's first failure, within the read's share of the pass's period by the
 // rules RollupShare states, which it measures on the pass's clock from its own beginning rather
-// than arming a bound of its own. It returns where the read ends (RollupShare).
+// than arming a bound of its own. It returns where the read ends (RollupShare). A rate limit on
+// one installation's budget or GraphQL points (heldByInstallation), the shared ledger's or
+// GitHub's, ends that installation's queries alone: their heads are deferred to the limit's end,
+// and the read goes on to the next installation's. A limit on the App's ends the read, and defers
+// every head it had not asked about yet.
 func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *counts, read *rollupRead) {
 	clock := r.deadlineClock()
 	share := r.period() / RollupShare
@@ -365,7 +429,9 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 			token, err = r.GitHub.RepositoryToken(ctx, head.owner, head.name)
 			if err != nil {
 				if at := r.stopAt(err, githubapp.AppScope); at != nil {
+					// A token lookup is the App's call: its limit holds every query.
 					read.fail(at.endedThe(rollupsRead))
+					read.deferAll(asked, at)
 					return
 				}
 				if r.cutShort(ctx, c) {
@@ -395,11 +461,26 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 		}
 		group.heads = append(group.heads, head)
 	}
+	// stopped defers the heads of installations[g] from its from-th on to at's end, and those of
+	// every later installation too where at holds the App's queries, and answers whether the read
+	// goes on to the next installation.
+	stopped := func(g, from int, at *stop) bool {
+		read.fail(at.endedThe(rollupsRead))
+		read.deferAll(installations[g].heads[from:], at)
+		if heldByInstallation(at) {
+			return true
+		}
+		for _, later := range installations[g+1:] {
+			read.deferAll(later.heads, at)
+		}
+		return false
+	}
 	// took is how long the query before the next one took, which sets the wait before it; zero
 	// before the first, which waits nothing.
 	var took time.Duration
-	for _, group := range installations {
-		for batch := range slices.Chunk(group.heads, rollupsPerQuery) {
+	for g, group := range installations {
+		for from := 0; from < len(group.heads); from += rollupsPerQuery {
+			batch := group.heads[from:min(from+rollupsPerQuery, len(group.heads))]
 			// No wait is slept that would end past the share, and no query is begun at or past it.
 			wait := githubapp.GraphQLWait(took, RollupGraphQLTimePerMinute)
 			if spent(clock.Now().Add(wait)) {
@@ -412,15 +493,24 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 				return
 			}
 			if at := r.limited(ctx, scopes(group.scope)...); at != nil {
-				read.fail(at.endedThe(rollupsRead))
-				return
+				if !stopped(g, from, at) {
+					return
+				}
+				break
 			}
 			r.pace(ctx, c)
 			if spent(clock.Now()) {
 				return
 			}
 			var goOn bool
-			took, goOn = r.queryRollups(ctx, group.token, group.scope, batch, c, read)
+			var at *stop
+			took, goOn, at = r.queryRollups(ctx, group.token, group.scope, batch, c, read)
+			if at != nil {
+				if !stopped(g, from, at) {
+					return
+				}
+				break
+			}
 			if !goOn {
 				return
 			}
@@ -435,15 +525,16 @@ const rollupsRead = "read of the CI rollups"
 // queryRollups sends one query of the CI rollups of batch, heads of one installation, with token
 // (rollupQuery), and writes in read the class GitHub answered for each head and the first
 // failure. It answers the request duration measured by the client, which sets the wait before the
-// next query (askRollups), and false where the query failed or met a rate limit or the pass's end
-// (RollupShare lists them), which ends the read and leaves every head of batch unread. An errors
-// entry names no head of batch where its path is empty or does not begin with the field h<i> of
-// one. An errors entry whose path begins with the field of a head leaves that head unread,
+// next query (askRollups); false where the query failed, met a rate limit or reached the pass's end
+// (RollupShare), leaving every head of batch unread; and the rate limit it met, nil for every
+// other end, so askRollups can defer batch and the heads after it (stopped). An errors entry names
+// no head of batch where its path is empty or does not begin with the field h<i> of one.
+// An errors entry whose path begins with the field of a head leaves that head unread,
 // whatever data GitHub answers there, and the read goes on; so does a field GitHub answers null or
-// with no commit. The failure it keeps, where none came before, is the query's own: the limit's,
-// the error's, or an errors entry's type and message, the entry that failed the query where one
-// did, and else the first.
-func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool) {
+// with no commit. The failure it keeps, where none came before, is the query's own: the error's,
+// or an errors entry's type and message, the entry that failed the query where one did, and else
+// the first; a limit's failure is kept by askRollups.
+func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batch []rollupHead, c *counts, read *rollupRead) (took time.Duration, goOn bool, at *stop) {
 	query, variables := rollupQuery(batch)
 	body, status, header, times, err := r.GitHub.GraphQLTimed(ctx, token, query, variables, githubapp.GraphQLBulk)
 	took = times.GitHub
@@ -454,13 +545,13 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 		err = githubapp.CheckResponse(status, header, body)
 	}
 	if err != nil {
-		switch at := r.stopAt(err, scope); {
-		case at != nil:
-			read.fail(at.endedThe(rollupsRead))
-		case !r.cutShort(ctx, c):
+		if at := r.stopAt(err, scope); at != nil {
+			return took, false, at
+		}
+		if !r.cutShort(ctx, c) {
 			read.fail(fmt.Errorf("CI rollup query: %w", err))
 		}
-		return took, false
+		return took, false, nil
 	}
 	var answer struct {
 		Data   map[string]*rollupField `json:"data"`
@@ -468,7 +559,7 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 	}
 	if err := json.Unmarshal(body, &answer); err != nil {
 		read.fail(fmt.Errorf("CI rollup query: %w", githubapp.ShownErr(err)))
-		return took, false
+		return took, false, nil
 	}
 	// refused is the heads of batch an errors entry names: GitHub refused that head's rollup, or a
 	// part of it, and what it answers there, a null rollup among it, says nothing.
@@ -477,7 +568,7 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 		i, named := entry.head(len(batch))
 		if !named {
 			read.fail(entry.failure())
-			return took, false
+			return took, false, nil
 		}
 		refused[i] = true
 	}
@@ -486,14 +577,14 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 	}
 	if answer.Data == nil {
 		read.fail(errors.New("CI rollup query: GitHub answered no data"))
-		return took, false
+		return took, false, nil
 	}
 	for i, head := range batch {
 		if !refused[i] {
 			read.classes[head.index] = answer.Data["h"+strconv.Itoa(i)].class()
 		}
 	}
-	return took, true
+	return took, true, nil
 }
 
 // rollupError is one entry of the errors of an answer to a query of CI rollups (queryRollups).

@@ -107,15 +107,26 @@ var verifyBackoff = retry.Backoff{Base: verifyRetry, Cap: verifyRetryMax}
 // whole read of the head, by suite id (suiteJudgement.runs), which the next read compares its own
 // with (judgeSuites): a run that read finds and suiteRuns lacks holds the answer. It outlives the
 // episode (verify), and a read request keeps none.
+//
+// limitUntil is when the rate limit that stopped the head's last read ends (holdUntil). The head is
+// not read before then, whatever episode or revision asks: no read inside the hold can complete.
 type verifyFailure struct {
-	episode   uint64
-	revision  uint64
-	failures  int
-	retryAt   time.Time
-	gaveUp    bool
-	unmarked  bool
-	at        time.Time
-	suiteRuns map[string][]string
+	episode    uint64
+	revision   uint64
+	failures   int
+	retryAt    time.Time
+	gaveUp     bool
+	unmarked   bool
+	at         time.Time
+	suiteRuns  map[string][]string
+	limitUntil time.Time
+	// deferredUntil, deferredRevision and deferredStream are the end of the rate limit this loop
+	// last wrote it defers its answer to, and the request revision and stream it wrote it for
+	// (deferVerify); deferredUntil is zero where it wrote none since its last hold (cistore's
+	// Writer.MarkHeld).
+	deferredUntil    time.Time
+	deferredRevision uint64
+	deferredStream   int64
 }
 
 // verifyCurrentnessKey binds a currentness decision to one request, never just its SHA or episode.
@@ -270,12 +281,15 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	return next
 }
 
-// forgetVerifyFailures drops every failed head whose last failure is verifyForget old.
+// forgetVerifyFailures drops every failed head whose last failure is verifyForget old, unless a
+// rate limit that stopped its last read still holds it (limitUntil): GitHub's wait can be longer
+// than verifyForget, and a head forgotten inside it would be read again there.
 func (r *Reconciler) forgetVerifyFailures() {
-	cutoff := r.clock().Add(-verifyForget)
+	now := r.clock()
+	cutoff := now.Add(-verifyForget)
 	for _, failures := range []map[string]verifyFailure{r.verifyFailed, r.readFailed} {
 		for key, failed := range failures {
-			if failed.at.Before(cutoff) {
+			if failed.at.Before(cutoff) && !now.Before(failed.limitUntil) {
 				delete(failures, key)
 			}
 		}
@@ -491,37 +505,71 @@ func verifyHeadKey(head contracts.CIHead) string {
 // requestedRead is what readRequested answers for the head a request names: what GitHub answered,
 // or, for a read that did not complete, what failed and its error, for the caller to back off or
 // give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
-// which is no failure of the head's, and goOn then whether the pass goes on to the next request: a
-// limit on one installation's budget costs that installation's heads alone, and a limit on the
-// App's ends the pass. changed says the gate refused the writes (Verify), and standing is what the
-// rows said under the lock. pull is the head as a complete read reached it, with the token and
-// scope of its installation, for a named-pull read of its pull request (retireObsolete).
+// which is no failure of the head's, and stop the limit, nil where the pass's end did, for the
+// caller to hold the head until the limit ends (holdUntil) and to tell whether the pass goes on
+// (goOn). changed says the gate refused the writes (Verify), and standing is what the rows said
+// under the lock. pull is the head as a complete read reached it, with the token and scope of its
+// installation, for a named-pull read of its pull request (retireObsolete).
 type requestedRead struct {
 	what     string
 	err      error
 	stopped  bool
-	goOn     bool
+	stop     *stop
 	changed  bool
 	standing headStanding
 	pull     pullHead
+}
+
+// goOn is whether the pass goes on to the next request after a read that stopped: a limit on one
+// installation's budget, or on one of its windows, costs that installation's heads alone, and a
+// limit on the App's, or the pass's own end, ends the pass.
+func (r requestedRead) goOn() bool {
+	return r.stop != nil && r.stop.scope != githubapp.AppScope
+}
+
+// stoppedAt is the requestedRead of a read the rate limit at stopped.
+func stoppedAt(at *stop) requestedRead {
+	return requestedRead{stopped: true, stop: at}
+}
+
+// holdUntil is when a head whose read the limit at stopped is read again: when the limit ends,
+// for a limit on the installation's budget or on one of its windows, and never by this rule (the
+// zero time) for none or for a limit on the App's, which ends the pass and which the check before
+// every read (limited) sees. The check before a read reads only the App's and the installation's
+// own rows, and a whole read sends the head's check runs before its check suites and statuses
+// (readWhole), so a head a window's hold stopped would otherwise be read again at every pass
+// inside the hold, its first pages sent on another window and thrown away.
+func holdUntil(at *stop) time.Time {
+	if at == nil || at.scope == githubapp.AppScope {
+		return time.Time{}
+	}
+	return at.until
 }
 
 // readRequested reads the head a request names from GitHub whole (readWhole) and records what it
 // read (record); then, for a verify request, answered writes the answer, both behind the gate
 // Verify describes. before is the head's classification the caller read before the GitHub read,
 // nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
+// which carries no time. A Reconciler with no Pool, a test's, writes with no lock. Where the
+// shared cache knows the repository's installation, the App's and that installation's own rows are
+// checked before the token call, as the pass does (takeUpHead): a mint or a renewal is an App call
+// such a row's hold makes in vain.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
+	if installation, known := r.GitHub.KnownRepositoryInstallation(head.Owner, head.Repo); known {
+		if at := r.limited(ctx, scopes(githubapp.InstallationScope(installation))...); at != nil {
+			return stoppedAt(at)
+		}
+	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
-		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+		return stoppedAt(at)
 	}
 	if err != nil {
 		return requestedRead{what: "no token for the repository", err: err}
 	}
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
-		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+		return stoppedAt(at)
 	}
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
@@ -529,7 +577,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
-			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
+			return stoppedAt(at)
 		}
 		if ctx.Err() != nil {
 			return requestedRead{stopped: true}
@@ -617,6 +665,14 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	head, key := request.Head, verifyHeadKey(request.Head)
 	now := r.clock()
 	failed, held := r.verifyFailed[key]
+	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
+	if at := r.heldStop(ctx, heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA)); at != nil {
+		// A rate limit stopped a read of the head, this loop's or the pass's, and it holds every
+		// read of the head until it ends, a new episode's and a request written again among them.
+		// The listener waiting on the request is told the end (deferVerify).
+		r.deferVerify(ctx, writer, request, key, failed, at.until, fields)
+		return true, false
+	}
 	if held && failed.episode != request.Episode {
 		// A new settlement episode of the head is asked afresh, whatever the last one met. The run
 		// ids of its suites the last read found stay (suiteRuns): they are a fact of the head, not
@@ -625,7 +681,6 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// adding runs.
 		held, failed = false, verifyFailure{suiteRuns: failed.suiteRuns}
 	}
-	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	if held && failed.gaveUp {
 		// An episode given up whose mark did not land is marked before its request goes.
 		if failed.unmarked {
@@ -644,16 +699,20 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// request is written again.
 		return true, false
 	}
+	// waitUntil remembers that the head is read again at at, or, where no limit holds it
+	// (limitUntil), at once when its request is written again (the check above), with no failure
+	// counted.
+	waitUntil := func(at time.Time) {
+		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
+		failed.failures, failed.retryAt = 0, at
+		remember(&r.verifyFailed, key, failed)
+	}
 	// A former head's request that no retirement may end waits verifyCurrentnessInterval before its
 	// next mark and attempt, as retireObsolete bounds its own reads.
 	formerHead := func() {
-		if !r.verifyFormer(ctx, writer, request, fields) {
-			return
+		if r.verifyFormer(ctx, writer, request, fields) {
+			waitUntil(now.Add(verifyCurrentnessInterval))
 		}
-		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
-		failed.failures = 0
-		failed.retryAt = now.Add(verifyCurrentnessInterval)
-		remember(&r.verifyFailed, key, failed)
 	}
 	var standing *headStanding
 	if read, err := r.openHead(ctx, r.Pool, head, time.Time{}); err == nil {
@@ -697,7 +756,15 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		_, unanswered = writer.MarkVerified(ctx, head, request.Revision, request.Stream)
 	})
 	if requested.stopped {
-		return requested.goOn, true
+		if until := holdUntil(requested.stop); !until.IsZero() {
+			// A limit is no failure of the head: it is read again once the limit ends, by this loop
+			// and the pass alike (heldHeads), and the listener is told the end (deferVerify).
+			failed.limitUntil = until
+			waitUntil(until)
+			r.noteHeld(heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA), requested.stop)
+			r.deferVerify(ctx, writer, request, key, failed, until, fields)
+		}
+		return requested.goOn(), true
 	}
 	if requested.err != nil {
 		fail(requested.what, requested.err)
@@ -719,10 +786,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// the listener waiting on the request logs no ERROR of a head GitHub still runs; where the
 		// hold fails or changes no record, the listener counts that look as one with no answer,
 		// and a WARN says so.
-		failed.episode, failed.revision, failed.at = request.Episode, request.Revision, now
-		failed.failures = 0
-		failed.retryAt = judged.readAgain
-		remember(&r.verifyFailed, key, failed)
+		waitUntil(judged.readAgain)
 		r.Logger.Info("ci verify held its answer: GitHub still runs a check suite of the head",
 			append(fields, "suite", judged.held, "reason", judged.reason, "retry_in", judged.readAgain.Sub(now).String())...)
 		switch marked, err := writer.MarkHeld(ctx, head, request.Revision, request.Stream); {
@@ -730,10 +794,26 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			r.Logger.Warn("ci verify did not write its held answer", append(fields, "error", err)...)
 		case !marked:
 			r.Logger.Warn("ci verify wrote no hold of its held answer: the bucket holds no record of the head, or a hold of a later request", fields...)
+		default:
+			// The hold replaces a deferral the record carried (cistore's Writer.MarkHeld), so a
+			// later deferral is written again.
+			failed.deferredUntil = time.Time{}
+			remember(&r.verifyFailed, key, failed)
 		}
-		retired, goesOn := r.retireObsolete(ctx, writer, request, requested.pull, &c)
+		retired, goesOn, at := r.retireObsolete(ctx, writer, request, requested.pull, &c)
 		if retired {
 			delete(r.verifyFailed, key)
+		} else if until := holdUntil(at); !until.IsZero() {
+			// A limit that held the named pull request read holds every read of the head until
+			// it ends, as one that held the whole read does, with no failure counted.
+			failed.limitUntil = until
+			if until.After(judged.readAgain) {
+				waitUntil(until)
+			} else {
+				remember(&r.verifyFailed, key, failed)
+			}
+			r.noteHeld(heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA), at)
+			r.deferVerify(ctx, writer, request, key, failed, until, fields)
 		}
 		return goesOn, true
 	}
@@ -748,6 +828,45 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "suite", suite.id, "newest_change", suite.newest.UTC().Format(time.RFC3339))...)
 	}
 	return true, true
+}
+
+// deferVerify writes on the head's record that this loop defers its answer to request until
+// until, the end of the rate limit that holds the head (cistore's Writer.MarkDeferred), so the
+// listener waiting on the request neither gives its episode up nor logs an ERROR of it inside the
+// limit, however long GitHub's wait is. failed is the head's entry, which keeps the end written and
+// the request revision and stream it was written for (verifyFailure.deferredUntil): a request held
+// across many of the loop's passes writes it once, and again only where the limit's end moved on
+// or the request is another revision or stream. A write that fails is named at WARN and tried again
+// at the next pass; one that changes no record (the bucket holds none of the head, or a hold of a
+// later request) is named at WARN and not tried again for that request and end.
+func (r *Reconciler) deferVerify(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, key string, failed verifyFailure, until time.Time, fields []any) {
+	if failed.deferredRevision == request.Revision && failed.deferredStream == request.Stream && !until.After(failed.deferredUntil) {
+		// The record carries this deferral of this request already. A request written again,
+		// a new episode's among them, or one of a bucket made again, is a new revision or
+		// stream, which the listener counts a deferral of only where it names it (cistore's
+		// checkVerify), so its deferral is written again whatever its end.
+		return
+	}
+	marked, err := writer.MarkDeferred(ctx, request.Head, request.Revision, request.Stream, until)
+	if err != nil {
+		r.Logger.Warn("ci verify did not write that it defers its answer to a rate limit's end",
+			append(fields, "until", until.UTC().Format(time.RFC3339), "error", err)...)
+		return
+	}
+	if !marked {
+		r.Logger.Warn("ci verify wrote no deferral of its answer: the bucket holds no record of the head, or a hold of a later request",
+			append(fields, "until", until.UTC().Format(time.RFC3339))...)
+	}
+	// The entry outlives the age cut-off while the limit holds (forgetVerifyFailures), a head
+	// another reader's limit holds, which this loop has no failure of, among them.
+	failed.deferredUntil, failed.deferredRevision, failed.deferredStream = until, request.Revision, request.Stream
+	if until.After(failed.limitUntil) {
+		failed.limitUntil = until
+	}
+	if failed.at.IsZero() {
+		failed.at = r.clock()
+	}
+	remember(&r.verifyFailed, key, failed)
 }
 
 // verifyFormer ends, with no answer, the episode of a verify request of a former head of an open
@@ -831,6 +950,11 @@ func (p namedPullRead) fields() []any {
 // readNamedPull reuses the whole read's installation token, scope, counter and pacing.
 // No ETag or SHA-wide pull-request listing can supply currentness evidence. Only a 200 with
 // every required field is usable; every refusal, missing field or mismatched number is an error.
+// A rate limit stops it only where the client answered one (githubapp.Client.ReadLimited): a hold
+// the shared ledger held before the request, or GitHub's own refusal of the installation's token,
+// with the scope, wait and end the client recorded it under. A refusal the read's raw answer
+// carries beside it came from a host off the API origin, which the request reached with no
+// credential, so it holds no budget of the installation, and is an inconclusive read.
 func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts) (evidence namedPullRead, at *stop, err error) {
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
@@ -847,7 +971,7 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
-	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
+	body, status, header, err := r.GitHub.ReadLimited(ctx, pull.token, path)
 	evidence.readAt, evidence.status = r.clock(), status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil
@@ -856,8 +980,8 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 		return evidence, nil, err
 	}
 	if err := githubapp.CheckRepositoryResponse(status, header, body, pull.repository(), path); err != nil {
-		if at := r.stopAt(err, pull.scope); at != nil {
-			return evidence, at, nil
+		if _, limited := githubapp.AsRateLimit(err); limited {
+			return evidence, nil, fmt.Errorf("the named pull request read was refused with HTTP %d off the API origin, where the request carried no credential", status)
 		}
 		return evidence, nil, err
 	}
@@ -906,17 +1030,20 @@ func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (boo
 // claim ID, keeps the hold.
 // Only a 200 proving the pull closed or open at another SHA permits RetireVerify. That guarded
 // stop authorizes no publication; only Stopped or Ended permits deleting this request's revision.
-func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, pull pullHead, c *counts) (retired, goOn bool) {
+// It answers the rate limit that held the named pull request read, nil where none did, which the
+// caller remembers (verify). A read a rate limit held is an attempt like any other failed one, and
+// starts the thirty minutes too (TestInconclusiveRunningSuiteEvidenceKeepsTheRequestAndBoundsAttempts).
+func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, pull pullHead, c *counts) (retired, goOn bool, at *stop) {
 	if ctx.Err() != nil {
-		return false, false
+		return false, false, nil
 	}
 	if request.ClaimID == "" {
-		return false, true
+		return false, true, nil
 	}
 	key := currentnessKey(request)
 	held := r.verifyCurrentness[key]
 	if !held.readAt.IsZero() && r.clock().Before(held.readAt.Add(verifyCurrentnessInterval)) {
-		return false, true
+		return false, true, nil
 	}
 	head := request.Head
 	fields := retirementFields(request)
@@ -925,10 +1052,10 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 		if ctx.Err() == nil {
 			r.Logger.Warn("ci verify kept a running-suite hold: its pull request row could not be read", append(fields, "error", err)...)
 		}
-		return false, ctx.Err() == nil
+		return false, ctx.Err() == nil, nil
 	}
 	if !found {
-		return false, true
+		return false, true, nil
 	}
 	evidence, at, err := r.readNamedPull(ctx, pull, c)
 	if !evidence.readAt.IsZero() {
@@ -936,25 +1063,26 @@ func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request 
 		remember(&r.verifyCurrentness, key, held)
 	}
 	if at != nil {
-		return false, at.scope != githubapp.AppScope
+		return false, at.scope != githubapp.AppScope, at
 	}
 	if ctx.Err() != nil {
-		return false, false
+		return false, false, nil
 	}
 	if err != nil {
 		r.Logger.Warn("ci verify kept a running-suite hold: its named pull request read was inconclusive",
 			append(append(fields, evidence.fields()...), "error", err)...)
-		return false, true
+		return false, true, nil
 	}
 	if evidence.state == "open" && evidence.sha == head.SHA {
-		return false, true
+		return false, true, nil
 	}
-	return r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
+	retired, goOn = r.finishRetirement(ctx, writer, request, fields, func(revision uint64) {
 		held.retired = true
 		remember(&r.verifyCurrentness, key, held)
 		r.Logger.Info("ci verify retired an obsolete episode",
 			append(append(fields, evidence.fields()...), "stop_revision", revision)...)
 	})
+	return retired, goOn, nil
 }
 
 func retirementFields(request contracts.CIVerifyRequest) []any {
@@ -996,6 +1124,11 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	if held && now.Before(failed.retryAt) {
 		return true
 	}
+	if r.heldStop(ctx, heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA)) != nil {
+		// A rate limit another read of the head met holds it, the pass's or a verify request's,
+		// whichever spelling of the repository named it: no read before it ends.
+		return true
+	}
 	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 	standing, err := r.openHead(ctx, r.Pool, head, request.Created)
 	if err != nil {
@@ -1013,7 +1146,13 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if read.stopped {
-		return read.goOn
+		if until := holdUntil(read.stop); !until.IsZero() {
+			// A limit is no failure of the head: it is read again once the limit ends, by every
+			// reader of the head (heldHeads).
+			remember(&r.readFailed, key, verifyFailure{revision: request.Revision, at: now, retryAt: until, limitUntil: until})
+			r.noteHeld(heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA), read.stop)
+		}
+		return read.goOn()
 	}
 	if read.err != nil {
 		failed, retry := failure(&r.readFailed, key, failed, 0, request.Revision, now, read.err)

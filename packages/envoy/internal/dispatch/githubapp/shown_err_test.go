@@ -651,11 +651,11 @@ func TestAStatusErrorShowsItsTargetToABound(t *testing.T) {
 		first:  "/app/hook/deliveries?per_page=100",
 		target: "/app/hook/deliveries?cursor=" + strings.Repeat("c", 1_450) + "&per_page=100",
 		read: func(client *Client) error {
-			first, err := client.DeliveryPage(context.Background(), "")
+			first, err := client.DeliveryPage(context.Background(), "", "")
 			if err != nil {
 				return err
 			}
-			_, err = client.DeliveryPage(context.Background(), first.Next)
+			_, err = client.DeliveryPage(context.Background(), "", first.Next)
 			return err
 		},
 	}, {

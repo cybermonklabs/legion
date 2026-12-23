@@ -412,7 +412,7 @@ func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
 	gate.awaitQueue(t)
 	// Another installation met a secondary limit. The wait on this installation's
 	// GraphQL scope must be checked again. Its ordinary REST scope remains free.
-	if err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
+	if _, err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	gate.release()

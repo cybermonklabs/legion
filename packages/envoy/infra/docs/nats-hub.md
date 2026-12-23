@@ -246,7 +246,9 @@ hub's own listener sets none), and at 1 neither sends a raise.
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state`,
 `envoy_merge_state` and `envoy_dpop_proofs`, with `envoy_webhook_redelivery` for
-`DispatchPermissions` alone.
+`WebhookListenerHostPermissions`, whose listener's redelivery sweep keeps its records there, and
+for `DispatchPermissions`, whose Dispatch carries the sweep's rate-limit hold there, and which
+keeps its calls for the broker's release order ([Permission sets](../README.md#permission-sets)).
 `ListenerPermissions`, and the sets built on it, also hold `$JS.API.STREAM.PURGE.KV_envoy_merge_state`,
 which retires one merge-state key's old generation.
 Each is granted to every one of these users, and
@@ -1001,6 +1003,15 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
+The release that moves the webhook redelivery sweep from Dispatch to the listener that receives
+GitHub's webhook adds the key-value calls of `envoy_webhook_redelivery` to
+`WebhookListenerHostPermissions` (and to `natsgrant.WebhookListener`, the auth service's form);
+`DispatchPermissions` keeps them. That changes the rendered user of every hub with a
+`githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
+a hub with none keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)). A listener that runs the sweep
+(`ENVOY_WEBHOOK_REDELIVERY=on`) under a user of an earlier release has every call on the bucket
+refused, so its user takes this release's set before the sweep is turned on.
 The release that adds the `clickHouse` kind changes no rendered user of a hub that names none, so
 such a hub keeps its VM; adding a `clickHouse` user is a change to the hub's users like any other.
 The cloud-config is the instance

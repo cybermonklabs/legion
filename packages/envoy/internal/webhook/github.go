@@ -60,11 +60,12 @@ type CIRecorder interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
 }
 
-// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
-// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
-// read that a push owed again.
+// MergeStateObserver is told of each delivery the GitHub route published, by GitHub's delivery GUID
+// (X-GitHub-Delivery) and as GitHub sent it (mergestate.Listener.Observe). Its error fails the
+// delivery, so GitHub's redelivery records the read that a push owed again; a delivery it was told
+// of before, by the same GUID, owes nothing again.
 type MergeStateObserver interface {
-	Observe(ctx context.Context, event string, body map[string]any) error
+	Observe(ctx context.Context, delivery, event string, body map[string]any) error
 }
 
 // WithMergeState tells observer of each delivery the route published; a nil observer is none.
@@ -92,7 +93,7 @@ const githubPublishAction = "github publish"
 // delivery that gets room late still has the other half to be read and answered. A delivery that
 // would have got room between 5 s and GitHub's 10 s was served before the budget had a room wait
 // and is a 503 now. GitHub does not redeliver a failed delivery itself; the redelivery sweep
-// (packages/envoy/internal/dispatch/redeliver) asks again only for the App webhook's failed
+// (packages/envoy/internal/redeliver) asks again only for the App webhook's failed
 // deliveries, so a delivery from any other GitHub webhook is lost. It is a variable so a test can
 // shorten it.
 var githubRoomWait = 5 * time.Second
@@ -375,7 +376,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		if options.mergeState != nil {
-			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+			if err := options.mergeState.Observe(answer, delivery, event, payload); err != nil {
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}

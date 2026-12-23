@@ -253,12 +253,12 @@ func (w *world) step(state modelreplay.State) error {
 			"repository":   map[string]any{"name": replayRepo, "owner": map[string]any{"login": replayOwner}},
 			"pull_request": map[string]any{"number": number(name), "state": state, "merged": w.github[name].state == "merged", "head": map[string]any{"sha": sha(toInt(heads[0]))}, "base": map[string]any{"ref": replayBase}},
 		}
-		if err := w.listener.Observe(ctx, "pull_request", body); err != nil {
+		if err := w.listener.Observe(ctx, "", "pull_request", body); err != nil {
 			return fmt.Errorf("Observe(pull_request %s): %w", name, err)
 		}
 	case "applyBaseEvent":
 		body := map[string]any{"ref": "refs/heads/" + replayBase, "repository": map[string]any{"name": replayRepo, "owner": map[string]any{"login": replayOwner}}}
-		if err := w.listener.Observe(ctx, "push", body); err != nil {
+		if err := w.listener.Observe(ctx, "", "push", body); err != nil {
 			return fmt.Errorf("Observe(push): %w", err)
 		}
 	case "scan":
@@ -694,10 +694,13 @@ func (s *memStream) expireRetiredTransport(number string) error {
 	return nil
 }
 
-// memBucket is a KV bucket in memory with JetStream's revision rules.
+// memBucket is a KV bucket in memory with JetStream's revision rules. It removes no key that
+// expires (PutExpiring) but keeps its lifetime in ttls, so a test reads the lifetime a write asked
+// for and the listener's own age check stands in for the server's removal.
 type memBucket struct {
 	revision uint64
 	values   map[string]memValue
+	ttls     map[string]time.Duration
 }
 
 type memValue struct {
@@ -705,7 +708,9 @@ type memValue struct {
 	revision uint64
 }
 
-func newMemBucket() *memBucket { return &memBucket{values: map[string]memValue{}} }
+func newMemBucket() *memBucket {
+	return &memBucket{values: map[string]memValue{}, ttls: map[string]time.Duration{}}
+}
 
 func (b *memBucket) Get(key string) ([]byte, uint64, error) {
 	v, ok := b.values[key]
@@ -714,6 +719,9 @@ func (b *memBucket) Get(key string) ([]byte, uint64, error) {
 	}
 	return slices.Clone(v.value), v.revision, nil
 }
+
+// GetFromLeader is Get: the bucket in memory is one copy, always current.
+func (b *memBucket) GetFromLeader(key string) ([]byte, uint64, error) { return b.Get(key) }
 
 func (b *memBucket) Create(key string, value []byte) (uint64, error) {
 	if _, ok := b.values[key]; ok {
@@ -731,6 +739,13 @@ func (b *memBucket) Update(key string, value []byte, last uint64) (uint64, error
 	b.revision++
 	b.values[key] = memValue{slices.Clone(value), b.revision}
 	return b.revision, nil
+}
+
+func (b *memBucket) PutExpiring(key string, value []byte, ttl time.Duration) error {
+	b.revision++
+	b.values[key] = memValue{slices.Clone(value), b.revision}
+	b.ttls[key] = ttl
+	return nil
 }
 
 // Delete purges key's generations through revision, as KV.Delete's stream purge does: a newer

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v93/github"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -25,12 +27,13 @@ const (
 	mintEndpoint      = "/app/installations/{id}/access_tokens"
 )
 
-// restOptions defaults to a 1 MiB JSON read under scope. Raw readers leave a limit
-// GitHub answers in the status/body/headers; a hold always returns an error.
+// restOptions defaults to a 1 MiB JSON read under scope. Raw readers leave a complete limit
+// refusal in the status/body/headers unless they request the authenticated refusal as an error.
 type restOptions struct {
 	scope, accept, etag    string
 	limit                  int64
 	pastHold, raw, oneTrip bool
+	returnLimit            bool
 	wantStatus             int // A JSON destination decodes only this status when set.
 }
 
@@ -42,10 +45,14 @@ type restCall struct {
 	bounded context.Context
 	cancel  context.CancelFunc
 	request *http.Request
+	// route is the route of the call's first request (githubrate.Route), which its hold is read
+	// for and to which the counter credits the window its final answer names, whatever hop answered.
+	route string
 
-	answer   *restAnswer // An answer go-github does not pass to its destination.
-	readErr  error
-	terminal bool
+	answer        *restAnswer // An answer go-github does not pass to its destination.
+	readErr       error
+	terminal      bool
+	authenticated bool // The answering hop was on the API origin and carried the call's credential.
 }
 
 type restAnswer struct {
@@ -63,16 +70,25 @@ func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
+// When the headers or bytes already read establish a limit, it also carries that rate error.
 type ResponseReadError struct {
 	Status int
-	err    error
+	causes [2]error // The body read failure, then the rate error when the refusal named a limit.
 }
 
 func (e *ResponseReadError) Error() string {
-	return fmt.Sprintf("GitHub answered %d: %v", e.Status, e.err)
+	return fmt.Sprintf("GitHub answered %d: %v", e.Status, e.causes[0])
 }
 
-func (e *ResponseReadError) Unwrap() error { return e.err }
+func (e *ResponseReadError) Unwrap() []error {
+	if e.causes[1] != nil {
+		return e.causes[:]
+	}
+	if e.causes[0] != nil {
+		return e.causes[:1]
+	}
+	return nil
+}
 
 // errRESTStatusHandled stops go-github's own status handling. The REST transport has already
 // read the answer and classified it, and raw readers need the complete body even on errors.
@@ -115,24 +131,42 @@ func (c *Client) buildREST() error {
 	}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
-		if call == nil {
-			return counted.RoundTrip(req)
-		}
-		if call.bounded == nil {
+		if call != nil && call.bounded == nil {
+			call.route = githubrate.Route(req.Method, c.apiPath(req.URL))
 			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope); held != nil {
+				if held := c.heldRoute(call.caller, call.scope, call.route); held != nil {
 					if req.Body != nil {
 						_ = req.Body.Close()
 					}
 					return nil, held
 				}
 			}
+		}
+		permitCtx := req.Context()
+		if call != nil && call.bounded != nil {
+			permitCtx = call.bounded
+		}
+		// A local refusal has no transport timing or GitHub attempt to record.
+		if permit := restRequestPermit(permitCtx); permit != nil {
+			if err := permit(permitCtx); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, &restPermitRefusal{err}
+			}
+		}
+		if call == nil {
+			return counted.RoundTrip(req)
+		}
+		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			call.bounded = githubrate.WithRoute(call.bounded, call.route)
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil // A redirect starts another round trip of the same call.
 		bounded := call.bounded
-		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
+		call.authenticated = req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL)
+		if c.rate != nil && call.scope == c.appScope && call.authenticated {
 			// Mark each authenticated hop, not the whole call: a redirect outside the
 			// API origin must not inherit App attribution after its credential is removed.
 			bounded = githubrate.WithApp(bounded, c.rateApp)
@@ -141,7 +175,15 @@ func (c *Client) buildREST() error {
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			c.recordRESTLimit(call.caller, call.scope, call.answer.limited)
+			if call.authenticated {
+				// A hop off the API's origin carried no credential, so its limit is that host's,
+				// and holds none of GitHub's budgets.
+				c.recordRESTLimit(call.caller, call.scope, restEndpoint(call.request.Method, c.apiPath(call.request.URL)), call.answer.limited)
+			}
+		} else if incomplete, ok := call.readErr.(*ResponseReadError); ok {
+			if limited, ok := incomplete.causes[1].(*RateLimitError); ok {
+				c.recordRESTLimit(call.caller, call.scope, "", limited)
+			}
 		}
 		return response, err
 	})
@@ -214,8 +256,14 @@ func followsRedirect(response *http.Response) bool {
 	}
 }
 
+// apiPath is u's escaped path below the API origin's own path: the path of a GitHub endpoint,
+// whatever root the client was given.
+func (c *Client) apiPath(u *url.URL) string {
+	return strings.TrimPrefix(u.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
+}
+
 func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call *restCall) {
-	path := strings.TrimPrefix(req.URL.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
+	path := c.apiPath(req.URL)
 	limit := call.limit
 	if req.Method == http.MethodPost && isMintPath(path) {
 		limit = mintResponseLimit
@@ -237,9 +285,21 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer.Reset(data)
 	response.Body = answer
 	if err != nil {
+		// The counter above reads this cut body, which can have lost GitHub's wording of a
+		// secondary limit: it counts the call and learns no window from it.
+		githubrate.Incomplete(req.Context())
 		call.readErr = err
 		if status/100 != 2 {
-			call.readErr = &ResponseReadError{Status: status, err: err}
+			incomplete := &ResponseReadError{Status: status, causes: [2]error{err}}
+			if call.authenticated {
+				if limited := rateLimitAt(status, response.Header, data, c.limitNow()); limited != nil {
+					// A cut body can have lost the wording that distinguishes a shared secondary
+					// limit from a primary window refusal.
+					limited.resource, limited.reset = "", time.Time{}
+					incomplete.causes[1] = limited
+				}
+			}
+			call.readErr = incomplete
 		}
 		return
 	}
@@ -323,28 +383,113 @@ func restEndpoint(method, path string) string {
 	return method + " " + strings.Join(parts, "/")
 }
 
+// heldLimit is the limit of the shared ledger recorded under scope itself that holds a call, nil
+// where none does or the read fails, which warns: the one read of a GraphQL query (send), which no
+// REST window's row holds.
 func (c *Client) heldLimit(ctx context.Context, scope string) *RateLimitError {
 	if c.limits == nil || scope == "" {
 		return nil
 	}
-	wait, recorded, err := c.limitWait(ctx, scope)
+	limit, found, err := c.limitInForce(ctx, scope)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
-	} else if wait > 0 {
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+	} else if found {
+		return heldRateLimit(limit)
 	}
 	return nil
 }
 
-func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError) {
+// heldRoute is the limit of the shared ledger that holds a REST call on route under scope, nil
+// where none does, from one read of scope's row and its windows' rows (limitsHeld): of the rows
+// that apply to the call (routeHolds), the one that ends last, whose scope, wait, deadline and
+// record time the held error names. GitHub names the window an endpoint charges only in its
+// answer, so a call this process cannot place on a held window is sent; a complete refusal is
+// recorded and can teach the route its window. A read of the ledger that fails warns and holds
+// nothing.
+func (c *Client) heldRoute(ctx context.Context, scope, route string) *RateLimitError {
 	if c.limits == nil || scope == "" {
+		return nil
+	}
+	limits, err := c.limitsHeld(ctx, scope)
+	if err != nil {
+		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; the request is sent", "scope", scope, "error", err)
+		return nil
+	}
+	var held *ratelimit.Limit
+	for i := range limits {
+		limit := &limits[i]
+		if limit.Wait > 0 && c.routeHolds(scope, route, limit.Scope) && (held == nil || limit.Until.After(held.Until)) {
+			held = limit
+		}
+	}
+	if held == nil {
+		return nil
+	}
+	return heldRateLimit(*held)
+}
+
+func heldRateLimit(row ratelimit.Limit) *RateLimitError {
+	return &RateLimitError{Wait: row.Wait, Until: row.Until, Scope: row.Scope, Held: true, Recorded: row.Recorded()}
+}
+
+// routeHolds is whether the row recorded under limitScope holds a call on route under scope:
+// scope's own row holds every call, and the row of one of an installation's windows (WindowScope)
+// only a call whose route last answered on that window (githubrate.Counter.MatchesWindow). A
+// client with no Counter knows no route's window, so no window's row holds its calls.
+func (c *Client) routeHolds(scope, route, limitScope string) bool {
+	if limitScope == scope {
+		return true
+	}
+	installation, ok := installationOfScope(scope)
+	if !ok || c.rate == nil {
+		return false
+	}
+	resource, reset, ok := windowOf(limitScope, scope)
+	return ok && c.rate.MatchesWindow(installation, route, resource, reset)
+}
+
+// LimitScope is the scope the limit err carries is recorded under for a call budgeted under scope
+// (recordRESTLimit): its window's (WindowScope) where err is GitHub's primary refusal of a call of
+// an installation that names its window (rateLimitAt), and scope for every other error. A caller
+// that classifies a raw read's answer itself (CheckRepositoryResponse), whose *RateLimitError
+// carries no scope, names the limit it met by it.
+func LimitScope(scope string, err error) string {
+	limited, ok := AsRateLimit(err)
+	if !ok || limited.resource == "" {
+		return scope
+	}
+	if _, installation := installationOfScope(scope); !installation {
+		return scope
+	}
+	return WindowScope(scope, limited.resource, limited.reset)
+}
+
+// recordRESTLimit records the limit GitHub answered a call of endpoint (restEndpoint) under scope
+// with, in the shared ledger. A primary refusal of an installation's call that names its window is
+// recorded under that window's scope (LimitScope), which limited then names, and writes one WARN
+// line: it holds only the calls whose route last answered on that window, until the recorded hold
+// ends. Every other limit is recorded under scope, as it holds every call of scope. The line names
+// the endpoint as diagnostics name it, never a route key, which Route leaves as the path it came
+// with for an endpoint it does not know.
+func (c *Client) recordRESTLimit(ctx context.Context, scope, endpoint string, limited *RateLimitError) {
+	limitScope := LimitScope(scope, limited)
+	limited.Scope = limitScope
+	if c.limits == nil || limitScope == "" {
 		return
 	}
 	// A limit GitHub answered is recorded even after its caller's context ends.
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
-	if err := c.limits.Record(record, scope, limited.Wait); err != nil {
-		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
+	row, err := c.limits.Record(record, limitScope, limited.Wait)
+	if err != nil {
+		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", limitScope, "wait", limited.Wait, "error", err)
+		return
+	}
+	limited.useRecordedLimit(row)
+	if limitScope != scope {
+		slog.Warn("dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end",
+			"scope", limitScope, "resource", limited.resource, "reset", limited.reset.Format(time.RFC3339), "wait", limited.Wait,
+			"route", endpoint, "caller", githubrate.CallerOf(ctx))
 	}
 }
 
@@ -367,7 +512,7 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 	}
 	// WithAuthToken replaces the transport of the shared HTTP client and binds it to one
 	// fixed token. Both kinds of token rotate, so put the current bearer on the request.
-	if c.isAPIOrigin(req.URL) {
+	if token != "" && c.isAPIOrigin(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if options.accept == "" {
@@ -410,7 +555,7 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && !call.raw {
+		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
 		return answer.body, answer.status, answer.header, nil

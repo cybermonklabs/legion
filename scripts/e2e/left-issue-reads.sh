@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The live proof that a read of an issue's checks that nothing will use ends when the issue leaves
 # the workflow, while a read that an open production check will use stays and backs off past a
-# minute, on the real-process development stack: the real envoy-dispatch, on a database of its
-# own, with its events on the run's broker and a GitHub App of the run's own whose every call goes
-# to the run's stand-in of GitHub's REST API; and the whole daemon, which consumes Dispatch's events
-# off the broker over the fake runtime and launches no agent. The daemon's dispatch_url names a
+# minute, and that an issue keeps one read of its checks while its reads fail, on the real-process
+# development stack: the real envoy-dispatch, on a database of its own, with its events on the
+# run's broker and a GitHub App of the run's own whose every call goes to the run's stand-in of
+# GitHub's REST API; and the whole daemon, which consumes Dispatch's events off the broker over the
+# fake runtime and launches no agent. The daemon's dispatch_url names a
 # front before that Dispatch, which holds each GET of the two issues' results route unanswered, so
 # each read of their checks fails at the daemon's Dispatch client's 10 s timeout, as a read of a
 # route that times out fails, and which forwards every other call. The driver is
@@ -14,19 +15,26 @@
 #
 # Two issues are filed through Dispatch's routes as a person, each at testing with the legion
 # label, and the daemon's record of each is seeded in verifying since its merge an hour ago, with
-# one read of its checks queued: K1 with no production check, and K2 with an open one and the timer
-# of its bound. The rows, in order:
+# one read of its checks queued: K1 with no production check, and K2 with an open one, the timer
+# of its bound and a Verification document with one after_merge check. The rows, in order:
 #   reads-time-out: within 60 s of the boot each issue's results route has been read twice, and
 #     each read the front held ended 9 to 12 s after it arrived (held-to-timeout); each issue's
 #     read row has failed at least once (row-retries);
+#   one-read-per-issue: once K2's read has failed 6 times, the person records a result on K2 as
+#     the front holds its next read, of row R at attempt a; the daemon asked for K2's read while
+#     that read was held (asked-while-held, a precondition); within 15 s after it ended K2 has one
+#     close_read row, R, and the daemon logged the fold (folded); K2's next read reaches the front
+#     within those 15 s (event-read-now); the daemon asked for no other read of K2 (one-ask, a
+#     precondition); and for 3 minutes after the fold every read of K2 is R's at an attempt above a,
+#     with none in the 2 minutes after the first read after the fold (one-row-climbs);
 #   backlog: the person moves both issues to backlog through Dispatch's route, and the daemon logs
 #     each one's leave (left);
 #   no-reader-no-row: within 15 s of K1's leave its read row is gone (row-gone), the daemon logged
 #     why for K1 (dropped-line), and for the 150 s after that the front receives no read of K1's
 #     results (no-read-after-leave);
 #   open-check-keeps-its-read: K2's read row and its check's timer stand (row-kept, timer-kept), and
-#     once the read has failed 8 times its next try is at least 120 s after its last read ended
-#     (backoff-past-a-minute).
+#     once the read has failed 8 times or more its next try is at least 120 s after its last read
+#     ended (backoff-past-a-minute).
 # Each row prints `== <row>`, what it drove and read, and `ok <row> (<n>s)` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
 # the run non-zero. scripts/e2e/docs/left-issue-reads.md says the negative controls.

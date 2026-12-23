@@ -105,7 +105,7 @@ const (
 var RequestTimeout = 20 * time.Second
 
 // LimitRecordTimeout bounds one write of a limit GitHub answered to the shared ledger, and one read
-// of the limit in force before a call (limitWait). Each is one statement, which a healthy database
+// of the limit in force before a call. Each is one statement, which a healthy database
 // answers in milliseconds, as the outbox's own records are bounded (outbox's recordTimeout).
 const LimitRecordTimeout = 5 * time.Second
 
@@ -125,20 +125,28 @@ func (c *Client) limitRecordContext(ctx context.Context) (context.Context, conte
 	return c.limitClock.WithTimeout(context.WithoutCancel(ctx), LimitRecordTimeout)
 }
 
-// limitWait reads the limit in force on scope from the shared ledger (Limits.Wait), bounded by
-// LimitRecordTimeout. The REST transport and send (GraphQL) read it through heldLimit, and GraphQL
-// also reads each of its two GraphQL scopes before each query. On a database connection that
-// stopped answering only its context ends the read, and the caller's context can carry no
-// deadline: a browser request's does not, and neither does a cached lookup's shared fetch, short
-// of its own outer bound (ttlCache.get). A read past the bound fails, and the caller sends its
-// call, as it does on any failed read. Unlike the write, the read keeps the caller's cancel: a
-// read for a caller that has gone serves nobody. It is armed on the real clock, not on
-// limitClock, so a test's fake limit clock, which moves only where the test moves it, never cuts
-// a live read short.
-func (c *Client) limitWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+// limitInForce reads the limit on scope itself from the shared ledger (Limits.InForce), bounded
+// by LimitRecordTimeout. send (GraphQL) reads the token's scope through it (heldLimit), and GraphQL
+// also reads each of its two GraphQL scopes before each query; the REST transport reads a scope and
+// its windows through limitsHeld, under the same bound. On a database connection that stopped
+// answering only its context ends the read, and the caller's context can carry no deadline: a
+// browser request's does not, and neither does a cached lookup's shared fetch, short of its own
+// outer bound (ttlCache.get). A read past the bound fails, and the caller sends its call, as it
+// does on any failed read. Unlike the write, the read keeps the caller's cancel: a read for a
+// caller that has gone serves nobody. It is armed on the real clock, not on limitClock, so a
+// test's fake limit clock, which moves only where the test moves it, never cuts a live read short.
+func (c *Client) limitInForce(ctx context.Context, scope string) (ratelimit.Limit, bool, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return c.limits.Wait(read, scope)
+	return c.limits.InForce(read, scope)
+}
+
+// limitsHeld reads the limits in force on scope and on its windows from the shared ledger
+// (Limits.Held), bounded as limitInForce's read is, for heldRoute.
+func (c *Client) limitsHeld(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
+	defer cancel()
+	return c.limits.Held(read, scope)
 }
 
 // ResponseTooLargeError reports a response that did not fit inside a caller's configured limit.
@@ -268,8 +276,8 @@ func (c *ttlCache[K, V]) remember(key K, value V) {
 // deadline: whichever caller started it may go away (a closed browser tab, an ended sync) while
 // others still wait on the same answer, and one caller's cancellation must not fail them. It runs
 // under a deadline of its own instead (bound), the outer bound on the whole fetch. Each step has a
-// bound of its own too (the rate-limit read's limitWait, the request's callTimeout), so the outer
-// one is met only by a step that outlives its own: without it, such a step would hold the key for
+// bound of its own too (LimitRecordTimeout for the rate-limit read, callTimeout for the request),
+// so the outer one is met only by a step that outlives its own: otherwise, such a step could hold the key for
 // every later caller until the process restarted. At that deadline, or within LimitRecordTimeout
 // of it where a write of a limit GitHub answered is under way, the fetch ends and fails the
 // callers still waiting, with an error that says so, and the next caller of the key starts a fresh
@@ -324,19 +332,22 @@ func (c *ttlCache[K, V]) forget(key K) {
 // Limits is the GitHub rate limits every process obeys together (ratelimit.Store, over
 // github_rate_limits): GitHub budgets the App, each installation and each user, not a process, so
 // a limit one process meets must stop the others from asking too. Scopes are AppScope (or a
-// cancel client's AppIDScope), InstallationScope's, GraphQLScope, GraphQLInstallationScope's,
-// UserScope's and GraphQLUserScope's.
+// cancel client's AppIDScope), InstallationScope's and its windows' (WindowScope), GraphQLScope,
+// GraphQLInstallationScope's, UserScope's and GraphQLUserScope's.
 type Limits interface {
-	// Wait is how long the limit in force on scope has left, zero when none is, and when that limit
-	// was last recorded: the same for one limit however much of it has passed, changed by every
-	// recording that makes a new limit or extends one.
-	Wait(ctx context.Context, scope string) (wait time.Duration, recorded time.Time, err error)
-	// Record records that GitHub asked for wait before the next request under scope.
-	Record(ctx context.Context, scope string, wait time.Duration) error
-	// Strike records a secondary limit under scope, whose wait doubles with each one met before
-	// an hour of quiet (ratelimit.StrikeReset), as GitHub asks of a client that keeps meeting
-	// one, and answers the row it wrote. A primary limit is Record's: GitHub's own reset ends it
-	// whatever met it, and nothing is gained by holding the scope longer.
+	// Held is every limit in force on scope or on one of its windows (WindowScope), the
+	// latest-ending first: the one read the REST transport makes before each call (heldRoute). A
+	// window's row holds only the calls whose route last answered on that window, which the
+	// caller tells from its own memory of each route (githubrate.Counter.MatchesWindow).
+	Held(ctx context.Context, scope string) ([]ratelimit.Limit, error)
+	// InForce returns the latest-ending active limit on the exact scopes named, if any.
+	InForce(ctx context.Context, scopes ...string) (limit ratelimit.Limit, found bool, err error)
+	// Record records that GitHub asked for wait before the next request under scope and returns
+	// the committed row, which may end later if another process recorded a longer hold.
+	Record(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
+	// Strike records a secondary limit under scope and returns the committed row. Its wait
+	// doubles with each refusal before an hour of quiet. A primary limit uses Record because
+	// GitHub sets its reset.
 	Strike(ctx context.Context, scope string, wait time.Duration) (ratelimit.Limit, error)
 }
 
@@ -356,11 +367,64 @@ const AppScope = "app"
 // meets holds that App's calls alone.
 func AppIDScope(id int64) string { return "app:" + strconv.FormatInt(id, 10) }
 
+// installationScopePrefix starts the scope of every installation (InstallationScope).
+const installationScopePrefix = "installation:"
+
 // InstallationScope is the scope of every call made with installation id's token, which GitHub
 // budgets as that installation's. It is exported so a caller outside this package -- a poller
 // that budgets its own passes against an installation's limit -- can name the scope its
 // requests are counted under.
-func InstallationScope(id int64) string { return "installation:" + strconv.FormatInt(id, 10) }
+func InstallationScope(id int64) string { return installationScopePrefix + strconv.FormatInt(id, 10) }
+
+// installationOfScope is InstallationScope's inverse: the installation id scope names, as a
+// githubrate.Counter keys its installations, and false where scope is no installation's.
+func installationOfScope(scope string) (string, bool) {
+	return strings.CutPrefix(scope, installationScopePrefix)
+}
+
+// WindowScope is the scope of one REST window of scope, an installation's (InstallationScope): the
+// window GitHub named by resource (X-RateLimit-Resource) and reset (X-RateLimit-Reset), as
+// <scope>/<resource>/<reset in epoch seconds>. GitHub keeps several windows of one installation's
+// counter at once, the endpoint choosing which one charges a call, so a primary refusal that names
+// its window is recorded under that window's scope alone, and holds only the calls whose route
+// last answered on that window (heldRoute).
+func WindowScope(scope, resource string, reset time.Time) string {
+	return scope + "/" + resource + "/" + strconv.FormatInt(reset.Unix(), 10)
+}
+
+// windowOf is WindowScope's inverse for a limit recorded under limitScope, a window of scope: the
+// window's resource and reset, and false where limitScope is no window of scope.
+func windowOf(limitScope, scope string) (resource string, reset time.Time, ok bool) {
+	rest, ok := strings.CutPrefix(limitScope, scope+"/")
+	if !ok {
+		return "", time.Time{}, false
+	}
+	resource, epoch, ok := strings.Cut(rest, "/")
+	seconds, err := strconv.ParseInt(epoch, 10, 64)
+	if !ok || resource == "" || err != nil || seconds <= 0 {
+		return "", time.Time{}, false
+	}
+	return resource, time.Unix(seconds, 0).UTC(), true
+}
+
+// WindowInstallation is the installation whose window limitScope names (WindowScope over
+// InstallationScope), and false where limitScope is no window of an installation: an App's scope,
+// or an installation's own, which holds every call of the installation.
+func WindowInstallation(limitScope string) (int64, bool) {
+	scope, _, ok := strings.Cut(limitScope, "/")
+	if !ok {
+		return 0, false
+	}
+	id, isInstallation := installationOfScope(scope)
+	if !isInstallation {
+		return 0, false
+	}
+	installation, err := strconv.ParseInt(id, 10, 64)
+	if _, _, window := windowOf(limitScope, scope); err != nil || !window {
+		return 0, false
+	}
+	return installation, true
+}
 
 // GraphQLScope is the App's GraphQL scope, which every query reads before it is sent. A query is
 // charged in points against a budget apart from the REST calls made with the same token, and
@@ -1128,6 +1192,18 @@ func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, htt
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
 
+// ReadLimited is Read with the transport's rate error returned beside a complete refusal.
+// Only an answer from the API origin to the call's credential carries that error; a refusal
+// off the origin is returned as data. A pre-send hold or a read failure is returned as in Read.
+func (c *Client) ReadLimited(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
+	if c == nil {
+		return nil, 0, nil, ErrNoAppKey
+	}
+	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
+		scope: c.TokenScope(token), limit: responseLimit, raw: true, returnLimit: true,
+	})
+}
+
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
 func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
@@ -1150,21 +1226,20 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // decodes) when it fits within the response limit. If reading fails, it returns the received
 // bytes, status and headers beside the error, so the native receipts keep any price GitHub sent
 // without hiding the failed transfer.
+// An incomplete answer that still establishes a limit also carries the rate error, without
+// turning the bytes into a usable answer or holding the installation's REST calls.
 //
 // Some GitHub Apps' installation tokens can read a repository's REST endpoints but are refused by
 // the REST `/search/issues` endpoint for a private repository ("cannot be searched... do not have
 // permission") -- GraphQL's `search` connection does not share that restriction, which is why
 // delivery/github_prs.go's merged-PR search uses this instead of REST search.
 //
-// It is held by three of the shared rate limits. The token's own installation scope holds it as
-// it holds every REST call made with that token; the installation's GraphQL scope
-// (GraphQLInstallationScope) holds it as that installation's GraphQL budget, and GraphQLScope as
-// the App's, which holds a limit no installation names and a secondary limit any installation's
-// query met, for GitHub's own wait: a query sent while any of them is in
-// force is not sent at all and answers a held *RateLimitError, and an answer GraphQLRateLimit
-// reads as a GraphQL limit -- which the REST classifier cannot see, since GitHub answers one with
-// HTTP 200 as readily as with 403 -- is recorded and returned as that error rather than as an
-// answer. The caller therefore never has to tell a rate-limited 200 from a good one.
+// A hold on the token's scope (a secondary limit or a refusal with no window) also holds its
+// queries. A REST refusal recorded under WindowScope holds only routes on that window, not queries.
+// GraphQLInstallationScope holds queries for one installation. GraphQLScope holds them for the App
+// when the client does not know the installation or an installation query met a secondary limit.
+// A query held before sending returns a held *RateLimitError. A GraphQL refusal can arrive with
+// HTTP 200; the client records it and returns a rate error rather than treating it as success.
 //
 // Which scope that limit is recorded under is which of GitHub's two limits it is, and whose token
 // met it (recordGraphQLLimit). The REST transport records a limit under the scope that sent the
@@ -1269,12 +1344,20 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	ctx, retainAnswer := c.rate.GraphQLBufferedReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit, &times)
 	retainAnswer(body, err == nil)
-	pace := err == nil && c.limits != nil
+	pace := status != 0 && (err != nil || c.limits != nil)
 	var evidence graphQLLimitEvidence
 	if pace {
 		evidence = readGraphQLLimitEvidence(body, status/100 == 2)
 	}
 	if err != nil {
+		if pace {
+			if limited, _ := evidence.pacingLimit(status, header, body, c.limitNow()); limited != nil {
+				// An incomplete answer cannot reliably distinguish a secondary limit from spent
+				// GraphQL points. Hold queries alone and retain the original read error.
+				c.recordGraphQLLimit(ctx, installation, as.user != 0, limited, false)
+				err = errors.Join(err, limited)
+			}
+		}
 		return body, status, header, times, err
 	}
 	if c.limits == nil {
@@ -1294,7 +1377,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	return body, status, header, times, limited
 }
 
-// heldGraphQL is the limit in force on the first of scopes that holds one (limitWait), as the
+// heldGraphQL is the limit in force on the first of scopes that holds one (limitInForce), as the
 // held *RateLimitError a query sent under it answers, or nil where none does or the client keeps
 // no shared limits. A scope whose limit cannot be read holds nothing: the query is sent.
 func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitError {
@@ -1302,12 +1385,12 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 		return nil
 	}
 	for _, scope := range slices.Compact(scopes) {
-		wait, recorded, err := c.limitWait(ctx, scope)
+		limit, found, err := c.limitInForce(ctx, scope)
 		switch {
 		case err != nil:
 			slog.Warn("dispatch githubapp: the shared GitHub GraphQL rate limit was not read; the query is sent", "scope", scope, "error", err)
-		case wait > 0:
-			return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
+		case found:
+			return heldRateLimit(limit)
 		}
 	}
 	return nil
@@ -1339,16 +1422,20 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 // it as well, since every query reads the token's scope before it is sent. It is recorded with
 // Strike rather than Record because GitHub asks a client that keeps meeting one to back off
 // further each time. After an installation token meets one, Dispatch also pauses the App's
-// GraphQL queries for GitHub's indicated wait, under GraphQLScope, as a precaution. A user
-// access token's limit holds its user alone. A token whose installation is unknown uses
-// GraphQLScope alone because the client cannot name its installation.
+// queries for GitHub's indicated wait under GraphQLScope. An unknown installation uses
+// GraphQLScope alone. An incomplete answer that establishes a limit holds only the token's
+// GraphQL scope.
 func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, user bool, limited *RateLimitError, secondary bool) {
+	limited.Scope = graphQLScope(installation)
+	if c.limits == nil {
+		return
+	}
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	if secondary && installation != "" {
 		limited.Scope = installation
 		if !user {
-			if err := c.limits.Record(record, GraphQLScope, limited.Wait); err != nil {
+			if _, err := c.limits.Record(record, GraphQLScope, limited.Wait); err != nil {
 				slog.Error("dispatch githubapp: GitHub's secondary rate limit was not recorded for the App's queries; other processes may query inside it", "scope", GraphQLScope, "wait", limited.Wait, "error", err)
 			}
 		}
@@ -1359,14 +1446,15 @@ func (c *Client) recordGraphQLLimit(ctx context.Context, installation string, us
 		}
 		// The caller waits out the limit every process now reads, which the strike's own
 		// doubling can make longer than the wait GitHub asked for.
-		limited.Wait = max(limited.Wait, struck.Wait)
+		limited.useRecordedLimit(struck)
 		return
 	}
-	graphQL := graphQLScope(installation)
-	limited.Scope = graphQL
-	if err := c.limits.Record(record, graphQL, limited.Wait); err != nil {
-		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", graphQL, "wait", limited.Wait, "error", err)
+	row, err := c.limits.Record(record, limited.Scope, limited.Wait)
+	if err != nil {
+		slog.Error("dispatch githubapp: GitHub's GraphQL rate limit was not recorded; other processes may query inside it", "scope", limited.Scope, "wait", limited.Wait, "error", err)
+		return
 	}
+	limited.useRecordedLimit(row)
 }
 
 // installationGrant reuses a grant read less than installationsCacheTTL ago by a repository,
@@ -1605,8 +1693,10 @@ func (c *Client) mintedToken(token string) (mintedToken, bool) {
 	return minted, ok
 }
 
-// RateBucket validates a reading against this process's established counter window.
-// A client without a Counter returns the reading unchanged.
+// RateBucket takes a reading's answer of installation id's resource counter into the window it
+// names (githubrate.Counter.Observe) and answers that window as the reading reports it. Its only
+// error is an answer that counts in no window. A client without a Counter returns the reading
+// unchanged.
 func (c *Client) RateBucket(installationID int64, resource string, bucket githubrate.Bucket) (githubrate.Bucket, error) {
 	if c == nil || c.rate == nil {
 		return bucket, nil
@@ -1614,17 +1704,19 @@ func (c *Client) RateBucket(installationID int64, resource string, bucket github
 	return c.rate.Observe(strconv.FormatInt(installationID, 10), resource, bucket)
 }
 
-// OwnCalls is installation id's own calls on each of its two counters, REST core and GraphQL, by
-// caller kind, since each counter's last reset, and the GraphQL points those GraphQL calls measured
-// and the bound of the points it could not measure, each by caller kind, all four read at once
-// (githubrate.Counter.OwnWithPoints): the calls of every client that counts on this client's
-// Counter, which in Dispatch is the whole process's. All four are empty, never nil, for a client
-// built without one (WithRateCounter).
-func (c *Client) OwnCalls(installationID int64) (core, graphql, points, bound map[string]int) {
+// RateSnapshot is installation id's live windows of each counter, core and graphql, and the GraphQL
+// points the process's own calls measured and the bound of those it could not measure in those
+// GraphQL windows by caller kind, read at one moment under the Counter's one lock
+// (githubrate.Counter.Snapshot): the calls of every client that counts on this client's Counter,
+// which in Dispatch is the whole process's, as the reading's core_windows, graphql_windows,
+// graphql_points_own and graphql_points_bound write them, whose own counts the line sums from the
+// same windows (githubrate.OwnOf). Each is empty, never nil, for a nil client or one built without
+// a Counter (WithRateCounter).
+func (c *Client) RateSnapshot(installationID int64) (core, graphql []githubrate.Window, points, bound map[string]int) {
 	if c == nil || c.rate == nil {
-		return map[string]int{}, map[string]int{}, map[string]int{}, map[string]int{}
+		return []githubrate.Window{}, []githubrate.Window{}, map[string]int{}, map[string]int{}
 	}
-	return c.rate.OwnWithPoints(strconv.FormatInt(installationID, 10), true)
+	return c.rate.Snapshot(strconv.FormatInt(installationID, 10))
 }
 
 // AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
@@ -1657,8 +1749,10 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 // error with no count. GitHub asks that a client send nothing while limited, and this read does
 // send past a primary limit: one core request of a held installation a pass (two at its first pass
 // and after a 404, when its repository is listed again), and a pass every ten minutes and before
-// each counter reset of every installation, so about 6 + 2N core requests of a held installation
-// an hour from each process reading, N being the App's installations. The reading sends nothing
+// each live window's reset of every installation, so about 6 + 2N core requests of a held
+// installation an hour from each process reading, N being the App's installations, and one more for
+// each live window of any installation beyond two, since each window's last-minute pass reads every
+// installation. The reading sends nothing
 // while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
 // integration that goes on through one. The REST transport still records and notes any limit
 // GitHub answers, and the body, status and headers are returned as data, as in Read.
@@ -1675,7 +1769,8 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 // send sends the GraphQL query with token, reads its answer within limit, and applies the shared
 // limit on scope before starting the per-call timeout. It returns the bytes it received beside a
 // read error or a body past the bound, so GraphQL can retain the price they carry before it
-// returns the error. GraphQL reads and records limits in the answer separately.
+// returns the error. GraphQL reads and records limits in the answer separately. Only a limit
+// recorded under scope itself holds a query (heldLimit), never a REST window's.
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
 	if held := c.heldLimit(ctx, scope); held != nil {
 		noteFailure(ctx, held)

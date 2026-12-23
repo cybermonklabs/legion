@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch's webhook redelivery sweep lists the App webhook's attempts back to its cursor, the
+  The GitHub App webhook redelivery sweep lists the App webhook's attempts back to its cursor, the
   start of the last sweep that ran whole, less two minutes, rather than the last 66 minutes every
   two minutes: a sweep sends one listing request for each 100 attempts since its cursor, about 57
   at 23.7 deliveries a second and 68 at 28, where it sent about 940 and 1,110. A first sweep, with
@@ -12,37 +12,33 @@ body: |-
   then the deliveries whose retry is due, and only then the older stretch an earlier sweep left
   unfinished, so a backlog holds back no newer failure and no due retry; a stored page that fails
   is read again from the newest attempts' last page. A delivery's next request is due a backoff
-  after its own request, not after the sweep began. `redeliver-webhooks --since` still lists back
-  to its own window and leaves the cursor alone; one that stops at its cap keeps where it stopped
-  under `since`, one stopped before its first page keeps its whole window there, and the next takes
-  it up after its own window. A sweep whose last answer from GitHub leaves less than a fifth of the
-  App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, and no sweep sends a request until
-  GitHub's `X-RateLimit-Reset`, so the App's token mints and installation lookups keep that fifth,
-  only when GitHub's answers carry `X-RateLimit-*`; the App-key answers measured over 14 days
-  carried none. An answer that names no budget is logged once, at INFO, for each sweeper process.
+  after its own request, not after the sweep began. A sweep whose last answer from GitHub leaves
+  less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, and no
+  sweep sends a request until GitHub's `X-RateLimit-Reset`, so the App's token mints and
+  installation lookups keep that fifth, only when GitHub's answers carry `X-RateLimit-*`; the
+  App-key answers measured over 14 days carried none. An answer that names no budget is logged
+  once, at INFO, for each sweeper process.
   The pass line `webhook redelivery sweep`, and the line of a sweep that fails, carry
   `listing_requests`, `deliveries_in_window`, `app_calls`, `rate_resource`, `rate_limit`,
   `rate_remaining` and `budget_stop`; the pass line also carries `resumed`.
 
-  `DISPATCH_REDELIVERY_HOOK` names the hook the sweep keeps its state under, for two Apps' sweeps
-  over one bucket: under keys that start with the hook and a dot, its cursor, its progress, its
-  back-fill marker, and the records and index entries of its deliveries, which only that sweep
+  `ENVOY_WEBHOOK_REDELIVERY_HOOK` names the hook the sweep keeps its state under, for two Apps'
+  sweeps over one bucket: under keys that start with the hook and a dot, its cursor, its progress,
+  its back-fill marker, and the records and index entries of its deliveries, which only that sweep
   reads, decides and asks GitHub for. GitHub gives an event one GUID on every webhook it reaches,
   so each hook keeps its own record of that GUID. A named hook's sweep keeps its own backoff and
   carries `hook=<name>` on its log lines. Unset, the sweep keeps the bucket's unprefixed keys, the
   state of whichever App's sweep ran unset before, and writes its records byte for byte as before;
-  a deployment that changes `DISPATCH_APP_*` leaves the old App's sweep unset and gives the new
-  App's sweep a hook. `redeliver-webhooks` reads it too, and with `DISPATCH_APP_ID` set it records
-  its App's rate limits under that App's own scope, while a limit the server recorded still holds
-  it.
+  a deployment that changes which App the sweep signs as leaves the old App's sweep unset and
+  gives the new App's sweep a hook.
 
-  Rolling Dispatch back below this release is its image pin alone only while no sweep has
-  `DISPATCH_REDELIVERY_HOOK` set and the webhook carries no high-rate events such as
-  `workflow_job`. Once a hook is set, an older build sweeps the unprefixed keys as whatever App
-  `DISPATCH_APP_*` names, asks that App for the other App's deliveries, gets 404 and closes them:
-  the rollback returns `DISPATCH_APP_*` to the App those keys belong to in the same change, or
-  rolls forward instead. Once `workflow_job` is on the webhook, take it off before rolling back:
-  an older build lists the last 66 minutes every sweep, about 1,110 requests at 28 deliveries a
+  Rolling the sweep's build back below this release is its image pin alone only while no sweep has
+  a hook set and the webhook carries no high-rate events such as `workflow_job`. Once a hook is
+  set, an older build sweeps the unprefixed keys as whatever App its own settings name, asks that
+  App for the other App's deliveries, gets 404 and closes them: the rollback returns those
+  settings to the App those keys belong to in the same change, or rolls forward instead. Once
+  `workflow_job` is on the webhook, take it off before rolling back: an older build lists the last
+  66 minutes every sweep, about 1,110 requests at 28 deliveries a
   second, with no budget floor.
 time: 2026-12-15T03:46:13Z
 custom:

@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -97,8 +96,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
 	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
-	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
-	problems.invalid(bus.ReplicasEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
@@ -183,8 +180,7 @@ func agentSecretsURLRefusal(raw string) error {
 // GitHub App client builds every request on the base and names the request's URL in its own
 // words on a failed call (githubapp's `<method> <target>: …`), password and all, which reaches
 // the 502 of the App installation route, a CI check's detail and the GitHub read record /healthz
-// serves. The server and redeliver-webhooks each read it. A base with a path (GitHub Enterprise's
-// `/api/v3`) loads.
+// serves. A base with a path (GitHub Enterprise's `/api/v3`) loads.
 func gitHubAPIBaseRefusal(raw string) error {
 	if err := credentialURLRefusal("DISPATCH_GITHUB_API_BASE", "the GitHub API's base URL", raw); err != nil {
 		return err

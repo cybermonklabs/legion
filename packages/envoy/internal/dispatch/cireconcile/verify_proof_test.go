@@ -169,6 +169,20 @@ func (h *harness) proofEpisodeHolds(revision uint64) int {
 	return count
 }
 
+// proofEpisodeDeferrals counts the listener's lines of a look at request revision that found
+// Dispatch's deferral of its answer to a rate limit's end (listenerVerifyDeferred), which take the
+// place of its ten-minute ERRORs for as long as the limit holds.
+func (h *harness) proofEpisodeDeferrals(revision uint64) int {
+	h.t.Helper()
+	count := 0
+	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
+		if line["msg"] == listenerVerifyDeferred && number(h.t, line, "request") == int(revision) {
+			count++
+		}
+	}
+	return count
+}
+
 func (h *harness) requireNoProofErrors() {
 	h.t.Helper()
 	for _, line := range logtest.JSONLines(h.t, h.loopLogs.String()) {
@@ -289,7 +303,7 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	if gate == "installation" {
 		scope = githubapp.InstallationScope(h.github.installationID())
 	}
-	if err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
 		h.t.Fatalf("record the %s budget limit: %v", gate, err)
 	}
 }

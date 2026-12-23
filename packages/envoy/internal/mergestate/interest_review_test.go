@@ -49,5 +49,5 @@ func observeReviewJSON(listener *Listener, kind, body string) error {
 	if err := json.Unmarshal([]byte(body), &value); err != nil {
 		return err
 	}
-	return listener.Observe(context.Background(), kind, value)
+	return listener.Observe(context.Background(), "", kind, value)
 }

@@ -41,12 +41,12 @@ import (
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 // A process started while NATS is unreachable serves: /healthz answers 200 with `ok` true and
-// `nats` false, an API read answers, an agent view on the live socket ends at once as `dropped`,
-// which the page answers by subscribing again, rather than holding a view nothing reaches, and the
-// webhook sweeper's first pass runs and says why it swept nothing. Once the server answers, every
-// client connects with no restart: `nats` reads true, `missing_streams` is empty, an issue written
-// afterwards has its event on the stream, the announcement of the stamped build is on it, both
-// delivery intakes bind their durables, and an agent view relays a session's frame.
+// `nats` false, an API read answers, and an agent view on the live socket ends at once as
+// `dropped`, which the page answers by subscribing again, rather than holding a view nothing
+// reaches. Once the server answers, every client connects with no restart: `nats` reads true,
+// `missing_streams` is empty, an issue written afterwards has its event on the stream, the
+// announcement of the stamped build is on it, both delivery intakes bind their durables, and an
+// agent view relays a session's frame.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -74,7 +74,6 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
-	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
 
 	srv.Start(t)
 	process.waitForHealth(t, 30*time.Second, "nats true and missing_streams []", func(health healthBody) bool {
@@ -462,8 +461,7 @@ func seedDeliverySettings(t *testing.T, database *store.Store) {
 
 // githubAppEnv is a GitHub App a Dispatch process boots with: a throwaway RSA key generated for
 // this test, and apiBase as the only origin its App JWT is ever sent to. Without an App the
-// delivery intakes never connect and the webhook redelivery sweep never runs, so a row about
-// either needs these rows.
+// delivery intakes never connect, so a row about them needs these rows.
 func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)

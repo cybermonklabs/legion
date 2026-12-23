@@ -210,15 +210,26 @@ func TestListenerHostPermissions(t *testing.T) {
 }
 
 // The webhook listener's set is the listener-host set with GitHub's lane and the CI lane taken off
-// its deny, and last in its publish the CI events stream's info and create and the info and creates
-// of ClickHouse's durable, the one the topology table declares on that stream: the listener that
-// receives GitHub's webhook publishes every GitHub event and each workflow_job and workflow_run
-// delivery, creates that stream and that durable when they are absent and never changes the
-// stream, and still publishes no Dispatch event.
+// its deny, then the webhook redelivery bucket's KV calls, and last in its publish the CI events
+// stream's info and create and the info and creates of ClickHouse's durable, the one the topology
+// table declares on that stream: the listener that receives GitHub's webhook publishes every
+// GitHub event and each workflow_job and workflow_run delivery, keeps its redelivery sweep's
+// records in that bucket, creates that stream and that durable when they are absent and never
+// changes the stream, and still publishes no Dispatch event.
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish),
+			"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+			"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
+			"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+			"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
+			"$KV.envoy_webhook_redelivery.>",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
+			"$JS.FC.KV_envoy_webhook_redelivery.>",
+			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
 			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>"), Deny: listenerSubscribeDeny},
@@ -452,6 +463,9 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // The CI intake creates its multi-filter durable without a filter token and never deletes it.
+// Dispatch's set keeps the webhook redelivery bucket's KV calls, which the webhook listener's set
+// holds too, for its carry of the sweep's hold, its gate and the broker's release order
+// (natsgrant.Dispatch says why).
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),

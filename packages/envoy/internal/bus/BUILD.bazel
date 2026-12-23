@@ -176,6 +176,7 @@ go_test(
         "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
+        "github_repeat_transport_test.go",
         "giveup_census_origin_test.go",
         "giveup_census_test.go",
         "handle_move_wait_test.go",

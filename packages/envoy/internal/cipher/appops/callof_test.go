@@ -57,10 +57,6 @@ func TestAppOperationsMarkEveryOperationThatNamesARepository(t *testing.T) {
 				body.Owner = "acme"
 			case "repo":
 				body.Repo = "widgets"
-			case "cursor":
-				body.Cursor = "v1_8"
-			case "delivery_id":
-				body.DeliveryID = 9
 			default:
 				t.Fatalf("%s takes %q, which this walk gives no value", name, argument)
 			}

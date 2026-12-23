@@ -72,13 +72,14 @@ import (
 // again, so the row a runner held when its issue left the workflow ends with the attempt that was
 // in flight rather than retrying.
 //
-// A read that answers makes due now each failing read of the project whose run of failures began
-// after the previous read that answered (closeReadStreaks): a read whose route recovered then reads
-// again at once rather than at the end of its hour's backoff, while a read that kept failing as
-// others answered, as one issue's route can, keeps its hour. A read that fails after another read
-// of the project answered during its attempt retries on the short backoff where that answer would
-// have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could not move a row
-// whose attempt was in flight.
+// A read that answers folds nothing: a row an event queued while it ran still reads, since the
+// event may postdate the answer. It makes due now each failing read of the project whose run of
+// failures began after the previous read that answered (closeReadStreaks): a read whose route
+// recovered then reads again at once rather than at the end of its hour's backoff, while a read that
+// kept failing as others answered, as one issue's route can, keeps its hour. A read that fails after
+// another read of the project answered during its attempt retries on the short backoff where that
+// answer would have made it due (answeredMeanwhile, closeReadStreaks.failedSoon): its sweep could
+// not move a row whose attempt was in flight.
 //
 // It logs its start, with the row, the issue and the attempt, and its end, by its outcome: no
 // Dispatch client, a record it could not read, no record (the row finishes), a read nothing uses
@@ -170,6 +171,50 @@ func (r *outbox) closeReadStartedAt() time.Time {
 	return r.now().UTC()
 }
 
+// retryCloseRead is retry of a read of an issue's checks whose read failed. An ask for a read that
+// finds the issue's row running queues a second row (workflow's askCloseRead), since the running
+// read may have read Dispatch before the ask's event, and a row a crashed process left leased waits
+// again beside the next one once its lease lapses; each would otherwise climb a backoff of its own
+// from a second, as many reads again as one row makes. So, in one transaction that runs only while
+// row's lease still holds it, the retry folds every such row of the issue into row
+// (record.Store.FoldCloseReads) and returns row to the outbox (record.Store.RetryOutbox). Row then
+// counts the greatest failed attempts of itself and the rows it folded, which the fold answers,
+// and this failure, and is due on its backoff from that count, no later than any folded row was
+// due, since a folded row may carry an event's read, and never before now (retryDue). A lease no
+// longer row's folds and retries nothing; any other failure rolls the whole transaction back, the
+// waiting rows stand, and row runs again when its lease lapses (settle). Once the transaction
+// commits, one line names each row folded, and the outbox's memory of the project's failing reads
+// takes the folded rows' runs of failures into row's (closeReadStreaks.folded).
+func (r *outbox) retryCloseRead(ctx context.Context, row record.OutboxRow, now time.Time, cause error) error {
+	var folded []record.FoldedRead
+	var attempts int
+	var nextAt time.Time
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		folded, attempts, err = r.records.FoldCloseReads(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		nextAt = r.retryDue(row, attempts, now, cause, folded)
+		return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), nil)
+	}); err != nil {
+		if errors.Is(err, record.ErrOutboxLeaseLost) {
+			return nil
+		}
+		return fmt.Errorf("retry outbox row %d: %w", row.ID, err)
+	}
+	if len(folded) == 0 {
+		return nil
+	}
+	for _, read := range folded {
+		r.log.Info("outbox close read failed with another read of its issue waiting; the waiting read is folded into this row",
+			"row", row.ID, "issue", row.Issue, "folded_row", read.ID, "folded_due", read.NextAt.UTC(), "folded_attempts", read.Attempts,
+			"attempts", attempts+1, "due", nextAt)
+	}
+	r.closeReads.folded(row, folded)
+	return nil
+}
+
 // answeredMeanwhile is the error of a close read that failed after another read of the project
 // answered during its attempt, where that answer would have made it due (closeReadStreaks.failedSoon):
 // the outbox retries it on the short backoff (fault.Backoff) rather than its climb to the hour
@@ -252,12 +297,72 @@ func (s *closeReadStreaks) fail(row record.OutboxRow, now time.Time) {
 	s.failing[row.ID] = closeReadStreak{issue: row.Issue, since: now}
 }
 
-// ended forgets the row of id, which finished without a read that answered.
+// ended forgets the row of id, which finished without a read that answered, or which is gone from
+// the outbox (forgetGoneReads).
 func (s *closeReadStreaks) ended(id int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.failing, id)
 	delete(s.chosen, id)
+}
+
+// remembered is the id of each row s notes as failing. That is every row it holds: a row a sweep
+// chose stays noted as failing (answered), and each forgetting deletes a row from both.
+func (s *closeReadStreaks) remembered() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.failing))
+	for id := range s.failing {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// forgetGoneReads forgets each row the outbox remembers of its close reads (closeReadStreaks) that
+// is gone from the outbox: a row another daemon folded into a read of its own once this daemon's
+// lease of it lapsed mid-run (record.Store.FoldCloseReads), whose attempt here noted its failure
+// and then found it gone, or a row its issue's leave dropped while it waited to run (workflow's
+// dropUnreadRows). No attempt of this daemon ends such a row, so nothing else forgets it before a
+// restart. A read that fails is logged, and the next sweep reads again.
+func (r *outbox) forgetGoneReads(ctx context.Context) {
+	ids := r.closeReads.remembered()
+	if len(ids) == 0 {
+		return
+	}
+	var gone []int64
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		gone, err = r.records.OutboxRowsGone(ctx, tx, ids)
+		return err
+	}); err != nil {
+		if ctx.Err() == nil {
+			r.log.Warn("outbox sweep could not read which of the close reads it remembers are gone; the next sweep reads again", "error", err)
+		}
+		return
+	}
+	for _, id := range gone {
+		r.closeReads.ended(id)
+	}
+}
+
+// folded forgets each row of folded, which row's retry folded into row (retryCloseRead), and gives
+// row the earliest run of failures of itself and those rows: a read that kept failing while other
+// reads answered keeps its hour at the next answer's sweep, though the row it now runs on began
+// failing since.
+func (s *closeReadStreaks) folded(row record.OutboxRow, folded []record.FoldedRead) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	streak, held := s.failing[row.ID]
+	for _, read := range folded {
+		if gone, ok := s.failing[read.ID]; ok && (!held || gone.since.Before(streak.since)) {
+			streak, held = closeReadStreak{issue: row.Issue, since: gone.since}, true
+		}
+		delete(s.failing, read.ID)
+		delete(s.chosen, read.ID)
+	}
+	if held {
+		s.failing[row.ID] = streak
+	}
 }
 
 // answered notes that the read of row id answered at now, forgets that row, and answers each

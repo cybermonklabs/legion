@@ -232,6 +232,10 @@ type DeliveryRun struct {
 	URL          string                 `json:"url"`
 	HeadBranch   *string                `json:"head_branch"`
 	Event        *string                `json:"event"`
+	// AttemptStartedAt is the start of the attempt RunAttempt names, where GitHub gave it once that
+	// attempt started (FetchedRun.AttemptStartedAt), nil otherwise. UpsertRun records it
+	// (delivery_run_attempts); no read returns it.
+	AttemptStartedAt *time.Time `json:"-"`
 }
 
 // Created is when GitHub created the run, which bounds the runs a window reads (windowApplyRunsCreated,
@@ -247,18 +251,27 @@ func (run DeliveryRun) Created() time.Time {
 }
 
 // DeliveryRunJob is one job of a DeliveryRun, identified within it by Name (GitHub does not
-// number jobs, and a run never repeats a job name within the attempt intake and reconcile keep).
+// number jobs, and a run never repeats a job name within one attempt). A re-run runs a job of the
+// same name again. JobID, HeadSHA, RunAttempt and Steps are GitHub's id of the job, its commit, the
+// run_attempt the listing names on it and every step the listing named (RunJobs), each unset where
+// the writer gave none: UpsertRunJobs records them on the job's observation
+// (delivery_job_observations), from which the attempt that ran the job follows
+// (productionDeployCandidatesQuery). The job row holds none of them, so a read answers none.
 // RunJobs records ApplyStep and ApplyStepConclusion only when the job is listed in a production
 // rule whose apply step is configured.
 type DeliveryRunJob struct {
 	Repo                string                 `json:"repo"`
 	RunID               int64                  `json:"run_id"`
 	Name                string                 `json:"name"`
+	JobID               int64                  `json:"-"`
+	HeadSHA             string                 `json:"-"`
+	RunAttempt          *int                   `json:"-"`
 	StartedAt           *time.Time             `json:"started_at"`
 	CompletedAt         *time.Time             `json:"completed_at"`
 	Conclusion          *DeliveryJobConclusion `json:"conclusion"`
 	ApplyStep           *string                `json:"apply_step"`
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
+	Steps               []FetchedStep          `json:"-"`
 }
 
 // DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus). The API

@@ -21,6 +21,8 @@
 package mergestate
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -133,6 +135,61 @@ type Record struct {
 	Closed   bool  `json:"closed,omitempty"`
 	ClosedAt int64 `json:"closed_at,omitempty"`
 	Merged   bool  `json:"merged,omitempty"`
+	// InFlight holds, under the token of each delivery the listener applied to the record
+	// (deliveryToken), when the listener last took it (Unix milliseconds), until that delivery's
+	// receipt is written (Listener.Observe). The listener writes the token in the same write as the
+	// delivery's effect, so a repeat that finds no receipt finds the token in each record the
+	// delivery reached and owes it nothing again, whatever point a crash stopped the delivery at.
+	// A token goes at the record's next delivery once its receipt exists or receiptLifetime has
+	// passed (Listener.settle), so the record holds the deliveries still in flight and not the ones
+	// done. Tokens outlive a read's reset of a closed record (Apply) and the compaction of one
+	// (Listener.pruneOne).
+	InFlight map[string]int64 `json:"in_flight,omitempty"`
+}
+
+// receiptLifetime is how long a delivery's receipt lasts after the listener last took the
+// delivery. GitHub redelivers a delivery for three days after it delivered it
+// (https://docs.github.com/en/webhooks/testing-and-troubleshooting-webhooks/redelivering-webhooks),
+// and the hour past them covers a redelivery asked for at their end that GitHub sends late. A
+// redelivery is a delivery GitHub can redeliver for three days too, so each one the listener takes
+// renews its receipt; an attempt the listener never took renews nothing.
+const receiptLifetime = 73 * time.Hour
+
+// receiptPrefix begins the key of a delivery's receipt, receipt.<token>: two tokens, which no
+// record's key (five, IsKey) has, so the records' filter (AllKeys) reads no receipt.
+const receiptPrefix = "receipt."
+
+// receiptKey is the bucket key of the receipt of the delivery whose token is token.
+func receiptKey(token string) string { return receiptPrefix + token }
+
+// Receipt says the listener applied a delivery to every record it reached (Listener.Observe). At
+// is when the listener last took the delivery, Unix milliseconds: a receipt older than
+// receiptLifetime says nothing, whether or not the bucket has removed it yet.
+type Receipt struct {
+	At int64 `json:"at"`
+}
+
+// deliveryTokenBytes bounds a delivery's token (deliveryToken).
+const deliveryTokenBytes = 64
+
+// deliveryToken is the token a delivery is kept under, in a record (Record.InFlight) and in its
+// receipt's key: GitHub's GUID itself when it is at most deliveryTokenBytes of letters, digits and
+// `-`, as GitHub's, 36-byte UUIDs, are; otherwise `_` and the base64url of its SHA-256, which no
+// GUID kept as it is starts with. A token holds no `.`, so a receipt's key stays two tokens, and
+// JSON writes it as it is. No signature covers X-GitHub-Delivery, so a signed body sent again
+// under a forged header chooses the id. GitHub gives every webhook one GUID for one event (the
+// `guid` of its delivery API: "shared with all deliveries for all webhooks that subscribe to this
+// event"), so the deliveries of one event to both Apps' hooks share one token too.
+func deliveryToken(delivery string) string {
+	if len(delivery) <= deliveryTokenBytes && !strings.ContainsFunc(delivery, notTokenRune) {
+		return delivery
+	}
+	sum := sha256.Sum256([]byte(delivery))
+	return "_" + base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func notTokenRune(c rune) bool {
+	return !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-')
 }
 
 // Answer is GitHub's answer for one pull request.
@@ -171,8 +228,10 @@ func RepositoryKeys(owner, repo string) string {
 	return KeyPrefix + "." + keyCleaner.Replace(owner) + "." + keyCleaner.Replace(repo) + ".*." + keySuffix
 }
 
-// AllKeys is the key filter of every record.
-const AllKeys = ">"
+// AllKeys is the key filter of every record: five tokens ending in state, as IsKey's. It is no
+// wider, so a scan of the records reads no delivery's receipt (receiptKey), which the bucket holds
+// beside them.
+const AllKeys = "*.*.*.*." + keySuffix
 
 // IsKey reports whether a key names a merge-state record in the dedicated bucket.
 func IsKey(key string) bool {
@@ -242,7 +301,7 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
 			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Merged: r.Merged || a.State == "MERGED", InFlight: r.InFlight}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

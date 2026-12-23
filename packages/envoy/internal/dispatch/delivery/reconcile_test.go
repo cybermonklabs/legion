@@ -1352,7 +1352,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 			var options []githubapp.Option
 			if row.graphQLLimited {
 				limits := ratelimit.New(pool)
-				if err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour); err != nil {
+				if _, err := limits.Record(ctx, githubapp.GraphQLScope, time.Hour); err != nil {
 					t.Fatalf("record a limit on GitHub's GraphQL budget: %v", err)
 				}
 				options = append(options, githubapp.WithLimits(limits))

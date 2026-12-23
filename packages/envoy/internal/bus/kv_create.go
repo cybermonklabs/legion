@@ -59,7 +59,9 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 
 // addBucketStream is createBucketStream up to its create and no further: nats.go's checks, the
 // account's JetStream info and the stream's create. A create-only open reads the create's
-// outcome (createStream), but sends no read or update on "stream name already in use".
+// outcome (createStream), but sends no read or update on "stream name already in use". The stream
+// allows per-message TTLs when ctx asks for them (WithMessageTTLs), which nats.go's
+// KeyValueConfig cannot.
 //
 // ctx is read before each request, and none is sent once it has ended: a caller that stops waiting
 // (sentAgain, through Bounded) leaves this call running on its own goroutine, and without the read
@@ -103,6 +105,7 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if err != nil {
 		return bucketCreateAnswer{}, err
 	}
+	stream.AllowMsgTTL = messageTTLsOf(ctx)
 	answer := bucketCreateAnswer{stream: stream}
 	if err := ctx.Err(); err != nil {
 		return answer, err

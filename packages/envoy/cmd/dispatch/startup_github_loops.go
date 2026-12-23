@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -35,16 +34,16 @@ func (startup *startupState) startGitHubLoops() {
 	leases, wakes := startup.leases, startup.wakes
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
 	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
-	redeliverLeases, ciReconcileLeases, ciVerifyLeases := leases.redeliver, leases.ciReconcile, leases.ciVerify
+	ciReconcileLeases, ciVerifyLeases := leases.ciReconcile, leases.ciVerify
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
-	// Each of the four loops that read GitHub under a lease - the webhook redelivery sweep, the CI
-	// reconcile and the architecture import below, and the delivery reconcile startDelivery starts
-	// - records its newest attempt in the record of GitHub reads (githubreads,
-	// store.GitHubReadAttempts) when its pass ends, and this process keeps a copy of the record,
-	// loaded at start and again at every write any process makes (the wake configureWakes
-	// registers), which GET /healthz answers from (gitHubReads), so the probe sends the database
-	// nothing. Without the GitHub App no loop reads GitHub, and there is nothing to record or keep.
+	// Each of the three loops that read GitHub under a lease - the CI reconcile and the
+	// architecture import below, and the delivery reconcile startDelivery starts - records its
+	// newest attempt in the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its
+	// pass ends, and this process keeps a copy of the record, loaded at start and again at every
+	// write any process makes (the wake configureWakes registers), which GET /healthz answers from
+	// (gitHubReads), so the probe sends the database nothing. Without the GitHub App no loop reads
+	// GitHub, and there is nothing to record or keep.
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -55,24 +54,6 @@ func (startup *startupState) startGitHubLoops() {
 		gitHubReadCopy = &githubreads.Copy{}
 		// Woken loop keeping this process's copy of GitHub read attempts.
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
-	}
-
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
-	if err != nil {
-		slog.Error("dispatch: open webhook redelivery", "error", err)
-		startup.exitBoot()
-	}
-	redeliveryInterval := redeliver.Interval
-	if boot.RedeliveryInterval > 0 {
-		redeliveryInterval = boot.RedeliveryInterval
-	}
-	if sweeper != nil {
-		sweeper.GitHubReads = recordGitHubRead
-		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
-		// Timer that stays.
-		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
-	} else {
-		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
 	// cireconcile.Reconciler.Pass repairs the heads' CI records, then reads CI-results runs
@@ -126,6 +107,31 @@ func (startup *startupState) startGitHubLoops() {
 		go duty.RunWoken(ctx, *mergeReads)
 	} else {
 		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	}
+	// The webhook redelivery sweep runs in the Envoy listener since this release, and an earlier
+	// Dispatch build ran it with its hold in the GitHub rate limits: each process carries the hold
+	// of the hook DISPATCH_REDELIVERY_HOOK names between those limits and the listener's bucket,
+	// at start and every holdCarryInterval, with no lease (holdCarry), so neither sweep asks GitHub
+	// inside a limit the other met, the rollout's and a rollback's alike. Beside it the gate takes
+	// the lease every sweep of that build ran under, fences that build's passes and opens the gate
+	// the listener's sweep waits for, and at shutdown hands the lease back (redeliveryGate), so the
+	// two sweeps never run at once. The gate starts once the process is admitted to serve
+	// (startup.serving), past every step of its start that exits it, so a start that fails leaves
+	// the earlier sweep unfenced; from then every way out runs the serving shutdown, whose close of
+	// the lease pool waits for the connection the gate holds (store.Pool.Close), so for its
+	// hand-back.
+	if natsClient != nil {
+		carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook)
+		slog.Info("dispatch: carrying the webhook redelivery hold between the GitHub rate limits and the listener's bucket",
+			"hook", boot.RedeliveryHook, "interval", holdCarryInterval)
+		// Woken loop with a pass at start and a due time every interval.
+		go duty.RunWoken(ctx, duty.WokenLoop{MinGap: holdCarryInterval, Pass: carry.pass})
+		gate := newRedeliveryGate(leases.redeliveryGate, carry)
+		gate.start = startup.serving
+		// Held for the process's life once it serves: the earlier sweep's lease, and the gate it opens.
+		go gate.run(ctx)
+	} else {
+		slog.Info("dispatch: webhook redelivery hold not carried and gate not kept: they need NATS")
 	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
@@ -245,7 +251,6 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy
-	startup.sweeper = sweeper
 }
 
 // mergeGroupCancelClient is the merge-group cancel's own App client, built through

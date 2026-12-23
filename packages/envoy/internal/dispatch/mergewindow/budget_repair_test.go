@@ -138,7 +138,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	other.Pass(t.Context())
 	h.Evaluator.Load = groupLoad(1)
 	other.Load = h.Evaluator.Load
-	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()

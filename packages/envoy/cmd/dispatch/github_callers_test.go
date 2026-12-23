@@ -58,15 +58,15 @@ import (
 // Four of the call sites are method values: the token mints the merge window evaluator hands its
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
-// writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go), and
+// writeToken). One matching line is a comment (delivery/github_prs.go), and
 // nine name go-github's type github.CheckRun, which shares the CheckRun method's name
 // (api/results_ci.go, cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each
-// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
-// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read,
-// ReadListPages and ForceCancel also cover each exported method of the cancel App's own client
-// (githubapp.CancelClient). The reached call sites are grouped by the code path that reaches each
-// one, one row for each path a tag of its own covers:
+// `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, RateSnapshot,
+// AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken,
+// WriteToken, Read, ReadListPages and ForceCancel also cover each exported method of the cancel
+// App's own client (githubapp.CancelClient). The reached call sites are grouped by the code path
+// that reaches each one, one row for each path a tag of its own covers:
 //
 //   - results: api/results_ci.go, from both results routes (deriveCIResults).
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
@@ -99,6 +99,10 @@ import (
 //     row on its timer (delivery.Reconcile.ReadParentPullRequests), with the refresh it reads
 //     through (pull_request_heads.go), on a context the step tags itself. The row drives the step
 //     alone, since the pass around it makes delivery_reconcile calls of its own.
+//   - deploy_provenance: delivery/provenance.go and github_runs.go (FetchWorkflowRunAttempt and
+//     ListWorkflowRunJobsOfEveryAttempt), from the provenance repair a reconcile pass runs before
+//     it records deploys (delivery.Reconcile.RepairDeployProvenance), which tags its own context;
+//     the row runs the repair alone, over a deploy run whose attempt start it owes a read of.
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
@@ -109,7 +113,6 @@ import (
 //     and ArtifactZip).
 //   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
 //     request and to a read request.
-//   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
 //     (mergecancel.Worker.Pass), its event's asking run recorded (mergecancel.RecordRun) so the
@@ -588,6 +591,26 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
+		{"deploy_provenance", "the provenance repair of the delivery reconcile's pass (delivery.Reconcile.RepairDeployProvenance)", "deploy_provenance", func(t *testing.T) {
+			// A passing production job a listing names under attempt 2, whose start no answer
+			// named: the repair owes the read of attempt 2's start.
+			started := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+			if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
+				Repo: "acme/deploy", RunID: 9002, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9002", HeadCommitAt: started,
+				StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9002", HeadBranch: new("main"), RunAttempt: new(2),
+			}); err != nil {
+				t.Fatalf("seed the re-run deploy run: %v", err)
+			}
+			if err := delivery.UpsertRunJobs(t.Context(), database.Pool, "acme/deploy", 9002, new(2), []delivery.DeliveryRunJob{{
+				Repo: "acme/deploy", RunID: 9002, Name: "production", JobID: 90021, RunAttempt: new(2), StartedAt: &started,
+				CompletedAt: new(started.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
+			}}, true); err != nil {
+				t.Fatalf("seed the re-run's production job: %v", err)
+			}
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RepairDeployProvenance(t.Context()); err != nil {
+				t.Fatalf("repair the deploy provenance: %v", err)
+			}
+		}},
 		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
 			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
 			// rollup of a lone head with no record, which the pass reads whatever its rollup says,
@@ -619,17 +642,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			sha := fmt.Sprintf("%040d", 12)
 			verifyAnswer(t, "read."+cistore.Key("acme", "requested", "12", sha),
 				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
-		}},
-		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
-			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
-			if err != nil || sweeper == nil {
-				t.Fatalf("build the webhook redelivery sweep: %v, %v", sweeper, err)
-			}
-			sweepLeases := leases(t, "webhook redelivery")
-			leasedPass(t, "the webhook redelivery sweep", func(ctx context.Context, record githubreads.Recorder) {
-				sweeper.GitHubReads = record
-				sweeper.Run(ctx, time.Hour, sweepLeases)
-			})
 		}},
 		{"merge_group_cancel", "the merge-group cancel worker's pass", "merge_group_cancel", func(t *testing.T) {
 			cancelBoot := boot

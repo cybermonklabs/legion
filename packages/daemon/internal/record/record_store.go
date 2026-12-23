@@ -1690,12 +1690,13 @@ type Store interface {
 	// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
 	// notice and row except, the outbox still holds, and whether it holds one.
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
-	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
-	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
-	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
-	// finds none. A row a lane runs now is not waiting, so a fact its run applies can queue the
-	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
-	// claims it before the change that relies on it commits.
+	// OutboxWaiting is the row of kind for issue that no runner has claimed since its last attempt
+	// settled, and whether it found one: a row still to run, which reads the record when it runs.
+	// A kind of which one row waits for an issue at a time, as close_read and close_wait_publish
+	// do, is queued only where this finds none. A row a run holds is not waiting, its lease live or
+	// lapsed, so a fact its run applies can queue the next. The earliest waiting row is the one
+	// answered, and it is held until tx ends, so no lane claims it before the change that relies on
+	// it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	// StackedCarryReadWaiting says whether a stacked_carry_read row of issue that no live lease holds
 	// asks read itself: the same wait, merge and commits. The row found is held until tx ends, as
@@ -1767,6 +1768,11 @@ type Store interface {
 	RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error)
 	StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error)
 	ClearStartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) error
+	// FoldCloseReads deletes, while row's lease holds it, every other read of row's issue's checks
+	// that no live lease holds, raises row's failed attempts to the greatest among them, and answers
+	// the rows it deleted and that count; a lease no longer row's is ErrOutboxLeaseLost and folds
+	// nothing.
+	FoldCloseReads(ctx context.Context, tx pgx.Tx, row OutboxRow) ([]FoldedRead, int, error)
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -1870,6 +1876,8 @@ type Store interface {
 	// OutboxLeased reports whether row id is still in the outbox under leaseToken: false once
 	// another transaction deleted it while the runner held it (DropCatchUps, DropOutboxRows).
 	OutboxLeased(ctx context.Context, tx pgx.Tx, id int64, leaseToken string) (bool, error)
+	// OutboxRowsGone is each of ids that names no row of the outbox.
+	OutboxRowsGone(ctx context.Context, tx pgx.Tx, ids []int64) ([]int64, error)
 	// TreeIssues is every issue of tree, the root included, by key.
 	TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]Issue, error)
 	// EarlierNotices is every unfinished notice row of tree's issues written before row id, oldest

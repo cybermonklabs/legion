@@ -60,13 +60,11 @@ type runKey struct {
 	runID int64
 }
 
-// pendingRun is one run's burst: when its first event arrived, the production rule the newest
-// event read, and the timer that reads the run's jobs once the burst goes quiet or has waited
-// jobMaxWait.
+// pendingRun is one run's burst: when its first event arrived, and the timer that reads the run's
+// jobs once the burst goes quiet or has waited jobMaxWait.
 type pendingRun struct {
-	first      time.Time
-	production Production
-	timer      clock.Timer
+	first time.Time
+	timer clock.Timer
 }
 
 const (
@@ -191,16 +189,14 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 	if !tracked {
 		return
 	}
-	j.schedule(runKey{repo: job.Repo, runID: runID}, settings.Production())
+	j.schedule(runKey{repo: job.Repo, runID: runID})
 }
 
 // schedule starts a run's burst or moves its read to jobQuiet after this event, but never past
-// jobMaxWait after the burst's first event, on the intake's clock. A later event replaces
-// production so a settings update observed before that event governs the deferred read. The read's
-// timer is armed for its moment as the wait from the clock's present at the arm, so a clock that
-// moved since the event's reading fires it at that moment all the same, or at once once it has
-// passed.
-func (j *JobIntake) schedule(key runKey, production Production) {
+// jobMaxWait after the burst's first event, on the intake's clock. The read's timer is armed for
+// its moment as the wait from the clock's present at the arm, so a clock that moved since the
+// event's reading fires it at that moment all the same, or at once once it has passed.
+func (j *JobIntake) schedule(key runKey) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	now := j.clock.Now()
@@ -211,7 +207,6 @@ func (j *JobIntake) schedule(key runKey, production Production) {
 	} else {
 		run.timer.Stop()
 	}
-	run.production = production
 	due := now.Add(jobQuiet)
 	if limit := run.first.Add(jobMaxWait); limit.Before(due) {
 		due = limit
@@ -239,15 +234,12 @@ func (j *JobIntake) fire(key runKey, run *pendingRun) {
 	defer func() { <-j.reads }()
 	ctx, cancel := j.clock.WithTimeout(j.ctx, j.tuning.messageTimeout)
 	defer cancel()
-	j.read(ctx, key, run.production)
+	j.read(ctx, key)
 }
 
-// read lists the run's jobs from GitHub and stores that listing. It marks the run's jobs complete
-// only when the same listing shows every job finished, so a listing taken before the run ended
-// never marks the run complete because another consumer recorded its end meanwhile. A job event
-// names no attempt, so the listing is written as of the attempt the run's row names as it begins:
-// a listing that lands after a write of another attempt stores nothing (UpsertRunJobs).
-func (j *JobIntake) read(ctx context.Context, key runKey, production Production) {
+// read uses the production rule in effect when the listing returns. A job event names no attempt,
+// so the listing stores nothing if the attempt changed while GitHub was answering (UpsertRunJobs).
+func (j *JobIntake) read(ctx context.Context, key runKey) {
 	owner, repo, err := refs.SplitGitHubRepo(key.repo)
 	if err != nil {
 		j.tuning.log.Error("dispatch delivery: job run repository", "repo", key.repo, "error", err)
@@ -262,6 +254,10 @@ func (j *JobIntake) read(ctx context.Context, key runKey, production Production)
 	if err != nil {
 		j.tuning.log.Warn("dispatch delivery: read the jobs of a running deploy run; its end reads them again", "repo", key.repo, "run_id", key.runID, "error", err)
 		return
+	}
+	var production Production
+	if settings := j.settings.Load(); settings != nil {
+		production = settings.Production()
 	}
 	jobs := RunJobs(key.repo, key.runID, fetched, production)
 	if err := UpsertRunJobs(ctx, j.pool, key.repo, key.runID, attempt, jobs, JobsComplete(jobs)); err != nil {

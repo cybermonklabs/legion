@@ -539,13 +539,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty names are leased. The fourteen timer loops also record each pass in duty_passes
+// Thirty names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
-//   - webhook-redelivery: the GitHub webhook redelivery sweep.
-//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
-//     what it recovers.
+//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease).
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
@@ -561,7 +559,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //
-// The three leased woken loops bring those loops' names to seventeen:
+// The three leased woken loops bring those loops' names to sixteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -584,6 +582,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
+//   - webhook-redelivery: the lease every sweep of a Dispatch before the release that moved the
+//     webhook redelivery sweep to the Envoy listener ran under, which the redelivery gate takes
+//     and holds for the life of the process that gets it (cmd/dispatch, redelivery_gate.go), so
+//     no such sweep runs beside the listener's; it records no pass of its own, and fences those
+//     builds' rows of duty_passes instead.
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
 // so each of them can be inside Exclusive at once.
@@ -632,10 +635,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more and the CI
-// intake's hold two more. The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (HNSWFreezeConnections), so a serving process opens at most 130 connections
+// one more, the HNSW freeze one more, the webhook redelivery gate one more, the four sequential
+// boot repairs one more and the CI intake's hold two more. The parent status repair before a
+// process serves uses issue owner locks instead of a lease. The HNSW freeze also opens one direct
+// work connection (HNSWFreezeConnections), so a serving process opens at most 130 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
 // such processes need 390 connections against the Dispatch deployment's configured 800. A tier
 // with max_connections=500 and three reserved slots admits three processes at that ceiling, not

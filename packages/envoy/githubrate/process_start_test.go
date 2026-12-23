@@ -10,22 +10,23 @@ import (
 	"time"
 )
 
-// processStartChild names the environment variable under which this test's binary, run again by
-// TestEachProcessNamesItsStart, is one of its two processes: it writes two reading lines and a
-// conflict line to its standard output and does nothing else.
+// processStartChild tells the child process to write three readings to standard output.
 const processStartChild = "GITHUBRATE_PROCESS_START_CHILD"
 
-// Two processes with one host name write their lines with different process_started_at values,
-// each inside that process's own life, and every line of one process, a conflict line too, names
-// the same start. So a reader splits one host name's own counts into runs by (process,
-// process_started_at), and never reads a restarted process as the one before it.
+// Readings with the same host name must distinguish two runs. All three lines in a run, including
+// a failed reading and a reading with multiple windows, must name that process's own start.
 func TestEachProcessNamesItsStart(t *testing.T) {
 	if os.Getenv(processStartChild) == "1" {
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 		reading := Reading{Program: "dispatch", Process: "dispatch-0", Error: "a line of this process"}
 		Write(log, reading)
+		reading.Error = ""
+		reset := time.Unix(1_900_000_000, 0)
+		reading.Core = Bucket{Used: 1, Limit: 5000, Reset: reset}
+		reading.CoreWindows = []Window{{Used: 1, Limit: 5000, Reset: reset}}
 		Write(log, reading)
-		WriteConflict(log, &reading, Core, &Bucket{Used: 1, Limit: 5000, Reset: time.Unix(1_900_000_000, 0)}, os.ErrInvalid)
+		reading.CoreWindows = append(reading.CoreWindows, Window{Used: 2, Limit: 5000, Reset: reset.Add(30 * time.Minute)})
+		Write(log, reading)
 		return
 	}
 	var starts []string
@@ -51,7 +52,7 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 			named = append(named, started)
 		}
 		if len(named) != 3 {
-			t.Fatalf("a process wrote %d lines, want two readings and a conflict:\n%s", len(named), out)
+			t.Fatalf("a process wrote %d lines, want three readings:\n%s", len(named), out)
 		}
 		for _, started := range named {
 			if started != named[0] {

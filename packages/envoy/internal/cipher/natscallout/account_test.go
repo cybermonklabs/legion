@@ -71,9 +71,16 @@ func connectWithServiceToken(t *testing.T, url, raw string) (*nats.Conn, error) 
 }
 
 // dispatchToken is the platform token of Dispatch's account, which exampleServices lists as kind
-// dispatch: its grant (natsgrant.Dispatch) writes and reads the webhook-redelivery bucket.
+// dispatch.
 func dispatchToken(now time.Time) map[string]platformToken {
 	return map[string]platformToken{"dispatch-token": {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)}}
+}
+
+// webhookListenerToken is the platform token of the webhook listener's account, which
+// exampleServices lists as kind webhook-listener: its grant (natsgrant.WebhookListener) writes and
+// reads the webhook-redelivery bucket.
+func webhookListenerToken(now time.Time) map[string]platformToken {
+	return map[string]platformToken{"webhook-listener-token": {account: webhookListenerAccount, issued: now, expiry: now.Add(time.Hour)}}
 }
 
 // The account every client the auth service admits is placed in is BROKER_NATS_ACCOUNT's
@@ -167,22 +174,23 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 
 // TestAPrivateRenderAdmitsIntoEnvoy: on a hub in a private render's two accounts (privateRender),
 // whose bucket a static user of ENVOY made in JETSTREAM through ENVOY's imports, the auth service,
-// with BROKER_NATS_ACCOUNT set to ENVOY, places Dispatch's service and the operator in ENVOY, and
-// each call below crosses to JETSTREAM by an import. Dispatch's service writes a key of the bucket
-// and reads it back; the write is the JetStream publish nats.go's KeyValue.Put sends, to
-// $KV.<bucket>.<key>. The operator, with the hold row reading held, makes three calls of its held
-// grant (natsgrant.Operator) on the same bucket's stream, a protected bucket's, and no other: it
-// reads the stream's info, which its grant holds only while the row reads prepare or held; it backs
-// the stream up as envoy-infra buckets does (backupStream), the chunks reaching its inbox through
-// the _INBOX_envoy stream ENVOY imports and each acknowledged on $JS.SNAPSHOT.ACK.<stream>.>
-// through the $JS.SNAPSHOT.> stream JETSTREAM imports; and, the stream deleted, it restores the
-// stream from that backup (restoreStream), each chunk sent to $JS.SNAPSHOT.RESTORE.<stream>.<id>
-// through the same stream, with the key's one message. The key's value is three chunks of random
-// bytes, which the snapshot cannot compress, so the backup is more than one chunk, and each chunk
-// after the first waits for the acknowledgement of the one before (snapshotChunk). The static user
-// that makes the bucket writes that value before either subtest runs, so the operator's subtest
-// needs nothing of Dispatch's and runs alone (-run 'TestAPrivateRenderAdmitsIntoEnvoy/ENVOY/operator');
-// Dispatch's write of the same key replaces it, and the bucket keeps one value a key.
+// with BROKER_NATS_ACCOUNT set to ENVOY, places the webhook listener's service and the operator in
+// ENVOY, and each call below crosses to JETSTREAM by an import. The webhook listener's service
+// writes a key of the bucket and reads it back; the write is the JetStream publish nats.go's
+// KeyValue.Put sends, to $KV.<bucket>.<key>. The operator, with the hold row reading held, makes
+// three calls of its held grant (natsgrant.Operator) on the same bucket's stream, a protected
+// bucket's, and no other: it reads the stream's info, which its grant holds only while the row
+// reads prepare or held; it backs the stream up as envoy-infra buckets does (backupStream), the
+// chunks reaching its inbox through the _INBOX_envoy stream ENVOY imports and each acknowledged on
+// $JS.SNAPSHOT.ACK.<stream>.> through the $JS.SNAPSHOT.> stream JETSTREAM imports; and, the stream
+// deleted, it restores the stream from that backup (restoreStream), each chunk sent to
+// $JS.SNAPSHOT.RESTORE.<stream>.<id> through the same stream, with the key's one message. The
+// key's value is three chunks of random bytes, which the snapshot cannot compress, so the backup is
+// more than one chunk, and each chunk after the first waits for the acknowledgement of the one
+// before (snapshotChunk). The static user that makes the bucket writes that value before either
+// subtest runs, so the operator's subtest needs nothing of the webhook listener's and runs alone
+// (-run 'TestAPrivateRenderAdmitsIntoEnvoy/ENVOY/operator'); the webhook listener's write of the
+// same key replaces it, and the bucket keeps one value a key.
 //
 // JETSTREAM holds a second stream on disk, ENVOY_NOTIFICATIONS, as the deployed hub's account holds
 // it beside the buckets, so the delete before the restore leaves the account directory in use.
@@ -237,7 +245,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 			require.NoError(t, err, "a static user of %s could not make %s through its import", envoyAccount, bus.Stream)
 
 			now := time.Now()
-			tokens := dispatchToken(now)
+			tokens := webhookListenerToken(now)
 			tokens["operator-token"] = platformToken{account: operatorAccount, issued: now, expiry: now.Add(time.Hour)}
 			signer, hold := newHoldSigner(t), &holdStub{}
 			hold.set(rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseHeld, "hold-1")))
@@ -246,9 +254,9 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 			settings.Services = holdServices
 			startServiceWith(t, settings, Deps{ServiceToken: serviceTokens(tokens), Hold: NewHoldView(hold.read, signer.HoldKeys, nil, nil)}, Decide)
 
-			t.Run("dispatch", func(t *testing.T) {
-				nc, err := connectWithServiceToken(t, url, "dispatch-token")
-				require.NoError(t, err, "the auth service did not admit Dispatch's service")
+			t.Run("webhook listener", func(t *testing.T) {
+				nc, err := connectWithServiceToken(t, url, "webhook-listener-token")
+				require.NoError(t, err, "the auth service did not admit the webhook listener's service")
 				require.Equal(t, row.setting, testnats.ConnAccount(t, nc), "the hub placed the service in another account")
 				js, err := nc.JetStream(nats.MaxWait(5 * time.Second))
 				require.NoError(t, err)

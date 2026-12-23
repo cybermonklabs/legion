@@ -469,12 +469,11 @@ type MachineLookupRequest struct {
 // field this type does not declare, a URL, an App id, a header, a permission or a payload to sign
 // among them, is refused.
 type AppOperationRequest struct {
-	// The operation: getApp, listInstallations, getInstallation, getRepositoryInstallation,
-	// listHookDeliveries, getHookDelivery or redeliverHookDelivery.
+	// The operation: getApp, listInstallations, getInstallation or getRepositoryInstallation.
 	Operation string `json:"operation" required:"true"`
 	// The page of installations to read, from 1 (listInstallations).
 	Page int `json:"page,omitempty"`
-	// How many entries a page holds, 1 to 100 (listInstallations and listHookDeliveries).
+	// How many installations a page holds, 1 to 100 (listInstallations).
 	PerPage int `json:"per_page,omitempty"`
 	// The installation's id, from 1 (getInstallation).
 	InstallationID int64 `json:"installation_id,omitempty"`
@@ -482,25 +481,16 @@ type AppOperationRequest struct {
 	Owner string `json:"owner,omitempty"`
 	// The repository's name (getRepositoryInstallation).
 	Repo string `json:"repo,omitempty"`
-	// The cursor of a page after the first, as the rel="next" link of the page before it names it,
-	// sent to GitHub as that one query value; absent for the first page (listHookDeliveries).
-	Cursor string `json:"cursor,omitempty"`
-	// The delivery's id, from 1 (getHookDelivery and redeliverHookDelivery).
-	DeliveryID int64 `json:"delivery_id,omitempty"`
 }
 
 // The operations AppOperationRequest.Operation names, each one request to GitHub's API made with
-// the App's own JSON Web Token: GET /app, GET /app/installations, GET /app/installations/{id},
-// GET /repos/{owner}/{repo}/installation, GET /app/hook/deliveries, GET
-// /app/hook/deliveries/{id} and POST /app/hook/deliveries/{id}/attempts.
+// the App's own JSON Web Token: GET /app, GET /app/installations, GET /app/installations/{id} and
+// GET /repos/{owner}/{repo}/installation.
 const (
 	AppOperationGetApp                    = "getApp"
 	AppOperationListInstallations         = "listInstallations"
 	AppOperationGetInstallation           = "getInstallation"
 	AppOperationGetRepositoryInstallation = "getRepositoryInstallation"
-	AppOperationListHookDeliveries        = "listHookDeliveries"
-	AppOperationGetHookDelivery           = "getHookDelivery"
-	AppOperationRedeliverHookDelivery     = "redeliverHookDelivery"
 )
 
 // HeaderUpstream names who answered POST /v1/github/app-operations: UpstreamGitHub on an answer
@@ -513,6 +503,6 @@ const HeaderUpstream = "Cipher-Upstream"
 const UpstreamGitHub = "github"
 
 // AppOperationAnswerLimit is the most of GitHub's body POST /v1/github/app-operations carries: 4
-// MiB, several times a full page of a hundred installations or deliveries. A longer answer is the
+// MiB, several times a full page of a hundred installations. A longer answer is the
 // broker's refusal (GITHUB_ANSWER_INCOMPLETE), never a part of GitHub's.
 const AppOperationAnswerLimit = 4 << 20

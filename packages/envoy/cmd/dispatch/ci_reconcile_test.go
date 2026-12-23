@@ -259,11 +259,16 @@ func makeCIStateBucket(t *testing.T, natsURL string) *cistore.Store {
 }
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves
-// this machine: the installation lookup and the token mint every installation token needs, and
-// the two reads of one head. The webhook redelivery sweep's own listing answers empty, and every
-// other path -- a repository's open pull requests among them -- answers GitHub's 404, as GitHub
-// answers a path the App cannot see.
+// this machine, answering as ciReconcileGitHub does.
 func startCIReconcileGitHub(t *testing.T) *httptest.Server {
+	t.Helper()
+	return githubtest.Serve(t, githubtest.Spec{Handle: ciReconcileGitHub(t)})
+}
+
+// ciReconcileGitHub answers the installation lookup and the token mint every installation token
+// needs, and the two reads of one head. Every other path -- a repository's open pull requests
+// among them -- answers GitHub's 404, as GitHub answers a path the App cannot see.
+func ciReconcileGitHub(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	installation := map[string]any{
 		"id":          1,
@@ -319,14 +324,10 @@ func startCIReconcileGitHub(t *testing.T) *httptest.Server {
 			},
 		}})
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/app/hook/deliveries" {
-			write(w, http.StatusOK, []any{})
-			return
-		}
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
 	})
-	return githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	return mux.ServeHTTP
 }

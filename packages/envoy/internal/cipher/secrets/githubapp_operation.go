@@ -24,14 +24,11 @@ type AppSource struct {
 	AppID string
 }
 
-// AppRequest is the one request an App operation sends GitHub. Once marks a request GitHub may act
-// on (a redelivery): GitHub's 401 to a JSON Web Token Cloud KMS signed earlier sends any other
-// request once more with a new one, and answers a Once request's 401 as it came.
+// AppRequest is the one request an App operation sends GitHub.
 type AppRequest struct {
 	Method string
 	Path   string
 	Query  url.Values
-	Once   bool
 }
 
 // The failures of an App operation that GitHub did not answer, each wrapping its cause.
@@ -52,8 +49,7 @@ var (
 // AppOperation sends GitHub request as the App app's value names, with a JSON Web Token signed
 // here: by the private key a github-app value holds, or by Cloud KMS with the key version a
 // github-app-kms value names (kmsJWT, which reuses one for up to eight minutes). Where GitHub
-// answers 401 to a reused token, a request that is not Once is signed again and sent once more; a
-// Once request's 401 is its answer, and its token is dropped so the next operation signs a new one.
+// answers 401 to a reused token, the request is signed again and sent once more.
 // It answers GitHub's response with its body unread, which the caller reads and closes. The token
 // goes to GitHub's API alone, at the minter's base, over m.HTTP with no redirect followed, and
 // never into the answer or an error. A value that names another App than app.AppID, or that is of
@@ -83,10 +79,6 @@ func (m GitHubApp) AppOperation(ctx context.Context, app AppSource, request AppR
 	response, err := m.sendAsApp(ctx, client, request, token.token)
 	if err != nil || response.StatusCode != http.StatusUnauthorized || token.again == nil {
 		return response, err
-	}
-	if request.Once {
-		m.KMS.forget(appID, token.token)
-		return response, nil
 	}
 	renewed, err := token.again(ctx)
 	if err != nil {

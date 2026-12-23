@@ -32,12 +32,11 @@ const (
 // head than the recorded one is applied to the fence the pull request remembers for that head, or
 // to an empty one. A check still running is in no settlement at all - the listener settles a
 // commit only once every check it has seen there is terminal - so it is no verdict rather than a
-// failure. A check_run delivery the listener lost is recovered by Dispatch's webhook redelivery
-// sweep (packages/envoy/internal/dispatch/redeliver: it runs only where Dispatch has the App key
-// and NATS, every two minutes, and asks GitHub again for each delivery GitHub recorded as failed
-// until GitHub records it OK or 72 hours after its first failed attempt; its listing starts an
-// hour and six minutes back (redeliver.Lookback) while it runs without a gap, two minutes before
-// its stored cursor after one, and 72 hours back on a first sweep with no cursor), by Dispatch's
+// failure. A check_run delivery the listener lost is recovered by the webhook listener's redelivery
+// sweep (packages/envoy/internal/redeliver: it runs only where that listener has
+// ENVOY_WEBHOOK_REDELIVERY on, with the App key and NATS, every two minutes, and asks GitHub again
+// for each delivery GitHub recorded as failed until GitHub records it OK or 72 hours after its
+// first failed attempt), by Dispatch's
 // CI reconcile once the run has completed (packages/envoy/internal/dispatch/cireconcile: where
 // Dispatch has NATS and the App key, a pass every five minutes records each completed check run
 // of an open pull request's head that the listener's record of that head lacks), or by the

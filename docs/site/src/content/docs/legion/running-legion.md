@@ -232,10 +232,10 @@ contract: a `read` names `head_sha` and an RFC 3339 `read_at`, and an `unwatched
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep asks GitHub for it again
-after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first failure, so
-after an outage it can come hours late. Here is what those reads apply and what still needs a
-webhook or a separate read:
+arrives — GitHub can fail to deliver one, and the Envoy listener's redelivery sweep asks GitHub for
+it again after 2, 4, 8, 16 and 32 minutes, then every hour, for up to 72 hours after the first
+failure, so after an outage it can come hours late. Here is what those reads apply and what still
+needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
@@ -414,78 +414,69 @@ delivered or that its redelivery gave up on, an event the daemon itself gave up 
 limit or could not decode, which it acknowledges, or an event that arrived while the start's read
 of that pull request ran. One with `false` may be an event that was still waiting.
 
-The daemon also logs a rate reading: one `github_rate_reading` line for each installation GitHub lists for each App the daemon can list.
-The daemon lists installations with the App's key, or through Cipher for an App on `token_command` that sets `app_operations_url`.
-Two roles of one App read it once, using a key if either role holds one.
-A pass runs as the workflow runtime starts, and the next runs ten minutes later, or earlier, 45
-seconds before the earliest counter reset the reading knows of that no pass has read in its last
-minute. A reset already in its last minute when a pass ends, because the pass began outside it,
-makes the next pass due at once. So each installation is read once in each counter's last minute
-whenever the reading holds that counter's reset, which any reading of the installation in that
-hour names, a failed one's where it read the counter before it failed; an installation no reading
-has read since the counter last reset has no reset held, and no pass is due for that minute. A
-pass due in a last minute that reaches the installation only after the reset has passed gives that
-hour no line from its last minute. Each line names its writer
-(`program`, `daemon` here; `process`, the host's name; `process_started_at`, when the daemon's
-process started, in RFC 3339 with nanoseconds; `project`, the daemon's project key), the
-App (`app_id`, and `app_slug`, the slug GitHub lists the installations with at that pass), the
-installation (`owner`, `installation_id`), the permissions GitHub lists that installation granted
-(`permissions`, as `GET /app/installations` answers them to the App's JWT, on an error line too),
-how many installations the list held (`installations`), whether that installation was read in the
-last minute before one of its known counters' resets, the ones that reading read or, where it read
-none, the ones the reading holds from before (`before_reset`), GitHub's used count, limit
-and reset of the installation's REST core counter (`core_used`, `core_limit`, `core_reset`) and of
-its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
-on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
-`pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
-`default_branch`, `role_file`, `watched_run`, `boot_links` (the boot's read of the pull requests
-the running issues link), `launch` (a launch's spec and its credentials, a reviewer's base read
-among them), `project_visibility` (a repository's visibility read), `attestation` (a completion's
-read of its inputs' ancestry), `repository_refresh` (the refresher's jobs), `intake_prepare` (an
-intake fact's preparation, which reads the repository Dispatch resolves its issue to), `app_logins` and
-`app_key_proof` (the boot's two reads under each App's own credential), `boot_rename` (the boot's
-rename pass, which reads a configured pair's installations), `credential_refresh` (the
-runtime's refresh of the pods' and panes' credentials), `orphan_sweep` (the repository cache pass
-after boot and at each orphan sweep tick), `controller_credential`
-(the API's build of an operator-run controller's GitHub credential), `close_root_read` (the root
-close check's branch and pull request reads), `pod_update` (the update round's workspace reads),
-`handoff_pull_request`, `review_assign`, `review_submit`,
-`token_identity`, `leak_check`, `rate_reading`, and
-`other` for a call no code path names). A read inside a code path that names a narrower kind keeps
-it: a launch's role file read
-counts as `role_file`. Only the calls made with an installation's token reach `core_own` and
-`graphql_own`; calls under an App's own credential are reported separately. The
-first call of each code path that still counts under `other` logs one `github_call_untagged` line
-at WARN, naming the request's method and path, the installation and the code that made the call,
-so the path can be given a kind of its own.
+The daemon logs one `github_rate_reading` line for each installation of each App it can list.
+It lists installations with the App's key, or through Cipher for an App on `token_command` that
+sets `app_operations_url`. Two roles of one App read it once, using a key if either role holds one.
 
-The GraphQL points of the daemon's own calls are recorded by the same kinds:
-`graphql_points_own`, how far each answer raised GitHub's used count over the largest the daemon's
-earlier answers in that hour named, and `graphql_points_bound`, for each answer with no such count
-before it, such as the first of an hour, the whole used count it named, which includes its own
-cost. Both can include points other programs spent, so each is an upper bound of the points of the
-answers it counts. Their sum is the largest used count the daemon's answers named in that hour, so
-it bounds the points of every call of the daemon's that GitHub charged up to that answer. An error
-line carries neither field.
+GitHub can keep several windows of an installation's REST core or GraphQL counter open at once.
+Each window has its own used count, limit and reset. A pass runs when the workflow runtime starts.
+The next pass runs ten minutes after the last, or earlier, 45 seconds before the earliest reset the
+reading holds that no line has read in its last minute. The reading holds the resets of live
+windows and of its own answers. If a pass ends in the last minute of an untried reset, the next
+pass is due at once. Each window keeps its own record of whether that minute was tried, even if
+its reset moves. A window not yet known to the reading does not schedule a pass. A pass that
+reaches an installation after its reset has passed does not give that window a last-minute line.
 
-The used count is the largest observed in the established window, not necessarily the latest
-answer. An answer with used zero is idle: it starts no window and moves none. A live window
-accepts non-idle resets within five minutes of its first reset, so its stored expiry cannot move
-beyond that bound. An accepted answer's own reset schedules its last-minute reading. Other
-non-idle resets on the reading's own answers produce a separate `github_rate_conflict` diagnostic.
-It carries `counter`, the raw `core_used`, `core_limit` and `core_reset` (or the `graphql_` fields),
-and the reading's `program`, `process`, `process_started_at`, `app_id`, `owner` and `installation_id`.
-The reason is in `conflict`, not an `error` field. Include those raw used counts in the owner's
-hourly peak, even when the normal reading keeps a lower count. Keep installations and resets
-separate, and do not add readings across processes.
-A paid core reply with a later reset also supplies the core tuple on the regular
-`github_rate_reading` line. That line omits `core_own`, because those calls belong to
-another window. The conflict does not move the own-call ledger or its schedule. A new window
-starts only after the stored reset passes.
-The own counts include idle answers in the live window but exclude conflicting non-idle answers.
-They count calls, not quota: GraphQL queries can spend several points, and GitHub can charge
-nothing for a REST call, so subtracting own counts measures nobody's use. The reading mints a
-read token of each installation and reads the
+Each line names the writer (`program`, `daemon` here; `process`, the host name;
+`process_started_at`, in RFC 3339 with nanoseconds; `project`, the daemon's project key), the App
+(`app_id`, `app_slug`), the installation (`owner`, `installation_id`), the `permissions` the App's
+list reported, and the number of installations the list held (`installations`). `before_reset`
+is true when the reading was in the last minute of a known live window, even when the reading
+failed. A failed try can use resets the reading already held and those of windows the daemon's
+own calls opened.
+
+A successful line gives the used count, limit and reset of the window the reading's own answer
+named on the REST core counter (`core_used`, `core_limit`, `core_reset`) and GraphQL counter
+(`graphql_used`, `graphql_limit`, `graphql_reset`). `core_windows` and `graphql_windows` list the
+live windows of each counter, ordered by reset, as `{"used", "limit", "reset", "own"}`, or `[]`
+when none are live. A window's used count is the largest any answer in it named, its reset is the
+latest an answer named, and `own` counts the daemon's calls in that window by caller kind.
+`core_own` and `graphql_own` sum `own` across each counter's live windows.
+For peak utilization, compare used and limit within each installation and reset. Do not add readings
+across processes.
+
+The caller kinds include `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`,
+`review_permission`, `default_branch`, `role_file`, `watched_run`, `boot_links` (pull requests
+linked to running issues at boot), `launch` (launch specs and credentials), `project_visibility`
+(repository visibility), `attestation` (completion input ancestry), `repository_refresh`
+(refresher jobs), `intake_prepare` (the repository Dispatch resolves for an intake issue),
+`app_logins` and `app_key_proof` (reads under each App's credential at boot), `boot_rename`
+(the configured pair's installations), `credential_refresh` (pod and pane credentials),
+`orphan_sweep` (repository cache sweep), `controller_credential` (the operator-run controller's
+credential), `close_root_read` (the root close check), `pod_update` (workspace reads in an update
+round), `handoff_pull_request`, `review_assign`, `review_submit`, `token_identity`, `leak_check`,
+`rate_reading` and `other`. A read with a narrower caller kind keeps it: a launch's role file read
+counts as `role_file`. Only calls with an installation token count against the installation's
+own-call fields; App credential calls are counted separately. The first untagged call from each
+code path logs `github_call_untagged` at WARN with its method, path, installation and source.
+
+`graphql_points_own` records how far an answer raised GitHub's used count over the largest the
+daemon's earlier answers in that window named. With no earlier count in the window, the whole used
+count goes to `graphql_points_bound`. Each rise or bound goes to the caller kind of the answer
+that named it and can include points other programs spent. Their sum across kinds in a window
+is the largest used count the daemon's answers named there. An error line carries neither field.
+
+An answer goes to the live window whose first reset lies within five minutes of the answer's
+reset, choosing the nearest when more than one matches. If none matches and the reset is still
+ahead, a non-idle answer opens a new window. A window leaves when its reset passes. An idle
+answer (used count zero) opens or moves no window. It counts in the live window its reset matches
+or, if none matches, in the only live window when there is exactly one. A non-idle answer with no
+reset counts only if there is exactly one live window. A non-idle answer with a reset already past
+counts in none. When the probe names a different window from the previous reading, the line
+reports that window rather than a conflict. Own counts are calls, not quota units: GraphQL queries
+can spend several points, and a REST call can cost nothing.
+
+The reading mints a read token of each installation and reads the
 headers of `GET /repos/OWNER/REPO/actions/workflows?per_page=1` on the first repository the
 installation lists, even when that call is refused; where the listing of its repositories names
 no repository to read though GitHub answered it (a refusal, no repository, a name that is no
@@ -514,7 +505,8 @@ owner whose list fails in a last minute still has that minute's line; with none 
 list that names no installation (`GET /app/installations listed no installation of the App`), it
 has one line with `error` and no installation, so no pass is silent for an App. A failed reading
 or a refused list keeps the resets the installation's last readings read, a failed reading's own
-where it read the core counter before it failed, so the pass before them still runs; an
+where it read the core counter before it failed, and a failed reading takes those of every window
+the daemon's own calls hold, so the pass before them still runs; an
 installation the list no longer holds is forgotten with them. A reading that fails in a counter's
 last minute still counts as that minute's reading, so a failing installation is read once there
 rather than pass after pass. An installation that a secondary limit holds, because GitHub

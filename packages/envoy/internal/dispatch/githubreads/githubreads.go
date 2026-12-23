@@ -33,17 +33,18 @@ import (
 // GET /healthz spell it.
 type Read string
 
-// The four reads, one for each loop that reads GitHub under a lease.
+// The three reads, one for each loop that reads GitHub under a lease. The github_read_attempts
+// table's check still admits webhook_redelivery, the read of the webhook redelivery sweep an
+// earlier build ran, so that build can still record its row while it serves beside this one.
 const (
-	WebhookRedelivery  Read = "webhook_redelivery"
 	ArchitectureImport Read = "architecture_import"
 	DeliveryReconcile  Read = "delivery_reconcile"
 	CIReconcile        Read = "ci_reconcile"
 )
 
-// Reads returns the four reads in the order GET /healthz names them.
+// Reads returns the three reads in the order GET /healthz names them.
 func Reads() []Read {
-	return []Read{WebhookRedelivery, ArchitectureImport, DeliveryReconcile, CIReconcile}
+	return []Read{ArchitectureImport, DeliveryReconcile, CIReconcile}
 }
 
 // CauseLimit is the most bytes a recorded cause holds, which the table's check holds it to too. A
@@ -385,8 +386,8 @@ type Copy struct {
 
 // Run loads at startup and on Channel (dispatch_github_read_attempts). The row trigger in
 // migration 20261118020802 notifies with the read's name on insert or update. The leased delivery
-// reconcile, architecture import, webhook redelivery and CI reconcile record through Finish if
-// they made a GitHub request or noted a failure and shutdown did not cut the pass short.
+// reconcile, architecture import and CI reconcile record through Finish if they made a GitHub
+// request or noted a failure and shutdown did not cut the pass short.
 // Each load is bounded by loadTimeout. A failure logs at WARN and retains the copy until the
 // next notification or successful LISTEN; the copy has no periodic reload.
 func (c *Copy) Run(ctx context.Context, load func(context.Context) ([]Recorded, error), wake <-chan struct{}, logger *slog.Logger) {

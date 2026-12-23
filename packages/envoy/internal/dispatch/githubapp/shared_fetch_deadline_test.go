@@ -33,19 +33,31 @@ type stalledLimits struct {
 	stalled atomic.Bool
 }
 
-func (l *stalledLimits) Wait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
-	if scope != l.scope || !l.stalled.CompareAndSwap(false, true) {
-		return 0, time.Time{}, nil
+func (l *stalledLimits) InForce(ctx context.Context, scopes ...string) (ratelimit.Limit, bool, error) {
+	match := false
+	for _, scope := range scopes {
+		match = match || scope == l.scope
+	}
+	if !match || !l.stalled.CompareAndSwap(false, true) {
+		return ratelimit.Limit{}, false, nil
 	}
 	select {
 	case <-ctx.Done():
-		return 0, time.Time{}, ctx.Err()
+		return ratelimit.Limit{}, false, ctx.Err()
 	case <-l.torn:
-		return 0, time.Time{}, errors.New("the row ended with the limit read still stalled")
+		return ratelimit.Limit{}, false, errors.New("the row ended with the limit read still stalled")
 	}
 }
 
-func (l *stalledLimits) Record(context.Context, string, time.Duration) error { return nil }
+// Held stalls on the first read of scope as InForce does.
+func (l *stalledLimits) Held(ctx context.Context, scope string) ([]ratelimit.Limit, error) {
+	_, _, err := l.InForce(ctx, scope)
+	return nil, err
+}
+
+func (l *stalledLimits) Record(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
 
 func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{Scope: scope, Wait: wait}, nil
@@ -68,8 +80,8 @@ func (m memoryGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // A read of the shared rate limit that never answers, as on a database connection that stopped
-// answering, ends at LimitRecordTimeout (limitWait), and the call is still sent.
-// The REST transport (buildREST, heldLimit) sends the repository installation
+// answering, ends at LimitRecordTimeout, and the call is still sent.
+// The REST transport (buildREST, heldRoute) sends the repository installation
 // lookup. GraphQL reads its own scope before send. The query has no other
 // deadline, and the lookup has only its shared fetch's outer bound. The read's
 // bound ends each wait first. The rows run in a synctest bubble, whose clock

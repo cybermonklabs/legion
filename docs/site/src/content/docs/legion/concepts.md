@@ -1048,6 +1048,8 @@ Each read of the checks also reads the issue's children from Dispatch, so a chil
 architect files holds the close as soon as Dispatch holds it.
 A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
 A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
+An event that asks for a read while one is in flight queues another, since the read in flight may have read Dispatch before the event.
+If the read in flight answers, the queued read still runs. If it fails, its retry takes the queued read's place: the retry runs no later than the queued read was due, unless GitHub's rate limit requires a longer wait. The next failure uses the longer backoff of the two rows.
 When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
 So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
 That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.

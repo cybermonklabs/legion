@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -217,8 +218,9 @@ func (r *outbox) sweepInterval() time.Duration {
 }
 
 // sweep reads the project's pause into the daemon's flag (refreshPause, decision 18 of
-// dispatch://INFRA-3759) and wakes every lane of the project with a row still in the outbox
-// (wakeUnfinished). A pause read that fails is logged and the flag keeps what it held: the next
+// dispatch://INFRA-3759), wakes every lane of the project with a row still in the outbox
+// (wakeUnfinished), and forgets each close read it remembers that is gone from the outbox
+// (forgetGoneReads). A pause read that fails is logged and the flag keeps what it held: the next
 // sweep reads it again, and the outbox's own claim reads the pause from the store at every row
 // regardless (record's outboxPauseFree).
 func (r *outbox) sweep(ctx context.Context) {
@@ -228,6 +230,7 @@ func (r *outbox) sweep(ctx context.Context) {
 		}
 	}
 	r.wakeUnfinished(ctx)
+	r.forgetGoneReads(ctx)
 }
 
 // wakeUnfinished wakes every lane of the project with a row still in the outbox: due, running,
@@ -485,17 +488,17 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // another runner's lease, a row finished since the list, or one an older row of its issue since
 // queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
 // spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
-// limit's end, so it never meets the limit again. A claimed row the daemon's project release
-// holds runs nothing either and is put back unrun, with no attempt counted (releaseHolds,
-// holdForRelease). The settle runs even once ctx has ended: the effect ran, so what it came to is
-// recorded on a bounded context of its own (outboxSettleTimeout) rather than left to run again at
-// the next boot.
+// limit's end. A recorded deferral logs the row, the limit's budget and end, the row that met it
+// and the window it names. A row the daemon's project release holds is put back unrun, with no
+// attempt counted (releaseHolds, holdForRelease). Once the effect runs, the settle records its
+// result on a bounded context (outboxSettleTimeout) even if ctx ends, so it is not run again at boot.
 //
 // The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
-// and takes no lease, so a held row that no other runner has leased since the list still waits: a
-// read ask made while it is held finds it (record.Store.OutboxWaiting) and reuses it rather than
-// queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
-// empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
+// and takes no lease, and its retry clears the listed token, so a held row that no other runner has
+// claimed since the list waits: a read ask made while it is held finds it
+// (record.Store.OutboxWaiting) and reuses it rather than queue a second read (workflow's
+// askCloseRead). The hold's retry fences on the listed token, empty or a lapsed lease's, so a lease
+// another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	if r.hold != nil && r.hold(listed) {
 		now := r.nowFor(listed.Kind)
@@ -530,7 +533,17 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+			return nil
 		}
+		// The window of GitHub's primary limit the deferral waits behind, "" for a limit that names
+		// none (githubrest.WindowLimit): GitHub keeps several windows of one installation's counter,
+		// so an operator reads here whether a row waited on a window its own calls may not land on.
+		var resource, reset string
+		if named, at, window := githubrest.WindowLimit(limit.err); window {
+			resource, reset = named, at.Format(time.RFC3339)
+		}
+		r.log.Info("outbox row deferred behind a GitHub rate limit", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "budget", limit.budget,
+			"until", limit.until.Format(time.RFC3339), "behind", limit.row, "resource", resource, "reset", reset)
 		return nil
 	}
 	if r.releaseHolds(row) {
@@ -732,6 +745,9 @@ func (r *outbox) renewLease(ctx context.Context, row record.OutboxRow, began tim
 //     or DropCatchUps for a catch-up naming no kept decisions — a catch-up naming kept decisions is
 //     kept while its claim stands), as well as finished by another lane after this lease lapsed, at
 //     Warn, and the line names both;
+//   - a read of an issue's checks found gone may have been folded into another read of its issue
+//     after this lease lapsed (record's FoldCloseReads), or dropped by its issue's leave (workflow's
+//     dropUnreadRows), as well as finished by another lane, at Warn, and the line names all three;
 //   - any other row found gone, the idle release's check included, which never finishes its own
 //     row, was finished by another lane after this lease lapsed, at Warn.
 func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *leaseRenewal, now time.Time) {
@@ -762,6 +778,8 @@ func (r *outbox) renewOnce(ctx context.Context, row record.OutboxRow, renewal *l
 		r.log.Info("outbox row finished while its run goes on: a left pod's close check finishes its own row; the lane's finish then deletes nothing", attrs...)
 	case row.Kind == record.OutboxKindDispatchStatus || row.Kind == record.OutboxKindNotice:
 		r.log.Warn("outbox row gone while its run goes on: a newer write of its issue may have dropped it (DropStatusWrites, DropSetBacksOver for a taken sign-off, DropOutboxRows, or DropCatchUps for a catch-up naming no kept decisions; a catch-up naming kept decisions is kept while its claim stands), or another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
+	case row.Kind == record.OutboxKindCloseRead:
+		r.log.Warn("outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token", attrs...)
 	default:
 		r.log.Warn("outbox row gone while its run goes on: another lane finished it after this lease lapsed; the run's finish or retry fences on the token", attrs...)
 	}

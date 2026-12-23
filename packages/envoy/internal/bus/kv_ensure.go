@@ -22,7 +22,7 @@ import (
 // namedRequest is err, a JetStream request's answer, with request, the request that drew it, in
 // front of it: `KV_envoy_webhook_redelivery STREAM.INFO: context deadline exceeded`. A caller
 // wraps the whole of EnsureKeyValue in one line of its own (`open envoy_webhook_redelivery KV
-// bucket: ...`, internal/dispatch/redeliver/sweep.go:117), and that line names the bucket but not
+// bucket: ...`, internal/redeliver's OpenState), and that line names the bucket but not
 // which of the bucket's requests went unanswered, which is the one thing a start that timed out
 // is read for. The answer is wrapped with %w, so every errors.Is through the name still reads the
 // server's own error: EnsureKeyValue's switch reads nats.ErrBucketNotFound and
@@ -139,9 +139,38 @@ func namedRequest(request string, err error) error {
 // client owns conn (WithClock, ownClock), and the guard is that client's (WithStartHangGuard,
 // ownStartGuard), startHangGuard when no client owns conn or it set none: it looks that client up
 // once (clientOwning).
-func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
+//
+// opts change the stream a create makes (WithMessageTTLs); they change nothing of a bucket that
+// exists.
+func EnsureKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, opts ...BucketOption) (KeyValue, error) {
 	owner := clientOwning(conn)
-	return ensureKeyValue(withWaitClock(ctx, owner.ownClock()), owner.log(), owner.ownStartGuard(), conn, js, config)
+	ctx = withWaitClock(ctx, owner.ownClock())
+	for _, opt := range opts {
+		ctx = opt(ctx)
+	}
+	return ensureKeyValue(ctx, owner.log(), owner.ownStartGuard(), conn, js, config)
+}
+
+// BucketOption changes the stream EnsureKeyValue creates for a bucket it does not find. It rides
+// on the open's context, as the open's clock does (withWaitClock), down to the create's one
+// request (addBucketStream).
+type BucketOption func(context.Context) context.Context
+
+// messageTTLsKey is the context key WithMessageTTLs sets.
+type messageTTLsKey struct{}
+
+// WithMessageTTLs creates the bucket's stream with allow_msg_ttl, so a write that carries a
+// Nats-TTL header expires on its own, in the stream's one create: nats.go's KeyValueConfig has no
+// field for it. nats-server 2.11 and later take it; once set, a server refuses any update that
+// turns it off.
+func WithMessageTTLs() BucketOption {
+	return func(ctx context.Context) context.Context { return context.WithValue(ctx, messageTTLsKey{}, true) }
+}
+
+// messageTTLsOf reports whether ctx asks for a stream with per-message TTLs (WithMessageTTLs).
+func messageTTLsOf(ctx context.Context) bool {
+	asked, _ := ctx.Value(messageTTLsKey{}).(bool)
+	return asked
 }
 
 // ensureKeyValue is EnsureKeyValue with guard, its hang guard, named by the caller: a test of the
