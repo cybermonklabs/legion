@@ -9,13 +9,15 @@ namespace Engine.V7.Contracts.Proofs.R12a
 
 open Engine.V6 TimedFleet
 
-private def root : EscalationKey := ⟨0, 0⟩
+def parentForkRoot : EscalationKey := ⟨0, 0⟩
+private abbrev root := parentForkRoot
 private def child : EscalationKey := ⟨1, 0⟩
 private def rootRow : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def childRow : Issue := { row := ⟨.todo, true, ⟨0, 0⟩⟩ }
 private def secondParentRow : Issue := { row := ⟨.todo, false, ⟨0, 0⟩⟩ }
 private def changedChild : Issue := { childRow with row := childRow.row.edit .todo false }
-private def duty : ParentDutyKey := ⟨root, child, .childOverdue, 0⟩
+def movedDuty : ParentDutyKey := ⟨root, child, .childOverdue, 0⟩
+private abbrev duty := movedDuty
 private def record : ParentDuty := ⟨1, 2⟩
 private def choice : ParentChoice := ⟨0, 3, 0, .takeWork⟩
 
@@ -139,7 +141,8 @@ private theorem parentCurrent (merge : OpaqueMerge.State) : duty.current (world 
 private theorem roster (merge : OpaqueMerge.State) : (fleet (advanced merge)).hasAdmittedSlot root :=
   ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩
 
-private def profile (bad : Bool) : Rules := if bad then staleParentRules else Original
+def parentForkRules (bad : Bool) : Rules := if bad then staleParentRules else Original
+private abbrev profile := parentForkRules
 private theorem parentOrdinary (bad : Bool) {s : RuleRunner.State} {e : RuleRunner.Event}
     (clear : s.native.pendingInput = none) : RuleRunner.NativeUrgency.permits (profile bad) s e := by
   cases bad <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, clear]))
@@ -516,11 +519,11 @@ private theorem parentPostReplySteps (merge : OpaqueMerge.State) (bad : Bool) (n
     (by
       have present : (fleet s).grants 3 = some parentReservation := by cases bad <;> rfl
       intro absent
-      exact Option.noConfusion (present.symm.trans absent))
+      cases present.symm.trans absent)
     (by
       have present : (fleet s).finalRequests 2 = some parentStopRequest := by cases bad <;> rfl
       intro absent
-      exact Option.noConfusion (present.symm.trans absent))
+      cases present.symm.trans absent)
     (by cases bad <;> rfl) (by cases bad <;> rfl) (n - 25) (by omega)
   have owner : parentServiceOwner n = grantAndStopOwner (n - 25) := by
     unfold parentServiceOwner
@@ -624,7 +627,7 @@ private theorem parentAllStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat)
         (by
           have present : (fleet s).engine.pending duty = some record := by cases bad <;> rfl
           intro absent
-          exact Option.noConfusion (present.symm.trans absent))
+          cases present.symm.trans absent)
         (by cases bad <;> rfl) rfl rfl rfl
     have sample : n = 31 ∨ n = 32 ∨ n = 33 := by omega
     rcases sample with same | same | same <;> subst n
@@ -835,17 +838,17 @@ theorem parentCausal (merge : OpaqueMerge.State) (bad : Bool) : CausalInputs (pa
       have present : RuleRunner.DurableReply ((parentRun merge bad).state 4) (.grant 3) = some parentGrantReply := by
         cases bad <;> rfl
       intro absent
-      exact Option.noConfusion (present.symm.trans absent)
+      cases present.symm.trans absent
     · refine ⟨21, by decide, ?_⟩
       have present : RuleRunner.DurableReply ((parentRun merge bad).state 21) (.terminal 2) =
           some (.terminal .committed) := by cases bad <;> rfl
       intro absent
-      exact Option.noConfusion (present.symm.trans absent)
+      cases present.symm.trans absent
     · refine ⟨15, by decide, ?_⟩
       have present : RuleRunner.DurableReply ((parentRun merge bad).state 15) (.parent duty) = some parentPayload := by
         cases bad <;> rfl
       intro absent
-      exact Option.noConfusion (present.symm.trans absent)
+      cases present.symm.trans absent
 
 #print axioms parentCausal
 
@@ -853,7 +856,6 @@ private theorem parentCutUnchanged (merge : OpaqueMerge.State) (n : Nat) (before
     parentServiceState merge false n = parentServiceState merge true n := by
   have service : n ≤ 19 := by omega
   simp only [parentServiceState, parentControlState, service, before, ite_true]
-  split <;> rfl
 
 theorem parentMatchedPrefix (merge : OpaqueMerge.State) :
     (∀ n ≤ 18, (parentRun merge false).state n = (parentRun merge true).state n ∧
@@ -910,8 +912,14 @@ private theorem noOtherParentRow (merge : OpaqueMerge.State) (bad : Bool) (i : I
       simp [put, offRoot, offChild, offParent]
   have first : (w.stopFamily root rootRow (.person 0)).dispatch.issues i = none := by
     simp [World.stopFamily, put, root, offRoot, empty]
-  change ((w.stopFamily root rootRow (.person 0)).stopFamily secondParentKey secondParentRow (.person 0)).dispatch.issues i = _
-  simp [World.stopFamily, put, secondParentKey, offParent, first]
+  let v := w.stopFamily root rootRow (.person 0)
+  change (v.stopFamily secondParentKey secondParentRow (.person 0)).dispatch.issues i = _
+  have emptyV : v.dispatch.issues i = none := first
+  change put (fun j =>
+      if v.stopDescendant secondParentKey.issue j then
+        (v.dispatch.issues j).map fun x => if x.row.status = .done then x else x.withStop (x.key j) (.person 0)
+      else v.dispatch.issues j) secondParentKey.issue (some (secondParentRow.withStop secondParentKey (.person 0))) i = none
+  simp [put, show i ≠ secondParentKey.issue from offParent, emptyV]
 
 private theorem stoppedRootAt (merge : OpaqueMerge.State) (bad : Bool) :
     (world (parentReleased merge bad)).dispatch.issues 0 = some (rootRow.withStop root (.person 0)) := by

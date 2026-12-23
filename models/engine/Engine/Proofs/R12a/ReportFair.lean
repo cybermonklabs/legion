@@ -109,7 +109,10 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
     all_goals first
     | exact noParent (by assumption)
     | (cases bad <;> contradiction)
-    | (cases ‹Move _ _ _ _› <;> first | exact required | (cases bad <;> contradiction))
+    | (cases ‹Move _ _ _ _› <;> first | exact required | (cases bad <;> contradiction) |
+       (have ended := attemptsEnded (m := m) (bad := bad) (n := n) (by assumption)
+        change AttemptPhase.running = .ended at ended
+        cases ended))
   case admission =>
     cases ‹Admission.Step _ _ _ _› <;> try exact required
     case reserve => exact noCandidate (by assumption)
@@ -147,7 +150,6 @@ private theorem noAudit {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
   cases bad <;> cases move <;> first
   | exact noTimed (by assumption) required
   | contradiction
-  | exact required
   all_goals
     cases ‹TimedFleet.Step _ .dispatch (.base (.work (.answer _))) _›
     cases ‹Fleet.Step _ _ _ _›
@@ -161,16 +163,15 @@ private theorem noObserved {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t
   case fleet => subst label; exact noAudit (by assumption) required
   case admission =>
     subst label
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+    cases bad <;> cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
     | exact noTimed (by assumption) required
     | contradiction
     | cases ‹AdmissionControls.DispatchObservation _ _ _› <;> exact required
   case gap => cases bad <;> contradiction
   case parent =>
     subst label
-    rcases ParentCapacityControls.originalMoves (by assumption) with move | ⟨_, observed⟩
-    · exact noTimed move required
-    · cases observed <;> exact required
+    cases bad <;> rcases ParentCapacityControls.originalMoves (by assumption) with move | ⟨_, observed⟩
+    all_goals first | exact noTimed move required | (cases observed <;> exact required)
   case acceptReady => subst label; exact required
   case recoverReady => subst label; exact required
   case dutyInput =>
@@ -187,7 +188,11 @@ private theorem quietLedger {m : OpaqueMerge.State} {bad : Bool} {n : Nat} (i : 
     ∃ mode, ((quiet m bad n).native.drain.ledger (quiet m bad n).fleet i).phase = .active mode := by
   let s := quiet m bad n
   have blank : s.native.drain.control i = none := by cases bad <;> rfl
-  simp only [NativeDrain.State.ledger, blank]
+  let fallback := ((NativeDrain.world s.fleet).dispatch.issues i).map fun x =>
+    ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)
+  change ∃ mode, ((s.native.drain.control i).getD (fallback.getD {})).phase = .active mode
+  rw [blank]
+  unfold fallback
   cases (NativeDrain.world s.fleet).dispatch.issues i <;> exact ⟨_, rfl⟩
 
 private theorem noDrain {m : OpaqueMerge.State} {bad : Bool} {n i : Nat} {old target}
@@ -201,7 +206,11 @@ private theorem notCrashed {m : OpaqueMerge.State} {bad : Bool} {n i : Nat} :
     ((quiet m bad n).native.drain.ledger (quiet m bad n).fleet i).process ≠ .crashed := by
   let s := quiet m bad n
   have blank : s.native.drain.control i = none := by cases bad <;> rfl
-  simp only [NativeDrain.State.ledger, blank]
+  let fallback := ((NativeDrain.world s.fleet).dispatch.issues i).map fun x =>
+    ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)
+  change ((s.native.drain.control i).getD (fallback.getD {})).process ≠ .crashed
+  rw [blank]
+  unfold fallback
   cases (NativeDrain.world s.fleet).dispatch.issues i <;> intro crashed <;> cases crashed
 
 private theorem noRunningWorker {m : OpaqueMerge.State} {bad : Bool} {n id : Nat} {key : EscalationKey}
@@ -308,8 +317,10 @@ private theorem noSender {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p actio
 private theorem noDuty {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {duty attempt next f train}
     (step : NativeDuties.Step (quiet m bad n).native.duties (quiet m bad n).fleet
       (quiet m bad n).native.finalization .daemon (.delivery duty attempt) next f train) : False := by
-  obtain ⟨_, _, _, _, _, live, _, _, _, _⟩ := step.deliveryExactly
-  cases attemptsEnded (m := m) (bad := bad) (n := n) live.2
+  obtain ⟨_, _, k, _, _, live, _, _, rfl, _⟩ := step.deliveryExactly
+  have found : (world (quiet m bad n)).daemon.attempts attempt = some ⟨k, .architect, .running⟩ := live.2
+  have ended := attemptsEnded (m := m) (bad := bad) (n := n) found
+  cases ended
 
 theorem reportTailTemporal (merge : OpaqueMerge.State) (bad : Bool) : Temporal (reportTail merge bad) := by
   let tail := reportTail merge bad
