@@ -123,6 +123,7 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 }
 
 func TestProjectReleaseWaitsForTheInitialRepositoryCachePass(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
