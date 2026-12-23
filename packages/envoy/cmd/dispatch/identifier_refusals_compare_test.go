@@ -19531,6 +19531,7 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	ctx.leaveOutSignInRefreshes(res)
 	ctx.judgeOwedSeqs(res)
 	ctx.applyTakeOuts(res)
+	ctx.setAsideSweptRoleWakes(res)
 	left, right = ctx.left, ctx.right
 	ctx.pairPartialChanges(res)
 	ctx.pairRows(res)
@@ -19669,6 +19670,54 @@ func (c *identifierEffectContext) applyTakeOuts(res *identifierComparisonResult)
 	}
 	identifierApplyTakeOuts(c.cfg.CompatTakeOuts, sides, c.cfg, res)
 	c.left, c.right = &left, &right
+}
+
+// identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
+// takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
+// 6cece6d2, :188 at B ccd91893 and H; the sweep starts at listener/main.go:2316-2317 at W,
+// :2678-2679 at B and H, and lists the records at role_keep_sweep.go:648 takenRoles at W, :712 at B
+// and H), so a write a record owes waits at most this long for the sweep that makes it.
+const identifierKeptRoleSweepInterval = 5 * time.Minute
+
+// identifierSweptRoleWakeSource names a notification set aside as the kept-role sweep's wake report.
+const identifierSweptRoleWakeSource = "the kept-role sweep's wake report of a role"
+
+// identifierSweptRoleWakeKey reports whether key is the message id the listener's kept-role sweep
+// names its wake report of a role by: legion.wake.role.<role>.<the start of the roleWakeInterval it
+// ran in, in Unix seconds> (sweptRoleWakeID, cmd/listener/wake.go:287-290 at W 6cece6d2, :573-577 at
+// B ccd91893 and H). The sweep publishes it on its own tick for a role whose kept lane still holds a
+// copy (raiseKeptRoleWake, role_keep_sweep.go:743, the publish at :766 at B and H), so no request
+// makes it; where a tick lands in a window is the listener's phase, not the request's.
+func identifierSweptRoleWakeKey(key string) bool {
+	rest, ok := strings.CutPrefix(key, "legion.wake.role.")
+	dot := strings.LastIndexByte(rest, '.')
+	if !ok || dot <= 0 {
+		return false
+	}
+	start, err := strconv.ParseInt(rest[dot+1:], 10, 64)
+	return err == nil && start > 0 && start%int64(identifierKeptRoleSweepInterval/time.Second) == 0
+}
+
+// setAsideSweptRoleWakes marks each notification of either side's window whose dedupe key is the
+// kept-role sweep's (identifierSweptRoleWakeKey) as the sweep's, as a take-out marks one: it pairs
+// with nothing, keeps its place in its stream's range, and leaves the count of the messages its
+// side's window took (nats_stream_head) one lower for each.
+func (c *identifierEffectContext) setAsideSweptRoleWakes(res *identifierComparisonResult) {
+	names := identifierModeRoles[c.cfg.Mode]
+	for i, d := range []*identifierRequestEffectDelta{c.left, c.right} {
+		for index, call := range d.Calls["nats"] {
+			key, _ := identifierPublishEnvelope(call)["dedupe_key"].(string)
+			if _, taken := c.marked[i][index]; taken || !identifierSweptRoleWakeKey(key) {
+				continue
+			}
+			c.marked[i][index] = identifierSweptRoleWakeSource
+			if _, counted := c.probes[i]["nats_stream_head"]; counted {
+				c.probes[i]["nats_stream_head"]--
+			}
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: fmt.Sprintf("effect:nats-calls(%s)[%d]", cmp.Or(names[i], [2]string{"left", "right"}[i]), index),
+				Kind: "set-aside", Source: identifierSweptRoleWakeSource + " " + key})
+		}
+	}
 }
 
 // identifierPairUnmarkedCalls pairs l and r as identifierPairCalls does, leaving each notification a

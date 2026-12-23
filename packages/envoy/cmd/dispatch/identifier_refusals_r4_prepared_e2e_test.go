@@ -1307,6 +1307,9 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			key, _ := envelope["dedupe_key"].(string)
 			event, _ := envelope["event_id"].(string)
 			switch {
+			case identifierSweptRoleWakeKey(key):
+				// The kept-role sweep's own report, which no request makes, pairs with nothing
+				// (setAsideSweptRoleWakes), so a request's report of the same role pairs alone.
 			case strings.HasPrefix(key, "legion.wake."):
 				at := subject
 				if subject == identifierSharedWakeSubject {

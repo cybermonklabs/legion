@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1015,6 +1016,93 @@ func TestR4NativeRoleWakeDrawsBindByTheReportEachCarries(t *testing.T) {
 	}
 	if !named || !differs || res.Equal {
 		t.Errorf("a wake draw bound to another report's draw must fail by name (%s): faults=%v differences=%v", text, cfg.DrawFaults, res.Differences)
+	}
+}
+
+// TestR4NativeSweptRoleWakeIsSetAsideFromThePairing holds a role post's window where one side's
+// listener also published the kept-role sweep's wake report of the post's role, as run
+// 20261223T100504Z-9482ef335261-f213 recorded r4/target-read/reply-role-holder/lf (B's
+// legion.wake.role.r4-d05-reply-role.1798021200, 0.6 s after the post): the sweep's report is set
+// aside on that side (setAsideSweptRoleWakes), so the post's own role report still pairs with the
+// other side's and binds its draws, the stream count compares less the sweep's message, wherever the
+// report stands in the window. The same report under a key the sweep never names is a difference.
+func TestR4NativeSweptRoleWakeIsSetAsideFromThePairing(t *testing.T) {
+	t.Parallel()
+	const session, role = "0195d1a0-3242-7000-8000-00000000a2f6", "r4-d05-reply-role"
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	draw := func(digit string) string { return strings.Repeat(digit, 32) }
+	type wake struct{ key, trace, payload string }
+	at := func(win identifierTimeWindow) int64 { return win.Start.Add(500 * time.Millisecond).UnixMilli() }
+	roleWake := func(win identifierTimeWindow, key, trace string) wake {
+		return wake{key, trace, fmt.Sprintf(`{"kind":"role_message","role":%q,"at":%d,"kept":true}`, role, at(win))}
+	}
+	agentWake := func(win identifierTimeWindow, event int, trace string) wake {
+		return wake{fmt.Sprintf("legion.wake.agent.%s.dispatch-%d", session, event), trace,
+			fmt.Sprintf(`{"kind":"agent_message","session":%q,"at":%d}`, session, at(win))}
+	}
+	window := func(win identifierTimeWindow, wakes ...wake) r4Observation {
+		var calls []map[string]any
+		for i, w := range wakes {
+			event := identifierKeyedEventID(w.key)
+			data, err := json.Marshal(map[string]string{
+				"event_id": event, "source": "envoy", "source_event_id": event, "dedupe_key": w.key,
+				"topic": identifierSharedWakeSubject, "trace_id": w.trace, "payload": w.payload,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls = append(calls, map[string]any{
+				"stream": "S", "sequence": json.Number(strconv.Itoa(i + 1)), "subject": identifierSharedWakeSubject,
+				"headers": map[string]any{"Nats-Msg-Id": []any{w.key}}, "data": identifierEffectPayload(data),
+			})
+		}
+		var obs r4Observation
+		r4ObserveWindow(&obs, "post_comment", &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{}, Probes: map[string]int64{"nats_stream_head": int64(len(calls))},
+			Calls: map[string][]map[string]any{"nats": calls}, Window: win,
+		})
+		return obs
+	}
+	compare := func(b, h r4Observation) (r4ComparisonConfig, identifierComparisonResult) {
+		cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+		r4BindWindows(&cfg, b, h)
+		return cfg, compareR4BToH(b, h, cfg)
+	}
+	interval := lWin.Start.Truncate(identifierKeptRoleSweepInterval).Unix()
+	lRole, lAgent := roleWake(lWin, "legion.wake."+draw("b"), draw("5")), agentWake(lWin, 3, draw("6"))
+	rRole, rAgent := roleWake(rWin, "legion.wake."+draw("c"), draw("7")), agentWake(rWin, 7, draw("8"))
+	swept := roleWake(lWin, fmt.Sprintf("legion.wake.role.%s.%d", role, interval), draw("9"))
+	h := window(rWin, rRole, rAgent)
+	for name, b := range map[string]r4Observation{
+		"the sweep's report last":         window(lWin, lRole, lAgent, swept),
+		"the sweep's report first":        window(lWin, swept, lRole, lAgent),
+		"the sweep's report between them": window(lWin, lRole, swept, lAgent),
+	} {
+		cfg, res := compare(b, h)
+		for _, pair := range [][2]string{{lRole.key, rRole.key}, {lRole.trace, rRole.trace}, {lAgent.trace, rAgent.trace}} {
+			if got := cfg.IDBinder.leftToRight[pair[0]]; got != pair[1] {
+				t.Errorf("%s: draw %s must bind to %s of the same report, got %q", name, pair[0], pair[1], got)
+			}
+		}
+		setAside := slices.ContainsFunc(res.Bindings, func(r identifierBindingRecord) bool {
+			return r.Kind == "set-aside" && strings.HasSuffix(r.Source, swept.key)
+		})
+		if len(cfg.DrawFaults) != 0 || !res.Equal || !setAside {
+			t.Errorf("%s: the sweep's report must be set aside and the rest compare equal: set_aside=%t faults=%v differences=%v", name, setAside, cfg.DrawFaults, res.Differences)
+		}
+	}
+	for name, key := range map[string]string{
+		"a key off the sweep's interval": fmt.Sprintf("legion.wake.role.%s.%d", role, interval+1),
+		"a report's fresh key":           "legion.wake." + draw("d"),
+	} {
+		extra := roleWake(lWin, key, draw("9"))
+		if _, res := compare(window(lWin, lRole, lAgent, extra), h); res.Equal {
+			t.Errorf("must-fail control %s: an extra role report the sweep does not name must stay a difference", name)
+		} else {
+			t.Logf("must-fail control %s: %v", name, res.Differences)
+		}
 	}
 }
 
