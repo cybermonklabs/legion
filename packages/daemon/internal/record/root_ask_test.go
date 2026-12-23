@@ -17,6 +17,7 @@ func putRoot(t *testing.T, ctx context.Context, records Store, tx pgx.Tx, key st
 }
 
 func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -54,6 +55,7 @@ func TestARootAskMirrorKeepsItsNewestState(t *testing.T) {
 }
 
 func TestARootAskCarriesAPersonsDecline(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -83,6 +85,7 @@ func TestARootAskCarriesAPersonsDecline(t *testing.T) {
 }
 
 func TestAnAnswerOfTheGatesDocumentIsNoPersonsAct(t *testing.T) {
+	t.Parallel()
 	request := RootAsk{Kind: AskApproval, Artifact: "artifact-1", PersonSeq: 4, PersonAnswerSeq: 9}
 	if !request.GateRequestOf("artifact-1") || request.PersonActSeq("artifact-1") != 4 {
 		t.Fatalf("the gate's request = %t, act %d; want its answer left out, its other act at 4", request.GateRequestOf("artifact-1"), request.PersonActSeq("artifact-1"))

@@ -458,6 +458,24 @@ func readChecks(t *testing.T, db *store.Store) map[string]string {
 	return checks
 }
 
+func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	storetest.HoldCheckRows(t, db, "session_moves_check", []storetest.CheckRow{
+		{Name: "pending reservation", Values: map[string]any{"generation": nil, "consumed_at": nil}, Go: true},
+		{Name: "consumed reservation", Values: map[string]any{"generation": stamp, "consumed_at": stamp}, Go: true},
+		{Name: "generation without consume", Values: map[string]any{"generation": stamp, "consumed_at": nil}, Go: false},
+		{Name: "consume without generation", Values: map[string]any{"generation": nil, "consumed_at": stamp}, Go: false},
+	})
+	storetest.HoldCheckRows(t, db, "session_moves_generation_submicro_check", []storetest.CheckRow{
+		{Name: "below minimum", Values: map[string]any{"generation_submicro": int16(-1)}, Go: false},
+		{Name: "minimum", Values: map[string]any{"generation_submicro": int16(0)}, Go: true},
+		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
+		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
+	})
+}
+
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())

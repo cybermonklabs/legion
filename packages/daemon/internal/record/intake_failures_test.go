@@ -70,6 +70,7 @@ func noteFailureAt(t *testing.T, st *store.Store, message IntakeMessage, deliver
 }
 
 func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
@@ -399,6 +400,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 }
 
 func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -441,6 +443,7 @@ func TestIntakeFailuresReplayClaimsGoStaleAtTheCallersBound(t *testing.T) {
 }
 
 func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -509,6 +512,7 @@ func TestIntakeFailuresDiscardClosesAnOpenRecordAndRefusesAClosedOne(t *testing.
 }
 
 func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -542,6 +546,7 @@ func TestIntakeFailuresBulkSelectorTakesAConsumersOpenRecordsInStreamOrder(t *te
 }
 
 func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -589,6 +594,7 @@ func TestIntakeFailuresOfAnotherProjectAreNeitherReadNorWritten(t *testing.T) {
 }
 
 func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		selector IntakeSelector
 		valid    bool
@@ -609,6 +615,7 @@ func TestIntakeFailuresSelectorNamesExactlyOneForm(t *testing.T) {
 }
 
 func TestIntakeFailuresKeepTheHeaderBlockInTheNATSForm(t *testing.T) {
+	t.Parallel()
 	got := IntakeHeaders(map[string][]string{"Nats-Msg-Id": {"dispatch-\x00\xff"}, "B": {"2", "1"}, "A": {"x"}})
 	want := "NATS/1.0\r\nA: x\r\nB: 2\r\nB: 1\r\nNats-Msg-Id: dispatch-\x00\xff\r\n\r\n"
 	if string(got) != want {

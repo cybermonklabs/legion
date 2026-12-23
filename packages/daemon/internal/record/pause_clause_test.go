@@ -65,6 +65,7 @@ var pauseQueue = []pauseQueued{
 }
 
 func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
@@ -230,6 +231,7 @@ func TestAPausedProjectsHeldRowsAreNotClaimable(t *testing.T) {
 }
 
 func TestPauseHeldRowsNamesAKeyedClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	now := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
 	st := migratedStore(t)
