@@ -126,6 +126,14 @@ go_module_proxy_repository(
     ],
 )
 
+go_module_proxy_repository(
+    name = "go_module_proxy_nats_config_reloader",
+    srcs = [
+        "@@//tools:pinned/nats-server-config-reloader/go.mod",
+        "@@//tools:pinned/nats-server-config-reloader/go.sum",
+    ],
+)
+
 go_workspace_skeleton = use_repo_rule("//bazel/go:module_proxy.bzl", "go_workspace_skeleton")
 
 go_workspace_skeleton(

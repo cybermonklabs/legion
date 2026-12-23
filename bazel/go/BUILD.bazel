@@ -8,6 +8,8 @@ load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
 load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
+# gazelle:exclude go_action_driver.go
+
 all_files()
 
 # keep
@@ -162,6 +164,7 @@ go_sdk_command(
     ],
 )
 
+# keep
 go_binary(
     name = "go_action_driver",
     srcs = ["go_action_driver.go"],

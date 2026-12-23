@@ -1,7 +1,6 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:module_command.bzl", "go_module_command")
-load("//bazel/go:module_proxy.bzl", "go_module_proxy")
 load("//bazel/go:sdk_command.bzl", "go_sdk_command")
 load(":defs.bzl", "go_sdk_tool", "linux_tool")
 load(":quint_home.bzl", "quint_home")
@@ -51,17 +50,12 @@ go_sdk_command(
 )
 
 # The config reloader that the NATS chart uses. Its release publishes a container, not a binary.
-go_module_proxy(
-    name = "nats_server_config_reloader_modules",
-    srcs = ["//tools:pinned_nats_server_config_reloader"],
-)
-
 go_module_command(
     name = "nats_server_config_reloader",
     srcs = ["//tools:pinned_nats_server_config_reloader"],
     gotags = ["timetzdata"],
     package = "github.com/nats-io/nack/cmd/nats-server-config-reloader",
-    proxy = ":nats_server_config_reloader_modules",
+    proxy = "@go_module_proxy_nats_config_reloader//:proxy",
     visibility = ["//visibility:public"],
     x_defs = {"main.Version": "0.24.0"},
 )
