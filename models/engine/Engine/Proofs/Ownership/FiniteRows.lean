@@ -188,35 +188,39 @@ private theorem boundedNativeTables {s t : RuleRunner.State} {p e} (move : RuleR
   case openChoice => exact ⟨⟨boundedPut obligations.1, obligations.2⟩, sources⟩
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
+private theorem bootedBoundedTables (r : Runner Original) (boot : Boots r) (n : Nat) :
+    BoundedDispatch (world (r.state n)).dispatch ∧ BoundedRows (r.state n).native.duties.sources := by
+  induction n with
+  | zero =>
+    have initial := boot.2.2.2.2.2
+    obtain ⟨⟨_, _, _, fleet⟩, _⟩ := boot
+    constructor
+    · have empty : (world (r.state 0)).dispatch = {} :=
+        congrArg (fun s : TimedFleet.State => s.fleet.engine.world.dispatch) fleet
+      rw [empty]
+      exact ⟨⟨0, fun _ _ => rfl⟩, ⟨0, fun _ _ => rfl⟩⟩
+    · rw [initial]
+      exact ⟨0, fun _ _ => rfl⟩
+  | succ k ih =>
+    cases sender : r.senderEvent k with
+    | some action => rw [((r.senderMoveAt k action).mp sender).2.1]; exact ih
+    | none =>
+      have valid := r.valid k
+      rw [sender] at valid
+      have move : RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k+1)) :=
+        by simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy k) _ _ _ _)
+      exact boundedNativeTables move ih.1 ih.2
+
+theorem bootedBoundedObligations (r : Runner Original) (boot : Boots r) (n : Nat) :
+    ∃ bound, ∀ id ≥ bound, (world (r.state n)).dispatch.obligations id = none :=
+  (bootedBoundedTables r boot n).1.1
+
 /-- Boot starts with empty tables. Each genuine finite prefix leaves an unused
 identity for an atomic Dispatch source commit. -/
 theorem freshUndecidedOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
     ∃ id, NativeDuties.FreshOwed (r.state n).native.duties (timed (r.state n)) id ∧
       (world (r.state n)).dispatch.decided id = none := by
-  have invariant : ∀ k, BoundedDispatch (world (r.state k)).dispatch ∧
-      BoundedRows (r.state k).native.duties.sources := by
-    intro k
-    induction k with
-    | zero =>
-      have initial := boot.2.2.2.2.2
-      obtain ⟨⟨_, _, _, fleet⟩, _⟩ := boot
-      constructor
-      · have empty : (world (r.state 0)).dispatch = {} :=
-          congrArg (fun s : TimedFleet.State => s.fleet.engine.world.dispatch) fleet
-        rw [empty]
-        exact ⟨⟨0, fun _ _ => rfl⟩, ⟨0, fun _ _ => rfl⟩⟩
-      · rw [initial]
-        exact ⟨0, fun _ _ => rfl⟩
-    | succ k ih =>
-      cases sender : r.senderEvent k with
-      | some action => rw [((r.senderMoveAt k action).mp sender).2.1]; exact ih
-      | none =>
-        have valid := r.valid k
-        rw [sender] at valid
-        have move : RuleRunner.Step Original (r.state k) (r.owner k) (r.event k) (r.state (k+1)) :=
-          by simpa only [Runner.policy, ite_self] using (valid.1 : RuleRunner.Step (r.policy k) _ _ _ _)
-        exact boundedNativeTables move ih.1 ih.2
-  obtain ⟨⟨⟨a, owed⟩, ⟨b, decided⟩⟩, ⟨c, source⟩⟩ := invariant n
+  obtain ⟨⟨⟨a, owed⟩, ⟨b, decided⟩⟩, ⟨c, source⟩⟩ := bootedBoundedTables r boot n
   let fresh := max (max a b) c
   have enoughA : a ≤ fresh := Nat.le_trans (Nat.le_max_left _ _) (Nat.le_max_left _ _)
   have enoughB : b ≤ fresh := Nat.le_trans (Nat.le_max_right _ _) (Nat.le_max_left _ _)
@@ -227,6 +231,7 @@ theorem freshOwedAt (r : Runner Original) (boot : Boots r) (n : Nat) :
   obtain ⟨id, fresh, _⟩ := freshUndecidedOwedAt r boot n
   exact ⟨id, fresh⟩
 
+#print axioms bootedBoundedObligations
 #print axioms freshUndecidedOwedAt
 
 #print axioms freshOwedAt
