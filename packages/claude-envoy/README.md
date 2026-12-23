@@ -28,11 +28,17 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   each, which Claude Code sources into every later Bash command of the session, records the current
   session id for the channel server, and puts the session's open Dispatch asks into the model's
   context under `Dispatch authored-ask summary:`. If the read fails, it reports why.
-  If Dispatch is not configured or a file sets `dispatch.enabled` to false, it prints no summary.
-  If the current profile lacks `envoy.json` and `~/.config/opencode/envoy.json` exists, the notice
-  says how to move that file. When `DISPATCH_TOKEN_FILE` is set without `DISPATCH_URL`, the notice
-  gives the missing URL first. Before that, whether
-  Dispatch is on or off, a checkout's
+  The hook prints no summary when Dispatch is off. It mentions `~/.config/opencode/envoy.json`
+  only if that file exists and the missing session `envoy.json` is why Dispatch is off. If a
+  checkout turns Dispatch off, the hook omits the old-file notice.
+  For `~/.config/legion/envoy.json`, the notice gives advice on moving the old file. For a separate
+  profile path, such as `$CLAUDE_CONFIG_DIR/envoy.json`, it says to copy or link the old file to
+  that path, or create a new file there. For `$XDG_CONFIG_HOME/legion/envoy.json` under a relocated
+  `XDG_CONFIG_HOME`, it says the old file is not read and gives no file migration instructions.
+  Other paths get no old-file notice. When the hook shows the notice and the environment sets
+  `DISPATCH_TOKEN_FILE` but not `DISPATCH_URL`, the notice starts by telling you to export
+  `DISPATCH_URL`.
+  Whether Dispatch is on or off, a checkout's
   `.opencode/envoy.json`, which is not read, is one `envoy: <file> is not read: mkdir -p … && mv …`
   line while the checkout has no `.envoy/envoy.json`. The `dispatch` command reads the file
   `ENVOY_CONFIG_FILE` names whenever `DISPATCH_HOST` is set (`dispatch login` reads none, and
