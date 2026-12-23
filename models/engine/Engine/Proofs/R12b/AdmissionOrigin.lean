@@ -102,7 +102,8 @@ private theorem reserveOfNative {s t : RuleRunner.State} {p event res}
     | (cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
     | (cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
         | exact (fresh.2 fresh.1).elim
-        | exact reserveOfTimed ‹TimedFleet.Step _ _ _ _› fresh)
+        | exact reserveOfTimed ‹TimedFleet.Step _ _ _ _› fresh
+        | (cases ‹Option Nat› <;> exact (fresh.2 fresh.1).elim))
     | exact (fresh.2 ((dutiesKeepOccupied ‹NativeDuties.Step _ _ _ _ _ _ _ _›) ▸ fresh.1)).elim
     | (cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
         | exact (fresh.2 fresh.1).elim
