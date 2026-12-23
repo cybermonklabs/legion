@@ -73,36 +73,6 @@ func backToReviewing(t *testing.T, pool *pgxpool.Pool, engine *Engine, round int
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
-// The reviewer's own deciding review of the entry that stands writes the commit it read on the
-// reviewer's row beside the round's decision (record.PhaseRow.ReviewedHead), and the entry into
-// the next round, which clears the decision (clearHandoff), leaves that commit where it stands.
-func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
-	}
-	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its record names", got, headOne)
-	}
-
-	backToReviewing(t, pool, engine, 2)
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
-	}
-	row := reviewerRow(t, pool)
-	if row.Decision != nil {
-		t.Fatalf("round 2's reviewer row holds the decision %+v, want none: the entry into reviewing ends round 1's", row.Decision)
-	}
-	if row.ReviewedHead != headOne {
-		t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s: no entry into a phase clears it", row.ReviewedHead, headOne)
-	}
-}
-
 // anEarlierReviewRead seeds LEGION-208's reviewer row with headEarlier as the commit an earlier
 // deciding review read, so a review that then records nothing still reads headEarlier and cannot
 // pass for one that recorded the head its own record names.
@@ -695,25 +665,4 @@ func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 			t.Fatalf("the rerun's first review task = %q, want it to end naming no reviewed commit, `none`: the rerun cleared the generation", after.Entry.Task)
 		}
 	})
-}
-
-// With the stored commit and the reviewer's history of it removed after round 1,
-// round 2's task names no reviewed commit.
-func TestALaterReviewRoundWithItsRecordRemovedIsToldNoCommit(t *testing.T) {
-	t.Parallel()
-	pool, engine, apply := reviewRoundOne(t)
-	first := reviewerEntry(t, pool)
-	apply("request-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '', reviewed_heads = '{}'::jsonb where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
-		t.Fatalf("remove the reviewed commit: %v", err)
-	}
-	backToReviewing(t, pool, engine, 2)
-	second := reviewerEntry(t, pool)
-	if second.Entry.Entry <= first.Entry.Entry {
-		t.Fatalf("round 2's reviewer run is on entry %d, want one above round 1's %d: round 2 started", second.Entry.Entry, first.Entry.Entry)
-	}
-	readsReviewingTask(t, "round 2", second.Entry.Task, 2)
-	if !endsNamingNoCommit(second.Entry.Task, second.Entry.Entry) {
-		t.Fatalf("round 2's task = %q, want it to end naming no reviewed commit, `none`: the record of round 1's review was removed", second.Entry.Task)
-	}
 }

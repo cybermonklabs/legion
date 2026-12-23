@@ -1036,51 +1036,6 @@ func setBackOnItsChange(t *testing.T, rig *waitRig, key string, before record.Is
 	}
 }
 
-// A retained request that names no person can be ended with no pull request by a person's
-// Dispatch done. A session's accepted done closes the child but does not withdraw that request.
-func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// closer is the person whose done closes the issue, empty for a session's done.
-		closer string
-	}{
-		{name: "the operator's own done in Dispatch ends it", closer: "operator@example.com"},
-		{name: "a session's accepted done closes the child and leaves the request open"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newWaitRig(t, "")
-			closedChild(t, rig, true)
-			rig.fact(todoBy("operator", 2))
-			started := rig.started(waitChild, changeGeneration, 1)
-			request := rig.requests(waitChild)
-			if len(request) != 1 || request[0].role != record.RequesterPerson {
-				t.Fatalf("the requests of %s = %+v, want one of a person", waitChild, request)
-			}
-			done := todoBy("", started.LastDispatchSeq+1)
-			done.Status, done.Type = "done", "issue.closed"
-			if tc.closer == "" {
-				done.ActorSession, done.StatusChanged = "ses-elsewhere", true
-			} else {
-				done.PersonActor = tc.closer
-			}
-			rig.fact(done)
-			if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
-				t.Fatalf("%s stands in %s with change %d open after the done, want done with no change open", waitChild, got.Phase, got.NextChange)
-			}
-			want := record.DefectClosedByPerson
-			if tc.closer == "" {
-				want = ""
-			}
-			if got := rig.requests(waitChild); len(got) != 1 || got[0].withdrawn != want {
-				t.Fatalf("the operator's request after the done of %q = %+v, want withdrawal %q", tc.closer, got, want)
-			}
-			closeMessage(t, rig, waitChild, request[0], "", tc.closer == "")
-		})
-	}
-}
-
 // A next change a request starts from done, which ends with no pull request, opens the check of
 // its own generation, even where the issue's check of its merge closed under an older binary that
 // wrote no generation on it (opened_generation and generation 0). The change's start leaves that

@@ -572,7 +572,7 @@ func (s *server) planAt(w http.ResponseWriter, r *http.Request, artifactID, refe
 	}
 	blocks := make([]plan.Block, len(document.Blocks))
 	for i, block := range document.Blocks {
-		blocks[i] = plan.Block{ID: block.ID, Type: block.Type, Attributes: block.Attributes, Text: block.Text}
+		blocks[i] = plan.Block(block)
 	}
 	given, err := plan.FromBlocks(artifactID, reference, version, blocks)
 	if err != nil {

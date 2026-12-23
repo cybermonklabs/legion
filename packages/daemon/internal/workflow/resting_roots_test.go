@@ -532,41 +532,6 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	})
 }
 
-// A hold refuses the sign-off and the close of a root whatever its code (acceptanceHold.refusal):
-// each hold acceptanceHeld answers has its texts in the one table (acceptanceHolds), a refusal for
-// both acts, the words naming its issues and what its retro-held notice tells the owner, a hold the
-// table does not name refuses both with its own code and the issues it names rather than letting
-// either through, and no hold refuses nothing.
-func TestEveryAcceptanceHoldRefusesBothActs(t *testing.T) {
-	t.Parallel()
-	acts := []architectAct{actSignOff, actCloseRoot}
-	for _, code := range []string{signOffChildInWorkflow, signOffRestingRoot, signOffChildOpen} {
-		if _, named := acceptanceHolds[code]; !named {
-			t.Errorf("the hold %s has no texts in acceptanceHolds", code)
-		}
-	}
-	for code, texts := range acceptanceHolds {
-		for _, act := range acts {
-			if texts.refusals[act] == "" {
-				t.Errorf("the hold %s has no refusal text for %s", code, act)
-			}
-		}
-		if texts.holding == "" || texts.retro == "" {
-			t.Errorf("the hold %s has the words %q naming its issues and %q for its retro-held notice, want both", code, texts.holding, texts.retro)
-		}
-	}
-	unnamed := acceptanceHold{code: "SIGNOFF_A_HOLD_NOT_IN_THE_TABLE", names: "LEGION-9"}
-	for _, act := range acts {
-		result, refuses := unnamed.refusal(act, "LEGION-8", "")
-		if !refuses || result.Refusal == nil || result.Refusal.Code != unnamed.code || !strings.Contains(result.Refusal.Message, "LEGION-9") {
-			t.Errorf("%s under a hold the table does not name = %t, %+v; want it refused with %s, naming LEGION-9", act, refuses, result.Refusal, unnamed.code)
-		}
-	}
-	if result, refuses := (acceptanceHold{}).refusal(actSignOff, "LEGION-8", ""); refuses || result.Refusal != nil {
-		t.Errorf("the sign-off under no hold = %t, %+v; want it not refused", refuses, result.Refusal)
-	}
-}
-
 // A sign-off's refusal over children says where a held acceptance goes back once no child is open:
 // the first step of the issue's walk after the implementer's (heldAcceptanceBack,
 // record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer

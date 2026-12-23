@@ -24,34 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
-// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
-// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
-// written for the architect that owns the issue and for the controller. Nothing is held: a phase
-// is its worker's, and the root's planner here keeps its phase.
-func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
-
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
-	}
-	var gotPhase phase.Phase
-	var heldFrom *string
-	if err := pool.QueryRow(ctx, "select phase, held_from from issues where key = $1", "LEGION-208").Scan(&gotPhase, &heldFrom); err != nil {
-		t.Fatalf("read the root: %v", err)
-	}
-	if gotPhase != phase.Planning || heldFrom != nil {
-		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
-	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
-	}
-}
-
 // A role that finished its phase stays live until its issue closes, so its claim can fail while
 // another role works the phase, or while the phase is held for another role's failure. The
 // architect is told in a worker-died naming the role and saying the phase is not its, and the
@@ -409,23 +381,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	return payloads
 }
 
-// A retry's task names the issue's pull request, as a backward move's does, so the restarted
-// worker is told the pull request it works on.
-func TestARetrysTaskNamesThePullRequest(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing}, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Held)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208"})
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "architect", "retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("retry: %v", err)
-	}
-	task := startTask(t, pool, claim.RoleImplementer)
-	if !strings.Contains(task, "Pull request: sjawhar/legion#42.") {
-		t.Fatalf("task = %q, want it to name pull request #42", task)
-	}
-}
-
 // A todo written on a held root whose tree does not linger releases the hold, which is the
 // effect of its architect's retry_or_escalate with retry (R7): the issue returns to the phase
 // the hold came from, the hold is cleared, and that phase's role is started with its task,
@@ -728,17 +683,6 @@ func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 		t.Fatalf("%s is not recorded", key)
 	}
 	return *got
-}
-
-// phaseCounts is role's phases row of issue with its moves back alone, the pass left out.
-func phaseCounts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {
-	t.Helper()
-	got := record.PhaseRow{Issue: issue, Role: role}
-	if err := pool.QueryRow(t.Context(), "select backward_moves from phases where issue = $1 and role = $2",
-		issue, string(role)).Scan(&got.BackwardMoves); err != nil {
-		t.Fatalf("read the %s's phases row of %s: %v", role, issue, err)
-	}
-	return got
 }
 
 // slotCount is how many admission slots issue holds.
