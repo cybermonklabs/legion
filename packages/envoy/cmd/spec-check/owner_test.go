@@ -41,7 +41,7 @@ func TestPrintKeepsTheModeAndTheOwnerOfEachFile(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			dir := filepath.Join(t.TempDir(), "spec")
+			dir := filepath.Join(specTestScratch(t), "spec")
 			if err := os.Mkdir(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}

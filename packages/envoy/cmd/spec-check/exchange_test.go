@@ -36,7 +36,7 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 	files := map[string][]byte{"a.yaml": []byte("a before\n"), "b.yaml": []byte("b before\n"), "kept.yaml": []byte("kept\n")}
 	after := map[string][]byte{"a.yaml": []byte("a after\n"), "b.yaml": []byte("b after\n"), "c.yaml": []byte("c after\n"), "kept.yaml": []byte("kept\n")}
 	setUp := func(t *testing.T) (string, *specDirLock) {
-		dir := filepath.Join(t.TempDir(), "spec")
+		dir := filepath.Join(specTestScratch(t), "spec")
 		if err := os.MkdirAll(filepath.Join(dir, "notes"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -305,6 +305,25 @@ func TestWriteDirChangesAllOrNone(t *testing.T) {
 			t.Errorf("the lock of the new directory: %v, want it held by the run", err)
 		}
 	})
+}
+
+// specTestScratch keeps exchange fixtures on the test's writable filesystem, not the
+// runner's TMPDIR. Native Go tests use the normal testing temporary directory.
+func specTestScratch(t *testing.T) string {
+	t.Helper()
+	if base := os.Getenv("TEST_TMPDIR"); base != "" {
+		dir, err := os.MkdirTemp(base, "spec-check-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Error(err)
+			}
+		})
+		return dir
+	}
+	return t.TempDir()
 }
 
 // writeKilledRecord writes beside the spec directory the record that a run of print writes before

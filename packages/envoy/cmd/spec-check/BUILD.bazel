@@ -192,6 +192,7 @@ go_test_part(
         "-test.run",
         anchored(OTHER_GROUP),
     ],
+    data = [],
     env = {},
     tags = ["x86_64"],
     tools = [],
