@@ -16,6 +16,7 @@ import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
 import { userOnFakeClock } from "./user";
+import { noCoverage, noDecisions } from "./waiting-reads";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on the first
 // route where it draws). A module's first compile is not what a wait is for, and a load a row
@@ -103,6 +104,8 @@ const originalApi = {
   getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
+  getIssueCoverage: api.getIssueCoverage,
+  getIssueDecisions: api.getIssueDecisions,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
@@ -210,6 +213,10 @@ function renderShellAt(
     },
   ];
   api.listIssueAsks = async () => [];
+  // The header counts what waits on the reader from its own reads (`useWaitingItems`, the
+  // design's 11.1 row 6): nothing waits on the reader here.
+  api.getIssueDecisions = async () => noDecisions();
+  api.getIssueCoverage = async () => noCoverage("CORE-1");
   api.listComments = async () => [];
   api.listAgents = async () => listedAgents;
   api.listAgentStates = statesOf(() => listedAgents);
@@ -239,7 +246,18 @@ function Steer(): null {
   return null;
 }
 
-afterEach(() => {
+// The issue page stands under the shell on every row that draws an issue route, and its sidebar
+// holds the Review group's place with a line that says it is loading until what stands above the
+// group has settled: a quiet window of its own on a timer (`sidebar/ReviewGroup.tsx`,
+// `useSettledAboveIt`, 200 ms). A row that ends before that window closes leaves the state it
+// sets to land in whichever row runs next, outside act, so each row waits here for the group's
+// settled state before it ends. A row that draws no issue page draws no group and waits for
+// nothing.
+afterEach(async () => {
+  await waitFor(() => {
+    const group = screen.queryByTestId("issue-review");
+    if (group !== null) expect(group.querySelector("[data-approval-loading]")).toBeNull();
+  });
   cleanup();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;

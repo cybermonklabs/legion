@@ -382,11 +382,11 @@ const inboxBackToList: LayoutState = {
 
 /** The lists of chips today's issue page draws from the stress issue's data: its 13 labels, its
  *  13 components, its 15 pull requests, and its links that are no pull request. Each is a list of
- *  R3, which `components/CappedGroup.tsx` marks with these names. The header draws the labels as
- *  the page loads; the components, the pull requests and the links are rows of its Details, which
- *  the reader opens (`issueDetailsOpen`). */
-const ISSUE_HEADER_GROUPS = ["labels"];
-const ISSUE_DETAILS_GROUPS = [...ISSUE_HEADER_GROUPS, "components", "pull-requests", "links"];
+ *  R3, which `components/CappedGroup.tsx` marks with these names. All four are rows of the
+ *  sidebar (the design's 11.2), which folds under the head from 761 to 1279 px, so the page's
+ *  plain load requires none of them; once the reader opens the sidebar (`issueDetailsOpen`) each
+ *  is drawn at every width. */
+const ISSUE_DETAILS_GROUPS = ["labels", "components", "pull-requests", "links"];
 
 /** Opens today's issue header's Details as a reader does. Whether it is open is the reader's
  *  choice, kept in this browser (`issue.details`), so once Details is drawn the choice is
@@ -515,7 +515,7 @@ const additions: Readonly<
   // Each child's links are a capped group of their own, in every state: a state's groups replace
   // the route's.
   "issue-children": {
-    requiredGroups: [...ISSUE_HEADER_GROUPS, "child-links"],
+    requiredGroups: ["child-links"],
     states: ISSUE_STATES.map((state) => ({
       ...state,
       requiredGroups: [...(state.requiredGroups ?? []), "child-links"],
@@ -545,11 +545,9 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
     path,
     pattern,
     ready,
-    // Today's issue page, whichever tab: the header draws the labels as it loads, and its Details
-    // the components and the pull requests.
-    ...(name.startsWith("issue-")
-      ? { requiredGroups: ISSUE_HEADER_GROUPS, states: ISSUE_STATES }
-      : {}),
+    // Today's issue page, whichever tab: its sidebar draws the labels, the components, the pull
+    // requests and the links once the reader opens it.
+    ...(name.startsWith("issue-") ? { states: ISSUE_STATES } : {}),
     ...additions[name],
   }));
 

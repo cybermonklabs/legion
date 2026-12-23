@@ -69,7 +69,8 @@ const CHECKS = [
   "the narrow line holds no action",
   "More holds New document and Upload",
   "Escape shuts More",
-  // The Inbox's header line, on the page and in the drawer.
+  // The Inbox's head: the drawer's header line, and the page's one-row bar.
+  "the page's head is one bar, its search box and Done first",
   "the surface draws one header line",
   "the header line holds its parts in order",
   "each part of the header line stands after the one before",

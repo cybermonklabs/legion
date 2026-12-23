@@ -133,6 +133,68 @@ function openDismissed(
 }
 
 describe("the Dismissed window", () => {
+  test.each(["page", "narrow page", "phone page"] as const)(
+    "%s: Select all redraws an undrawn last mark wholly clear of the bar that stays",
+    async (where) => {
+      // At 1000 px, below the split width, the narrow page is the phone layout as well.
+      const phone = where !== "page";
+      const view = openDismissed(() => [dismissedThreads(80)], where);
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+        const box = view.box();
+        const scroller = where === "page" ? box : window;
+        const marked = dismissedId(41);
+        // Measure each screen passed on the way down, so the redraw lands against measured rows
+        // rather than the window's estimates for rows it has never drawn.
+        for (const passed of [8, 16, 24, 32]) {
+          await scrollDismissed(scroller, passed * DISMISSED_STRIDE_PX);
+        }
+        await scrollDismissed(scroller, 40 * DISMISSED_STRIDE_PX - 400);
+        await user.click(markOf(marked));
+        await screen.findByText("1 selected");
+        expect(markOf(marked)).toBeChecked();
+        const bar = screen.getByRole("toolbar", { name: "Selected rows" });
+        // The phone bar extends below the page's header clearance, as a wrapped bar does.
+        bar.getBoundingClientRect = () =>
+          phone ? new DOMRect(0, 56, 800, 450) : new DOMRect(0, DISMISSED_BOX_PX - 60, 800, 60);
+        await scrollDismissed(scroller, 0);
+        expect(rowIds()).not.toContain(marked);
+        if (phone) {
+          await user.click(within(bar).getByRole("button", { name: "More selection actions" }));
+        }
+
+        const selectAll = screen.getByRole("button", { name: "Select all" });
+        act(() => selectAll.focus());
+        await user.keyboard("{Enter}");
+        await waitFor(() =>
+          expect(
+            scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
+          ).toBeGreaterThan(0)
+        );
+        // happy-dom does not deliver the scroll event for the window's drawing request.
+        await scrollDismissed(
+          scroller,
+          scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY
+        );
+        await waitFor(() => expect(markOf(marked)).toHaveFocus());
+        // Include the landing's microtask and the anchor's next pass in the final reading.
+        await afterFrameAndTasks();
+        expect(markOf(marked)).toHaveFocus();
+        expect(markOf(marked)).toBeChecked();
+        expect(within(bar).getByText("Every row selected")).toBeInTheDocument();
+        expect(screen.getByRole("toolbar", { name: "Selected rows" })).toBe(bar);
+        expect(screen.queryByRole("button", { name: "Select all" })).not.toBeInTheDocument();
+        const mark = markOf(marked).getBoundingClientRect();
+        expect(mark.top).toBeGreaterThanOrEqual(0);
+        if (phone) expect(mark.top).toBeGreaterThanOrEqual(bar.getBoundingClientRect().bottom);
+        else expect(mark.bottom).toBeLessThanOrEqual(bar.getBoundingClientRect().top);
+      } finally {
+        view.close();
+      }
+    }
+  );
+
   test("a focused row the person scrolls out of the window is no loss: it goes, and the focus moves nowhere and nothing scrolls", async () => {
     const view = openDismissed(() => [dismissedThreads(60)]);
     try {
