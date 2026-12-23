@@ -199,7 +199,7 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 		}
 		statements, err := migrationStatements(string(data))
 		if err != nil {
-			read.faults = append(read.faults, filepath.Base(path)+" is no text Postgres's scanner reads: "+err.Error())
+			read.faults = append(read.faults, filepath.Base(path)+" is no text Postgres's parser reads: "+err.Error())
 			continue
 		}
 		for _, statement := range statements {
@@ -331,28 +331,42 @@ func postgresFunctions(t *testing.T) map[string]bool {
 	return names
 }
 
-// migrationStatements is each statement of a migration's text: its tokens, past its comments,
-// joined by a space, each collapsed as the fold collapses a statement but a string literal, which
-// keeps its text, so a do block's body is read with the line ends that end its comments.
+// migrationStatements is each statement of a migration's text, as Postgres's parser splits it, so
+// a standard body's semicolons stay within its function's statement: its tokens, past its
+// comments, joined by a space, each collapsed as the fold collapses a statement but a string
+// literal, which keeps its text, so a do block's body is read with the line ends that end its
+// comments.
 func migrationStatements(text string) ([]string, error) {
+	tree, err := pgquery.Parse(text)
+	if err != nil {
+		return nil, err
+	}
 	scanned, err := pgquery.Scan(text)
 	if err != nil {
 		return nil, err
 	}
-	var statements, words []string
-	for _, token := range scanned.GetTokens() {
-		word := text[token.GetStart():token.GetEnd()]
-		switch token.GetToken() {
-		case pg_query.Token_SQL_COMMENT, pg_query.Token_C_COMMENT:
-		case pg_query.Token_ASCII_59:
-			statements, words = append(statements, strings.Join(words, " ")), nil
-		case pg_query.Token_SCONST:
-			words = append(words, word)
-		default:
-			words = append(words, sqltext.Collapse(word))
+	tokens := scanned.GetTokens()
+	statements := make([]string, 0, len(tree.GetStmts()))
+	at := 0
+	for _, raw := range tree.GetStmts() {
+		end := int32(len(text))
+		if raw.GetStmtLen() > 0 {
+			end = raw.GetStmtLocation() + raw.GetStmtLen()
 		}
-	}
-	if len(words) > 0 {
+		var words []string
+		for ; at < len(tokens) && tokens[at].GetStart() < end; at++ {
+			switch token := tokens[at]; {
+			case token.GetStart() < raw.GetStmtLocation(), token.GetToken() == pg_query.Token_SQL_COMMENT, token.GetToken() == pg_query.Token_C_COMMENT:
+			case token.GetToken() == pg_query.Token_SCONST:
+				words = append(words, text[token.GetStart():token.GetEnd()])
+			default:
+				words = append(words, sqltext.Collapse(text[token.GetStart():token.GetEnd()]))
+			}
+		}
+		// The parser counts the semicolon of an empty statement after this one as this one's.
+		for len(words) > 0 && words[len(words)-1] == ";" {
+			words = words[:len(words)-1]
+		}
 		statements = append(statements, strings.Join(words, " "))
 	}
 	return statements, nil
@@ -373,7 +387,7 @@ type migrationState struct {
 
 // migrationFunction is one definition of a function a migration creates: its signature
 // (functionSignature); whether it is written in SQL with no SET clause and its body a string
-// literal; the statements of that body (migrationStatements), none where it has none the scanner
+// literal; the statements of that body (migrationStatements), none where it has none the parser
 // reads; and its statement, with each later alter of its name. An aggregate's definition is none
 // written in SQL.
 type migrationFunction struct {
@@ -382,15 +396,14 @@ type migrationFunction struct {
 	body            []string
 }
 
-// read reads one statement of a migration into state: a create (create), a drop of views and a
-// rename of one, a drop of a function or an aggregate, which takes off each definition of its
-// signature or, where it names none, of its name, and an alter of one, which leaves each
-// definition of its name written in no SQL the census reads; and an alter or a drop of a trigger
-// or of a rule, a drop of a table, and an alter of a table that renames it or a column, or that
-// attaches, detaches, inherits or no longer inherits a table (writeRuns). And it answers the
-// statement's fault: a create's, writeRuns', an alter of a domain's check (domainCheck), a string
-// literal whose text, read as a migration's, creates an object (stringCreate), and dynamic SQL the
-// census does not read (dynamicFault).
+// read reads one statement of a migration into state: what it changes of what runs where a write
+// of a table runs, by Postgres's parser (writeRuns); and, by its tokens, a create (create), a drop
+// of views and a rename of one, a drop of a function or an aggregate, which takes off each
+// definition of its signature or, where it names none, of its name, and an alter of one, which
+// leaves each definition of its name written in no SQL the census reads. And it answers the
+// statement's fault: a string literal whose text, read as a migration's, creates an object
+// (stringCreate), dynamic SQL the census does not read (dynamicFault), writeRuns', a create's, and
+// an alter of a domain's check (domainCheck).
 func (state migrationState) read(statement string) string {
 	scanned, err := pgquery.Scan(statement)
 	if err != nil {
@@ -404,6 +417,9 @@ func (state migrationState) read(statement string) string {
 	if fault := dynamicFault(statement, tokens, 0); fault != "" {
 		return fault
 	}
+	if fault := state.writeRuns(statement, false); fault != "" {
+		return fault
+	}
 	is := tokenIs(tokens)
 	routines := []pg_query.Token{pg_query.Token_FUNCTION, pg_query.Token_AGGREGATE, pg_query.Token_ROUTINE}
 	switch {
@@ -411,8 +427,6 @@ func (state migrationState) read(statement string) string {
 		return domainCheck(statement, tokens)
 	case is(0, pg_query.Token_CREATE):
 		return state.create(statement, tokens)
-	case is(0, pg_query.Token_ALTER, pg_query.Token_DROP) && is(1, pg_query.Token_TRIGGER, pg_query.Token_RULE) || is(0, pg_query.Token_DROP) && is(1, pg_query.Token_TABLE):
-		return state.writeRuns(statement)
 	case is(0, pg_query.Token_DROP) && is(1, pg_query.Token_VIEW):
 		for index := pastIfExists(tokens, 2); index < len(tokens); index++ {
 			view, after := statementName(statement, tokens, index)
@@ -449,25 +463,19 @@ func (state migrationState) read(statement string) string {
 			delete(state.queries, view)
 			state.queries[renamed] = query
 		}
-		if is(1, pg_query.Token_TABLE) && slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-			return slices.Contains([]pg_query.Token{pg_query.Token_RENAME, pg_query.Token_ATTACH, pg_query.Token_DETACH, pg_query.Token_INHERIT}, token.GetToken())
-		}) {
-			return state.writeRuns(statement)
-		}
 	}
 	return ""
 }
 
 // create reads a create statement of a migration, whose tokens are tokens, into state: of a
-// view, of an extension, of a function or an aggregate, which replaces the definition of its name
-// of the same signature, and of a trigger, a rule, a partition or an inheritance child
-// (writeRuns). And it answers the statement's fault: a create of a function, a procedure or an
-// aggregate named as a built-in of readOnlyBuiltins, of a cast, of an operator, or of an extension
-// migrationExtensions does not name or with cascade; a rule, a row-level security policy or a
-// domain's check whose text calls what provenCall cannot prove, takes a lock or notifies, or is no
-// text the scanner reads (expressionFault), since a statement runs it where its text does not show
-// it (a domain's check where it casts to the domain, or pg_input_is_valid reads it); writeRuns';
-// and a create of a schema, or of an object in a schema other than public.
+// view, of an extension, and of a function or an aggregate, which replaces the definition of its
+// name of the same signature. And it answers the statement's fault: a create of a function, a
+// procedure or an aggregate named as a built-in of readOnlyBuiltins, of a cast, of an operator, or
+// of an extension migrationExtensions does not name or with cascade; a rule, a row-level security
+// policy or a domain's check whose text calls what provenCall cannot prove, takes a lock or
+// notifies, or is no text the scanner reads (expressionFault), since a statement runs it where its
+// text does not show it (a domain's check where it casts to the domain, or pg_input_is_valid reads
+// it); and a create of a schema, or of an object in a schema other than public.
 func (state migrationState) create(statement string, tokens []*pg_query.ScanToken) string {
 	is := tokenIs(tokens)
 	// outside is the fault of a create of the object whose name starts at index, where the name
@@ -501,16 +509,7 @@ func (state migrationState) create(statement string, tokens []*pg_query.ScanToke
 	switch {
 	case is(index, pg_query.Token_DOMAIN_P):
 		return domainCheck(statement, tokens)
-	case is(index, pg_query.Token_TRIGGER) || is(index, pg_query.Token_CONSTRAINT) && is(index+1, pg_query.Token_TRIGGER):
-		return state.writeRuns(statement)
-	case is(index, pg_query.Token_TABLE) && slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-		return slices.Contains([]pg_query.Token{pg_query.Token_PARTITION, pg_query.Token_INHERITS}, token.GetToken())
-	}):
-		return state.writeRuns(statement)
 	case is(index, pg_query.Token_RULE):
-		if fault := state.writeRuns(statement); fault != "" {
-			return fault
-		}
 		for at := index; at+1 < len(tokens); at++ {
 			if is(at, pg_query.Token_AS) {
 				return expressionFault("rule", statement[tokens[at+1].GetStart():])
@@ -638,7 +637,7 @@ func (state migrationState) drop(function, signature string) {
 // functionDefinition is the definition of a function a create of tokens, of text, makes, whose
 // argument list opens at tokens[open]: past that list, written in SQL where a language clause
 // names sql and no clause sets a parameter, and its body where it is one string literal, not a
-// standard body (begin atomic), whose statements the scanner reads.
+// standard body (begin atomic), whose statements the parser reads.
 func functionDefinition(text string, tokens []*pg_query.ScanToken, open int) migrationFunction {
 	closing := min(matchingParenthesis(tokens, open), len(tokens))
 	definition := migrationFunction{signature: functionSignature(text, tokens[open+1:closing])}

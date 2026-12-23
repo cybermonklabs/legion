@@ -760,12 +760,21 @@ func relationName(relation *pg_query.RangeVar) string {
 }
 
 // tableName is the table name in schema as the census names a table: with its schema before it,
-// but the schema public. Census.Resolution's tables are read by the same rule (admits).
+// but the schema public. Census.Resolution's tables are read by the same rule (resolutionTable).
 func tableName(schema, name string) string {
 	if schema == "" || schema == "public" {
 		return name
 	}
 	return schema + "." + name
+}
+
+// resolutionTable is the table of write, an entry of Census.Resolution, as the census names a
+// table (tableName), where the entry names its schema before it.
+func resolutionTable(write ResolutionWrite) string {
+	if schema, name, qualified := strings.Cut(write.Table, "."); qualified {
+		return tableName(schema, name)
+	}
+	return write.Table
 }
 
 // loneWrite is the table read's one write writes and the columns it writes, sorted, where tree is
@@ -897,18 +906,14 @@ func runtimeTable(fn *node, text string) bool {
 
 // admits reports whether Census.Resolution admits statement on this reading: its site is an
 // entry's, which the walk from the handler reaches and no judge's does, and what it writes is the
-// entry's table, named by tableName's rule as the parse names table, and columns, or nothing for an
-// entry of no table.
+// entry's table, as resolutionTable names it and the parse names table, and columns, or nothing
+// for an entry of no table.
 func (w *writesWalk) admits(statement writeStatement, at reading, table string, columns []string) bool {
 	if w.mode.holds() {
 		return false
 	}
 	for index, entry := range w.table.Resolution {
-		named := entry.Table
-		if schema, name, qualified := strings.Cut(entry.Table, "."); qualified {
-			named = tableName(schema, name)
-		}
-		if entry.Site != statement.key || named != table || !slices.Equal(entry.Columns, columns) {
+		if entry.Site != statement.key || resolutionTable(entry) != table || !slices.Equal(entry.Columns, columns) {
 			continue
 		}
 		if w.judged[statement.fn] || w.judged[at.fn] {
