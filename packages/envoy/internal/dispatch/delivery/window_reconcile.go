@@ -2343,7 +2343,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err == nil && present {
 		state = state.WithVerificationApps(r.verificationApps)
 		summary := cistore.SummaryOf(state, len(r.verificationApps) != 0)
-		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, summary, state.VerificationMarked(), func(tx pgx.Tx) error {
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, summary, r.verificationApps, state.VerificationMarked(), func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)
 		})
 		return err

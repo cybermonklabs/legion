@@ -371,7 +371,9 @@ func boundsRefusal(key string, record, settlement int) error {
 func settlementSize(st State) (int, error) {
 	// Bound the unfiltered rollback view plus the App list, which a configured settlement adds.
 	rollback := SummaryOf(st.WithVerificationApps(nil), false)
-	rollback.VerificationApps = st.verificationApps
+	if len(st.verificationApps) != 0 {
+		rollback.VerificationApps = st.verificationApps
+	}
 	now := time.Now().UnixMilli()
 	size, err := encodedSettlementSize(st, rollback, now)
 	if err != nil || len(st.verificationApps) == 0 {

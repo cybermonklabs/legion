@@ -269,7 +269,7 @@ func windowStoredCause(cause string) string {
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
 // kinds pr, review, checks, merge_group and push (the default branch). It answers whether it wrote
 // a row. Intake.route records the payload it has decoded already (recordWindowFields), with the
-// process's approval check, which a settlement asks reads of; this asks none.
+// process's approval check and verification App list. This uses neither.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -285,7 +285,7 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, flatPayload(fields), fields)
+	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, nil, flatPayload(fields), fields)
 }
 
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
@@ -306,9 +306,9 @@ func (e windowEnvelope) number() (int, error) {
 }
 
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
-// flat string map (flatPayload), with check, the deployment's approval check, whose runs a checks
-// settlement asks reads of (recordWindowChecks). A repository outside repos records nothing.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+// flat string map (flatPayload), with the deployment's approval check and verification App list.
+// A repository outside repos records nothing.
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, verificationApps []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -320,7 +320,7 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 	case "review":
 		return recordWindowReview(ctx, pool, e)
 	case "checks":
-		return recordWindowChecks(ctx, pool, e, check)
+		return recordWindowChecks(ctx, pool, e, check, verificationApps)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, pool, e)
 	case "push":
@@ -562,7 +562,7 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 // keys runs by name and names no App, so only GitHub's check run says whose run it is
 // (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
 // written (recordWindowObservation), so its notifications go with the observation's commit.
-func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck, verificationApps []string) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -571,6 +571,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 	if err != nil {
 		return false, err
 	}
+	settlement = windowWithoutForeignVerification(settlement, verificationApps)
 	var asked bool
 	var ask func(pgx.Tx) error
 	if check.Name != "" {
@@ -582,7 +583,7 @@ func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope,
 			}
 		}
 	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, false, ask)
+	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, verificationApps, false, ask)
 	return wrote || asked && err == nil, err
 }
 

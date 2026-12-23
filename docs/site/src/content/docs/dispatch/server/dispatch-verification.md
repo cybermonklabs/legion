@@ -30,8 +30,9 @@ Dispatch applies the same rule when it recovers a run from GitHub.
 Both ignore runs of that name from unlisted Apps, including runs stored while the list was unset.
 When the list is unset or blank, both include every finished run of that name in the ordinary continuous integration (CI) groups, including runs already marked in the record.
 Every write of the same `CheckRunID` preserves its stored mark, including an absent mark.
-At startup, the listener republishes settled heads whose verification runs the App list now groups or excludes differently.
-On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
+At startup, the listener republishes affected settled heads when the App list changes from unset to set or from set to unset.
+While the list remains set, changing its App IDs affects the next settlement the listener publishes for that head.
+The merge window and merge bot use Dispatch's current App list when they read the head, without waiting for that settlement.
 A later unmarked completion recorded under another spelling of the repository can also replace the marked result for the pinned App.
 Replacing an excluded run with a marked one does not invalidate an already verified snapshot.
 An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.

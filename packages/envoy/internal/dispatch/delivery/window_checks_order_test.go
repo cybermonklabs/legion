@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -636,6 +637,53 @@ func TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp(t *testing.T) {
 	}
 }
 
+func TestWindowIntakeFiltersVerificationRunsUsingProcessApps(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	r := &WindowReconcile{pool: pool}
+	const name = "Dispatch verification"
+	intake := func(options ...IntakeOption) *Intake {
+		return &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"},
+			heldDurable: heldDurable{tuning: tunedBy(options)}}
+	}
+	deliver := func(in *Intake, payload string) {
+		t.Helper()
+		if _, err := in.route(ctx, nil, &contracts.Envelope{Payload: payload}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Neither envelope declares verification_apps. App 41's failure predates enabling
+	// the process setting. Its greater run ID must not fence off App 5341305's result.
+	const foreign = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7","generation":1,"snapshot":"foreign",
+		"check_runs":[{"name":"Dispatch verification","id":300,"app_id":41,"conclusion":"failure"}],
+		"failed":{"count":1,"checks":["Dispatch verification"]}}`
+	const allowed = `{"kind":"checks","repo":"acme/widgets","number":"7","sha":"head-7","generation":2,"snapshot":"allowed",
+		"check_runs":[{"name":"Dispatch verification","id":200,"app_id":5341305,"conclusion":"success"}],
+		"failed":{"count":0,"checks":[]}}`
+	deliver(intake(), foreign)
+	baseline := windowStoredChecks(t, r)
+	if !baseline.found || !slices.Equal(baseline.view.Failed.Checks, []string{name}) ||
+		!slices.Equal(baseline.view.CheckRuns, []cistore.CheckRunRef{{Name: name, ID: 300, AppID: 41, Conclusion: "failure"}}) {
+		t.Fatalf("before enabling the process App list, want App 41's failure; got %+v", baseline.view)
+	}
+
+	configured := intake(WithRecordVerificationApps([]string{"5341305"}))
+	assertAllowed := func(step string) {
+		t.Helper()
+		row := windowStoredChecks(t, r)
+		want := []cistore.CheckRunRef{{Name: name, ID: 200, AppID: 5341305, Conclusion: "success"}}
+		if !row.found || row.unread || row.view.Generation != 2 || row.view.Snapshot != "allowed" ||
+			!slices.Equal(row.view.CheckRuns, want) || !slices.Equal(windowAppRuns(row.view), want) ||
+			len(row.view.Failed.Checks) != 0 {
+			t.Errorf("%s: want only App 5341305's success at generation 2; got %+v", step, row.view)
+		}
+	}
+	deliver(configured, allowed)
+	assertAllowed("after the lower run ID from the allowed App")
+	deliver(configured, foreign)
+	assertAllowed("after replaying the foreign settlement without an App list")
+}
+
 func TestWindowReconcileDropsVerificationFromAnUnlistedAppAfterEnabling(t *testing.T) {
 	t.Parallel()
 	r, ci := seedWindowChecksOrder(t, "")
@@ -685,7 +733,7 @@ func assertWindowRegroupsMarkedRun(t *testing.T, conclusion string, failed, canc
 		Checks: map[string]cistore.Check{
 			"ci-ok":      {Name: "ci-ok", CheckRunID: 1, Status: "completed", Conclusion: "success"},
 			"lint":       {Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "failure"},
-			verification: {Name: verification, CheckRunID: 2, Status: "completed", Conclusion: conclusion, Verification: true},
+			verification: {Name: verification, AppID: "5341305", CheckRunID: 2, Status: "completed", Conclusion: conclusion, Verification: true},
 		}}
 	ci.set(state, true, nil)
 	apps := []string{"5341305"}
@@ -712,7 +760,7 @@ func assertWindowRegroupsMarkedRun(t *testing.T, conclusion string, failed, canc
 		if row.apps == nil {
 			// A replay of the listener's earlier grouping must not undo Dispatch's direct read.
 			changed, err := recordWindowObservation(t.Context(), r.pool, state.Owner+"/"+state.Repo, 7,
-				state.SHA, cistore.SummaryOf(state, true), false, nil)
+				state.SHA, cistore.SummaryOf(state, true), nil, false, nil)
 			if err != nil || changed {
 				t.Fatalf("replaying the original settlement changed the window view: changed=%t, error=%v", changed, err)
 			}
@@ -804,7 +852,7 @@ func (s *windowChecksSettlement) observe() {
 	go func() {
 		defer close(s.done)
 		if !s.writer.preceding {
-			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, false, s.hold)
+			_, s.err = recordWindowObservation(s.ctx, s.pool, "acme/widgets", 7, "head-7", s.answer.view, nil, false, s.hold)
 			return
 		}
 		defer rollbackOnItsOwnContext(s.ctx, s.tx)

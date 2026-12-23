@@ -160,7 +160,7 @@ func withWindowCheck(group cistore.StatusGroup, name string, include bool) cisto
 	return cistore.StatusGroup{Count: count, Checks: checks}
 }
 
-// The run-id fence cannot restore a foreign run retained from before the App list was set.
+// Filter before reduction so a run from an unlisted App cannot set the run-ID fence.
 func windowWithoutForeignVerification(view cistore.Summary, apps []string) cistore.Summary {
 	if len(apps) == 0 {
 		return view
@@ -587,8 +587,9 @@ func mergeWindowStatuses(held, incoming []cistore.StatusRef, statusesOnly bool) 
 // reduced into nothing; one with a row, an earlier observation's or one another writer has just
 // inserted, is locked, reduced into and written again. Where then is given, it runs in the same
 // transaction after the checks row is written, before the commit (commitWindowObservation).
-// A direct CI record read may also regroup its stored marked verification run.
-func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, regroupVerification bool, then func(pgx.Tx) error) (bool, error) {
+// The observation has already been filtered by the process's verification App list; apply
+// that same list to the held row. A direct read may also regroup its stored marked run.
+func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cistore.Summary, verificationApps []string, regroupVerification bool, then func(pgx.Tx) error) (bool, error) {
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
@@ -622,7 +623,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err := json.Unmarshal(raw, &held); err != nil {
 		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
 	}
-	kept := windowWithoutForeignVerification(held, in.VerificationApps)
+	kept := windowWithoutForeignVerification(held, verificationApps)
 	view := reduceWindowChecks(&kept, in)
 	if regroupVerification && held.Generation == in.Generation && held.Snapshot == in.Snapshot {
 		refreshWindowVerificationGroup(&view, in)
