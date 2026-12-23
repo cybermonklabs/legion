@@ -251,12 +251,11 @@ type deliveryWindowQuery struct {
 // issueResultsQuery is GET /api/v1/issues/{key}/results's query.
 type issueResultsQuery struct {
 	// At replaces what every check of the issue is compared with by this one commit, a whole
-	// commit id (commitid.Valid); any other value is 400 INVALID_QUERY. The only read of GitHub it
-	// leaves is the check runs of a check CI proves, read at each open pull request head, or with
-	// none open the final head of the newest merged one.
+	// commit id (commitid.Valid); any other value is 400 INVALID_QUERY. CI-derived results at
+	// that commit come from Dispatch's CI record, not a live check-run listing.
 	At string `query:"at"`
-	// AsOf is the cut the route answers as of (asOfQuery). With At it is 400 AS_OF_NOT_SERVED:
-	// At reads GitHub now, and a read at a cut reads nothing from GitHub.
+	// AsOf is the cut the route answers as of (asOfQuery). It cannot be combined with At
+	// (400 AS_OF_NOT_SERVED).
 	AsOf string `query:"as_of"`
 }
 

@@ -152,8 +152,8 @@ func startServing(cancel context.CancelFunc, server *http.Server, listener net.L
 // before deregistering, with probes timing the health probes that learn whether the database has
 // stopped answering. Both boot modes pass the error channel of the server they already started.
 // The exit deadline bounds agent-stream subscription joins and queued-message publishes, and lets
-// the pool stop waiting for leases held by cancelled passes. It is returned to main to bound the
-// CI verify watch's end.
+// the pool stop waiting for leases held by cancelled passes. It is returned to the caller, whose
+// tests time later shutdown steps against it.
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, armExit func(time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds) (time.Time, error) {
 	var refused error

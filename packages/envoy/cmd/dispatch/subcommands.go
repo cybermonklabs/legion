@@ -43,6 +43,8 @@ type subcommand struct {
 // dispatches on this table and names it, in this order, when it refuses an argument.
 var subcommands = []subcommand{
 	{"ci-purge", ciPurge},
+	{"ci-backfill", ciBackfill},
+	{"ci-lane", ciLane},
 	{"backfill-block-ids", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
 		if err != nil {

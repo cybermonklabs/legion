@@ -354,13 +354,16 @@ async function awaitPassReason(key: string, blockID: string, want: string): Prom
   return seen;
 }
 
+/** The negative control each pass this run records names: Dispatch refuses a pass that names none
+ *  (400 NEGATIVE_CONTROL_REQUIRED). */
+const negativeControl = "Broke what the check proves and the run failed.";
+
 /** Records one result through `POST /api/v1/issues/{key}/results`, and answers what Dispatch
- *  says about it: the stored row and the line the pull-request body carries. It states a negative
- *  control, since Dispatch refuses a pass of a before_merge check that states none
- *  (400 NEGATIVE_CONTROL_REQUIRED); a case that sends its own replaces it. */
+ *  says about it: the stored row and the line the pull-request body carries. It states
+ *  negativeControl; a case that sends its own replaces it. */
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
   return (await asSession("POST", issuePath(key, "/results"), {
-    negative_control: "Broke what the check proves and the run failed.",
+    negative_control: negativeControl,
     role: "tester",
     verdict: "pass",
     ...input,
@@ -1599,6 +1602,8 @@ await runCase("after-merge-answer", async () => {
       "bash scripts/e2e/verification-results.sh",
       "--observed",
       "The build was checked.",
+      "--negative-control",
+      negativeControl,
     ]);
     if (run.code !== 0) throw new Error(stepFailed(1, argv, run, 0));
     const result = ((await checkOf(issue, "newest")).results ?? []).find(
@@ -1757,6 +1762,8 @@ await runCase("live-subject", async () => {
     "bash scripts/e2e/verification-results.sh",
     "--observed",
     "The first deployed build answered.",
+    "--negative-control",
+    negativeControl,
   ];
   const recorded = await runDispatch(recordArgv);
   if (recorded.code !== 0) return stepFailed(4, recordArgv, recorded, 0);

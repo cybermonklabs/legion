@@ -320,12 +320,8 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
-// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
-// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
-// the head the reconcile took up. An unread head is one way the CI reconcile takes a head up; it
-// also takes up a head whose CI record's deadline has passed (ci_record_expires_at), and never a
-// head it gave up for good (ci_gave_up_sha), and no write here names those two columns either.
+// ci_read_sha, ci_gave_up_sha and ci_read_whole_sha are columns no process writes any more; no
+// write here names them, and a row keeps what an older build left in them.
 //
 // Every write, applied or refused by the event-time guard, ends the holds of its head commit:
 // right after the row's advisory lock, in its own transaction, it deletes the commit_pull_reads
@@ -1126,11 +1122,9 @@ const unparkLinkedRead = `
 // head_before_sha is the `before` of the push whose head the row stores: a push's write that
 // applies sets it, any other write that changes head_sha clears it, and a write that keeps the
 // head keeps it, as does a copy of the head it names (upsertHeadReplaced), which keeps the head.
-// ci_record_expires_at is when the CI record of the row's head expires, which the CI reconcile, the
-// check states settler and the CI record watch write and this statement never names: the trigger
-// pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that moves
-// head_sha to another commit, since that time is of the head the row no longer holds, whichever
-// release writes the head, and every other write keeps it.
+// ci_record_expires_at is a column no process writes any more and this statement never names: the
+// trigger pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that
+// moves head_sha to another commit, and every other write keeps it.
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
@@ -1399,9 +1393,9 @@ func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) 
 }
 
 // storedHeadsRelation is the relation a writer's read of the results path reads its heads from:
-// the table alone, named with its schema since the relation takes its name. `not materialized`
-// inlines it at each reference, so the statement's own predicates reach the table's indexes as
-// they would were the table read by name.
+// the table alone, named with its schema since the relation takes its name, with the columns an
+// answer lays. `not materialized` inlines it at each reference, so the statement's own predicates
+// reach the table's indexes as they would were the table read by name.
 const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
 		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
 
@@ -3482,8 +3476,7 @@ func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) boo
 // A delivery that wrote the head before (effectClaimed, effectPullRequestHead) writes nothing
 // again and reads nothing for it: its write would claim nothing and so write nothing
 // (upsertPullRequestHead), and the attribution before it can page the pull request's commits
-// from GitHub, a read a redelivery would spend for nothing. A merge whose CI runs could not be
-// kept is handed back for redelivery after its head write landed (errMergedHeadCINotKept).
+// from GitHub, a read a redelivery would spend for nothing.
 //
 // The split, the claim's read, the attribution and the write can fail here, and each failure is
 // marked, or left bare, by what a redelivery of the envelope would do with it

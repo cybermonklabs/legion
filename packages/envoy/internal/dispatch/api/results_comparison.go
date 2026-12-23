@@ -376,9 +376,11 @@ type defaultBranchAnswer struct {
 	read   delivery.RepositoryRead
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string) *comparisonReader {
+// newComparisonReader is the reader of one results read at at, holding repos, the repositories
+// the read already resolved by issue key (repositoryOf).
+func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
 		defaults:     map[string]defaultBranchAnswer{},
 		bases:        map[comparisonKey]comparison{},
 		issueHeads:   map[string][]delivery.AttributedHead{},
@@ -419,13 +421,18 @@ const noMergedBranch = ""
 const noDefaultBranchNamed = ""
 
 // answer fills in what one check compared its results with, where each of its results stands,
-// and whether a pass of it stands. The check's results are already in place, newest first,
-// each carrying its retraction where one stands against it (loadCheckResultRetractions).
+// whether a pass of it stands, and the repository its issue resolves to (repositoryOf), which a
+// client reads in place of a read of the check's issue, left out where none resolves or the
+// resolve did not answer. The check's results are already in place, newest first, each carrying
+// its retraction where one stands against it (loadCheckResultRetractions).
 //
 // The two facts a result states are kept apart and read apart. Where its commit stands is one
 // question, answered against the bases, and whether the check's words moved is another.
 // A change of branches can change the first answer without changing the second.
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
+	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+		check.Repo = *repo
+	}
 	compared := c.comparedWith(ctx, *check)
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
@@ -1736,17 +1743,19 @@ func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey
 }
 
 // repositoryOf is checkIssueRepository read once per read of the results: the repository the
-// check's issue resolves to, and whether the resolve answered at all. The memo keeps the three
-// states apart as the resolve states them, so an issue that resolves to none, a resolve that
-// failed and a repository each cost one resolve rather than one per result — and the failed
-// one is never read again as an issue that resolves to no repository.
+// check's issue resolves to, and whether the resolve answered at all. The read's own issue costs
+// no resolve here: readIssueChecks gives the reader its answer from the read of its Verification
+// document (verificationDocumentOfRead). The memo keeps the three states apart as the resolve
+// states them, so an issue that resolves to none, a resolve that failed and a repository each
+// cost one resolve rather than one per result — and the failed one is never read again as an
+// issue that resolves to no repository.
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	repo, answered := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
-	c.repos[issueKey] = repositoryAnswer{repo: repo, answered: answered}
-	return repo, answered
+	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	c.repos[issueKey] = answer
+	return answer.repo, answer.answered
 }
 
 // defaultBranchIn is the default branch of repo and what the App's read of it said of Dispatch's

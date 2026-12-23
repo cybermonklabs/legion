@@ -7,6 +7,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_next_release_build", "dispatch_tree_build")  # keep
 load(":checkout_builds.bzl", "dispatch_checkout_builds")  # keep
 load(":planted_migration_builds.bzl", "dispatch_planted_migration_builds")  # keep
+load(":test_servers.bzl", "SERVER_TAG", "STAMPED", "dispatch_test_servers")  # keep
 
 # gazelle:build_tags basebuild
 # gazelle:build_tags e2e
@@ -88,30 +89,8 @@ EVENT_STORE = [
     "TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository",
 ]
 
-# The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
-# its environment ask cmdtest for (cmdtest.BuildStamped): by each go_binary's name, the command name
-# the tests ask with and the commit they stamp, natsDownCommit (nats_unreachable_test.go,
-# native_receipts_test.go), groupCancelCommit (merge_group_cancel_harness_test.go), fleetBuildC1
-# and fleetBuildC2 (multiprocess_test.go), factsReleaseC1 and factsReleaseC2
-# (legion_facts_build_multiprocess_test.go), and the non-commit stamp decisions-build-b
-# (step_boot_test.go).
-# keep
-_STAMPED = {
-    "dispatch_test_c1": ("envoy-dispatch-c1", "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"),
-    "dispatch_test_c2": ("envoy-dispatch-c2", "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"),
-    "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
-    "dispatch_test_facts_c1": ("envoy-dispatch-facts-c1", "f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1"),
-    "dispatch_test_facts_c2": ("envoy-dispatch-facts-c2", "f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2"),
-    "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
-    "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
-}
-
-# The build tag serverTag (main_test.go) gives cmdtest.
-# keep
-_SERVER_TAG = "testhooks"
-
 # ENVOY_TEST_BINARIES (internal/cmdtest): every build those tests ask for, by command name and
-# flags. The unstamped envoy-dispatch is cmdtest.Build's with _SERVER_TAG, and github-native-cost
+# flags. The unstamped envoy-dispatch is cmdtest.Build's with SERVER_TAG, and github-native-cost
 # is the receipt reader native_receipts_test.go builds (nativeReceiptReaderCommand). A stamped
 # build's flags are cmdtest.StampedCommand's with that tag.
 # keep
@@ -119,7 +98,7 @@ _PLAIN_BINARY = {
     "binaries": [{
         "flags": [
             "-tags",
-            _SERVER_TAG,
+            SERVER_TAG,
         ],
         "path": "$(rlocationpath :dispatch_test_plain)",
     }],
@@ -141,7 +120,7 @@ _TEST_BINARIES = [
         "binaries": [{
             "flags": [
                 "-tags",
-                _SERVER_TAG,
+                SERVER_TAG,
                 "-ldflags",
                 "-X main.buildCommit=" + stamp[1],
             ],
@@ -149,7 +128,7 @@ _TEST_BINARIES = [
         }],
         "command": stamp[0],
     }
-    for binary, stamp in _STAMPED.items()
+    for binary, stamp in STAMPED.items()
 ]
 
 # What the external two-build scenarios read beyond their inner test's data: the
@@ -188,7 +167,6 @@ go_library(
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -198,8 +176,8 @@ go_library(
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/delivery",
@@ -220,6 +198,7 @@ go_library(
         "//packages/envoy/internal/dispatch/hnswfreeze",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/issuerecords",
+        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
         "//packages/envoy/internal/dispatch/legionfacts",
@@ -256,7 +235,6 @@ go_library(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/envconf",
-        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
@@ -273,6 +251,7 @@ go_library(
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "//packages/envoy/poolguard",
+        "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -288,88 +267,9 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The go_binary builds below: dispatch_test_plain, unstamped, for the tests of this
-# module and of the daemon, the browser and stack bundles (//packages/envoy) and pi-legion's rows,
-# and the stamped dispatch_test_* below. Each is built with testhooks; :dispatch, the production
-# build, has no tag.
+# The builds of the server that tests start (test_servers.bzl).
 # keep
-go_binary(
-    name = "dispatch_test_plain",
-    basename = "dispatch",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/daemon/internal/intake:__pkg__",
-        "//packages/daemon/internal/testbuild:__pkg__",
-        "//packages/envoy:__pkg__",
-        "//packages/pi-legion:__pkg__",
-    ],
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_c1",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c1"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_c2",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_c2"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_decisions_b",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_decisions_b"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_facts_c1",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c1"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_facts_c2",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_facts_c2"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_merge_group_cancel",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_merge_group_cancel"][1]},
-)
-
-# keep
-go_binary(
-    name = "dispatch_test_nats_down",
-    embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
-    race = "off",
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
-)
+dispatch_test_servers()
 
 # The sources of the server's package and of every package of this repository it imports
 # (bazel/go:srcs.bzl), which :checkout_builds and :dispatch_go_sources build from.
@@ -455,19 +355,25 @@ go_test(
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
+    embedsrcs = ["ci-backfill-job.jq"],
     # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so
     # no test runs the host go, and it runs in the sandbox with the Postgres its services start.
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres"],  # keep
     # Its tests that name a source path or the build's commit read them from the tree of the
     # declared files made a git repository of one commit (source_tree_git, testcheckout), not from
-    # the live checkout.
-    tools = ["source_tree_git"],  # keep
+    # the live checkout. The backfill Job's tests run jq over ci-backfill-job.jq, as the operator
+    # does (ci_backfill_job_test.go).
+    tools = [
+        "jq",
+        "source_tree_git",
+    ],  # keep
     # //packages/envoy:dispatch_e2e_verified_github_binaries builds this package's test binary as
     # the browser suite's signed-IAP server.
     visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
         "//packages/envoy/ciphertest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -497,7 +403,8 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
-        "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/config",
         "//packages/envoy/internal/dispatch/dashboard",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -525,6 +432,7 @@ go_test(
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/itemblocks",
+        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
         "//packages/envoy/internal/dispatch/legionfacts",
         "//packages/envoy/internal/dispatch/mergebot",
@@ -575,11 +483,9 @@ go_test(
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/listenertest",
-        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
@@ -594,6 +500,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/topology",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
@@ -604,6 +511,8 @@ go_test(
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
+        "//packages/envoy/topology",
+        "@com_github_google_go_github_v93//github",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -1035,7 +944,7 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
 )
@@ -1051,7 +960,7 @@ go_binary(
     name = "dispatch_test_rank_cutover",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _RANK_CUTOVER_STAMP},
 )
@@ -1083,14 +992,14 @@ _CURRENT_ENV = {
                 {
                     "flags": [
                         "-tags",
-                        _SERVER_TAG,
+                        SERVER_TAG,
                     ],
                     "path": "$(rlocationpath :dispatch_test_plain)",
                 },
                 {
                     "flags": [
                         "-tags",
-                        _SERVER_TAG,
+                        SERVER_TAG,
                         "-ldflags",
                         "-X main.buildCommit=" + _CURRENT_COMMIT,
                     ],
@@ -1103,7 +1012,7 @@ _CURRENT_ENV = {
             "binaries": [{
                 "flags": [
                     "-tags",
-                    _SERVER_TAG,
+                    SERVER_TAG,
                     "-ldflags",
                     "-X main.buildCommit=" + _RANK_CUTOVER_STAMP,
                 ],
@@ -1243,7 +1152,7 @@ go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
     embed = [":dispatch_lib"],
-    gotags = [_SERVER_TAG],
+    gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
@@ -1265,7 +1174,7 @@ dispatch_build_test(
             "binaries": [{
                 "flags": [
                     "-tags",
-                    _SERVER_TAG,
+                    SERVER_TAG,
                     "-ldflags",
                     "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
                 ],

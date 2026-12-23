@@ -63,23 +63,19 @@ func (f *pollGitHub) last(t *testing.T) pollRequest {
 	return f.requests[len(f.requests)-1]
 }
 
-// checkObjects is a page of check objects as GitHub answers it, under the key its endpoint
-// carries them under.
-func checkObjects(field string, objects []map[string]any) string {
-	body, err := json.Marshal(map[string]any{"total_count": len(objects), field: objects})
+// commitStatusPage is one page of a commit's status list as GitHub answers it: n statuses, each
+// with an id, a context and a state, and a description of describe's bytes.
+func commitStatusPage(n, describe int) string {
+	statuses := make([]map[string]any, n)
+	for i := range statuses {
+		statuses[i] = map[string]any{"id": i + 1, "context": "ci/check-" + strconv.Itoa(i+1), "state": "success",
+			"description": strings.Repeat("y", describe)}
+	}
+	body, err := json.Marshal(statuses)
 	if err != nil {
 		panic(err)
 	}
 	return string(body)
-}
-
-// manyObjects is a page of exactly n check objects, enough of each for the page to be decoded.
-func manyObjects(n int) []map[string]any {
-	objects := make([]map[string]any, n)
-	for i := range objects {
-		objects[i] = map[string]any{"id": float64(i + 1), "name": "check-" + strconv.Itoa(i+1), "status": "completed"}
-	}
-	return objects
 }
 
 // A conditional read sends the caller's ETag as If-None-Match and hands GitHub's 304 back as
@@ -119,100 +115,6 @@ func TestReadConditionalWithinSendsTheETagAndReadsA304(t *testing.T) {
 	}
 }
 
-// The listing asks for all attempts (not just GitHub's default latest) and
-// reads typed runs unconditionally. The raw read above still supports ETags.
-func TestCommitCheckRunsReadsEveryAttemptUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", []map[string]any{
-			{"id": 11, "name": "unit", "status": "completed", "conclusion": "success"},
-			{"id": 12, "name": "lint", "status": "completed", "conclusion": "failure"},
-		}))
-	})
-	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitCheckRuns: %v", err)
-	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/check-runs" || sent.query != "filter=all&page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitCheckRuns request = %+v, want filter=all, 100 a page, page 1 and no ETag", sent)
-	}
-	if len(runs) != 2 || runs[1].GetName() != "lint" || runs[1].GetConclusion() != "failure" {
-		t.Fatalf("CommitCheckRuns = %+v, want two typed runs including failed lint", runs)
-	}
-}
-
-func TestCommitCheckRunsAFullPageWithoutALinkIsLast(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", manyObjects(objectsPerPage)))
-	})
-	runs, err := client.CommitCheckRuns(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitCheckRuns: %v", err)
-	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(runs) != objectsPerPage || len(fake.requests) != 1 {
-		t.Fatalf("got %d runs over %d requests, want %d runs in one page without Link", len(runs), len(fake.requests), objectsPerPage)
-	}
-}
-
-func TestCommitCheckSuitesReadsTheListingUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_suites", []map[string]any{
-			{"id": 21, "status": "completed", "conclusion": "success", "app": map[string]any{"slug": "github-actions"}},
-		}))
-	})
-	suites, err := client.CommitCheckSuites(t.Context(), "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitCheckSuites: %v", err)
-	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/check-suites" || sent.query != "page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitCheckSuites request = %+v, want 100 a page, page 1 and no ETag", sent)
-	}
-	if len(suites) != 1 || suites[0].GetID() != 21 || suites[0].App.GetSlug() != "github-actions" {
-		t.Fatalf("CommitCheckSuites = %+v, want one typed suite with id 21 and the App slug", suites)
-	}
-}
-
-// CommitStatuses reads the statuses, not the combined state. It reads
-// unconditionally and preserves the repository refusal and missing-key errors.
-func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
-	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `{"state":"failure","sha":"c0ffee","total_count":2,"statuses":[`+
-			`{"id":1,"context":"ci/build","state":"success","created_at":"2026-11-17T05:00:00Z","target_url":"https://ci.example.com/1","description":"built"},`+
-			`{"id":2,"context":"ci/lint","state":"failure","created_at":"2026-11-17T05:01:00Z","target_url":null,"description":null}]}`)
-	})
-	ctx := context.Background()
-
-	statuses, err := client.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil)
-	if err != nil {
-		t.Fatalf("CommitStatuses: %v", err)
-	}
-	sent := fake.last(t)
-	if sent.path != "/repos/acme/web/commits/c0ffee/status" || sent.query != "page=1&per_page=100" || sent.sent {
-		t.Fatalf("CommitStatuses request = %+v, want 100 a page, page 1 and no ETag", sent)
-	}
-	if len(statuses) != 2 || statuses[1].GetContext() != "ci/lint" || statuses[1].GetState() != "failure" || statuses[1].TargetURL != nil {
-		t.Fatalf("CommitStatuses decoded %+v, want two typed statuses with the last target URL null", statuses)
-	}
-
-	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
-		refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-			fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
-		})
-		if _, err := refusing.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil); !errors.Is(err, ErrRepositoryUnreadable) {
-			t.Fatalf("a status read GitHub answered %d: %v, want ErrRepositoryUnreadable", status, err)
-		}
-	}
-
-	var none *Client
-	if _, err := none.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil); !errors.Is(err, ErrNoAppKey) {
-		t.Fatalf("CommitStatuses without a client: %v, want ErrNoAppKey", err)
-	}
-}
-
 // The polled reads are bounded by PollResponseLimit, not by responseLimit: an answer past it is
 // the typed error, never a partial page.
 func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
@@ -220,30 +122,26 @@ func TestAPolledReadPastTheBoundIsTooLarge(t *testing.T) {
 		fmt.Fprint(w, strings.Repeat("x", PollResponseLimit+1))
 	})
 
-	_, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	_, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	var tooLarge *ResponseTooLargeError
 	if !errors.As(err, &tooLarge) || tooLarge.Limit != PollResponseLimit {
-		t.Fatalf("a check-runs answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
+		t.Fatalf("a status list answer past the bound: %v, want a *ResponseTooLargeError at %d", err, int64(PollResponseLimit))
 	}
 }
 
-// An answer of a megabyte, which responseLimit would refuse, is read whole: a head with many
-// check runs is what this bound exists for.
+// An answer of a megabyte, which responseLimit would refuse, is read whole: a commit with many
+// long statuses is what this bound exists for.
 func TestAPolledReadReadsPastTheGenericLimit(t *testing.T) {
-	objects := manyObjects(10)
-	for _, run := range objects {
-		run["output"] = map[string]any{"text": strings.Repeat("y", 1<<17)}
-	}
 	client, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("check_runs", objects))
+		fmt.Fprint(w, commitStatusPage(10, 1<<17))
 	})
 
-	runs, err := client.CommitCheckRuns(context.Background(), "installation-token", "acme", "web", "c0ffee", 100, nil)
+	statuses, _, err := client.CommitStatusList(context.Background(), "installation-token", "acme", "web", "c0ffee", nil, 10, nil)
 	if err != nil {
-		t.Fatalf("CommitCheckRuns of a commit with large outputs: %v", err)
+		t.Fatalf("the status list of a commit with long statuses: %v", err)
 	}
-	if len(runs) != len(objects) {
-		t.Fatalf("read %d runs, want %d", len(runs), len(objects))
+	if len(statuses) != 10 {
+		t.Fatalf("read %d statuses, want 10", len(statuses))
 	}
 }
 
@@ -260,12 +158,12 @@ func TestAPolledReadsRateLimitIsRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}
-	fake.limit("/repos/acme/web/commits/c0ffee/check-runs")
+	fake.limit("/repos/acme/web/commits/c0ffee/statuses")
 
-	_, err = client.CommitCheckRuns(ctx, token, "acme", "web", "c0ffee", 100, nil)
+	_, _, err = client.CommitStatusList(ctx, token, "acme", "web", "c0ffee", nil, 10, nil)
 	var limited *RateLimitError
 	if !errors.As(err, &limited) {
-		t.Fatalf("a rate-limited check-runs read: %v, want a *RateLimitError", err)
+		t.Fatalf("a rate-limited status list read: %v, want a *RateLimitError", err)
 	}
 	if limited.Held || limited.Status != http.StatusForbidden {
 		t.Fatalf("the limit = %+v, want GitHub's own 403, not one held before the request", limited)

@@ -146,7 +146,8 @@ const ISSUE_FIELDS = [
 ];
 
 /** The words for the fields `dispatch results --issue` leaves out at the cut: what GitHub says
- *  now, and the version of each check's words, which no index holds at the cut. */
+ *  now, the version of each check's words, which no index holds at the cut, and the repository of
+ *  each check's issue, which no record gives at every cut. */
 const RESULTS_FIELDS = [
   "what each check is compared with on GitHub now",
   "why a check is compared with nothing",
@@ -155,6 +156,7 @@ const RESULTS_FIELDS = [
   "where the commit of each result stands now",
   "the GitHub currency of each result",
   "the document version of each check",
+  "the repository of each check's issue",
   "the digest of the words of each check",
   "whether the words of a check moved after each result",
 ];

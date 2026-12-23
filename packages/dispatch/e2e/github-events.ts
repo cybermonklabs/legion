@@ -1,17 +1,21 @@
 /** The signed GitHub deliveries the event rows of `e2e/github-snippet-cache.multiprocess.e2e.ts`
- *  post to the real webhook listener of a `DISPATCH_E2E_GITHUB_EVENTS=1` run
- *  (e2e/harness-github-events.ts), and what they read back: the listener's health, the durable
- *  application of a delivery in Dispatch, the stored envelope and Dispatch's delivery intake
- *  durable on the stack's own JetStream, a durable write held failed until a row releases it, and
- *  the Postgres notification relay's blackout.
+ *  and `e2e/verification-ci.multiprocess.e2e.ts` post to the real webhook listener of a
+ *  `DISPATCH_E2E_GITHUB_EVENTS=1` run (e2e/harness-github-events.ts), and what they read back: the
+ *  listener's health, the durable application of a delivery in Dispatch, and of a CI delivery's
+ *  copy in Dispatch's CI record, the stored envelope and Dispatch's delivery intake durable on the
+ *  stack's own JetStream, a durable write held failed until a row releases it, and the Postgres
+ *  notification relay's blackout. A row that reads CI first records an activation of Dispatch's CI
+ *  lane long before its deliveries (activateCILane).
  *
- *  Each body is a published provider example under `testdata/github-provider/events/` (octokit's
- *  payload examples, byte-for-byte, and one mutated `repository.deleted`; the README there says
- *  which) with the row's own repository, installation or account written over the example's, and
- *  each delivery carries GitHub's delivery headers with a fresh delivery id and an HMAC-SHA256
- *  signature of the exact body bytes under the stack's throwaway webhook secret, the one the
- *  listener verifies with. No delivery here comes from GitHub, and no signature proves who sent a
- *  delivery beyond holding that throwaway secret. */
+ *  Each repository, installation and authorization body is a published provider example under
+ *  `testdata/github-provider/events/` (octokit's payload examples, byte-for-byte, and one mutated
+ *  `repository.deleted`; the README there says which) with the row's own repository, installation
+ *  or account written over the example's; a CI body is the row's own, in the fields GitHub's
+ *  check_run, check_suite and workflow_run deliveries carry, the check suite's `created_at` among
+ *  them. Each delivery carries GitHub's delivery headers with a fresh delivery id and an
+ *  HMAC-SHA256 signature of the exact body bytes under the stack's throwaway webhook secret, the one
+ *  the listener verifies with. No delivery here comes from GitHub, and no signature proves who sent
+ *  a delivery beyond holding that throwaway secret. */
 import { createHmac, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -285,7 +289,10 @@ export type GithubEvent =
   | "issue_comment"
   | "issues"
   | "push"
-  | "merge_group";
+  | "merge_group"
+  | "check_run"
+  | "check_suite"
+  | "workflow_run";
 
 /** One delivery as the listener answered it. */
 export interface Posted {
@@ -337,6 +344,70 @@ export async function waitForApplied(delivery: string, timeout = 30_000): Promis
       timeout,
     })
     .toBeGreaterThan(0);
+}
+
+/** The time of the CI lane's activation that activateCILane records: long before every GitHub time
+ *  a row's CI deliveries carry. */
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
+/** Records an activation of Dispatch's CI lane at ciLaneActivatedAt, generation 1, as the CI intake
+ *  writes one from the operator's lane control (LaneControlHandler,
+ *  packages/envoy/internal/dispatch/cievents/lanestart.go), but for its time, which the intake takes
+ *  from the database's clock. Until an activation is recorded, Dispatch's CI record reads no head
+ *  whole; after one, a fact whose GitHub source time (a check run's or check suite's
+ *  `check_suite.created_at`, a workflow run attempt's `run_started_at`) is not more than 5 minutes
+ *  after it, or unknown, reads incomplete. Without it every name a row feeds reads unread for
+ *  read_failed. A row records it before it posts any CI; each row starts with none, since the reset
+ *  empties the lane's controls with the record (e2e/reset.ts). */
+export async function activateCILane(): Promise<void> {
+  await sql(
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0, 'lane-control:1:e2e-long-ago', '{}')`
+  );
+}
+
+/** How far Dispatch's CI intake has applied `deliveries` to Dispatch's CI record: `applied`, how
+ *  many of them hold the intake's claim (an effect named ci_* in applied_deliveries, written in the
+ *  transaction that writes the record's rows) with no hold of it pending (ci_event_held); and
+ *  `parked`, how many it parked (ci_event_parked), which never apply. */
+export async function ciApplied(
+  deliveries: readonly string[]
+): Promise<{ applied: number; parked: number }> {
+  for (const delivery of deliveries) {
+    if (!/^[0-9a-f-]{36}$/.test(delivery))
+      throw new Error(`ciApplied takes delivery ids, not ${delivery}`);
+  }
+  const ids = deliveries.map((delivery) => `'${delivery}'`).join(", ");
+  const [applied, parked] = (
+    await sql(
+      `select (select count(distinct a.delivery_id) from applied_deliveries a
+                 where a.delivery_id in (${ids}) and a.effect like 'ci\\_%'
+                   and not exists (select 1 from ci_event_held h
+                                   where h.delivery_id = a.delivery_id and h.effect = a.effect))
+          || '|' || (select count(*) from ci_event_parked p where p.delivery in (${ids}))`
+    )
+  )
+    .split("|")
+    .map(Number);
+  return { applied: applied ?? 0, parked: parked ?? 0 };
+}
+
+/** Waits until Dispatch's CI intake has applied every one of `deliveries`, CI deliveries the row
+ *  posted, to Dispatch's CI record, and parked none (ciApplied): a wait for the committed fact,
+ *  never a delay. A wait given no delivery is refused, since it would wait for nothing. */
+export async function waitForCIApplied(
+  deliveries: readonly string[],
+  timeout = 30_000
+): Promise<void> {
+  if (deliveries.length === 0) {
+    throw new Error("waitForCIApplied takes the CI deliveries to wait for, and was given none");
+  }
+  await expect
+    .poll(() => ciApplied(deliveries), {
+      message: `Dispatch's CI intake applying the deliveries ${deliveries.join(", ")}`,
+      timeout,
+    })
+    .toEqual({ applied: deliveries.length, parked: 0 });
 }
 
 /** Makes every durable write of `delivery` fail inside Dispatch's own transaction, as a lost

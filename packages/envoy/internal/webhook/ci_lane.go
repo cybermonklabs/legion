@@ -22,8 +22,8 @@ type CILane interface {
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
 // as any other event it does not record, publishes workflow_run on the GitHub lane alone,
-// publishes no copy of a CI delivery (WithCICopies, WithStatusApp), tells no merge-state
-// observer, and carries no GitHub body on its envelopes (WithBodies).
+// publishes no copy of a CI delivery, records no commit status (WithCICopies, WithStatusApp),
+// tells no merge-state observer, and carries no GitHub body on its envelopes (WithBodies).
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {

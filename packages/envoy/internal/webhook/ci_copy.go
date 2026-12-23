@@ -20,20 +20,22 @@ func WithCICopies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.ciCopies = on }
 }
 
-// WithStatusApp names appID the App whose webhook alone may deliver a `status` the route publishes
-// a copy of (githubAppWebhook): the merge window's App, ENVOY_MERGE_WINDOW_APP_ID
-// (GitHubWebhook.MergeWindowAppID). A route without the option, or with an empty appID, publishes
-// no status's copy. The copy carries GitHub's body and not the hook target headers, so no reader of
-// it can tell afterwards which webhook delivered it.
+// WithStatusApp names appID the App whose webhook alone may deliver a `status` the route records on
+// the CI records and publishes a copy of (GitHubAppWebhook): the listener's own App,
+// ENVOY_MERGE_WINDOW_APP_ID (GitHubWebhook.MergeWindowAppID). A route without the option, or with
+// an empty appID, records no status and publishes no status's copy. The copy carries GitHub's body
+// and not the hook target headers, so no reader of it can tell afterwards which webhook delivered
+// it.
 func WithStatusApp(appID string) GitHubOption {
 	return func(o *githubOptions) { o.statusApp = appID }
 }
 
-// githubAppWebhook reports whether a delivery's hook target headers, targetType and targetID, name
-// the webhook of the App appID: integration and the App's id. The signature does not cover those
-// headers, but a forged pair can only make the listener publish a status GitHub signed. An empty
-// appID names no App.
-func githubAppWebhook(targetType, targetID, appID string) bool {
+// GitHubAppWebhook reports whether a delivery's hook target headers, targetType and targetID, name
+// the webhook of the App appID: GitHub names there the resource whose webhook sent the delivery,
+// integration and the App's id for an App's webhook, a repository and its id for a repository's.
+// The signature does not cover those headers, but a forged pair can only make the listener record
+// or publish a status GitHub signed. An empty appID names no App.
+func GitHubAppWebhook(targetType, targetID, appID string) bool {
 	return appID != "" && targetType == "integration" && targetID == appID
 }
 
@@ -41,7 +43,7 @@ func githubAppWebhook(targetType, targetID, appID string) bool {
 // targetType and targetID delivered: none while the copies are off (WithCICopies), and then every
 // CI kind's, but a status's only from the App the route names (WithStatusApp).
 func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
-	return o.ciCopies && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
+	return o.ciCopies && (event != "status" || GitHubAppWebhook(targetType, targetID, o.statusApp))
 }
 
 // copyIsThePublish reports whether a stored copy of a delivery of event is the delivery's publish,

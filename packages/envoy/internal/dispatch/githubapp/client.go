@@ -113,7 +113,7 @@ const LimitRecordTimeout = 5 * time.Second
 // under: the caller's values without its deadline or its cancel, bounded by LimitRecordTimeout on
 // the client's limitClock, the real clock in a deployment.
 // GitHub's answer is a fact about the App's budget whatever time its caller has left. A caller
-// out of time -- a CI reconcile pass at its own bound -- would otherwise cut the write off, and
+// out of time -- a pass at its own bound -- would otherwise cut the write off, and
 // every process would go on asking GitHub inside the limit GitHub had just named.
 //
 // It keeps the caller's values, so a keyed request's commit step (store.WithBeforeCommit, which
@@ -517,6 +517,16 @@ func WithRequestDeadline(deadline clock.Deadline) Option {
 	return func(c *Client) { c.requestDeadline = deadline }
 }
 
+// WithUserAgent sends agent as the User-Agent of every request the client sends: the installation
+// lookups and token mints its App JWT signs, the reads and queries its tokens make, and an
+// artifact's storage. Without it each request carries go-github's own. A fake GitHub that serves
+// several clients at once tells one client's requests from the others' by this mark, since the
+// caller kind (githubrate.WithCaller) lives in the request's context and never reaches the wire.
+// The client marks a copy of the HTTP client WithHTTPClient gives, never that client itself.
+func WithUserAgent(agent string) Option {
+	return func(c *Client) { c.userAgent = agent }
+}
+
 // Client calls the GitHub App API as the configured App. A nil *Client is the
 // valid "no app credentials yet" state: every method returns ErrNoAppKey.
 type Client struct {
@@ -540,11 +550,9 @@ type Client struct {
 	// rate-limited answer's wait (limitNow), and bounds the write of a limit to the shared ledger
 	// (limitRecordContext). It is clock.Real() unless WithRateLimitClock replaces it. It is apart
 	// from now, which signs the App's JWT (appJWT) and ages the token and installation caches
-	// (token, ttlCache). The token cache compares now with the expiry GitHub answered, which
-	// cireconcile's stand-in for GitHub stamps on the
-	// wall clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
-	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
-	// AbsentAppRecheck.
+	// (token, ttlCache). The token cache compares now with the expiry GitHub answered, which a
+	// test's stand-in for GitHub stamps on the wall clock and not on its fake, and an installation
+	// cache entry lapses installationsCacheTTL after its fetch.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
 	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
@@ -556,6 +564,8 @@ type Client struct {
 	// client's own bounds (callTimeout, sharedFetchTimeout); its zero value, production's, keeps
 	// them.
 	requestDeadline clock.Deadline
+	// userAgent is the User-Agent every request carries (WithUserAgent), "" for go-github's own.
+	userAgent string
 
 	mu sync.Mutex
 	// tokens holds each installation's token in this process alone. GitHub budgets an
@@ -688,6 +698,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// call's context. A caller can set a shorter bound on the context it passes.
 		c.http = &http.Client{Transport: ownTransport()}
 	}
+	if c.userAgent != "" {
+		marked := *c.http
+		marked.Transport = userAgentTransport{agent: c.userAgent, base: marked.Transport}
+		c.http = &marked
+	}
 	if err := c.buildREST(); err != nil {
 		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -728,6 +743,25 @@ func ownTransport() http.RoundTripper {
 		return base.Clone()
 	}
 	return http.DefaultTransport
+}
+
+// userAgentTransport sends each request through base, or http.DefaultTransport where base is nil,
+// with agent as its User-Agent (WithUserAgent). It sits under every transport buildREST adds, so
+// the mark replaces go-github's on the wire, and it marks a copy of the request, which a
+// RoundTripper must leave as it was given.
+type userAgentTransport struct {
+	agent string
+	base  http.RoundTripper
+}
+
+func (t userAgentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	marked := req.Clone(req.Context())
+	marked.Header.Set("User-Agent", t.agent)
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(marked)
 }
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID
@@ -1028,7 +1062,7 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 // token are decoded and kept beside it, so a token is never paired with another mint's grant.
 //
 // The installation's permissions are remembered separately and can change while a token lives.
-// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
+// The token's own permissions decide whether its caller reads commit statuses. A grant taken
 // away while a token lives can still cause a refused status read, costing the head its statuses
 // alone.
 func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
@@ -1683,6 +1717,9 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 		noteFailure(ctx, held)
 		return nil, 0, nil, held
 	}
+	if err := githubreads.Spend(ctx); err != nil {
+		return nil, 0, nil, err
+	}
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
@@ -1757,9 +1794,8 @@ func noteFailure(ctx context.Context, err error) {
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
 // held *RateLimitError (heldLimit in the REST transport and send, or GraphQL for each of its two
-// GraphQL scopes). A loop that a limit stops notes words of its own: the CI reconcile's
-// stop.ended, and the redelivery sweep's "a GitHub rate limit stopped the webhook redelivery
-// sweep" (Sweeper.sweepAndReport).
+// GraphQL scopes). A loop that a limit stops notes words of its own: the redelivery sweep's "a
+// GitHub rate limit stopped the webhook redelivery sweep" (Sweeper.sweepAndReport).
 type failedAnswer[Detail string | []byte] struct {
 	method, target string
 	status         int

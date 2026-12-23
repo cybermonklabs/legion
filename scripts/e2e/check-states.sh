@@ -3,15 +3,15 @@
 # listener this checkout builds, with its GitHub webhook route, its CI record in the broker's
 # bucket envoy_ci_state, and the GitHub lane's CI copies on (ENVOY_GITHUB_CI_COPIES); the real
 # envoy-dispatch, on a database of its own, with its events on the run's broker, its delivery
-# intake, its CI intake (which reads those copies through its durable dispatch-ci), its CI record
-# watch, its check states settler and its CI
-# reconcile pass running, and a GitHub App of the run's own; and the whole daemon, which consumes
-# Dispatch's events off the broker. The CI-record group uses a fake runtime; applicability starts a
-# real tester pane and writes results and a handoff under its session with the real Dispatch CLI.
-# Each case posts GitHub webhooks to the listener and tells the GitHub stand-in what each head
-# holds. The driver is packages/daemon/internal/daemon/check_states_live_test.go and its case and
-# stack files, built with
-# `-tags e2e`.
+# intake, its CI intake (which reads those copies through its durable dispatch-ci into Dispatch's
+# CI record), its check states settler and its delivery reconcile, whose CI repair step reads from
+# GitHub what that record is owed, running, and a GitHub App of the run's own; and the whole daemon,
+# which consumes Dispatch's events off the broker. The CI-record groups use a fake runtime;
+# applicability starts a real tester pane and writes results and a handoff under its session with
+# the real Dispatch CLI. Each case posts GitHub webhooks to the listener and tells the GitHub
+# stand-in what each head holds. The driver is
+# packages/daemon/internal/daemon/check_states_live_test.go and its case and stack files, built
+# with `-tags e2e`.
 # Each row waits for its states on the check.state_changed events Dispatch appends.
 #
 # Cases and their rows and controls are documented in docs/check-states/.
@@ -21,22 +21,27 @@
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
 # the run non-zero.
 #
-# For ci-results-from-record, the stand-in attributes each request by its credential. A token is
-# the CI reconcile pass's once it lists the CI-results workflows; the driver waits for that listing
-# before the row drives a head. A CI-evidence read using the API client's token is attributed to
-# the settler, answered 500 and logged. That group does not call the results route.
+# For the CI-record groups, the stand-in attributes each request by its User-Agent, its credential
+# and its path. The CI repair step and the backfill mark each of their requests
+# (envoy-dispatch-ci-repair, envoy-dispatch-ci-backfill). Every other request with a token the
+# stand-in minted is the client of Dispatch's API, which the delivery reconcile's CI-results repair
+# shares: its listing of the CI-results workflows is the repair's, and the driver waits for one
+# before any row drives a head. A CI-evidence read using that client's token is attributed to the
+# settler, answered 500 and logged: the settler and the results routes read Dispatch's CI record.
+# GET /rate_limit, which the backfill reads its allowance from, is left out of every count.
 # The listener is given no GitHub API address.
 #
-# Two inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
+# Some inputs of the run differ from a deployment's, so a row can see in minutes what a deployment
 # sees in days. The CI record's bucket is made before the listener starts, with an age limit of
-# three minutes in place of seven days; the listener opens a bucket it finds as it is, and Dispatch
-# reads the limit off the bucket. And the pull_request deliveries of former-head and
-# recovered-current carry GitHub's updated_at of eleven minutes ago, past the ten minutes the CI
-# reconcile pass leaves a head's own webhooks before it takes the head up, as a delivery GitHub
-# sends late or again carries the time of the change it reports. Dispatch runs its CI reconcile
-# pass at its start and every ten seconds (DISPATCH_TEST_CI_RECONCILE_AT_START,
-# DISPATCH_TEST_CI_RECONCILE_INTERVAL), where a deployment runs it every five minutes. No setting
-# and no hook touches the settler, the delivery intake or the record watch.
+# three minutes in place of seven days; the listener opens a bucket it finds as it is. Dispatch is
+# the test server (-tags testhooks) with DISPATCH_TEST_HOOKS=1 and three settings, each of which
+# only shortens a deployment's interval or wait or runs a first pass at the start: it runs its
+# delivery reconcile, and so its CI-results repair and its CI repair step, at its start and every
+# five seconds (DISPATCH_TEST_RECONCILE_AT_START, DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s),
+# where a deployment runs it every five minutes; and the repair's quiet and graces are two seconds
+# (DISPATCH_TEST_CI_OVERDUE_AFTER=2s) where a deployment's are ten minutes and two. A selected
+# case's stack parts add settings of their own (docs/check-states/). No setting and no hook touches
+# the settler or the intakes.
 #
 # Run it from a checkout on a Linux host with go, awk, python3, git, tmux and jj 0.38 or later (the
 # daemon's boot refuses to start without them), with libpq for the DSN's check, as
@@ -52,7 +57,7 @@
 # the run's own.
 # The tester pane, which applicability starts, also needs bun, the checkout's node_modules, and
 # LEGION_OMP_PATH naming an absolute executable Oh My Pi path; the pane checks them when it starts.
-# The CI-record case does not need them.
+# The CI-record groups do not need them.
 # The driver builds envoy-dispatch and envoy-listener from this checkout, unless
 # CHECK_STATES_DISPATCH_BIN and CHECK_STATES_LISTENER_BIN name binaries built from it; and the
 # run builds the driver into its work directory, unless CHECK_STATES_DRIVER names one built with
