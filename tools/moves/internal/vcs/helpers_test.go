@@ -10,7 +10,7 @@ import (
 
 func rev(t *testing.T, dir, spec string) string {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	r, err := gitx.Open(ctx, dir)
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func rev(t *testing.T, dir, spec string) string {
 
 func cleanMerge(t *testing.T, h history) vcs.Merge {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	r, err := gitx.Open(ctx, h.dir)
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func cleanMerge(t *testing.T, h history) vcs.Merge {
 
 func conflictOf(t *testing.T, co vcs.Checkout, h history) vcs.Merge {
 	t.Helper()
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 	result, err := co.Repo().MergeTree(ctx, h.base, h.upstream, h.head)
 	if err != nil {
 		t.Fatal(err)

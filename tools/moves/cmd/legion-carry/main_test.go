@@ -58,14 +58,18 @@ func (c cli) String() string {
 }
 
 func legionCarry(args ...string) cli {
+	return legionCarryContext(testrepo.Context(context.Background()), args...)
+}
+
+func legionCarryContext(ctx context.Context, args ...string) cli {
 	var stdout, stderr bytes.Buffer
-	code := execute(args, &stdout, &stderr)
+	code := execute(ctx, args, &stdout, &stderr)
 	return cli{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
 func repoOf(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(t.Context()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,13 +77,14 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 }
 
 func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	for _, withMove := range []bool{true, false} {
 		name := "over a move"
 		if !withMove {
 			name = "with no map in B..U, an ordinary merge"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			dir := testrepo.Init(t, baseFiles())
 			base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 			upstream := testrepo.Commit(t, dir, map[string]string{"other/other.txt": "main\n"}, nil, "main work")
@@ -120,6 +125,7 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 				name = "with no map in B..U"
 			}
 			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 				dir := testrepo.Init(t, baseFiles())
 				head := testrepo.Git(t, dir, "rev-parse", "HEAD")
 				upstream := testrepo.Commit(t, dir, map[string]string{"other/other.txt": "main\n"}, nil, "main work")
@@ -150,7 +156,7 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 }
 
 func TestLocalCarryStackedParentFirst(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, baseFiles())
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
@@ -189,6 +195,7 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 	}
 
 	t.Run("two dependent maps that one carry merge brings", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.27\n", "lib/a/x.go": "package a\n\n// X is a value.\nconst X = 1\n"})
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 		testrepo.Git(t, dir, "checkout", "-q", "-b", "parent")
@@ -222,7 +229,7 @@ func TestLocalCarryStackedParentFirst(t *testing.T) {
 }
 
 func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, baseFiles())
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	withParent := strings.Replace(aBase, "// one", "// one, by the parent", 1)
@@ -261,7 +268,7 @@ func TestLocalCarrySquashedParentExplicitBase(t *testing.T) {
 }
 
 func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, baseFiles())
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	upstream := testrepo.MoveCommit(t, repoOf(t, dir), base, asksMap())
@@ -281,8 +288,8 @@ func TestLocalCarryRefusesABaseThatHoldsTheBranch(t *testing.T) {
 }
 
 func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	dir := testrepo.Init(t, baseFiles())
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
 	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
@@ -314,8 +321,7 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 		checkout := filepath.Join(outside, "run legion-carry again's checkout")
 		testrepo.Git(t, outside, "clone", "-q", "--no-local", "--branch", "move", dir, checkout)
 		bin := testrepo.LegionCarry(t, ".")
-		refused := exec.Command(bin, "-C", checkout, "apply", moveID, onto)
-		refused.Dir = outside
+		refused := testrepo.Command(outside, bin, "-C", checkout, "apply", moveID, onto)
 		output, err := refused.CombinedOutput()
 		if err == nil || refused.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("REFUSED [unknown-target]")) {
 			t.Fatalf("apply must refuse the missing onto target with exit 1: %v\n%s", err, output)
@@ -328,9 +334,8 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 			t.Fatalf("apply must keep the fetch prerequisite and the same quoted invocation, want %s:\n%s", want, output)
 		}
 		testrepo.Git(t, dir, "update-ref", "refs/heads/"+target, mainNext)
-		recover := exec.Command("sh", "-c", fetch+" && "+retry)
-		recover.Dir = outside
-		recover.Env = append(os.Environ(), "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		recover := testrepo.Command(outside, "sh", "-c", fetch+" && "+retry)
+		recover.Env = append(recover.Env, "PATH="+filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
 		if output, err := recover.CombinedOutput(); err != nil {
 			t.Fatalf("fetch and apply retry from outside the checkout: %v\n%s", err, output)
 		}
@@ -384,8 +389,8 @@ func TestApplyMakesTheMoveAndTakesMainForward(t *testing.T) {
 }
 
 func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(t.Context())
 	dir := testrepo.Init(t, baseFiles())
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "move")
 	testrepo.Write(t, dir, map[string]string{manifest.RegistryDir + "/" + moveID + "/manifest.json": mapJSON(t, asksMap())})
@@ -414,7 +419,7 @@ func TestApplyKeepsTheHistoryRefusalBeforeWriting(t *testing.T) {
 }
 
 func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	files := baseFiles()
 	files[newDir+"/a.go"] = "package asks\n\n// A different file already lives here.\n"
 	dir := testrepo.Init(t, files)
@@ -444,6 +449,7 @@ func TestApplyKeepsTheTransformRefusalWhenRefreshing(t *testing.T) {
 	}
 
 	t.Run("a go_decl_extract map keeps the apply retry", func(t *testing.T) {
+		t.Parallel()
 		const (
 			id          = "20261201120000-anchors"
 			modelDir    = "internal/model"
@@ -525,7 +531,7 @@ func TestSignalBridgeHelper(t *testing.T) {
 }
 
 func TestASignalEndsTheCommandThroughItsDeferredCalls(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	dir := testrepo.Init(t, map[string]string{
 		"lib/lib.ts": "export const x = 1;\n",
 		"app/a.ts":   "import { x } from '../lib/lib';\nexport const y = x;\n",
@@ -553,15 +559,18 @@ exec "$LEGION_TEST_SIGNAL_BINARY" '-test.run=^TestSignalBridgeHelper$'
 	if err := os.WriteFile(filepath.Join(shim, "bun"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv(signalBridgeAddr, listener.Addr().String())
-	t.Setenv("LEGION_TEST_SIGNAL_BINARY", exe)
+	cache := t.TempDir()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "specifiers", "-C", dir)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp)
+	cmd.Env = append(testrepo.Env(cmd.Environ()),
+		"PATH="+shim+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"XDG_CACHE_HOME="+cache,
+		signalBridgeAddr+"="+listener.Addr().String(),
+		"LEGION_TEST_SIGNAL_BINARY="+exe,
+		"TMPDIR="+tmp,
+	)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
@@ -608,7 +617,7 @@ func bridgeDirs(t *testing.T, dir string) []string {
 }
 
 func TestCarryAndApplyAgreeOnIncompleteHistory(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	source := testrepo.Init(t, baseFiles())
 	base := testrepo.Git(t, source, "rev-parse", "HEAD")
 	testrepo.Git(t, source, "checkout", "-q", "-b", "move", base)
