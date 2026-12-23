@@ -139,8 +139,6 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 	return report, nil
 }
 
-// setupMoveTools puts the declared go and Bun first on PATH and runs go as declaredGo says, with
-// the modules of the GOPROXY tree at modules.
 func setupMoveTools(t *testing.T, modules string) {
 	t.Helper()
 	goBin, err := filepath.EvalSymlinks(runfile(t, "LEGION_REGISTRY_GO"))
@@ -153,11 +151,6 @@ func setupMoveTools(t *testing.T, modules string) {
 	declaredGo(t, modules)
 }
 
-// declaredGo sets go's environment for the rest of the test: offline (GOPROXY=off, and GOSUMDB=off,
-// since the downloader held the tree's bytes to the go.sum files that name them), with a module
-// cache of its own that holds the modules of the GOPROXY tree at modules (bazel/go/module_proxy.bzl),
-// or none where modules is empty or a file: the source of every module a module_merge map's go mod
-// tidy reads.
 func declaredGo(t *testing.T, modules string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -176,7 +169,6 @@ func declaredGo(t *testing.T, modules string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// go leaves each module it extracts read-only, which TempDir's own cleanup cannot remove.
 	t.Cleanup(func() {
 		cmd := exec.Command(goExe, "clean", "-modcache")
 		cmd.Env = append(os.Environ(), "GOMODCACHE="+cache, "GOFLAGS=")
@@ -186,9 +178,6 @@ func declaredGo(t *testing.T, modules string) {
 	})
 }
 
-// seedModules links each file of the GOPROXY tree at modules into cache's download directory,
-// whose layout is a GOPROXY's and is where go reads modules with GOPROXY=off. The directories are
-// the cache's own, so go can write its lock and hash files beside the linked ones.
 func seedModules(cache, modules string) error {
 	if modules == "" {
 		return nil
