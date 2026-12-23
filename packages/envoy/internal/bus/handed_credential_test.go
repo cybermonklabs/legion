@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // A credential handed through WithCredential keeps every rule the bus applies to the environment,
@@ -39,7 +40,7 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		t.Helper()
 		return func(name string) (string, bool) {
 			switch name {
-			case bus.NkeySeedFileEnvVar, bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar:
+			case natscred.NkeySeedFileEnvVar, natscred.NkeySeedEnvVar, natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar:
 				t.Errorf("bus read %s from the environment even though WithCredential was given", name)
 				return "unexpected", true
 			}
@@ -49,119 +50,119 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 
 	refusalRows := []struct {
 		name   string
-		cred   bus.Credential
+		cred   natscred.Credential
 		want   []string
 		forbid []string
 	}{
 		{
 			name: "handed seed from file beside NATS_SERVICE_TOKEN_FILE",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:                userSeed,
-				SeedVariable:        bus.NkeySeedFileEnvVar,
+				SeedVariable:        natscred.NkeySeedFileEnvVar,
 				SeedSet:             true,
 				ServiceTokenFile:    tokenFile,
 				ServiceTokenFileSet: true,
 			},
-			want:   []string{bus.ServiceTokenFileEnvVar, bus.NkeySeedFileEnvVar, "are both set"},
+			want:   []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedFileEnvVar, "are both set"},
 			forbid: []string{userSeed, tokenFile},
 		},
 		{
 			name: "handed bare seed beside NATS_SERVICE_TOKEN_FILE",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:                userSeed,
-				SeedVariable:        bus.NkeySeedEnvVar,
+				SeedVariable:        natscred.NkeySeedEnvVar,
 				SeedSet:             true,
 				ServiceTokenFile:    tokenFile,
 				ServiceTokenFileSet: true,
 			},
-			want:   []string{bus.ServiceTokenFileEnvVar, bus.NkeySeedEnvVar, "are both set"},
+			want:   []string{natscred.ServiceTokenFileEnvVar, natscred.NkeySeedEnvVar, "are both set"},
 			forbid: []string{userSeed, tokenFile},
 		},
 		{
 			name: "handed seed beside NATS_SERVICE_GOOGLE_AUDIENCE",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:                     userSeed,
-				SeedVariable:             bus.NkeySeedFileEnvVar,
+				SeedVariable:             natscred.NkeySeedFileEnvVar,
 				SeedSet:                  true,
 				ServiceGoogleAudience:    "envoy-nats",
 				ServiceGoogleAudienceSet: true,
 			},
-			want:   []string{bus.ServiceGoogleAudienceEnvVar, bus.NkeySeedFileEnvVar, "are both set"},
+			want:   []string{natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar, "are both set"},
 			forbid: []string{userSeed},
 		},
 		{
 			name: "both service variables",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				ServiceTokenFile:         tokenFile,
 				ServiceTokenFileSet:      true,
 				ServiceGoogleAudience:    "envoy-nats",
 				ServiceGoogleAudienceSet: true,
 			},
-			want:   []string{bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar, "are both set"},
+			want:   []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, "are both set"},
 			forbid: []string{tokenFile},
 		},
 		{
 			name: "invalid seed from NATS_NKEY_SEED_FILE names variable alone with no path",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:         "not-a-valid-seed",
-				SeedVariable: bus.NkeySeedFileEnvVar,
+				SeedVariable: natscred.NkeySeedFileEnvVar,
 				SeedSet:      true,
 			},
-			want:   []string{bus.NkeySeedFileEnvVar + " does not hold a valid nkey seed"},
+			want:   []string{natscred.NkeySeedFileEnvVar + " does not hold a valid nkey seed"},
 			forbid: []string{"(", ")", "not-a-valid-seed"},
 		},
 		{
 			name: "invalid seed from NATS_NKEY_SEED names variable alone",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:         "hunter2",
-				SeedVariable: bus.NkeySeedEnvVar,
+				SeedVariable: natscred.NkeySeedEnvVar,
 				SeedSet:      true,
 			},
-			want:   []string{bus.NkeySeedEnvVar + " does not hold a valid nkey seed"},
+			want:   []string{natscred.NkeySeedEnvVar + " does not hold a valid nkey seed"},
 			forbid: []string{"hunter2"},
 		},
 		{
 			name: "non-user seed from NATS_NKEY_SEED_FILE names variable alone with no path",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				Seed:         accountSeed,
-				SeedVariable: bus.NkeySeedFileEnvVar,
+				SeedVariable: natscred.NkeySeedFileEnvVar,
 				SeedSet:      true,
 			},
-			want:   []string{bus.NkeySeedFileEnvVar + " holds an nkey seed that is not a user's"},
+			want:   []string{natscred.NkeySeedFileEnvVar + " holds an nkey seed that is not a user's"},
 			forbid: []string{accountSeed, "/"},
 		},
 		{
 			name: "empty service token file",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				ServiceTokenFile:    "",
 				ServiceTokenFileSet: true,
 			},
-			want: []string{bus.ServiceTokenFileEnvVar + " is set but empty"},
+			want: []string{natscred.ServiceTokenFileEnvVar + " is set but empty"},
 		},
 		{
 			name: "service token file of white space alone, read as a path as the environment's is",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				ServiceTokenFile:    "  ",
 				ServiceTokenFileSet: true,
 			},
-			want: []string{bus.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"},
+			want: []string{natscred.ServiceTokenFileEnvVar, "could not be read", "no such file or directory"},
 		},
 		{
 			name: "missing service token file",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				ServiceTokenFile:    filepath.Join(t.TempDir(), "missing-token"),
 				ServiceTokenFileSet: true,
 			},
-			want:   []string{bus.ServiceTokenFileEnvVar, "could not be read"},
+			want:   []string{natscred.ServiceTokenFileEnvVar, "could not be read"},
 			forbid: []string{"missing-token"},
 		},
 		{
 			name: "blank Google audience",
-			cred: bus.Credential{
+			cred: natscred.Credential{
 				ServiceGoogleAudience:    " \t ",
 				ServiceGoogleAudienceSet: true,
 			},
-			want: []string{bus.ServiceGoogleAudienceEnvVar + " is set but empty"},
+			want: []string{natscred.ServiceGoogleAudienceEnvVar + " is set but empty"},
 		},
 	}
 
@@ -214,14 +215,14 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		_, openURL := testnats.Start(t)
 		env := panicOnCredentialEnv(t)
 
-		client, err := bus.ConnectOwningStream([]string{openURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(bus.Credential{}))...)
+		client, err := bus.ConnectOwningStream([]string{openURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(natscred.Credential{}))...)
 		if err != nil {
 			t.Fatalf("ConnectOwningStream with handed empty credential: %v", err)
 		}
 		t.Cleanup(client.Close)
 		publishOnce(t, client, "handed-empty-owning")
 
-		nc, err := bus.Dial("handed-empty-dial", []string{openURL}, env, bus.WithCredential(bus.Credential{}))
+		nc, err := bus.Dial("handed-empty-dial", []string{openURL}, env, bus.WithCredential(natscred.Credential{}))
 		if err != nil {
 			t.Fatalf("Dial with handed empty credential: %v", err)
 		}
@@ -235,9 +236,9 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		t.Parallel()
 		authURL := testnats.StartNkeyAuthorized(t, userPublic)
 		env := panicOnCredentialEnv(t)
-		cred := bus.Credential{
+		cred := natscred.Credential{
 			Seed:         userSeed,
-			SeedVariable: bus.NkeySeedFileEnvVar,
+			SeedVariable: natscred.NkeySeedFileEnvVar,
 			SeedSet:      true,
 		}
 

@@ -138,7 +138,9 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 			// Read where the boot reads the cancel App, from the DISPATCH_CANCEL_APP_* rows.
 			_, pem := githubtest.Key(t)
 			load := func(value string) (*auth.AppConfig, error) {
-				return cancelApp(envGetter(cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": value})), nil)
+				var problems settingProblems
+				app := cancelApp(envGetter(cancelEnvironment(pem, map[string]string{"DISPATCH_CANCEL_APP_ID": value})), nil, &problems)
+				return app, problems.first()
 			}
 			if app, err := load("4242"); err != nil || app == nil || app.ID != 4242 {
 				t.Fatalf("DISPATCH_CANCEL_APP_ID=4242: app %+v, %v; want App 4242, so that the plus below is the one fault", app, err)
