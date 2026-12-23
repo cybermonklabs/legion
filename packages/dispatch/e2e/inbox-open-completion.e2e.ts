@@ -12,6 +12,7 @@
  *  decide", so it never passes on a case it did not make. */
 import { writeFile } from "node:fs/promises";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools";
 
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
@@ -134,23 +135,32 @@ function specWith(quotes: readonly string[]): string {
 }
 
 /** The cells of `wideTable(rows, columns, label)`, each row's words, its header row first. Each
- *  number is padded, so no cell's text begins another's and a cell cut short matches none. */
+ *  number is padded to its table's widest, so every cell of a kind has one length: no cell's text
+ *  begins another's, and a cell cut short matches none. */
 function tableRows(rows: number, columns: number, label = "c"): string[][] {
-  const at = (index: number) => String(index + 1).padStart(3, "0");
+  const row = (index: number) => String(index + 1).padStart(String(rows).length, "0");
+  const column = (index: number) => String(index + 1).padStart(String(columns).length, "0");
   return [
-    Array.from({ length: columns }, (_, column) => `${label}${at(column)}`),
-    ...Array.from({ length: rows }, (_, row) =>
-      Array.from({ length: columns }, (_, column) => `r${at(row)}c${at(column)}`)
+    Array.from({ length: columns }, (_, at) => `${label}${column(at)}`),
+    ...Array.from({ length: rows }, (_, at) =>
+      Array.from({ length: columns }, (_, cell) => `r${row(at)}${column(cell)}`)
     ),
   ];
 }
 
 /** A GFM table of `rows` rows of `columns` short cells: many nodes in few lines, so a body that
- *  holds it is drawn in slices and still stands in view. */
+ *  holds it is drawn in slices and still stands in view. A table is one block of its body, so one
+ *  longer than the server's block cap fails here, before its seed write is refused. */
 function wideTable(rows: number, columns: number, label = "c"): string {
   const [header, ...body] = tableRows(rows, columns, label);
   const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
-  return [line(header), line(header.map(() => "---")), ...body.map(line)].join("\n");
+  const table = [line(header), line(header.map(() => "---")), ...body.map(line)].join("\n");
+  if (table.length > DISPATCH_BLOCK_UNITS) {
+    throw new Error(
+      `wideTable(${rows}, ${columns}) is ${table.length} characters, over the ${DISPATCH_BLOCK_UNITS}-character block cap`
+    );
+  }
+  return table;
 }
 
 /** The lines of a Mermaid diagram's source, which its code block holds before it draws. */
