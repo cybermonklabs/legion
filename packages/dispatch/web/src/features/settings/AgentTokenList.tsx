@@ -422,7 +422,7 @@ export function TokenList({
     sizes.observe(drawn);
     return () => sizes.disconnect();
   }, []);
-  const table = need === undefined || column === undefined ? undefined : need.width <= column;
+  const table = true;
   const live: AgentToken[] = [];
   const ended: AgentToken[] = [];
   for (const token of tokens) (isLive(token, now) ? live : ended).push(token);
