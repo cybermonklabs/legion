@@ -1,7 +1,6 @@
 import type { ConsumerDelivery } from "./consumer-delivery";
 import { envoyNoticeText } from "./delivery-ledger";
 import type { InboundUnavailable } from "./inbound-outage";
-import type { RegistrationRetry } from "./registration-retry";
 import { registrationTopics } from "./stream-topics";
 import { type DeliveryRequest, EnvoyApiError, expandSubscriptionTopics } from "./transport";
 
@@ -15,7 +14,7 @@ export interface RelayRegistration<Result> {
   readonly subagentTopics?: () => Iterable<string>;
   readonly roles?: readonly string[];
   readonly outage: InboundUnavailable;
-  readonly retry: RegistrationRetry;
+  readonly counts: () => boolean;
   readonly send: (topics: readonly string[], delivery: DeliveryRequest) => Promise<Result>;
   readonly answered: (result: Result) => void;
   readonly drop: (topics: readonly string[], reason: string) => void;
@@ -70,7 +69,7 @@ export async function registerWithRelay<Result>({
   subagentTopics,
   roles,
   outage,
-  retry,
+  counts,
   send,
   answered,
   drop,
@@ -94,14 +93,12 @@ export async function registerWithRelay<Result>({
   relay.setFollowed(topics);
   for (;;) {
     let result: Result;
-    const sent = retry.sending(ownAgentSubject);
     try {
       result = await send(topics, relay.registration());
     } catch (error) {
       const refused = projectRefusedTopics(error, topics, ownAgentSubject);
       if (refused === undefined || stopping()) {
-        if (!sent.superseded()) outage.refused(error);
-        sent.refused(error);
+        if (counts()) outage.refused(error);
         throw error;
       }
       drop(refused.topics, refused.reason);
@@ -113,8 +110,7 @@ export async function registerWithRelay<Result>({
       topics = topics.filter((topic) => !refused.topics.includes(topic) && still.has(topic));
       continue;
     }
-    if (!sent.superseded()) outage.accepted();
-    sent.accepted();
+    if (counts()) outage.accepted();
     answered(result);
     return result;
   }

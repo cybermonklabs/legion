@@ -1,4 +1,5 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
+import { LISTENER_CALL_ATTEMPTS } from "@legion/contracts";
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlace, TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -21,6 +22,7 @@ import {
   withEnvoyTimings,
 } from "../test/extension-harness";
 import {
+  heldUntilAborted,
   inRow,
   response,
   responseWithRegistration,
@@ -105,22 +107,22 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "a pass stuck on a listener call that never answers still lets later ticks refresh the registration",
+    "a pass stuck on a registration call that never answers lets a later tick refresh the registration once that call's attempts time out",
     inRow(async () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
-          let wedgePass = false;
+          let wedgedAttempts = 0;
           const wedged = Promise.withResolvers<void>();
           const answered = Promise.withResolvers<void>();
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
           globalThis.fetch = standInFetch(async (input, init) => {
             if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              if (wedgePass) {
-                wedgePass = false;
+              if (wedgedAttempts > 0) {
+                wedgedAttempts -= 1;
                 wedged.resolve();
-                await answered.promise;
+                await heldUntilAborted(answered.promise, init?.signal);
               } else ticks.accept();
             }
             return responseWithRegistration(input, init, {});
@@ -137,7 +139,7 @@ describe("envoy OMP extension", () => {
           await fixture.handlers.get("session_start")?.({}, context);
           expect(ticks.registrations()).toBe(1);
 
-          wedgePass = true;
+          wedgedAttempts = LISTENER_CALL_ATTEMPTS;
           intervals[0]?.();
           await settled(
             "the tick's pass to reach the registration call it wedges in",
@@ -225,18 +227,32 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
+          const role = "legion-controller";
           const intervals: (() => void)[] = [];
           const ticks = heartbeatTicks(intervals);
           const answered = Promise.withResolvers<void>();
-          let wedgePass = false;
+          let wedgeRoleRead = false;
           let refuseRefresh = false;
           globalThis.fetch = standInFetch(async (input, init) => {
-            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              ticks.accept();
-              if (wedgePass) {
-                wedgePass = false;
+            const url = new URL(input.toString());
+            if (url.pathname === `/v1/roles/${role}`) {
+              if (wedgeRoleRead) {
+                wedgeRoleRead = false;
                 await answered.promise;
-              } else if (refuseRefresh) {
+              }
+              return response({ role, holder: "ses_stalled_refresh_refused", last_seen: 1 });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              return response({
+                session_id: "ses_stalled_refresh_refused",
+                machine_id: "test",
+                dir: "/tmp/envoy-omp-test",
+                topics: [`notifications.role.${role}`],
+              });
+            }
+            if (url.pathname === "/v1/interests/subscribe") {
+              ticks.accept();
+              if (refuseRefresh) {
                 return Response.json(
                   { error: "the session name belongs to another identity" },
                   { status: 403 }
@@ -258,7 +274,10 @@ describe("envoy OMP extension", () => {
             };
             await envoyExtension(fixture.pi);
             await fixture.handlers.get("session_start")?.({}, context);
-            wedgePass = true;
+            await fixture.tools
+              .find((tool) => tool.name === "envoy_role_set")
+              ?.execute("", { role });
+            wedgeRoleRead = true;
             await ticks.registered();
             refuseRefresh = true;
             entries.length = 0;
@@ -312,7 +331,8 @@ describe("envoy OMP extension", () => {
       await withEnvoyTimings(
         { heartbeatMs: 25, passDeadlineMs: UNRACED_PASS_DEADLINE_MS },
         async () => {
-          let wedgePass = false;
+          const role = "legion-controller";
+          let wedgeRoleRead = false;
           let observeRefresh = false;
           let holdRefresh = false;
           const intervals: (() => void)[] = [];
@@ -321,12 +341,24 @@ describe("envoy OMP extension", () => {
           const refreshArrived = Promise.withResolvers<void>();
           const answerRefresh = Promise.withResolvers<void>();
           globalThis.fetch = standInFetch(async (input, init) => {
-            if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-              ticks.accept();
-              if (wedgePass) {
-                wedgePass = false;
+            const url = new URL(input.toString());
+            if (url.pathname === `/v1/roles/${role}`) {
+              if (wedgeRoleRead) {
+                wedgeRoleRead = false;
                 await answered.promise;
               }
+              return response({ role, holder: "ses_stall_once", last_seen: 1 });
+            }
+            if (url.pathname === "/v1/roles/set") {
+              return response({
+                session_id: "ses_stall_once",
+                machine_id: "test",
+                dir: "/tmp/envoy-omp-test",
+                topics: [`notifications.role.${role}`],
+              });
+            }
+            if (url.pathname === "/v1/interests/subscribe") {
+              ticks.accept();
               if (observeRefresh) {
                 if (holdRefresh) {
                   holdRefresh = false;
@@ -368,13 +400,16 @@ describe("envoy OMP extension", () => {
             };
             await envoyExtension(fixture.pi);
             await fixture.handlers.get("session_start")?.({}, context);
+            await fixture.tools
+              .find((tool) => tool.name === "envoy_role_set")
+              ?.execute("", { role });
             expect(ticks.registrations()).toBe(1);
 
             await ticks.registered();
             await settle();
             expect(notifications).toEqual([]);
 
-            wedgePass = true;
+            wedgeRoleRead = true;
             await ticks.registered();
             expect(notifications).toEqual([]);
             observeRefresh = true;

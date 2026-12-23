@@ -47,6 +47,7 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
+  LISTENER_CALL_TIMEOUT_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   type SessionAnswer,
@@ -169,6 +170,7 @@ import {
 import {
   currentRow,
   fromEndedRow,
+  heldUntilAborted,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -201,6 +203,7 @@ const LISTENER_TOKEN = fixtureSecret("listener");
 const FILE_LISTENER_TOKEN = fixtureSecret("listener");
 const PANE_LISTENER_TOKEN = fixtureSecret("listener");
 const MACHINE_IDENTITY_TOKEN = fixtureSecret("machine");
+const UNDER_ONE_ATTEMPT_MS = LISTENER_CALL_TIMEOUT_MS - 1_000;
 
 const targetedDispatchPayload = readFileSync(
   new URL("../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
@@ -10393,7 +10396,7 @@ describe("envoy OMP extension", () => {
           const { reached, release } = parked;
           registrationHold = undefined;
           reached();
-          await release;
+          await heldUntilAborted(release, init?.signal);
           const refusedOnRelease = refusedByOutage();
           if (refusedOnRelease !== undefined) return refusedOnRelease;
         }
@@ -12437,7 +12440,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("a settle abandoned mid-hand-back leaves the hold a session event inserted behind it", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
       const {
         fixture,
         live,
@@ -14634,16 +14637,20 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("two registrations refused the same topic at once tell the session once, and the tool still names it", async () => {
+  test("two registrations asked for while the edge refuses a topic tell the session once, and the tool still names it", async () => {
     const refusedRoot = "notifications.github.acme.priv";
     const held: (() => void)[] = [];
+    let sends = 0;
+    let refusedSends = 0;
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (url.pathname === "/v1/interests/subscribe") {
+        sends += 1;
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
         if (refused.length > 0) {
+          refusedSends += 1;
           const { promise, resolve } = Promise.withResolvers<void>();
           held.push(resolve);
           await promise;
@@ -14682,12 +14689,17 @@ describe("envoy OMP extension", () => {
         topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
       });
       await until("the tool's registration in flight", () => held.length === 1);
+      const sentBefore = sends;
       intervals[0]?.();
-      await until("the heartbeat's registration in flight", () => held.length === 2);
       for (const release of held.splice(0)) release();
       const subscribed = await subscribing;
+      await until(
+        "the tool's resend and the heartbeat's registration",
+        () => sends >= sentBefore + 2
+      );
       await settle();
 
+      expect(refusedSends).toBe(1);
       expect(told()).toHaveLength(1);
       expect(subscribed.details).toMatchObject({
         added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
@@ -14701,9 +14713,11 @@ describe("envoy OMP extension", () => {
   test("a topic unsubscribed while the tool's registration is in flight is reported subscribed, not refused", async () => {
     const kept = "notifications.dispatch.issue.PRIV-1";
     const held: (() => void)[] = [];
+    let unsubscribed = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       const url = new URL(input.toString());
       const body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.pathname === "/v1/interests/unsubscribe") unsubscribed = true;
       if (url.pathname === "/v1/interests/subscribe") {
         const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
         if (topics.includes(`${kept}.>`) && held.length === 0) {
@@ -14729,8 +14743,10 @@ describe("envoy OMP extension", () => {
     try {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
-      await unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
+      const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
+      await until("the unsubscribe to reach the listener", () => unsubscribed);
       for (const release of held.splice(0)) release();
+      await unsubscribing;
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
@@ -15226,7 +15242,7 @@ describe("envoy OMP extension", () => {
   });
 
   test("the first healthy tick after a stall re-asserts the role once as a re-registration", async () => {
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 200 }, async () => {
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
       const role = "legion-controller";
       let wedgeRegistration = false;
       const answered = Promise.withResolvers<void>();
@@ -15249,7 +15265,7 @@ describe("envoy OMP extension", () => {
         if (url.pathname === "/v1/interests/subscribe") {
           if (wedgeRegistration) {
             wedgeRegistration = false;
-            await answered.promise;
+            await heldUntilAborted(answered.promise, init?.signal);
           } else registrations += 1;
         }
         return responseWithRegistration(input, init, {});
@@ -23345,7 +23361,7 @@ describe("envoy OMP extension", () => {
       if (!held && topics.includes(`notifications.agent.${alias}`)) {
         held = true;
         entered.resolve();
-        await release.promise;
+        await heldUntilAborted(release.promise, init?.signal);
       }
       return response({ ...(await result.json()), subagent_direct: true });
     });

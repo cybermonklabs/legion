@@ -17,7 +17,6 @@ import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-ro
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { type ConsumerDeliveryOptions, createConsumerDelivery } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
@@ -2184,7 +2183,7 @@ describe("EnvoyClient", () => {
         },
         register: () =>
           registerWithRelay({
-            retry: unscheduledRetry(),
+            counts: () => true,
             relay: {
               setFollowed: () => undefined,
               unfollow: () => undefined,
@@ -3346,7 +3345,7 @@ describe("EnvoyClient", () => {
     );
   });
 
-  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener", async () => {
+  test("a role claim of separate requests throws EnvoyUnreachedError only when none of them reached the listener, and throws the error its last request built", async () => {
     useRowGuard(10_000);
     jest.useFakeTimers();
     const unresolved = () =>
@@ -3385,7 +3384,24 @@ describe("EnvoyClient", () => {
       return outcome;
     };
 
-    expect(await claimFailure(unresolved)).toBeInstanceOf(EnvoyUnreachedError);
+    const unreachedClaim = await claimFailure(unresolved);
+    expect(unreachedClaim).toBeInstanceOf(EnvoyUnreachedError);
+    let unreachedRead: unknown;
+    void createEnvoyClient({
+      baseUrl: "http://listener",
+      fetch: (async () => {
+        throw unresolved();
+      }) as unknown as typeof fetch,
+    })
+      .getInterest("ses_worker")
+      .catch((error: unknown) => {
+        unreachedRead = error;
+      });
+    await turnsUntil("the read to end", () => unreachedRead !== undefined, {
+      each: () => jest.advanceTimersByTime(50),
+    });
+    const builtAt = (error: unknown) => (error as Error).stack?.split("\n")[1]?.trim();
+    expect(builtAt(unreachedClaim)).toBe(builtAt(unreachedRead));
 
     const afterTimeout = await claimFailure(timedOut, unresolved);
     expect(afterTimeout).toBeInstanceOf(Error);

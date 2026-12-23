@@ -12,7 +12,6 @@ import {
   until,
 } from "../../test/relay-socket-fixtures";
 import { standInDeliverSubject } from "../../test/relay-socket-stand-in";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { createConsumerDelivery } from "../consumer-delivery";
 import { messageFor } from "../errors";
 import { inboundUnavailable } from "../inbound-outage";
@@ -211,7 +210,7 @@ describe("a relay socket", () => {
     });
     const registerWithNoRelay = (relayMissing: string) =>
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: undefined,
         relayMissing,
         ownAgentSubject: "notifications.agent.ses_a",

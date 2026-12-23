@@ -34,6 +34,8 @@ const OUTAGE_DEPTH: Record<InboundOutageKind, number> = {
   no_relay: 2,
 };
 
+export const UNREACHED_RETRY_TEXT = `the session registers again within ${UNREACHED_RETRY_MAX_MS / 1000} s until a registration is accepted`;
+
 const NO_CONSUMER_NOTICE = {
   notice: "Envoy inbound unavailable",
   detail:
@@ -57,7 +59,7 @@ const UNAVAILABLE_NOTICES: Record<
   refused: NO_CONSUMER_NOTICE,
   unreached: {
     notice: NO_CONSUMER_NOTICE.notice,
-    detail: `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within ${UNREACHED_RETRY_MAX_MS / 1000} s, and again until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.`,
+    detail: `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and ${UNREACHED_RETRY_TEXT}; what the stream stored meanwhile arrives once a registration is accepted.`,
   },
   no_relay: NO_CONSUMER_NOTICE,
 };

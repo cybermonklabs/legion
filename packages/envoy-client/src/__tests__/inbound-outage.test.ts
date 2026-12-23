@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,
@@ -66,7 +65,7 @@ describe("one registration", () => {
       },
       withoutRelay: (relayMissing?: string) =>
         registerWithRelay({
-          retry: unscheduledRetry(),
+          counts: () => true,
           relay: undefined,
           relayMissing,
           ownAgentSubject: AGENT,
@@ -81,7 +80,7 @@ describe("one registration", () => {
         }),
       withRelay: (answer: Promise<string>) =>
         registerWithRelay({
-          retry: unscheduledRetry(),
+          counts: () => true,
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],
@@ -151,7 +150,7 @@ describe("one registration", () => {
     const told: string[] = [];
     await expect(
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: undefined,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -551,9 +550,9 @@ describe("one registration", () => {
       at: (ms: number) => {
         clock = ms;
       },
-      register: (answer: () => Promise<string>) =>
+      register: (answer: () => Promise<string>, counts?: () => boolean) =>
         registerWithRelay({
-          retry: unscheduledRetry(),
+          counts: counts ?? (() => true),
           relay: fakeRelay(),
           ownAgentSubject: AGENT,
           followed: () => [TEAM],
@@ -665,7 +664,7 @@ describe("one registration", () => {
         notice: "Envoy inbound unavailable",
         error: UNREACHED,
         detail:
-          "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within 15 s, and again until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.",
+          "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again within 15 s until a registration is accepted; what the stream stored meanwhile arrives once a registration is accepted.",
       }),
       envoyNoticeText({
         notice: "Envoy inbound restored",
@@ -673,6 +672,34 @@ describe("one registration", () => {
           "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now.",
       }),
     ]);
+  });
+
+  test("a registration whose outcome no longer counts, being of a session the host has left or older than one sent since, tells the host's report nothing", async () => {
+    const report = reportWording();
+
+    await report.register(
+      () => Promise.reject(noGrant()),
+      () => false
+    );
+    report.at(15_000);
+    await report.register(
+      () => Promise.resolve("registered"),
+      () => false
+    );
+    expect([report.kinds, report.notices]).toEqual([[], []]);
+
+    report.at(30_000);
+    await report.register(
+      () => Promise.reject(noGrant()),
+      () => true
+    );
+    report.at(45_000);
+    await report.register(
+      () => Promise.resolve("registered"),
+      () => false
+    );
+    expect(report.kinds).toEqual(["refused"]);
+    expect(report.notices.map(noticeName)).toEqual(["Envoy inbound unavailable"]);
   });
 
   test("a 503 no_grant or a lost relay subject after a told 503 repositories_unknown is told once more, as a session that receives nothing, and the restore after it says the session receives again", () => {

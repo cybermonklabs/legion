@@ -1,5 +1,4 @@
-import { UNREACHED_RETRY_MAX_MS } from "@legion/envoy-client/envoy-settings";
-import type { InboundOutageKind } from "@legion/envoy-client/inbound-outage";
+import { type InboundOutageKind, UNREACHED_RETRY_TEXT } from "@legion/envoy-client/inbound-outage";
 
 interface OutageLines {
   readonly log: (why: string) => string;
@@ -27,8 +26,7 @@ export const INBOUND_UNAVAILABLE_LINES: Record<InboundOutageKind, OutageLines> =
   refused: RECEIVES_NOTHING,
   unreached: {
     log: RECEIVES_NOTHING.log,
-    pane: (why) =>
-      `envoy: inbound messages are unavailable (${why}); registering again within ${UNREACHED_RETRY_MAX_MS / 1000} s until a registration is accepted`,
+    pane: (why) => `envoy: inbound messages are unavailable (${why}); ${UNREACHED_RETRY_TEXT}`,
   },
   no_relay: RECEIVES_NOTHING,
 };

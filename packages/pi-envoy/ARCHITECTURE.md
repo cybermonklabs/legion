@@ -17,6 +17,7 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+  Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`), one at a time. A pass's registration carries its handle's check as its fence, so the lane drops it unsent once the pass may no longer act; it is sent through the handle's `register`, which checks again at each send, and the pass checks again after the answer.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.

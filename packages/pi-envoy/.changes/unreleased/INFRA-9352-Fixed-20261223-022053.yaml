@@ -4,21 +4,23 @@ body: |-
   resolve or nothing took the connection, is sent again within 15 s until one is accepted: after
   half to all of 1 s, each retry that fails so waiting up to twice as long. That holds for every
   registration: the heartbeat's, a session switch's, a branch's or a tree move's, one after a NATS
-  reconnect, a relay reopen or a removed subscription, one for a held role's topics, and a tool's.
-  Before, the heartbeat sent it again once 20 to 40 s later and then only every 90 s, and the
-  others waited for the next heartbeat, so a resolver that failed for 35 s left the session
-  reporting no inbound for up to 70 s after it answered again. The session owes one such retry at
-  a time; it stays owed until a registration is sent, so one that comes while a pass is under way
-  runs once the pass has ended, and one whose turn comes after another registration took its
-  place sends nothing; an accepted registration, from any path, and the session's stop end it.
-  The start's own retry of a first registration that failed leaves the registration to the short
-  retry while one is owed, and ends once a registration is accepted.
-  Each registration counts only for its own session: one of the session the host has left,
-  answered after the switch, neither ends the new session's retry nor tells the session its
-  inbound is back, as such a late answer did before. The pane's note says the session registers
-  again within 15 s, as the heartbeat's warning does, rather than at every heartbeat. A
-  registration that may have reached the listener (a timeout, a 5xx) is still sent again once, 20
-  to 40 s later, in place of a short retry.
+  reconnect, a relay reopen or a removed subscription, one for a held role's topics, a tool's, and
+  the start's. Before, the heartbeat sent it again once 20 to 40 s later and then only every 90 s,
+  and the others waited for the next heartbeat, so a resolver that failed for 35 s left the session
+  reporting no inbound for up to 70 s after it answered again. The retry is one registration, so it
+  no longer waits for a heartbeat pass, and it registers though the start's first pass ran out of
+  time before the heartbeat began. Every registration goes through one lane, one at a time: a
+  registration of the session the host left, answered after the switch, no longer ends the new
+  session's retry or tells the session its inbound is back, and the left session's DELETE goes
+  after its registration in flight. A registration asked for while another is on the wire waits
+  for that one to end: against a listener that answers nothing, one call, up to 10.25 s. The
+  start's own retry keeps its 15 s cadence and ends at the first registration of the current
+  session accepted since the session came to it, never at one from before the host left that
+  session and came back, and it says the session is registered only then, never after a pass the
+  host's switch refused. The pane's note says the session registers again within 15 s, as the
+  heartbeat's warning does, rather than at every heartbeat. A heartbeat that fails (a timeout, a
+  5xx, or a later step) is still followed by one extra tick 20 to 40 s later, and so is a retry
+  that ends so.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

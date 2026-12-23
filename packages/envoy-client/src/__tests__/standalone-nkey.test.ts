@@ -11,7 +11,6 @@ import {
   startStoppableEnvoyStack,
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { createConsumerDelivery } from "../consumer-delivery";
 import { createDeliveryLedger } from "../delivery-ledger";
 import { readEnvoyConfig } from "../envoy-config";
@@ -105,7 +104,7 @@ async function session(
   });
   await settled(`${sessionID}'s relay subscription to reach NATS`, conn.flush());
   const answer = await registerWithRelay({
-    retry: unscheduledRetry(),
+    counts: () => true,
     relay: delivery,
     ownAgentSubject: own,
     followed: () => [],

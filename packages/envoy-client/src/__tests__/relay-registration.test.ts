@@ -8,7 +8,6 @@ import {
 } from "../../test/relay-socket-fixtures";
 import { startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { consumerDelivery, projectRefusal } from "../../test/subscribe-answer";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { brokerCredential } from "../broker-credential";
 import { createConsumerDelivery } from "../consumer-delivery";
 import {
@@ -16,19 +15,13 @@ import {
   inboundRestoredNoticeText,
   inboundUnavailable,
 } from "../inbound-outage";
-import { registrationRetry } from "../registration-retry";
 import {
   NoRelaySubjectError,
   type RegisteringRelay,
   RegistrationStoppingError,
   registerWithRelay,
 } from "../relay-registration";
-import {
-  createEnvoyClient,
-  EnvoyApiError,
-  EnvoyUnreachedError,
-  expandSubscriptionTopics,
-} from "../transport";
+import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
 
 const { started, standIn, podEnvironment, opened } = relaySocketFixtures("relay-registration");
 
@@ -74,7 +67,7 @@ describe("one registration", () => {
     const refusedNow = () => refusal(403, projectRefusal([denied]));
     const registration = (answer: (topics: readonly string[]) => Promise<string>) =>
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => followed,
@@ -112,7 +105,7 @@ describe("one registration", () => {
     const sent: { topics: readonly string[]; epoch: string }[] = [];
 
     const result = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM, UNCAPTURED, "notifications.agent.ses_b"],
@@ -135,7 +128,7 @@ describe("one registration", () => {
   test("a session whose relay could not be opened says why in the refusal and in the one outage notice", async () => {
     const told: string[] = [];
     const refusal = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -164,7 +157,7 @@ describe("one registration", () => {
 
     await expect(
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay,
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -189,7 +182,7 @@ describe("one registration", () => {
     let refuse = true;
     const register = () =>
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -214,48 +207,6 @@ describe("one registration", () => {
     expect(inboundRestoredNoticeText("refused")).toContain("Envoy inbound restored");
   });
 
-  test("a registration that reached no listener owes the host's retry, and an accepted one drops it", async () => {
-    const scheduled: { readonly delayMs: number; dropped: boolean }[] = [];
-    const retry = registrationRetry({
-      run: () => undefined,
-      schedule: (_run, delayMs) => {
-        const entry = { delayMs, dropped: false };
-        scheduled.push(entry);
-        return () => {
-          entry.dropped = true;
-        };
-      },
-    });
-    let reached = false;
-    const register = () =>
-      registerWithRelay({
-        relay: fakeRelay(),
-        ownAgentSubject: AGENT,
-        followed: () => [TEAM],
-        outage: inboundUnavailable(() => undefined),
-        retry,
-        send: () =>
-          reached
-            ? Promise.resolve("registered")
-            : Promise.reject(
-                new EnvoyUnreachedError(
-                  "POST http://listener/v1/interests/subscribe got no answer: getaddrinfo ENOTFOUND"
-                )
-              ),
-        answered: () => undefined,
-        ...quiet,
-      }).catch(() => undefined);
-
-    await register();
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]?.delayMs).toBeLessThanOrEqual(1_000);
-    expect(scheduled[0]?.dropped).toBe(false);
-    reached = true;
-    await register();
-    expect(scheduled).toHaveLength(1);
-    expect(scheduled[0]?.dropped).toBe(true);
-  });
-
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {
     for (const [status, body] of [
       [
@@ -272,7 +223,7 @@ describe("one registration", () => {
       const refused = refusal(status, body);
 
       const outcome = await registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: fakeRelay(),
         ownAgentSubject: AGENT,
         followed: () => [TEAM],
@@ -309,7 +260,7 @@ describe("one registration", () => {
     );
 
     const outcome = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay: fakeRelay(),
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -338,7 +289,7 @@ describe("one registration", () => {
     const relay = fakeRelay();
 
     const result = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -446,7 +397,7 @@ describe("one registration", () => {
     const refused = refusal(403, projectRefusal([SLACK], "topic_not_in_project"));
     const firstAnswer = Promise.withResolvers<string>();
     const registering = registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [ISSUE_TOPIC, SLACK],
@@ -508,7 +459,7 @@ describe("one registration", () => {
     const logs: string[] = [];
 
     const outcome = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay,
       ownAgentSubject: AGENT,
       followed: () => [TEAM],
@@ -540,7 +491,7 @@ describe("one registration", () => {
     const reported: unknown[][] = [];
     const sent: (readonly string[])[] = [];
     const outcome = await registerWithRelay({
-      retry: unscheduledRetry(),
+      counts: () => true,
       relay: undefined,
       relayMissing: "Authentication Timeout",
       ownAgentSubject: AGENT,
@@ -707,7 +658,7 @@ describe("a relay socket", () => {
     });
     const heartbeat = () =>
       registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: "notifications.agent.ses_a",
         followed: () => followed,

@@ -8,13 +8,14 @@ body: |-
   tool's. Before, the heartbeat sent it again once 20 to 40 s later and then only every 90 s, and
   the others waited for the next heartbeat, so a resolver that failed for 35 s left the session
   reporting no inbound for up to 70 s after it answered again, and a `/clear` whose registration
-  failed so left the session reachable under neither id. The session owes one such retry at a
-  time; it stays owed until a registration is sent, so one that comes while a heartbeat is under
-  way runs again, and one whose turn comes after another registration took its place sends
-  nothing; an accepted registration, from any path, and the server's stop end it. The stderr line
-  and the session's notice say the session registers again within 15 s, as the heartbeat's line
-  does, rather than at every heartbeat. A registration that may have reached the listener (a
-  timeout, a 5xx) is still sent again once, 20 to 40 s later, in place of a short retry.
+  failed so left the session reachable under neither id. The retry is one registration and nothing
+  else, so a `/clear` whose DELETE failed is not repeated by it. Every registration goes through one
+  lane inside the session's chain of registry writes, and registrations asked for together are
+  sent as one, after the registration on the wire ends: against a listener that answers nothing,
+  one call, up to 10.25 s. The stderr line and the session's notice say the session registers
+  again within 15 s, as the heartbeat's line does, rather than at every heartbeat. A heartbeat
+  that fails (a timeout, a 5xx, or a later step) is still followed by one extra tick 20 to 40 s
+  later, and so is a retry that ends so.
 time: 2026-12-23T02:20:53Z
 custom:
     Issue: INFRA-9352

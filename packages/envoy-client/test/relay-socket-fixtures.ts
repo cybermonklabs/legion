@@ -15,7 +15,6 @@ import {
   type StandInUpgrade,
   startRelaySocketStandIn,
 } from "./relay-socket-stand-in";
-import { unscheduledRetry } from "./unscheduled-retry";
 
 export interface Heard {
   readonly logs?: string[];
@@ -106,7 +105,7 @@ export async function registerOnce(
   refuse: () => boolean
 ): Promise<void> {
   await registerWithRelay({
-    retry: unscheduledRetry(),
+    counts: () => true,
     relay: {
       setFollowed: () => undefined,
       unfollow: () => undefined,

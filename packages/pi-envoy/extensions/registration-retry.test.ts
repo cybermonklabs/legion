@@ -1,9 +1,21 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import {
+  OUTAGE_MS,
+  restoredAfter,
+  retryGaps,
+  type Sent,
+  sentAfterRestored,
+  Timeline,
+  unresolvedName,
+  WITHIN_MS,
+} from "@legion/envoy-client/test/registration-outage";
+import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
+  type PiFixture,
   rowProbe,
   sessionContext,
   settle,
@@ -22,114 +34,151 @@ import type { SessionContext } from "../test/stand-in-host";
 
 useExtensionHarness();
 
-const unresolved = () =>
-  Object.assign(new TypeError("getaddrinfo ENOTFOUND envoy.test"), {
-    code: "ENOTFOUND",
-    syscall: "getaddrinfo",
+const START_CADENCE_MS = 15_000;
+
+type Answer = "accept" | "unreached" | "unavailable";
+
+interface Registration {
+  readonly sessionID: string;
+  readonly topics: readonly string[];
+}
+
+interface OutageHost {
+  readonly fixture: PiFixture;
+  readonly context: SessionContext;
+  readonly timeline: Timeline;
+  readonly sent: readonly Sent[];
+  readonly notes: readonly { readonly atMs: number; readonly message: string }[];
+  readonly switchTo: (id: string) => Promise<unknown>;
+  readonly subscribe: (topics: readonly string[]) => Promise<unknown>;
+  readonly start: () => Promise<unknown>;
+  readonly run: (endsAt: () => number) => Promise<void>;
+}
+
+async function withOutageHost<T>(
+  options: {
+    readonly query: string;
+    readonly firstID: string;
+    readonly startMs: number;
+    readonly answer: (
+      registration: Registration,
+      timeline: Timeline
+    ) => Answer | Response | Promise<Answer | Response>;
+  },
+  body: (host: OutageHost) => Promise<T>
+): Promise<T> {
+  const timeline = new Timeline(options.startMs);
+  const sent: Sent[] = [];
+  let failedAttempts = 0;
+  globalThis.fetch = standInFetch(async (input, init) => {
+    if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
+      return responseWithRegistration(input, init, {});
+    }
+    const request = JSON.parse(String(init?.body));
+    const registration: Registration = {
+      sessionID: String(request.session_id),
+      topics: Array.isArray(request.topics) ? request.topics : [],
+    };
+    const answer = await options.answer(registration, timeline);
+    const atMs = timeline.now;
+    if (answer instanceof Response) {
+      sent.push({ atMs, sessionID: registration.sessionID, accepted: answer.ok });
+      return answer;
+    }
+    if (answer === "accept") {
+      sent.push({ atMs, sessionID: registration.sessionID, accepted: true });
+      return responseWithRegistration(input, init, {});
+    }
+    if (failedAttempts++ % LISTENER_CALL_ATTEMPTS === 0) {
+      sent.push({ atMs, sessionID: registration.sessionID, accepted: false });
+    }
+    if (answer === "unreached") throw unresolvedName();
+    return Response.json({ error: "listener overloaded" }, { status: 503 });
   });
-
-describe("envoy OMP extension", () => {
-  describe("registrations while the listener's name does not resolve", () => {
-    const OUTAGE_MS = 35_000;
-    const WITHIN_MS = 15_000;
-
-    interface Sent {
-      readonly atMs: number;
-      readonly sessionID: string;
-      readonly accepted: boolean;
-    }
-
-    interface OutageHost {
-      readonly switchTo: (id: string) => Promise<unknown>;
-    }
-
-    async function registrationsThroughOutage(
-      query: string,
-      tickAtMs: number,
-      events: readonly { readonly atMs: number; readonly run: (host: OutageHost) => unknown }[] = []
-    ): Promise<{ readonly sent: readonly Sent[]; readonly notifications: readonly string[] }> {
-      let now = tickAtMs - SESSION_HEARTBEAT_MS;
-      let failedAttempts = 0;
-      const sent: Sent[] = [];
-      globalThis.fetch = standInFetch(async (input, init) => {
-        const registering = new URL(input.toString()).pathname === "/v1/interests/subscribe";
-        const sessionID = registering ? String(JSON.parse(String(init?.body)).session_id) : "";
-        if (registering && now >= 0 && now < OUTAGE_MS) {
-          if (failedAttempts++ % LISTENER_CALL_ATTEMPTS === 0) {
-            sent.push({ atMs: now, sessionID, accepted: false });
-          }
-          throw unresolved();
-        }
-        if (registering) sent.push({ atMs: now, sessionID, accepted: true });
-        return responseWithRegistration(input, init, {});
-      });
-      const draws = spyOn(Math, "random").mockReturnValue(0);
-      try {
-        const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
-        const fixture = createPi();
-        let hostID = `ses_${query.replaceAll("-", "_")}`;
-        const notifications: string[] = [];
-        const base = sessionContext(hostID);
-        const context: SessionContext = {
-          ...base,
-          sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
-          setInterval: (run, everyMs) => timers.push({ atMs: now + everyMs, run, everyMs }),
-          setTimeout: (run, delayMs) => {
-            timers.push({ atMs: now + delayMs, run: () => void run() });
-          },
-          ui: { ...base.ui, notify: (message) => notifications.push(message) },
-        };
-        const host: OutageHost = {
-          switchTo: (id) => {
-            hostID = id;
-            return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
-          },
-        };
-        const timers: { atMs: number; readonly run: () => unknown; readonly everyMs?: number }[] =
-          events.map((event) => ({ atMs: event.atMs, run: () => event.run(host) }));
-        await envoyExtension(fixture.pi);
-        await fixture.handlers.get("session_start")?.({}, context);
-        const endsAt = () => {
-          const restored = restoredAfter(sent);
-          return restored === undefined
-            ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
-            : restored + SESSION_HEARTBEAT_MS;
-        };
-        for (;;) {
-          timers.sort((a, b) => a.atMs - b.atMs);
-          const next = timers[0];
-          if (next === undefined || next.atMs > endsAt()) break;
-          timers.shift();
-          now = next.atMs;
-          if (next.everyMs !== undefined) timers.push({ ...next, atMs: now + next.everyMs });
-          await next.run();
+  const draws = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${options.query}`);
+    const fixture = createPi();
+    let hostID = options.firstID;
+    const notes: { atMs: number; message: string }[] = [];
+    const base = sessionContext(options.firstID);
+    const context: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
+      setInterval: (run, everyMs) => timeline.every(everyMs, run),
+      setTimeout: (run, delayMs) => {
+        timeline.after(delayMs, () => void run());
+      },
+      ui: { ...base.ui, notify: (message) => notes.push({ atMs: timeline.now, message }) },
+    };
+    await envoyExtension(fixture.pi);
+    const host: OutageHost = {
+      fixture,
+      context,
+      timeline,
+      sent,
+      notes,
+      switchTo: (id) => {
+        hostID = id;
+        return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
+      },
+      subscribe: (topics) =>
+        Promise.resolve(
+          fixture.tools.find((tool) => tool.name === "envoy_subscribe")?.execute("", { topics })
+        ),
+      start: () => Promise.resolve(fixture.handlers.get("session_start")?.({}, context)),
+      run: (endsAt) =>
+        timeline.run(endsAt, async () => {
           await settle();
           await until(
             "the registration under way to send its last attempt",
             rowProbe(() => failedAttempts % LISTENER_CALL_ATTEMPTS === 0)
           );
           await settle();
-        }
-        return { sent: sent.filter((each) => each.atMs >= 0), notifications };
-      } finally {
-        draws.mockRestore();
-      }
-    }
+        }),
+    };
+    return await body(host);
+  } finally {
+    draws.mockRestore();
+  }
+}
 
-    function restoredAfter(sent: readonly Sent[]): number | undefined {
-      return sent.find((each) => each.accepted && each.atMs >= OUTAGE_MS)?.atMs;
-    }
+const outageAnswer = (_registration: Registration, timeline: Timeline): Answer =>
+  timeline.now >= 0 && timeline.now < OUTAGE_MS ? "unreached" : "accept";
 
-    function sentAfterRestored(sent: readonly Sent[]): number[] {
-      const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
-      return sent.filter((each) => each.atMs > restored).map(({ atMs }) => atMs);
+async function registrationsThroughOutage(
+  query: string,
+  tickAtMs: number,
+  events: readonly { readonly atMs: number; readonly run: (host: OutageHost) => unknown }[] = []
+): Promise<readonly Sent[]> {
+  return withOutageHost(
+    {
+      query,
+      firstID: `ses_${query.replaceAll("-", "_")}`,
+      startMs: tickAtMs - SESSION_HEARTBEAT_MS,
+      answer: outageAnswer,
+    },
+    async (host) => {
+      for (const event of events) host.timeline.at(event.atMs, () => event.run(host));
+      await host.start();
+      await host.run(() => {
+        const restored = restoredAfter(host.sent);
+        return restored === undefined
+          ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
+          : restored + SESSION_HEARTBEAT_MS;
+      });
+      return host.sent.filter((each) => each.atMs >= 0);
     }
+  );
+}
 
+describe("envoy OMP extension", () => {
+  describe("registrations while the listener's name does not resolve", () => {
     test.each([0, 14_000, 33_000])(
       "a heartbeat %p ms into the outage is followed by a registration accepted within 15 s of the name resolving again, and then by the heartbeat alone",
       (tickAtMs) =>
         inRow(async () => {
-          const { sent } = await registrationsThroughOutage(`unreached-tick-${tickAtMs}`, tickAtMs);
+          const sent = await registrationsThroughOutage(`unreached-tick-${tickAtMs}`, tickAtMs);
           expect(sent[0]).toMatchObject({ atMs: tickAtMs, accepted: false });
           expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
           expect(sentAfterRestored(sent)).toEqual([tickAtMs + SESSION_HEARTBEAT_MS]);
@@ -138,26 +187,35 @@ describe("envoy OMP extension", () => {
 
     test(
       "a session told that a registration reached no listener is told it registers again within 15 s, as the heartbeat says, and never that it waits for every heartbeat",
-      inRow(async () => {
-        const { notifications } = await registrationsThroughOutage("unreached-notes", 0);
-        expect(
-          notifications.filter((note) => note.includes("inbound messages are unavailable"))
-        ).toEqual([
-          expect.stringMatching(
-            /; registering again within 15 s until a registration is accepted$/
-          ),
-        ]);
-        expect(notifications.filter((note) => note.includes("registry heartbeat failed"))).toEqual([
-          expect.stringMatching(/; retrying within 15 s until a registration is accepted$/),
-        ]);
-        expect(notifications.filter((note) => note.includes("every heartbeat"))).toEqual([]);
-      })
+      inRow(() =>
+        withOutageHost(
+          {
+            query: "unreached-words",
+            firstID: "ses_unreached_words",
+            startMs: -SESSION_HEARTBEAT_MS,
+            answer: outageAnswer,
+          },
+          async (host) => {
+            await host.start();
+            await host.run(() => restoredAfter(host.sent) ?? OUTAGE_MS + SESSION_HEARTBEAT_MS);
+            const lines = (text: string) =>
+              host.notes.map(({ message }) => message).filter((message) => message.includes(text));
+            const promise =
+              "; the session registers again within 15 s until a registration is accepted";
+            expect(lines("inbound messages are unavailable")).toHaveLength(1);
+            expect(lines("inbound messages are unavailable")[0]?.endsWith(promise)).toBe(true);
+            expect(lines("registry heartbeat failed")).toHaveLength(1);
+            expect(lines("registry heartbeat failed")[0]?.endsWith(promise)).toBe(true);
+            expect(lines("every heartbeat")).toEqual([]);
+          }
+        )
+      )
     );
 
     test(
       "a reconnect's registration that reached no listener is retried within 15 s, not left to the next heartbeat",
       inRow(async () => {
-        const { sent } = await registrationsThroughOutage("unreached-reconnect", -1_000, [
+        const sent = await registrationsThroughOutage("unreached-reconnect", -1_000, [
           { atMs: 34_000, run: () => pushNatsStatus("reconnect") },
         ]);
         expect(sent[0]).toMatchObject({ atMs: 34_000, accepted: false });
@@ -167,36 +225,33 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a session switch whose registration reached no listener is retried within 15 s, not left to the next heartbeat, and says so",
+      "a session switch whose registration reached no listener is retried within 15 s, not left to the next heartbeat",
       inRow(async () => {
-        const { sent, notifications } = await registrationsThroughOutage(
-          "unreached-switch",
-          -1_000,
-          [{ atMs: 34_000, run: (host) => host.switchTo("ses_switched") }]
-        );
-        expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_switched", accepted: false });
-        const restored = sent.find((each) => each.accepted && each.atMs >= OUTAGE_MS);
-        expect(restored?.sessionID).toBe("ses_switched");
-        expect(restored?.atMs).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
-        expect(sentAfterRestored(sent)).toEqual([89_000]);
-        expect(notifications.filter((note) => note.includes("rebind failed"))).toEqual([
-          expect.stringMatching(/; retrying within 15 s until a registration is accepted$/),
+        const sent = await registrationsThroughOutage("unreached-switch", -1_000, [
+          { atMs: 34_000, run: (host) => host.switchTo("ses_switched") },
         ]);
+        expect(sent[0]).toEqual({ atMs: 34_000, sessionID: "ses_switched", accepted: false });
+        expect(restoredAfter(sent, "ses_switched")).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        expect(sentAfterRestored(sent)).toEqual([89_000]);
       })
     );
 
     test(
       "registrations that reach no listener share one retry, whichever path sent them",
       inRow(async () => {
-        const { sent } = await registrationsThroughOutage("unreached-one-retry", 0, [
+        const sent = await registrationsThroughOutage("unreached-one-retry", 0, [
           { atMs: 2_000, run: () => pushNatsStatus("reconnect") },
+        ]);
+        expect(sent.filter((each) => each.atMs === 2_000)).toEqual([
+          expect.objectContaining({ accepted: false }),
         ]);
         const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
         expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
-        const retries = sent
-          .filter((each) => each.atMs !== 2_000 && each.atMs <= restored)
-          .map(({ atMs }) => atMs);
-        const gaps = retries.slice(1).map((atMs, index) => atMs - (retries[index] ?? 0));
+        const gaps = retryGaps(
+          sent
+            .filter((each) => each.atMs !== 2_000 && each.atMs <= restored)
+            .map(({ atMs }) => atMs)
+        );
         expect(gaps.every((gap, index) => gap > 0 && gap >= (gaps[index - 1] ?? 0))).toBe(true);
         expect(Math.max(...gaps)).toBeLessThanOrEqual(WITHIN_MS);
         expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS]);
@@ -204,14 +259,13 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a session whose first registration at its start reaches no listener keeps one retry schedule, which ends once a registration is accepted",
+      "a session whose first registration at its start reaches no listener is registered within 15 s of the name resolving, sooner than its start's own cadence, and then by the heartbeat alone",
       inRow(async () => {
-        const { sent } = await registrationsThroughOutage(
-          "unreached-at-start",
-          SESSION_HEARTBEAT_MS
-        );
+        const sent = await registrationsThroughOutage("unreached-at-start", SESSION_HEARTBEAT_MS);
         expect(sent[0]).toMatchObject({ atMs: 0, accepted: false });
-        expect(restoredAfter(sent)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        const restored = restoredAfter(sent) ?? Number.POSITIVE_INFINITY;
+        expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        expect(restored).toBeLessThan(START_CADENCE_MS * Math.ceil(OUTAGE_MS / START_CADENCE_MS));
         expect(sentAfterRestored(sent)).toEqual([SESSION_HEARTBEAT_MS]);
       })
     );
@@ -219,7 +273,7 @@ describe("envoy OMP extension", () => {
     test(
       "a registration a reconnect has accepted drops the retry the session owed, and the heartbeat alone follows",
       inRow(async () => {
-        const { sent } = await registrationsThroughOutage("unreached-accepted-elsewhere", 30_000, [
+        const sent = await registrationsThroughOutage("unreached-accepted-elsewhere", 30_000, [
           { atMs: 36_000, run: () => pushNatsStatus("reconnect") },
         ]);
         expect(restoredAfter(sent)).toBe(36_000);
@@ -227,184 +281,275 @@ describe("envoy OMP extension", () => {
       })
     );
 
-    test(
-      "a tool's registration that times out while the heartbeat's extra call is owed leaves that call owed",
-      inRow(async () => {
-        let timingOut = false;
-        let attempted = 0;
-        let accepted = 0;
-        globalThis.fetch = standInFetch(async (input, init) => {
-          if (new URL(input.toString()).pathname === "/v1/interests/subscribe") {
-            attempted += 1;
-            if (timingOut) throw new DOMException("The operation timed out.", "TimeoutError");
-            accepted += 1;
-          }
-          return responseWithRegistration(input, init, {});
-        });
-        const { default: envoyExtension }: EnvoyModule = await import(
-          "./envoy.ts?extra-call-outlasts-tool"
-        );
-        const fixture = createPi();
-        const intervals: (() => void)[] = [];
-        const scheduled: (() => void)[] = [];
-        const context: SessionContext = {
-          ...sessionContext("ses_extra_call"),
-          setInterval: (run) => intervals.push(run),
-          setTimeout: (run) => {
-            scheduled.push(() => void run());
+    async function heldAcrossSwitch(
+      query: string,
+      heldAnswer: (registration: Registration) => Response | undefined
+    ) {
+      const SLOW = "notifications.team.slow";
+      const A = `ses_${query.replaceAll("-", "_")}_a`;
+      const B = `ses_${query.replaceAll("-", "_")}_b`;
+      const release = Promise.withResolvers<void>();
+      let held = false;
+      return withOutageHost(
+        {
+          query,
+          firstID: A,
+          startMs: -1_000 - SESSION_HEARTBEAT_MS,
+          answer: async (registration, timeline) => {
+            if (registration.topics.includes(SLOW) && !held) {
+              held = true;
+              await release.promise;
+              return heldAnswer(registration) ?? "accept";
+            }
+            if (registration.sessionID === B) return outageAnswer(registration, timeline);
+            return "accept";
           },
-        };
-        await envoyExtension(fixture.pi);
-        await fixture.handlers.get("session_start")?.({}, context);
-
-        timingOut = true;
-        intervals[0]?.();
-        await until(
-          "the extra call the failed tick owes",
-          rowProbe(() => scheduled.length === 1)
-        );
-        const beforeTool = attempted;
-        await fixture.tools
-          .find((tool) => tool.name === "envoy_subscribe")
-          ?.execute("", { topics: ["notifications.team.deploys"] });
-        await until(
-          "the tool's registration to time out",
-          rowProbe(() => attempted >= beforeTool + LISTENER_CALL_ATTEMPTS)
-        );
-        await settle();
-
-        timingOut = false;
-        const beforeCall = accepted;
-        scheduled[0]?.();
-        await until(
-          "the extra call's registration",
-          rowProbe(() => accepted > beforeCall)
-        );
-      })
-    );
-
-    async function answeredListener(query: string, firstID: string) {
-      type Answer = "accept" | "unreached" | "unavailable";
-      const listener = {
-        answer: (_sessionID: string): Answer | "hold" => "accept",
-        held: [] as ((answer: Answer) => void)[],
-        accepted: [] as string[],
-        attempts: 0,
-      };
-      globalThis.fetch = standInFetch(async (input, init) => {
-        if (new URL(input.toString()).pathname !== "/v1/interests/subscribe") {
-          return responseWithRegistration(input, init, {});
-        }
-        listener.attempts += 1;
-        const sessionID = String(JSON.parse(String(init?.body)).session_id);
-        let answer = listener.answer(sessionID);
-        if (answer === "hold") {
-          const answered = Promise.withResolvers<Answer>();
-          listener.held.push(answered.resolve);
-          answer = await answered.promise;
-        }
-        if (answer === "unreached") throw unresolved();
-        if (answer === "unavailable") {
-          return Response.json({ error: "listener overloaded" }, { status: 503 });
-        }
-        listener.accepted.push(sessionID);
-        return responseWithRegistration(input, init, {});
-      });
-      const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
-      const fixture = createPi();
-      let hostID = firstID;
-      const timers: (() => void)[] = [];
-      const notes: string[] = [];
-      const base = sessionContext(firstID);
-      const context: SessionContext = {
-        ...base,
-        sessionManager: { ...base.sessionManager, getSessionId: () => hostID },
-        setInterval: () => undefined,
-        setTimeout: (run) => {
-          timers.push(() => void run());
         },
-        ui: { ...base.ui, notify: (message) => notes.push(message) },
-      };
-      await envoyExtension(fixture.pi);
-      await fixture.handlers.get("session_start")?.({}, context);
-      return {
-        listener,
-        timers,
-        notes,
-        fixture,
-        switchTo: (id: string) => {
-          hostID = id;
-          return Promise.resolve(fixture.handlers.get("session_switch")?.({}, context));
-        },
-      };
+        async (host) => {
+          await host.start();
+          host.timeline.at(33_000, () => {
+            void host.subscribe([SLOW]);
+          });
+          host.timeline.at(34_000, () => {
+            void host.switchTo(B);
+          });
+          host.timeline.at(OUTAGE_MS - 500, () => release.resolve());
+          await host.run(() => {
+            const restored = restoredAfter(host.sent, B);
+            return restored === undefined
+              ? OUTAGE_MS + SESSION_HEARTBEAT_MS * 2
+              : restored + SESSION_HEARTBEAT_MS;
+          });
+          return { sent: host.sent, notes: host.notes, B };
+        }
+      );
     }
 
     test(
-      "a registration of the session the host left, accepted after the new session's reached no listener, neither drops the new session's retry nor tells it inbound is back",
+      "the session the host switched to is retried and registered within 15 s of the listener's return, though a registration of the session it left was held across the switch and accepted after it",
       inRow(async () => {
-        const session = await answeredListener("switch-race", "ses_race_a");
-        const { listener } = session;
-        listener.answer = (id) => (id === "ses_race_a" ? "hold" : "unreached");
-        const subscribing = session.fixture.tools
-          .find((tool) => tool.name === "envoy_subscribe")
-          ?.execute("", { topics: ["notifications.team.deploys"] });
-        await until(
-          "A's registration held",
-          rowProbe(() => listener.held.length === 1)
-        );
-        const owedBefore = session.timers.length;
-        const switching = session.switchTo("ses_race_b");
-        await until(
-          "the retry B's registration owes",
-          rowProbe(() => session.timers.length > owedBefore)
-        );
-        listener.held[0]?.("accept");
-        await subscribing;
-        await switching;
-        await settle();
-        expect(listener.accepted).not.toContain("ses_race_b");
-        expect(session.notes.filter((note) => note.includes("inbound messages are back"))).toEqual(
-          []
-        );
+        const { sent, notes, B } = await heldAcrossSwitch("held-across-switch", () => undefined);
+        const restored = restoredAfter(sent, B) ?? Number.POSITIVE_INFINITY;
+        expect(sent.find((each) => each.sessionID === B)).toMatchObject({ accepted: false });
+        expect(restored).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+        expect(
+          notes
+            .filter(({ message }) => message.includes("inbound messages are back"))
+            .every(({ atMs }) => atMs >= restored)
+        ).toBe(true);
+      })
+    );
 
-        listener.answer = () => "accept";
-        session.timers.at(-1)?.();
-        await until(
-          "B's retry to register B",
-          rowProbe(() => listener.accepted.includes("ses_race_b"))
+    test(
+      "the session the host switched to is retried and registered within 15 s of the listener's return, though a registration of the session it left, held across the switch, was refused a topic for its project and sent again",
+      inRow(async () => {
+        const { sent, B } = await heldAcrossSwitch("project-resend-across-switch", () =>
+          Response.json(projectRefusal(["notifications.team.slow"], "topic_not_in_project"), {
+            status: 403,
+          })
+        );
+        expect(sent.find((each) => each.sessionID === B)).toMatchObject({ accepted: false });
+        expect(restoredAfter(sent, B)).toBeLessThanOrEqual(OUTAGE_MS + WITHIN_MS);
+      })
+    );
+
+    test(
+      "a start whose first pass ran out of time while its registration was in flight registers once that registration reaches no listener, before the start's own cadence comes round",
+      inRow(() =>
+        withEnvoyTimings({ heartbeatMs: 1_000, passDeadlineMs: 1_000 }, async () => {
+          const release = Promise.withResolvers<void>();
+          let attempts = 0;
+          await withOutageHost(
+            {
+              query: "start-pass-expired",
+              firstID: "ses_start_pass_expired",
+              startMs: 0,
+              answer: async () => {
+                attempts += 1;
+                if (attempts === 1) await release.promise;
+                return attempts <= LISTENER_CALL_ATTEMPTS ? "unreached" : "accept";
+              },
+            },
+            async (host) => {
+              await host.start();
+              expect(
+                host.notes.filter(({ message }) =>
+                  message.includes("this session is not registered")
+                )
+              ).toHaveLength(1);
+              release.resolve();
+              await until(
+                "the held registration's last attempt",
+                rowProbe(() => attempts >= LISTENER_CALL_ATTEMPTS)
+              );
+              await settle();
+              await host.run(() => START_CADENCE_MS - 1);
+              expect(host.sent[0]).toMatchObject({ atMs: 0, accepted: false });
+              expect(
+                host.sent.find((each) => each.accepted)?.atMs ?? Number.POSITIVE_INFINITY
+              ).toBeLessThan(START_CADENCE_MS);
+            }
+          );
+        })
+      )
+    );
+
+    test(
+      "a start that meets a 503 is registered on its own 15 s cadence, within 15 s of the listener's return, and the 503 owes nothing",
+      inRow(async () => {
+        const BACK_MS = 20_000;
+        await withOutageHost(
+          {
+            query: "start-unavailable",
+            firstID: "ses_start_unavailable",
+            startMs: 0,
+            answer: (_registration, timeline) =>
+              timeline.now < BACK_MS ? "unavailable" : "accept",
+          },
+          async (host) => {
+            await host.start();
+            await host.run(() => SESSION_HEARTBEAT_MS - 1);
+            expect(host.sent).toEqual([
+              { atMs: 0, sessionID: "ses_start_unavailable", accepted: false },
+              { atMs: START_CADENCE_MS, sessionID: "ses_start_unavailable", accepted: false },
+              { atMs: START_CADENCE_MS * 2, sessionID: "ses_start_unavailable", accepted: true },
+            ]);
+            expect(START_CADENCE_MS * 2 - BACK_MS).toBeLessThanOrEqual(WITHIN_MS);
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([
+              { atMs: START_CADENCE_MS * 2, message: "envoy: this session is registered" },
+            ]);
+          }
         );
       })
     );
 
     test(
-      "a retry queued behind a pass whose registration's 503 took its place sends nothing",
+      "a start's pass that the host's switch refused says nothing about being registered, and the start ends at the first pass that registers",
       inRow(async () => {
-        const session = await answeredListener("queued-retry", "ses_queued_a");
-        const { listener } = session;
-        listener.answer = () => "hold";
-        const switching = session.switchTo("ses_queued_b");
-        await until(
-          "B's registration held",
-          rowProbe(() => listener.held.length === 1)
+        const ACCEPT_FROM_MS = 40_000;
+        const hold = Promise.withResolvers<void>();
+        let holding = false;
+        await withOutageHost(
+          {
+            query: "start-refused-pass",
+            firstID: "ses_start_refused_a",
+            startMs: 0,
+            answer: async (_registration, timeline) => {
+              if (timeline.now === START_CADENCE_MS && !holding) {
+                holding = true;
+                await hold.promise;
+              }
+              return timeline.now < ACCEPT_FROM_MS ? "unavailable" : "accept";
+            },
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(START_CADENCE_MS + 1_000, async () => {
+              const switched = host.switchTo("ses_start_refused_b");
+              hold.resolve();
+              await switched;
+            });
+            await host.run(() => SESSION_HEARTBEAT_MS - 1);
+            const accepted = host.sent.find((each) => each.accepted);
+            expect(accepted).toEqual({
+              atMs: START_CADENCE_MS * 3,
+              sessionID: "ses_start_refused_b",
+              accepted: true,
+            });
+            expect(
+              host.notes.filter(({ message }) => message === "envoy: this session is registered")
+            ).toEqual([
+              { atMs: START_CADENCE_MS * 3, message: "envoy: this session is registered" },
+            ]);
+          }
         );
-        listener.answer = () => "unreached";
-        const owedBefore = session.timers.length;
-        pushNatsStatus("reconnect");
-        await until(
-          "the retry the reconnect's registration owes",
-          rowProbe(() => session.timers.length > owedBefore)
-        );
-        session.timers.at(-1)?.();
-        await settle();
+      })
+    );
 
-        listener.answer = () => "unavailable";
-        const attemptsBefore = listener.attempts;
-        const timersBefore = session.timers.length;
-        listener.held[0]?.("unavailable");
-        await switching;
-        for (let turn = 0; turn < 4; turn += 1) await settle();
-        expect(listener.attempts - attemptsBefore).toBe(LISTENER_CALL_ATTEMPTS - 1);
-        expect(session.timers.length).toBe(timersBefore + 1);
+    test(
+      "a pass's registration refused a topic for its project after the host left its session is not sent again",
+      inRow(async () => {
+        const SLOW = "notifications.team.slow";
+        const A = "ses_pass_resend_a";
+        const release = Promise.withResolvers<void>();
+        let holdNext = false;
+        await withOutageHost(
+          {
+            query: "pass-resend-after-switch",
+            firstID: A,
+            startMs: -SESSION_HEARTBEAT_MS + 10_000,
+            answer: async (registration) => {
+              if (holdNext && registration.sessionID === A && registration.topics.includes(SLOW)) {
+                holdNext = false;
+                await release.promise;
+                return Response.json(projectRefusal([SLOW], "topic_not_in_project"), {
+                  status: 403,
+                });
+              }
+              return "accept";
+            },
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(5_000, () => host.subscribe([SLOW]));
+            host.timeline.at(9_000, () => {
+              holdNext = true;
+            });
+            host.timeline.at(11_000, () => {
+              const switched = host.switchTo("ses_pass_resend_b");
+              release.resolve();
+              return switched;
+            });
+            await host.run(() => 20_000);
+            expect(
+              host.sent
+                .filter((each) => each.sessionID === A && each.atMs >= 10_000)
+                .map(({ atMs, accepted }) => ({ atMs, accepted }))
+            ).toEqual([{ atMs: 11_000, accepted: false }]);
+          }
+        );
+      })
+    );
+
+    test(
+      "a start that failed at its registration ends at an acceptance of the session after it came back to it, never at one from before the host left it",
+      inRow(async () => {
+        const A = "ses_start_return_a";
+        const B = "ses_start_return_b";
+        let acceptA = false;
+        await withOutageHost(
+          {
+            query: "start-return",
+            firstID: A,
+            startMs: 0,
+            answer: () => (acceptA ? "accept" : "unavailable"),
+          },
+          async (host) => {
+            await host.start();
+            host.timeline.at(1_000, () => {
+              acceptA = true;
+              pushNatsStatus("reconnect");
+            });
+            host.timeline.at(2_000, () => {
+              acceptA = false;
+              return host.switchTo(B);
+            });
+            host.timeline.at(3_000, () => host.switchTo(A));
+            await host.run(() => START_CADENCE_MS);
+            const registered = () =>
+              host.notes.filter(({ message }) => message === "envoy: this session is registered");
+            expect(host.sent.filter((each) => each.accepted).map(({ atMs }) => atMs)).toEqual([
+              1_000,
+            ]);
+            expect(registered()).toEqual([]);
+
+            acceptA = true;
+            await host.run(() => START_CADENCE_MS * 2);
+            expect(registered()).toHaveLength(1);
+          }
+        );
       })
     );
 
@@ -443,7 +588,7 @@ describe("envoy OMP extension", () => {
             }
             if (url.pathname === "/v1/interests/subscribe") {
               const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
-              if (topics.includes(alerts) && failTopics) throw unresolved();
+              if (topics.includes(alerts) && failTopics) throw unresolvedName();
               carried.push(topics.includes(alerts));
             }
             return responseWithRegistration(input, init, {});
@@ -525,7 +670,7 @@ describe("envoy OMP extension", () => {
         if (url.pathname === "/v1/interests/subscribe") {
           if (!resolving) {
             failed += 1;
-            throw unresolved();
+            throw unresolvedName();
           }
           accepted += 1;
         }
@@ -592,20 +737,17 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a retry that comes while a pass is under way sends no registration, so it stays owed and registers once the pass settles",
+      "a retry that comes while a pass is under way registers at once, without waiting for that pass",
       inRow(() =>
         withEnvoyTimings({ passDeadlineMs: UNRACED_PASS_DEADLINE_MS }, async () => {
           const session = await retryOwedDuringPass("unreached-during-pass");
           try {
             expect(session.owed()).toHaveLength(1);
-            session.owed()[0]?.();
-            await settle();
-            await session.settlePass();
             session.resolve();
             const before = session.accepted();
-            for (const run of session.owed().slice(1)) run();
+            session.owed()[0]?.();
             await until(
-              "the retry's registration",
+              "the retry's registration while the pass is parked",
               rowProbe(() => session.accepted() > before)
             );
           } finally {

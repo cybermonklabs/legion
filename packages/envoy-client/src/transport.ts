@@ -638,6 +638,18 @@ export class EnvoyUnreachedError extends Error {
   override readonly name = "EnvoyUnreachedError";
 }
 
+const unansweredCalls = new WeakSet<object>();
+
+function mayHaveReached<E extends object>(error: E): E {
+  unansweredCalls.add(error);
+  return error;
+}
+
+export function mayHaveReachedListener(error: unknown): boolean {
+  if (error instanceof EnvoyApiError) return mayHaveReachedServer(error.details.status);
+  return typeof error === "object" && error !== null && unansweredCalls.has(error);
+}
+
 const handBacks = new WeakMap<EnvoyClient, (input: UnsubscribeInput) => Promise<void>>();
 
 export function stopHandBack(client: EnvoyClient): (input: UnsubscribeInput) => Promise<void> {
@@ -648,7 +660,7 @@ type RequestOptions = {
   readonly timeoutMs?: number;
   readonly retry?: boolean;
   readonly afterUnanswered?: boolean;
-  readonly onReached?: () => void;
+  readonly afterReached?: boolean;
   readonly onUnanswered?: () => void;
   readonly onNotSent?: () => void;
   readonly onAttempt?: () => void;
@@ -748,7 +760,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     } catch (error) {
       if (reachedNothing(error)) return { reachedNothing: error };
       withoutNotice?.();
-      return { unanswered: noAnswer(init.method, url, error) };
+      return { unanswered: mayHaveReached(noAnswer(init.method, url, error)) };
     }
     withoutNotice?.();
     if (unminted !== undefined && response.status === 401) {
@@ -765,7 +777,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       if (response.status >= 400 && response.status < 500) {
         return { response, body: `(its body did not arrive: ${errorClass(error)})` };
       }
-      return { unanswered: noAnswer(init.method, url, error) };
+      return { unanswered: mayHaveReached(noAnswer(init.method, url, error)) };
     }
   };
 
@@ -783,7 +795,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     let sent = false;
     let unanswered = options.afterUnanswered === true;
     let lastEnd: (() => unknown) | undefined;
-    let reachedNothingOnly = options.onReached === undefined;
+    let reachedNothingOnly = options.afterReached !== true;
     for (let attempt = 0; attempt < tries; attempt += 1) {
       options.onAttempt?.();
       const lastAttempt = attempt + 1 >= tries;
@@ -799,10 +811,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         if (sent && lastEnd !== undefined) throw lastEnd();
         throw new EnvoyStoppingError(call, init.method ?? "GET", shown(url));
       }
-      if (!("reachedNothing" in outcome)) {
-        reachedNothingOnly = false;
-        options.onReached?.();
-      }
+      reachedNothingOnly &&= "reachedNothing" in outcome;
       let end: () => unknown;
       if ("unanswered" in outcome) {
         unanswered = true;
@@ -812,15 +821,15 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       } else if ("reachedNothing" in outcome) {
         end = () => {
           options.onNotSent?.();
-          return (
+          const ended =
             busUnanswered ??
             noAnswer(
               init.method,
               url,
               outcome.reachedNothing,
               reachedNothingOnly ? EnvoyUnreachedError : Error
-            )
-          );
+            );
+          return unanswered ? mayHaveReached(ended) : ended;
         };
       } else if ("notSent" in outcome) {
         end = () => {
@@ -1107,74 +1116,61 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           const ROUND_WAIT_MAX_MS = 2_000;
           const deadline = performance.now() + 30_000;
           let wait = 250;
-          let reachedNothingOnly = true;
-          const onReached = (): void => {
-            reachedNothingOnly = false;
-          };
-          try {
-            for (;;) {
-              let unanswered = false;
-              let notSent = false;
-              const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
-              try {
-                raw = await post(
-                  "setRole",
-                  conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
-                  conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
-                  {
-                    actingSession: input.sessionID,
-                    retry: false,
-                    afterUnanswered: conditioned,
-                    onReached,
-                    timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
-                    lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
-                    onUnanswered: () => {
-                      unanswered = true;
-                    },
-                    onNotSent: () => {
-                      notSent = true;
-                    },
-                  }
-                );
+          let afterReached = false;
+          for (;;) {
+            let unanswered = false;
+            let notSent = false;
+            const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+            try {
+              raw = await post(
+                "setRole",
+                conditioned ? "/v1/roles/set-if-holder" : "/v1/roles/set",
+                conditioned ? { ...body, if_holder_session_id: input.sessionID } : body,
+                {
+                  actingSession: input.sessionID,
+                  retry: false,
+                  afterUnanswered: conditioned,
+                  afterReached,
+                  timeoutMs: Math.min(timeoutMs, remaining, ROUND_MS),
+                  lastWord: remaining <= 2 * ROUND_MS + ROUND_WAIT_MAX_MS,
+                  onUnanswered: () => {
+                    unanswered = true;
+                  },
+                  onNotSent: () => {
+                    notSent = true;
+                  },
+                }
+              );
+              break;
+            } catch (error) {
+              afterReached ||= !(error instanceof EnvoyUnreachedError);
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
+                retryState.legacy = true;
+                retryState.conditioned = false;
+                conditioned = false;
+                raw = await post("setRole", "/v1/roles/set", body, {
+                  actingSession: input.sessionID,
+                  afterReached,
+                });
                 break;
-              } catch (error) {
-                if (conditioned && error instanceof EnvoyApiError && error.details.status === 405) {
-                  retryState.legacy = true;
-                  retryState.conditioned = false;
-                  conditioned = false;
-                  raw = await post("setRole", "/v1/roles/set", body, {
-                    actingSession: input.sessionID,
-                    onReached,
-                  });
-                  break;
-                }
-                if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
-                  throw error;
-                }
-                if (!conditioned && unanswered) {
-                  conditioned = true;
-                  retryState.conditioned = true;
-                }
-                const notWritten = error instanceof EnvoyApiError && error.notSent;
-                if (
-                  (!unanswered && !notSent && !notWritten) ||
-                  error instanceof EnvoyStoppingError
-                ) {
-                  throw error;
-                }
-                const left = deadline - performance.now();
-                if (left <= 0) throw error;
-                await waitForRetry(Math.min(wait, left));
-                if (performance.now() >= deadline) throw error;
-                wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
               }
+              if (conditioned && error instanceof EnvoyApiError && error.details.status === 503) {
+                throw error;
+              }
+              if (!conditioned && unanswered) {
+                conditioned = true;
+                retryState.conditioned = true;
+              }
+              const notWritten = error instanceof EnvoyApiError && error.notSent;
+              if ((!unanswered && !notSent && !notWritten) || error instanceof EnvoyStoppingError) {
+                throw error;
+              }
+              const left = deadline - performance.now();
+              if (left <= 0) throw error;
+              await waitForRetry(Math.min(wait, left));
+              if (performance.now() >= deadline) throw error;
+              wait = Math.min(wait * 2, ROUND_WAIT_MAX_MS);
             }
-          } catch (error) {
-            throw reachedNothingOnly &&
-              error instanceof Error &&
-              !(error instanceof EnvoyStoppingError)
-              ? new EnvoyUnreachedError(error.message)
-              : error;
           }
         }
       } catch (error) {

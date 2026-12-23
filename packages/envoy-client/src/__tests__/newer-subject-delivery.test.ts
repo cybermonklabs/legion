@@ -10,7 +10,6 @@ import {
   startEnvoyStack,
   useEnvoyStackDirectory,
 } from "../../test/envoy-stack";
-import { unscheduledRetry } from "../../test/unscheduled-retry";
 import { createConsumerDelivery } from "../consumer-delivery";
 import { createDeliveryLedger } from "../delivery-ledger";
 import { inboundUnavailable } from "../inbound-outage";
@@ -99,7 +98,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
       const sent: string[][] = [];
       const answer = await registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: own,
         followed: () => [TOPIC],
@@ -197,7 +196,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       await nats.flush();
       const client = createEnvoyClient({ baseUrl: stack.envoyUrl, fetch });
       await registerWithRelay({
-        retry: unscheduledRetry(),
+        counts: () => true,
         relay: delivery,
         ownAgentSubject: own,
         followed: () => topics,
