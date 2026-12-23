@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# The server of a postgres_server given a cluster: PostgreSQL 18 on a copy of the postgres_cluster
-# archive CLUSTER names (bazel/postgres/cluster.bzl), in place of the new cluster pg_server.sh
-# makes. The cluster holds the settings pg_server.sh starts its server with (pg_cluster.sh writes
-# them into it), so this names only where the server listens. The data directory, its start line
-# and the timing lines are pg_server.sh's, which pg_ready.sh reads.
 set -euo pipefail
 
 : "${PORT:?pg_cluster_server.sh: PORT names no port (the itest_service passes the one svcinit assigned)}"
@@ -21,7 +16,6 @@ if [ -z "$runfiles" ]; then
   exit 2
 fi
 bin=$(dirname "$runfiles/$POSTGRES")
-# The cluster's databases collate in en_US.utf8, which each backend loads from the pinned locales.
 case $LOCALE_CTYPE in
   */C.utf8/LC_CTYPE) export LOCPATH="$runfiles/${LOCALE_CTYPE%/C.utf8/LC_CTYPE}" ;;
   *) echo "pg_cluster_server.sh: LOCALE_CTYPE does not name C.utf8/LC_CTYPE" >&2; exit 2 ;;

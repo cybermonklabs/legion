@@ -144,9 +144,6 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# The broker's storetest template, made by a build step: the server of the service
-# postgres_broker_template (bazel/go/services.bzl) starts on a copy of this cluster, so a test binary
-# there finds the template rather than build it under its own deadline.
 postgres_cluster(
     name = "broker_template_cluster",
     url_variable = "BROKER_TEST_DATABASE_URL",

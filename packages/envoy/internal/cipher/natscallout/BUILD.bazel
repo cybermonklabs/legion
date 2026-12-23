@@ -99,9 +99,6 @@ go_test(
     args = [
         "-test.skip",
         anchored(POSTGRES + CLUSTER),
-        # Its tests mostly wait (about 8.5 s of CPU in a 21 s run on two loaded CPUs), so it takes
-        # the four slots of CI's runner on fewer CPUs too, where its queue ran up to 29 s of the
-        # 30 s before the waits give up.
         "-test.parallel=4",
     ],  # keep
     embed = [":natscallout"],
@@ -567,8 +564,6 @@ go_test(
     }),
 )
 
-# POSTGRES, the tests that open a broker database, on a server that holds the broker's template
-# when it starts, so no test builds it under the binary's deadline while the others wait for it.
 # keep
 go_test_part(
     name = "natscallout_postgres_test",
@@ -582,10 +577,6 @@ go_test_part(
     services = ["postgres_broker_template"],
 )
 
-# CLUSTER, the tests that start a three-member cluster, each of which holds its parallel slot for
-# at least the cluster's route settle. They run all at once: together they used about 2 s of CPU
-# in a 10 s run on two loaded CPUs, and two slots queued one slow cluster behind another past the
-# 30 s before the waits give up.
 # keep
 go_test_part(
     name = "natscallout_cluster_test",

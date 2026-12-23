@@ -31,8 +31,6 @@ SERVICES = {
         },
         data = [],
     ),
-    # A server that holds the broker's storetest template when it starts
-    # (//bazel/postgres:broker_template_cluster), so a target that names it builds none in its tests.
     "postgres_broker_template": struct(
         label = "//bazel/postgres:server_broker_template",
         env = {

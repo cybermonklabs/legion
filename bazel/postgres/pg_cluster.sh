@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# The action of postgres_cluster (bazel/postgres/cluster.bzl): starts pg_server.sh's server on a new
-# cluster, has the writer write into it, writes into the cluster the settings pg_server.sh starts
-# its server with, stops the server and archives the cluster. An archive keeps the cluster's empty
-# directories, which the server needs at its start, and its modes.
 set -euo pipefail
 
 if [ "$#" -ne 6 ]; then
@@ -19,8 +15,6 @@ runfiles=$PWD/$pg_server.runfiles
 bin=$(dirname "$runfiles/$postgres")
 port=5432
 
-# The server listens on a Unix socket in work alone, so the action needs no network; work is under
-# /tmp because a socket's path holds at most 107 bytes, and the action's own directory is deeper.
 work=$(mktemp -d /tmp/pg-cluster.XXXXXX)
 server=
 cleanup() {
@@ -50,8 +44,6 @@ if ! env "$url_variable=postgres://postgres@/postgres?host=$work&port=$port" "$w
   exit 1
 fi
 
-# A server started on a copy of the cluster (pg_cluster_server.sh) reads these from
-# postgresql.auto.conf, so pg_server.sh stays the one place its settings are written.
 psql=("$bin/psql" -X -q -v ON_ERROR_STOP=1 -h "$work" -p "$port" -U postgres -d postgres)
 "${psql[@]}" -At -c "select format('alter system set %s = %L;', name, setting) from pg_settings
   where source = 'command line' and name not in ('port', 'listen_addresses', 'unix_socket_directories')" |
