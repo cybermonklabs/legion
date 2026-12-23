@@ -2,6 +2,9 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=subreaper.sh
+. "$root/scripts/e2e/lib/subreaper.sh"
+
 case_name=$1
 shift
 control=''
@@ -31,8 +34,6 @@ case "$case_name:$control" in
   *) printf 'Unknown control for %s: %s\n' "$case_name" "$control" >&2; exit 2 ;;
 esac
 
-# shellcheck source-path=SCRIPTDIR source=subreaper.sh
-. "$root/scripts/e2e/lib/subreaper.sh"
 # shellcheck source-path=SCRIPTDIR source=live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_ENGINEFAULT=1 LEGION_E2E_RIG_LEAVE_OUT="$control"
