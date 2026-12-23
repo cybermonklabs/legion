@@ -1,0 +1,5 @@
+kind: Added
+body: The daemon stores engine requests before sending them to Dispatch. A missing reply leaves a request pending with its original identifier and body. A refused request tells the issue's architect once.
+time: 2026-12-23T13:05:44Z
+custom:
+    Issue: INFRA-3570
