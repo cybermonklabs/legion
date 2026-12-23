@@ -1787,7 +1787,6 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
       const daysBefore = await historyPanel(page)
         .locator("[data-history-day]")
         .evaluateAll((days) => days.map((day) => day.getAttribute("data-history-day")));
-      // One read before the press, with Details' box standing still: where the page stands.
       const pageBefore = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
       await page.keyboard.press("Enter");
       await expect(entries, "the last press did not draw the earlier day's entries").toHaveCount(
@@ -1815,8 +1814,6 @@ test("a keyboard press of the history's last Show more leaves the focus in view"
         "the first entry the last press drew is not the first under its day's line"
       ).toHaveCount(0);
 
-      // Two reads once Details' box has stood still for two frames: where the press left the
-      // focus, and the view it left.
       const landed = await first.evaluate((entry) => {
         const active = document.activeElement;
         const box =
@@ -2074,7 +2071,6 @@ test("Show more whose page lands after a live update took away the control the r
     );
     const showMore = historyNextPage(page);
     await showMore.focus();
-    // Show more's name changes once its press is out, so the control is held by its element.
     const pressed = await showMore.elementHandle();
     if (pressed === null) throw new Error("the history draws no Show more that reads a page");
     await page.keyboard.press("Enter");
@@ -2245,8 +2241,6 @@ test("a link Show more focused that leaves the page as a live update draws its w
     await expectIssueReference(link, cited);
     await detailsStandStill(page, `the press of ${CONTROL_LABELS.show_more}`);
     await expect(link, "the focus left the link before the live update").toBeFocused();
-    // The focused link is held by its element, so the row can show that the words drawn again
-    // put a new link in its place.
     const focused = await link.elementHandle();
     const offsets = await scrollOffsets(page);
     const before = await offsets();
@@ -2336,7 +2330,6 @@ async function verifyGapDetection(
     await handsOff(page);
 
     const clip = await historyViewport(page);
-    // One instant's layout is what this measures: the gaps' places now, for the scroll below.
     const gap = await page.evaluate((clipBox) => {
       const entries = [
         ...document.querySelectorAll<HTMLElement>(
@@ -2372,7 +2365,6 @@ async function verifyGapDetection(
     }
 
     await scrollHistoryBy(page, gap.fromCenter);
-    // The centre is read at this instant on purpose: the hit test below probes exactly this point.
     const centre = await page.evaluate(
       ({ clipBox, root }) => {
         const history = document.querySelector(root);
@@ -3826,7 +3818,6 @@ function collaboratorsControl(page: Page): Locator {
 }
 
 async function boxOf(locator: Locator, what: string) {
-  // Each caller reads a place after the page settled, so one instant's box is the place it means.
   const box = await locator.boundingBox();
   if (box === null) throw new Error(`${what} has no box`);
   return box;
@@ -4520,7 +4511,6 @@ test("the address of a short reply under a long agents' turn keeps the reply in 
           { message: `at ${size.width} px the reply kept moving after its address landed it` }
         )
         .toBe(true);
-      // Read once the reply has stood still, so this one box is the place the keeper left it.
       const at = await marked.boundingBox();
       if (at === null) {
         outOfView.push(`at ${size.width} px the reply drew no box`);
@@ -4840,8 +4830,6 @@ test("what references the focused row opens from its facts, and each row leads t
       const [drawn] = await measureWords(long.getByRole("link"));
       expectWordsWhole(drawn, "the long comment's row");
       await expect(rows.getByRole("button"), "a row draws a control that cuts it").toHaveCount(0);
-      // The list's rows are drawn and settled: their count and the long comment's words were read
-      // above, so one read of their text is the state the row means to check.
       for (const text of await rows.allTextContents()) {
         for (const name of ["dispatch://", seeded.specSlug, "spec block", "#b-"]) {
           expect(
@@ -5064,8 +5052,6 @@ test("what references the focused row names each task that serves it by the task
           `no row names its task by the task's first line "${line}"`
         ).toHaveCount(1);
       }
-      // The rows are drawn and settled: each link was found by its line above, so one read of
-      // their text is the state the row means to check.
       for (const text of await rows.allTextContents()) {
         expect(text, "a task's row does not say what the task does for the statement").toContain(
           NODE_REFERENCES_WORDS.edges.serves
@@ -5174,8 +5160,6 @@ test("what references the focused row names a task whose block opens with long a
           `no row names its task by the task's first line "${line}"`
         ).toHaveCount(1);
       }
-      // The rows are drawn and settled: each link was found by its task's first line above, so
-      // one read of their text is the state the row means to check.
       for (const text of await rows.allTextContents()) {
         for (const markup of [":::", "{#", "serves=", "dispatch://"]) {
           expect(text, `a row of what references the statement draws "${markup}"`).not.toContain(
@@ -5794,8 +5778,6 @@ async function sweepPlace(browser: Browser, key: string, place: ReaderPlace): Pr
       blocked.y + blocked.height <= view.top,
       `${named}: Blocked by's foot stood at ${Math.round(blocked.y + blocked.height)} px, in the view from ${Math.round(view.top)}`
     ).toBe(true);
-    // The same settled place, read for the entries the view holds wholly: the rests below walk
-    // them, and a rest moves nothing unless a growth does.
     const entries = await historyEntries(page).evaluateAll(
       (all, shown) =>
         all
@@ -6977,7 +6959,6 @@ function readerPoint(page: Page, x: number, y: number, bottom: number): Promise<
 }
 
 async function entryTop(page: Page, id: string): Promise<number> {
-  // The row waited for the entry drawn before it reads this, so one instant's box is its box.
   const box = await historyPanel(page).locator(`[data-history-entry="${id}"]`).boundingBox();
   if (box === null) throw new Error(`the history draws no entry ${id}`);
   return box.y;
@@ -7037,12 +7018,10 @@ async function readTheBand(page: Page, runs: BandIssue): Promise<void> {
   const unread = runs.handoffs.find((id) => !first.ids.includes(id));
   if (unread === undefined) throw new Error("the first read asked for every handoff");
   const view = await historyViewport(page);
-  // The history was waited for visible above, so its box is drawn at this instant.
   const panel = await historyPanel(page).boundingBox();
   if (panel === null) throw new Error("the history has no box");
   const x = panel.x + panel.width / 2;
   const y = (view.top + view.bottom) / 2;
-  // Every handoff's line was drawn before the first read went out, so its place has a box now.
   const unreadTop = await historyPanel(page)
     .locator(`[data-handoff-line="${unread}"] ~ span`)
     .boundingBox();
@@ -7132,7 +7111,6 @@ async function readTheLeftIds(page: Page, large: BandIssue, every: boolean): Pro
       "the reads after the first do not ask for the left handoffs within one screen alone"
     ).toBeUndefined();
   }
-  // The four bodies were waited for drawn above, so the last entry has its box at this instant.
   const lastEntry = await historyPanel(page)
     .locator(`[data-history-entry="handoff:${large.handoffs.at(-1)}"]`)
     .boundingBox();

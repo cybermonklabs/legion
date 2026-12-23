@@ -452,8 +452,6 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
 test("a dead read claimant cannot publish after replacement", async ({ page }) => {
   const [source] = await seedSources([{ label: "claim", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
-  // A's held installation request owns its GraphQL slot. B uses Bob's own GitHub credential
-  // so the test orders file-claim replacement, not waits for the installation slot.
   await projectNaming(source.repo, "everyone");
   const bob = githubUsers.bob;
   await seedGithubLinking([withReads(bob, [source.repo])]);
@@ -511,8 +509,6 @@ async function validityAcrossHits(
 ) {
   const query = { blob: blobOf(source.commit, source.paths[0]), from: 10, to: 12 };
   const first = await readThroughBoth(context, source.repo, query, version);
-  // The second read comes `apart` ms after the first, so a hit that counts the remaining validity
-  // down answers that much less, and a hit that renewed it would answer the same or more.
   await sleep(apart);
   const second = await readThroughBoth(context, source.repo, query, version);
   return {
@@ -960,8 +956,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         const response = await answerThrough(route, version);
         const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
         interval = /^\d+$/.test(validity) ? Number(validity) : null;
-        // The response already carries its lifetime. Advance the recipient's clock past it
-        // before delivering the response so the browser receives an expired answer.
         await page.clock.runFor((interval ?? 0) + 1_500);
         await route.fulfill({ response });
       });

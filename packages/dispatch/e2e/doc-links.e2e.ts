@@ -747,14 +747,9 @@ async function readHold(run: Run, opened: Opened, bound: number, record: Tracked
         while (!stop.signal.aborted && Date.now() < stopAt) {
           await drawingHolds();
           if (first.at !== null) return;
-          // Paces this diagnostic re-read at `POLL_MS`, as `heldBy` does, and never past
-          // `stopAt`: it only records when a late reading caught up, and the page's own drawings
-          // alone decide whether the edit met its deadline.
           await sleep(Math.min(POLL_MS, Math.max(0, stopAt - Date.now())));
         }
       })();
-      // Caps the catch-up at `stopAt` even while one re-read is still out, and `finally` aborts
-      // it; the cap ends this diagnostic wait and never moves the drawing deadline.
       const ended = sleep(Math.max(0, stopAt - Date.now()), undefined, { signal: stop.signal });
       await Promise.race([polled, ended]);
     } finally {
@@ -793,8 +788,6 @@ async function trackOne(
           drawnAnew(run, record, drawn(snapshot))
       )?.at ?? null;
     const last = timing.history.at(-1);
-    // `drawn` reads the last snapshot of the history the recorder already handed back, not the
-    // live page, so nothing is left to wait for: an edit that held must still be drawn in it.
     if (heldAt !== null && (last === undefined || !drawnAnew(run, record, drawn(last)))) {
       failures.push(`${record.name}: drew the edit and then drew the earlier title`);
     }
@@ -1232,13 +1225,9 @@ async function secondLoad(run: Run): Promise<void> {
 async function hiddenWindow(run: Run, opened: Opened) {
   const from = opened.ledger.entries.length;
   await setHidden(opened.page, true);
-  // The check's own span: the tab stays hidden 35 s, past the app's 30 s staleness, so a read
-  // that keeps that staleness is stale by the time the tab shows again.
   await sleep(HIDDEN_MS);
   const shownAt = Date.now();
   await setHidden(opened.page, false);
-  // The check's own window: every request the page sends in the 10 s after the tab shows is
-  // read, and none it sends later is the focus's.
   await sleep(SHOWN_MS);
   await opened.ledger.finished();
   const sent = opened.ledger.entries.slice(from);
@@ -1795,8 +1784,6 @@ async function cut(
   );
   const left = restoreAt - Date.now();
   if (left > 0) {
-    // The check's own cut: the page stays offline 20 s from the moment it went offline and is
-    // restored on that schedule, whatever the writes inside the cut are still doing.
     await sleep(left);
   }
   const framesAtReturn = opened.ledger.frames.length;

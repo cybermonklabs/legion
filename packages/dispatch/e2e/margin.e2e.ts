@@ -137,8 +137,6 @@ test("the selection bar comments, suggests, and asks on marks that both users se
     await askComposer.locator('button[type="submit"]').click();
     const askCard = needsYouCards(alicePage).filter({ hasText: "Why fox?" });
     await expect(askCard).toBeVisible();
-    // A needs-you card carries `data-margin-item` beside its section (`CommentsTab.tsx`), so
-    // this read of the card the wait above saw is never null; the check only narrows the type.
     const askId = await askCard.getAttribute("data-margin-item");
     if (askId === null) {
       throw new Error("The selection-bar ask has no margin id.");
@@ -632,8 +630,6 @@ test("margin ask composer sends option choices that the inbox records as a selec
       hasText: "Which direction should we take?",
     });
     await expect(createdCard).toHaveAttribute("data-margin-item", /./);
-    // The assertion above waited for a non-empty `data-margin-item`, so this read is never null
-    // and the check below only narrows the type.
     const askId = await createdCard.getAttribute("data-margin-item");
     if (askId === null) {
       throw new Error("The created ask has no margin id.");
@@ -703,7 +699,6 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await expect(bobCard).toContainText("Because it is precise.");
     const timestamps = bobCard.locator("time");
     await expect(timestamps).toHaveCount(2);
-    // The count of two above waited for both of the card's timestamps, so one read lists them.
     for (const timestamp of await timestamps.all()) {
       await expect(timestamp).toHaveAttribute("datetime", /.+/);
     }
@@ -769,10 +764,8 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     const options = card.getByRole("group", { name: "Answer options" });
     await expect(options.getByRole("radio")).toHaveCount(4);
     await expect(card).toBeVisible();
-    // The wait above drew the card, and a drawn element has a box, so the box is there.
     const cardBox = await card.boundingBox();
     if (cardBox === null) throw new Error("the ask card has no layout box");
-    // The count of four radios above settled these rows: each radio stands inside its label.
     const rows = await options.locator("label").all();
     expect(rows).toHaveLength(4);
     for (const row of rows) {

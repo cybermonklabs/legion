@@ -435,13 +435,7 @@ test("hits that arrive after the reader has arrowed keep the highlight on the ro
     await expect(documents).toHaveCount(1);
     await expect(rows.filter({ hasNotText: /^Go to / })).toHaveCount(0);
     await expect(rows.first()).toBeVisible();
-    // The count above waited for this row, and a row's id is built from the action it runs
-    // (`search-option-action-<scope>-<id>`, `SearchPalette.tsx`), so it reads the same at any
-    // instant after.
     const documentsId = await documents.getAttribute("id");
-    // The bar filters the actions it read on the render that opened it by the words in the box,
-    // all in one render (`SearchPalette.tsx:429` and `:478-492`), so the render that drew the
-    // rows waited for above drew every row `go to` leads to.
     const ids = await rows.evaluateAll((options) => options.map((option) => option.id));
     await expect(input).toHaveAttribute("aria-activedescendant", ids[0] ?? "");
     for (let step = 0; step < ids.indexOf(documentsId ?? ""); step += 1) {
@@ -605,9 +599,6 @@ test("a row whose control has gone since the palette opened does nothing", async
 
     await reopen.click();
     await expect(dialog).toHaveCount(0);
-    // The margin the paragraph above describes: a PATCH the row might have written left in the
-    // task that closed the palette, so this window covers its dispatch alone, and the read below
-    // is the round trip that would have carried it.
     await sleep(100);
     expect((await getIssue(issue.key)).status).toBe("in_progress");
     expect(patches).toBe(0);

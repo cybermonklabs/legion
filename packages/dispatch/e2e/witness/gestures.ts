@@ -87,7 +87,6 @@ async function dragAcrossCells(page: Page, texts: readonly string[]): Promise<vo
     const cell = documentEditor(page).locator("th, td").filter({ hasText: text });
     await expect(cell).toHaveCount(1);
     await expect(cell).toBeVisible();
-    // The assertion above drew this unique cell; a drawn cell has its layout box now.
     const box = await cell.boundingBox();
     if (box === null) throw new Error(`the cell reading ${text} has no box`);
     return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -165,7 +164,6 @@ const dragText: Gesture = async ({ place, step }) => {
   const { cell, text } = editOf(step, "dragged-to-new-cell");
   const page = pageOf(place);
   await selectTextIn(page, documentEditor(page), text);
-  // selectTextIn just set this DOM selection, so its range's box is present at this read.
   const from = await page.evaluate(() => {
     const selection = window.getSelection();
     if (selection?.rangeCount !== 1) return null;
@@ -250,8 +248,6 @@ async function transaction(input: Input): Promise<void> {
 
 const headerRowDelete: Gesture = async ({ observed, place, step }) => {
   const { text } = editOf(step, "header-row-left-to-repair");
-  // One read is settled: view.dispatch applies the transaction and every transaction its plugins
-  // append, table repair's among them, before it returns, all inside this one evaluate.
   const promotion = await pageOf(place).evaluate((cell) => {
     const view = window.__unreadCaretView as unknown as EditorView | undefined;
     if (view === undefined) throw new Error("the writer page holds no document view");

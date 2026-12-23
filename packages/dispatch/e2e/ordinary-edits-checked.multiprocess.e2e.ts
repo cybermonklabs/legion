@@ -261,7 +261,6 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         b,
         async () => {
           await placeCaret(a.page, "after", "Insertion slot.");
-          // placeCaret waited for the selection to land, so one read of its block id is final.
           blockId = await handle.evaluate((mounted) => mounted.blockIdAtSelection());
           const retyped = await handle.evaluate(
             (mounted, { blockId, kind }) => blockId !== null && mounted.retypeBlock(blockId, kind),
@@ -749,7 +748,6 @@ test("the mounted editor's retype of a paragraph inside an ask into a callout is
   try {
     const handle = await mountedEditorHandle(a.page);
     await placeCaret(a.page, "after", body);
-    // placeCaret waited for the selection to land, so one read of its block id is final.
     const blockId = await handle.evaluate((mounted) => mounted.blockIdAtSelection());
     expect(blockId, "the caret stands in the ask's paragraph").not.toBeNull();
     if (blockId === null) return;

@@ -1114,7 +1114,6 @@ test("the Inbox card's reason field at 390 px shows a refusal of three findings 
       const field = card.getByLabel("Reason (required)");
       await expect(field).toHaveValue(/^Dispatch refused my approval/);
       const measured = async () => {
-        // expect.poll calls this again until the shape it wants holds, so one reading is safe here.
         const fit = await field.evaluate(reasonFit);
         const shape =
           fit.held <= fit.shown

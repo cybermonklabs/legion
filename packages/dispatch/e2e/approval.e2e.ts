@@ -735,9 +735,6 @@ test("reading an approved spec and moving the caret through its numbered list le
       await reader.keyboard.press(key);
     }
     await expect.poll(async () => (await getArtifactText(artifactID)).token).not.toBe(opened);
-    // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote for either update would leave the approval
-    // pinned to an older one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
@@ -775,9 +772,6 @@ test("an agent's comment on part of an identifier in an approved spec leaves its
       { anchor: { artifact: "spec", quote: "id column" }, body: "Is this indexed?" },
       session
     );
-    // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
-    // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     const artifact = await getArtifact(artifactID, { login: "alice" });
     expect(artifact.versions).toHaveLength(1);
@@ -820,9 +814,6 @@ test("rejecting a suggestion on part of an identifier in an approved spec leaves
     const approved = (await getArtifact(artifactID, { login: "alice" })).approval;
 
     await rejectSuggestion(suggestion.id, { login: "bob" });
-    // Settlement runs 250 ms after the room's last update (`DISPATCH_TEST_SETTLE_DELAY`,
-    // `e2e/run-server.sh`), and a version it wrote would leave the approval pinned to an older
-    // one. A second of real time is four of those windows.
     await sleep(SETTLED_MS);
     expect((await getArtifact(artifactID, { login: "alice" })).approval).toMatchObject({
       latest_version: approved?.version,
@@ -1362,8 +1353,6 @@ function boxWords(box: Box): string {
 }
 
 async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> {
-  // Every caller reads each row's mark words with a waiting `expect` before this, so the list has
-  // settled; the `null` branch only stops a row with no mark or key, which the expect below fails.
   const read = await inboxRow(page, row.id).evaluate(
     (element, { key, selectors }) => {
       const boxOf = (part: Element): Box => {

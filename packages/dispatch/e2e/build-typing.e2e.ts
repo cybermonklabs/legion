@@ -363,7 +363,6 @@ test("keys pressed through the build of a long document leave its text and caret
       await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
       during = await theCaretAtTheStartOf(page, paragraph(DURING_THE_BUILD));
       await theReaderPressesTheKeys(page);
-      // Each press above returned once the page had handled its key, so the record holds them all.
       pressed = await page.evaluate(() => window.__keysThroughTheBuild ?? []);
     } finally {
       await cpu.send("Emulation.setCPUThrottlingRate", { rate: 1 });

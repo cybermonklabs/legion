@@ -72,7 +72,6 @@ export async function settlesWithin<Value>(
   timeoutMs: number
 ): Promise<Bounded<Value>> {
   const cancellation = new AbortController();
-  // The watchdog ends an action whose renderer ignores Playwright's own deadline.
   const deadline = sleep(timeoutMs, { state: "timed-out" } as const, {
     signal: cancellation.signal,
   });
