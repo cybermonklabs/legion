@@ -80,7 +80,8 @@ private theorem tick {rules : Rules} (s : State)
       · rintro i ⟨kind, addr⟩ impossible
         cases kind <;> cases impossible
   exact .fleet s (.native (.tick s.fleet)) (by simp [State.keepsModeAt, unattached]) loose trivial
-    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) native drain
+    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule,
+      TimedFleet.ParentCapacityControls.childFailureEnqueue])) native drain
 
 /-- The buffered frame is timely, exact and stamped in the current active mode.
 A transient crash is not permission to discard it. -/

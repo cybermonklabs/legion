@@ -582,7 +582,7 @@ private theorem queuePendingOnAnswer (merge : OpaqueMerge.State) :
       (Nat.le_refl 0) (noAttemptBeforePending merge) rfl rfl
   refine .fleet s (.native actual) (by intro i missing; cases missing) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
-      Or.inl ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ ?_
+      Or.inl ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ ?_
   refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
     cases kind <;> try cases captured

@@ -345,7 +345,7 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
     ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl,
-      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ intentCapture
+      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ intentCapture
   have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
     refine ⟨trivial, trivial, ?_⟩
     intro a known
@@ -394,6 +394,7 @@ private theorem sameFleetBeforeFence {s t : State} {p e}
     exact .admission _ move keep gap permitted parent native drain
   | parent move keep gap permitted native drain =>
     exact .parent _ move keep gap permitted native drain
+  | dropChildFailureDuty => cases (‹ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem throughGrant (rules : Rules) (shape : rules = {} ∨ rules = growingRule)
     (merge : OpaqueMerge.State) :
@@ -475,7 +476,8 @@ private theorem lateBasisStep (rules : Rules) (merge : OpaqueMerge.State) :
     · rintro _ ⟨kind, _⟩ consumed
       cases kind <;> cases consumed
   exact .fleet s (.native raw) (by intro i h; cases h) rfl trivial
-    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule])) native drain
+    (Or.inr (by cases rules.parent <;> simp [ParentCapacityControls.removedRule,
+      ParentCapacityControls.childFailureEnqueue])) native drain
 
 private def withLateDuty (s : State) : State :=
   let f := NativeDuties.recordCheck s.fleet grantKey basisRow lateSubject (some .holds) 0
@@ -624,7 +626,8 @@ private theorem pendingReaderStep (merge : OpaqueMerge.State) :
       (Or.inl rfl) (List.mem_cons_self ..) rfl (by rintro ⟨_, _, impossible, _⟩; cases impossible) (Nat.le_refl 0))
       trivial ⟨⟨0, rfl⟩, admitted⟩) (Nat.le_refl 0) noLive rfl rfl
   refine liftCapture raw rfl rfl trivial
-    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl, Or.inl ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩⟩ ?_
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl, Or.inl ⟨returnedRow, rfl, rfl, rfl, rfl, rfl⟩,
+      fun _ _ _ known => by cases known⟩ ?_
   refine ⟨fun _ row read => ⟨row, read, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
     cases kind <;> try cases queued
@@ -1147,7 +1150,8 @@ theorem oldAuthoringWritesA1Ticket (merge : OpaqueMerge.State) :
       t.fleet.pending 3 grantTicket := by
   exact ⟨_, handoverFences merge, handoverSwitches merge, handoverReplies merge,
     .fleet (handoverReplied merge) (.native (a1TimedAuthoring merge)) (by intro i impossible; cases impossible)
-      rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl⟩
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl,
+        fun _ _ _ known => by cases known⟩
       (a1AuthoringCapture merge),
     ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl, rfl, rfl, rfl⟩
 
