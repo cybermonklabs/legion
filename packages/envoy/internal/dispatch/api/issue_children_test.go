@@ -162,8 +162,8 @@ func TestTheIssueChildrenAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The walk must use the parent index without reading a walked child again by key. The one
-// issues_pkey lookup permitted here is for a blocker named by an issue_links target.
+// The seed, recursive step and direct children use the parent index. The only other
+// issues read is a point lookup of the blocker named by an issue_links target.
 func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueChildrenFixture(t)
@@ -175,7 +175,11 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	// keyed on; a scan carrying no condition at all is the check above's to name.
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
 		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
-	requireChildrenIssueScans(t, plan)
+	parents, blockers, extra := childrenIssueScans(t, plan)
+	if parents != 3 || blockers != 1 || len(extra) != 0 {
+		t.Errorf("the children statement reads %d parent scans, %d blocker lookups and extra issues scans %v; want three parent scans, one blocker keyed by l.target_key, and no extra reads:\n%s",
+			parents, blockers, extra, plan)
+	}
 
 	const answer = `issues i join rollup r on r.root = i.key`
 	control := strings.Replace(issueChildrenStatement, answer, answer+`
@@ -184,33 +188,32 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 		t.Fatal("the control did not add a second read of a walked child")
 	}
 	controlPlan := planWithoutSeqScans(t, fixture.database, control, fixture.root)
-	explaintest.RequireControlFails(t, "a second read of a walked child", "the control",
-		"the blocker lookup from a second read of a walked child", controlPlan,
-		func(tb testing.TB) { requireChildrenIssueScans(tb, controlPlan) })
+	parents, blockers, extra = childrenIssueScans(t, controlPlan)
+	if parents != 3 || blockers != 1 || len(extra) != 1 || extra[0].Alias != "walked" {
+		t.Fatalf("the control must keep the three parent scans and the blocker lookup and add only the walked read; got %d parent scans, %d blocker lookups and extra issues scans %v:\n%s",
+			parents, blockers, extra, controlPlan)
+	}
+	t.Logf("the control adds an extra read of a walked child: %s keyed by %s", extra[0], extra[0].IndexCond)
 }
 
-func requireChildrenIssueScans(t testing.TB, plan json.RawMessage) {
+func childrenIssueScans(t *testing.T, plan json.RawMessage) (parents, blockers int, extra []explaintest.Node) {
 	t.Helper()
-	const index = "issues_parent_key"
-	walked, blocker := false, false
-	for _, scan := range explaintest.IndexScans(t, plan) {
-		switch scan.Index {
-		case index:
-			walked = true
-		case "issues_pkey":
-			if strings.Contains(scan.Cond, "l.target_key") {
-				blocker = true
-			} else {
-				t.Errorf("the children statement reads %s by %s, not a blocker target:\n%s", scan, scan.Cond, plan)
-			}
+	for _, scan := range explaintest.Nodes(t, plan) {
+		if scan.Relation != "issues" {
+			continue
+		}
+		switch {
+		case scan.Index == "issues_parent_key":
+			parents++
+		case (scan.Index == "issues_pkey" || scan.Index == "issues_key_project_key") &&
+			scan.Alias == "b" && scan.IndexCond == "(key = l.target_key)":
+			// key is the leading column of both indexes and identifies one issue.
+			blockers++
+		default:
+			extra = append(extra, scan)
 		}
 	}
-	if !walked {
-		t.Errorf("the children statement reads no issue through %s:\n%s", index, plan)
-	}
-	if !blocker {
-		t.Errorf("the children statement reads no blocker through issues_pkey keyed by l.target_key:\n%s", plan)
-	}
+	return parents, blockers, extra
 }
 
 // Each child of the issue read carries what it waits on and who holds it: the child waiting on

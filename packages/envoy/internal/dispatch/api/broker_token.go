@@ -62,9 +62,17 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed := authTimeOf(r.Context())
 		timed.start()
 		timed.name(credentialBrokerToken, nil, r)
-		actor, human, err := s.brokerTokenActor(r)
+		actor, minted, err := s.prepareBrokerTokenActor(r)
+		decided := resolvedCaller{actor: actor, err: err}
+		if err == nil {
+			if route, mounted := mountedRoute(r.Context()); mounted && route.decoded() {
+				decided.placeBrokerSession = true
+				decided.brokerMinted = minted
+			} else {
+				s.recordSessionProject(r, actor, minted)
+			}
+		}
 		timed.stop()
-		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
 	}
 }
@@ -243,7 +251,7 @@ var daemonTokenScopes = []string{model.ScopeLegionStatus}
 // credential's scopes. Read it, never write it: every such credential shares this one slice.
 var issueCreateScopes = []string{model.ScopeIssueCreate}
 
-// brokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
+// prepareBrokerTokenActor authenticates a caller presenting an access token the secrets broker issued,
 // under the DPoP scheme: the broker is asked whether the token is live and the caller is held to
 // the key that token is bound to (internal/ciphertoken). A verified caller is the session the
 // token names, acting for the person it names, or, where the broker names none, for the service
@@ -352,24 +360,24 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     class alone (proofStoreFault) and never the caller's jti or htu, as the Envoy
 //     listener logs the same failure of its own store (cmd/listener, brokerTokenReason's
 //     check_failed).
-func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
+func (s *server) prepareBrokerTokenActor(r *http.Request) (model.Actor, time.Time, error) {
 	if s.deps.BrokerTokens == nil {
-		return model.Actor{}, false, errNoBrokerConfigured()
+		return model.Actor{}, time.Time{}, errNoBrokerConfigured()
 	}
 	caller, minted, err := s.deps.BrokerTokens.VerifyMinted(r.Context(), r)
 	switch {
 	case err == nil:
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotActive,
+		return model.Actor{}, time.Time{}, errorf(apicode.BrokerTokenNotActive,
 			"the secrets broker does not hold this access token as live")
 	case errors.Is(err, ciphertoken.ErrKeyMismatch):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenKeyMismatch,
+		return model.Actor{}, time.Time{}, errorf(apicode.BrokerTokenKeyMismatch,
 			"the DPoP proof's key is not the key this access token is bound to")
 	case errors.Is(err, ciphertoken.ErrProofInvalid), errors.Is(err, ciphertoken.ErrNotPresented):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenProofInvalid,
+		return model.Actor{}, time.Time{}, errorf(apicode.BrokerTokenProofInvalid,
 			"the DPoP proof did not verify")
 	case errors.Is(err, ciphertoken.ErrNotASession):
-		return model.Actor{}, false, errorf(apicode.BrokerTokenNotASession,
+		return model.Actor{}, time.Time{}, errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it")
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		wait := s.deps.BrokerTokens.RetryAfter()
@@ -378,7 +386,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// The one rounding every bucket of internal/ratelimit's refusals carries, the broker's
 		// own 429s included, so a caller reads one wait the same way whichever refused it.
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		return model.Actor{}, false, refusal
+		return model.Actor{}, time.Time{}, refusal
 	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
 		// The introspection's error names the broker and how it failed, never the token or the
 		// proof (ciphertoken's introspect).
@@ -388,7 +396,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		if wait, named := ciphertoken.RetryAfter(err); named {
 			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
-		return model.Actor{}, false, refusal
+		return model.Actor{}, time.Time{}, refusal
 	default:
 		// The residue is Dispatch's own failure to run the check: the replay store did not record
 		// the proof, which ciphertoken reports as neither the broker's nor the caller's (its
@@ -399,10 +407,10 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		refusal := errorf(apicode.ProofStoreUnavailable,
 			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
 		refusal.retryAfter = 1
-		return model.Actor{}, false, refusal
+		return model.Actor{}, time.Time{}, refusal
 	}
 	if err := s.recordSessionToken(r.Context(), caller); err != nil {
-		return model.Actor{}, false, err
+		return model.Actor{}, time.Time{}, err
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
@@ -566,11 +574,16 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		writer = serviceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
-	// The session's own row: the project its token holds it to and its token's list
-	// (recordSessionProject), written once per session and token, and kept to the token the broker
-	// minted last.
-	s.recordSessionProject(r, actor, minted)
-	return actor, false, nil
+	return actor, minted, nil
+}
+
+// brokerTokenActor resolves an unwrapped request, which has no query gate to place its session.
+func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
+	actor, minted, err := s.prepareBrokerTokenActor(r)
+	if err == nil {
+		s.recordSessionProject(r, actor, minted)
+	}
+	return actor, false, err
 }
 
 // brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names

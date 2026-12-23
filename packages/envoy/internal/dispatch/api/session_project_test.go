@@ -192,6 +192,38 @@ func TestANamedTokenGivesItsSessionItsProject(t *testing.T) {
 	}
 }
 
+// A refused first request writes no session row. Correcting the query on that same token
+// and idempotency key both opens the outage and places the session.
+func TestAnOutageQueryRefusalDoesNotPlaceTheDaemonSession(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	step := legionOutagesTourSteps()[0]
+	route := tour.stepRoute(t, step)
+	request := step.Setup(t, tour)
+	project := request.Path["key"]
+	session := legionDaemonSessionPrefix + project
+	if _, held := readSessionRow(t, tour.database, session); held {
+		t.Fatalf("the fixture already placed %s", session)
+	}
+	const key = "place-daemon-after-query"
+	refused := request
+	refused.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+	response := tour.send(t, route, refused, key)
+	body := decodeBody[queryKeyUnknownBody](t, response)
+	if response.Code != http.StatusBadRequest || body.Code != "QUERY_KEY_UNKNOWN" || body.Key != "zz_undeclared" {
+		t.Fatalf("undeclared query key: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if _, held := readSessionRow(t, tour.database, session); held {
+		t.Errorf("the refused request placed %s", session)
+	}
+	if response := tour.send(t, route, request, key); response.Code != http.StatusOK {
+		t.Fatalf("corrected request with the same key: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if row, held := readSessionRow(t, tour.database, session); !held || row.project == nil || *row.project != project {
+		t.Errorf("the corrected request left session %s with project %v (row: %t); want %s", session, row.project, held, project)
+	}
+}
+
 // TestASessionKeepsItsFirstProject: once a token held to one project has given a session that
 // project, a later token held to another project changes it not, while its list still becomes the
 // row's.

@@ -76,8 +76,19 @@ const recordSessionProjectQuery = `
 	)
 	select (select project_key from token), (select project_key from written)`
 
+// placeBrokerSessionAfterQuery records placement only once a decoded route has accepted
+// the query. The outer token decision has already spent the proof and recorded its person tie.
+func (s *server) placeBrokerSessionAfterQuery(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok && caller.placeBrokerSession {
+			s.recordSessionProject(r, caller.actor, caller.brokerMinted)
+		}
+		handler(w, r)
+	}
+}
+
 // recordSessionProject writes the session's own row for actor, a session a proven broker token
-// names (brokerTokenActor) on the request r, which the broker minted at minted (the zero time
+// names (prepareBrokerTokenActor) on the request r, which the broker minted at minted (the zero time
 // where its answer carries no iat): the one project the token holds the session to, and the
 // token's list.
 //

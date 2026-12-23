@@ -427,6 +427,9 @@ type resolvedCaller struct {
 	actor model.Actor
 	human bool
 	err   error
+	// A decoded route places a verified broker session only after it admits the query.
+	placeBrokerSession bool
+	brokerMinted       time.Time
 }
 
 // resolvedCredential is the credential of the caller ctx carries (resolvedCallerKey) where that

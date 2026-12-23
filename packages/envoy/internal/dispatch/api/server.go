@@ -1580,6 +1580,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
 		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
+		handler = s.placeBrokerSessionAfterQuery(handler)
 		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
@@ -2581,6 +2582,10 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 		if lacked >= 0 {
 			refuseMissingScope(w, r, scopes[lacked], fmt.Sprintf(
 				"this request's credential does not hold the %s scope, which this route requires", scopes[lacked]))
+			return
+		}
+		if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); decided {
+			handler(w, r)
 			return
 		}
 		handler(w, r.WithContext(context.WithValue(
