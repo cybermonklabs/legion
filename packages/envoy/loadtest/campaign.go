@@ -363,11 +363,16 @@ type campaignEstimate struct {
 
 // campaignDump is one dump the campaign runs on: its copies, the plan that decided whether its
 // first wave keeps the headroom steps, and why its runs ended (Done), after which the next dump
-// owes what is left.
+// owes what is left. The dry run's dump may be a seed in place of a masked dump: SeedManifest, the
+// replay manifest kept under the state's inputs, names it by SeedSHA256, its parts in the file
+// store's SeedBucket, and Snapshot is the end of its replay window, which bounds none of its copies.
 type campaignDump struct {
 	Index        int             `json:"index"`
 	Bucket       string          `json:"bucket"`
 	Prefix       string          `json:"prefix"`
+	SeedManifest string          `json:"seed_manifest,omitempty"`
+	SeedBucket   string          `json:"seed_bucket,omitempty"`
+	SeedSHA256   string          `json:"seed_dump_sha256,omitempty"`
 	Snapshot     time.Time       `json:"snapshot"`
 	RulesChecked *time.Time      `json:"rules_checked"`
 	Copies       []*campaignCopy `json:"copies"`
@@ -1322,7 +1327,8 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		}
 	}
 	// A copy's build starts at its restore, at most 24 hours after the dump's snapshot: a copy whose
-	// restore would start later is void and makes nothing.
+	// restore would start later is void and makes nothing. A seed's data is made, not copied from
+	// production, so its snapshot bounds no copy.
 	_, by := copyWindow(d.Snapshot)
 	var prepared *campaignJob
 	var restores []*campaignJob
@@ -1330,7 +1336,7 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 		if cp.Role != campaignRolePrepare || cp.Dead != "" {
 			continue
 		}
-		if c.job(cp.Job) == nil && c.now().After(by) {
+		if c.job(cp.Job) == nil && d.SeedManifest == "" && c.now().After(by) {
 			if err := c.copyDied(d, cp, fmt.Sprintf("void: its restore would start at %s, past %s, 24 hours after the dump's snapshot", stampUTC(c.now()), stampUTC(by))); err != nil {
 				return err
 			}
@@ -2109,8 +2115,9 @@ var campaignSetFlags = []string{"--namespace", "--prepared", "--instance-part", 
 	"--instance-prefix", "--tool-configmap", "--tool-key", "--scratch-sql-image", "--prod-address", "--reuse-copy",
 	"--neighbour-profile", "--drop-neighbours", "--wave", "--run-kind", "--base-build", "--dispatch-image", "--dispatch-commit",
 	"--headroom", "--headroom-duration", "--prewarm", "--prewarm-duration", "--prewarm-at", "--prewarm-past-60", "--prewarm-past-60-size",
-	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--before-multiply-sql", "--shapes",
-	"--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix", "--start-by"}
+	"--prewarm-scope-bytes", "--warmup", "--duration", "--fault-delay", "--dump-bucket", "--dump-prefix", "--seed-manifest", "--seed-bucket",
+	"--before-multiply-sql", "--shapes", "--hub-claim-bytes", "--pause-after-measured", "--pause-max", "--mark-sql", "--guard-sql", "--neighbour-prefix",
+	"--start-by"}
 
 func (c *campaign) toolArgs() []string {
 	return append(c.scratchToolArgs(), "--prod-address", c.st.Config.ProdAddress)
@@ -2159,7 +2166,11 @@ func (c *campaign) copyArgs(d *campaignDump, cp *campaignCopy) ([]string, error)
 		"--storage-gb", strconv.FormatInt(cfg.CopyStorageGB, 10)}
 	args = append(args, diskArgs(cp.DiskType, c.copyIOPS(cp), c.copyThroughput(cp))...)
 	args = append(args, c.toolArgs()...)
-	args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix)
+	if d.SeedManifest != "" {
+		args = append(args, "--seed-manifest", d.SeedManifest, "--seed-bucket", d.SeedBucket)
+	} else {
+		args = append(args, "--dump-bucket", d.Bucket, "--dump-prefix", d.Prefix)
+	}
 	// Every restore is marked as the copy before anything else connects, and guarded before and after.
 	args = append(args, "--mark-sql", cfg.MarkSQL, "--guard-sql", cfg.GuardSQL, "--neighbour-prefix", cfg.NeighbourPrefix)
 	served := cp.Shapes
@@ -6161,7 +6172,7 @@ var campaignVersionFlagNames = []string{"recall-version-command", "recall-versio
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
 
 func campaignCommand(ctx context.Context, args []string, deps campaignDeps) error {
-	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -resume [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
+	fs := newCommandFlagSet("campaign", "-state <dir> -table <table.json> -dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339> <inputs...> | -state <dir> -table <table.json> -dry-run -seed-manifest <replay manifest> -seed-bucket <bucket> <inputs...> | -state <dir> -resume [-dump-bucket <bucket> -dump-prefix <prefix> -dump-snapshot <RFC 3339>] [-second-run NAME ...]",
 		`Runs the campaign of candidate Cloud SQL shapes at ten times from the issue pod, holding no Cloud SQL
 administration of its own: every copy, clone, instance step and replay is a Job in -namespace that
 cluster.sh run-job --create --own-names makes, named <campaign>-d<dump>-c<copy> or
@@ -6227,7 +6238,10 @@ carry. In order:
      dump's first wave, with -previous (the last report's next_dump, the owed runs alone), it
      decides whether the headroom steps fit; the campaign drops them too where a run's clone of a
      copy would come past that copy's --delete-after. A copy whose restore would start more than 24
-     hours after the dump's snapshot is void and makes nothing, and its runs go to the next dump. A
+     hours after the dump's snapshot is void and makes nothing, and its runs go to the next dump;
+     the dry run's seed (-seed-manifest), whose copies prepare restores from the seed's parts
+     (--seed-manifest, --seed-bucket) in place of a dump's prefix and copies at multiple 1, holds no
+     dump of production, so its snapshot, the end of its replay window, bounds no copy. A
      run's 24 hours run from its copy's ready time, its copy.json's ready_at (n4-48's from the
      prepared copy's, its move taking no place): each run reuses the copy.json of the copy it clones
      (--reuse-copy, the A' copy's for an A' run, the prepared copy's for every other run, n4-48's
@@ -6414,9 +6428,11 @@ server-code fix, with the version flags of the check their commit carries.`)
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
 	tablePath := fs.String("table", "", "the shape table: each shape, each case's ladder of larger tiers (ladders: {shared: [...], alone: [...]}, each tier run as CASE-VCPUS) and the fleet (required)")
-	dumpBucket := fs.String("dump-bucket", "", "the bucket of the masked dump (required to start; with -resume, a next dump's)")
+	dumpBucket := fs.String("dump-bucket", "", "the bucket of the masked dump (required to start but with -seed-manifest; with -resume, a next dump's)")
 	dumpPrefix := fs.String("dump-prefix", "", "the dump's prefix in -dump-bucket, dumps/<snapshot>/ (required with -dump-bucket)")
 	dumpSnapshot := fs.String("dump-snapshot", "", "the dump's snapshot, RFC 3339 (required with -dump-bucket)")
+	seedManifest := fs.String("seed-manifest", "", "with -dry-run, in place of -dump-bucket, -dump-prefix and -dump-snapshot, the named day's replay manifest whose seed (seed.dump_sha256) the dry run's copies restore and copy at multiple 1; the end of its replay window is the dump's snapshot, which bounds no copy")
+	seedBucket := fs.String("seed-bucket", "", "the file store's bucket that holds the seed's parts, each under files/sha256/<its SHA-256> (required with -seed-manifest)")
 	project := fs.String("project", "", "the Google project whose Cloud Logging and Cloud Monitoring hold the Jobs' logs and the instances' series (required)")
 	prodInstance := fs.String("prod-instance", "", "production's Cloud SQL instance, which must not start with -instance-prefix (required)")
 	prodAddress := fs.String("prod-address", "", "production's Cloud SQL address, which every Job's target guard refuses (required)")
@@ -6569,6 +6585,12 @@ server-code fix, with the version flags of the check their commit carries.`)
 		return fmt.Errorf("-poll must be above 0, not %s", *poll)
 	case (given["dump-bucket"] || given["dump-prefix"] || given["dump-snapshot"]) && !(given["dump-bucket"] && given["dump-prefix"] && given["dump-snapshot"]):
 		return errors.New("-dump-bucket, -dump-prefix and -dump-snapshot go together: the dump's bucket, prefix and snapshot")
+	case given["seed-manifest"] && (given["dump-bucket"] || given["dump-prefix"] || given["dump-snapshot"]):
+		return errors.New("-seed-manifest is the dry run's seed in place of a masked dump, so -dump-bucket, -dump-prefix and -dump-snapshot are refused beside it")
+	case given["seed-manifest"] != given["seed-bucket"]:
+		return errors.New("-seed-manifest and -seed-bucket go together: the replay manifest whose seed the dry run restores, and the file store's bucket that holds its parts")
+	case given["seed-manifest"] && !*dryRun:
+		return errors.New("-seed-manifest goes with -dry-run: the counted campaign runs on a masked dump, -dump-bucket, -dump-prefix and -dump-snapshot")
 	}
 	var snapshot time.Time
 	if given["dump-snapshot"] {
@@ -6850,7 +6872,8 @@ server-code fix, with the version flags of the check their commit carries.`)
 		}
 	} else {
 		if err := c.start(ctx, c.dir, given, campaignStart{
-			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, upArgs: *upArgsFile, replayArgs: *replayArgsFile,
+			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, snapshot: snapshot, seedManifest: *seedManifest, seedBucket: *seedBucket,
+			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
 			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
@@ -6895,6 +6918,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 type campaignStart struct {
 	table, bucket, prefix                 string
 	snapshot                              time.Time
+	seedManifest, seedBucket              string
 	upArgs, replayArgs, prepareArgs       string
 	aprimeSQL, neighbourProfile, headroom string
 	neighbourSchemaArgs                   string
@@ -6908,7 +6932,11 @@ type campaignStart struct {
 // directory's inputs, and writes its first state.
 func (c *campaign) start(ctx context.Context, dir string, given map[string]bool, in campaignStart) error {
 	cfg := in.config
-	required := []string{"table", "dump-bucket", "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
+	source := "dump-bucket"
+	if in.seedManifest != "" {
+		source = "seed-manifest"
+	}
+	required := []string{"table", source, "project", "prod-instance", "prod-address", "instance-prefix", "tool-configmap", "tool-key",
 		"namespace", "cluster-sh", "image", "dispatch-image", "base-commit", "up-args", "replay-args", "prepare-args", "copy-tier",
 		"copy-time", "clone", "warmup", "window", "degraded-mark-evidence", "rules-seed-dsn-file", "named-changes", "server-commit", "repo",
 		"neighbour-prefix", "mark-sql", "mark-source", "guard-sql", "guard-source"}
@@ -7099,6 +7127,17 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 			return err
 		}
 	}
+	dump := &campaignDump{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}
+	if in.seedManifest != "" {
+		m, _, err := readSeedManifest(in.seedManifest)
+		if err != nil {
+			return fmt.Errorf("-seed-manifest: %w", err)
+		}
+		if multiple := argAfterFlag(cfg.PrepareArgs, "--multiple"); multiple != "" && multiple != "1" {
+			return fmt.Errorf("-prepare-args gives --multiple %s: the seed is copied at multiple 1", multiple)
+		}
+		dump.Snapshot, dump.SeedBucket, dump.SeedSHA256 = m.Window.To.UTC(), in.seedBucket, m.Seed.DumpSHA256
+	}
 	inputs := filepath.Join(dir, "inputs")
 	if err := os.MkdirAll(inputs, 0o755); err != nil {
 		return err
@@ -7154,6 +7193,15 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.GuardSQL, err = keep(cfg.GuardSQL, "guard.sql"); err != nil {
 		return err
 	}
+	// cluster.sh's prepare records the manifest by its file name, so it is kept under its own.
+	if in.seedManifest != "" {
+		if err := os.MkdirAll(filepath.Join(inputs, "seed"), 0o755); err != nil {
+			return err
+		}
+		if dump.SeedManifest, err = keep(in.seedManifest, filepath.Join("seed", filepath.Base(in.seedManifest))); err != nil {
+			return err
+		}
+	}
 	// The check's first version: the psql reference's files, kept, or the Go test's own files at the
 	// server commit, which a dry run must have run with every input this campaign passes.
 	var version *campaignRecallVersion
@@ -7192,7 +7240,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	c.table = table
 	c.st = &campaignState{Schema: campaignSchema, ID: "c" + hex.EncodeToString(id), StartedAt: c.now(), Config: cfg, RecallVersions: versions,
-		Dumps: []*campaignDump{{Index: 1, Bucket: in.bucket, Prefix: in.prefix, Snapshot: in.snapshot, ServerCommit: cfg.ServerCommit}}, SecondRun: in.secondRun,
+		Dumps: []*campaignDump{dump}, SecondRun: in.secondRun,
 		FailureStops: map[string]string{}}
 	return c.save()
 }

@@ -2169,6 +2169,64 @@ func TestShapesReportJudgesTheWindowOnTheJudgesLinesWhereShapeJsonAgrees(t *test
 	}
 }
 
+func TestShapesReportHoldsASeedRunToItsOwnWindowAlone(t *testing.T) {
+	// A seed's run.json names the manifest's window end as its dump's snapshot, and the judge leaves
+	// both lines unmeasured on a seed.
+	const manifestEnd = "2026-10-01T00:00:00Z"
+	seed := func(name string, start time.Duration) testRun {
+		r := on(shared(name, 3000, passingLines()), manifestEnd, testCopy, "first", 1)
+		r.measures = append(r.measures, gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured))
+		built := at(t, "2026-12-01T06:00:00Z")
+		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_source_kind": copySourceSeed, "copy_build_started_at": built.Format(time.RFC3339),
+			"copy_ready_at": built.Add(4 * time.Hour).Format(time.RFC3339), "run_started_at": built.Add(4*time.Hour + start).Format(time.RFC3339)}}
+		return r
+	}
+	sum, _ := runShapesReportOn(t, seed("in-time", 3*time.Hour), seed("started-late", 25*time.Hour))
+	if s := shapeNamed(t, sum, "in-time"); s.Runs[0].Void || s.Runs[0].NextDump || s.CountedPasses != 1 || !strings.Contains(s.Runs[0].WindowFrom, shapeSeedCopyBound) {
+		t.Errorf("in-time: void=%v %q next_dump=%v %q counted_passes=%d window_from=%q, want a counted pass, posted as a seed's run with no copy-build bound: its copy was built two months after the manifest's window end, which bounds no seed",
+			s.Runs[0].Void, s.Runs[0].VoidReasons, s.Runs[0].NextDump, s.Runs[0].LateRule, s.CountedPasses, s.Runs[0].WindowFrom)
+	}
+	if r := shapeNamed(t, sum, "started-late").Runs[0]; !r.Void || r.VoidClass != voidRunStart || r.NextDump {
+		t.Errorf("started-late: void=%v class=%q next_dump=%v, want void for its start 25 h after its copy was ready, its own window holding on a seed", r.Void, r.VoidClass, r.NextDump)
+	}
+}
+
+func TestShapesReportPostsEachRunsStartAndStartByBesideTheJudgesLines(t *testing.T) {
+	ready := at(t, testDump1).Add(2 * time.Hour)
+	start, startBy := ready.Add(3*time.Hour), ready.Add(24*time.Hour)
+	run := func(name string, judge ...measure) testRun {
+		r := shared(name, 3000, passingLines())
+		r.measures = append(r.measures, judge...)
+		r.files = map[string]any{shapeRecordFile: map[string]any{"copy_build_started_at": testDump1, "copy_ready_at": ready.Format(time.RFC3339),
+			"run_started_at": start.Format(time.RFC3339), "start_by": startBy.Format(time.RFC3339)}}
+		return r
+	}
+	root := t.TempDir()
+	sum, _ := runShapesReportIn(t, root, nil, run("measured"),
+		run("unmeasured", gatedLine(measureRunReadyToStart, measureUnmeasured), gatedLine(measureCopySnapshotToBuild, measureUnmeasured)))
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name     string
+		measured bool
+	}{{"measured", true}, {"unmeasured", false}} {
+		r := shapeNamed(t, sum, c.name).Runs[0]
+		if r.RunStartedAt == nil || !r.RunStartedAt.Equal(start) || r.StartBy == nil || !r.StartBy.Equal(startBy) ||
+			r.JudgeRunStart == nil || r.JudgeCopyBuild == nil || (r.JudgeRunStart.Value != nil) != c.measured || (r.JudgeCopyBuild.Value != nil) != c.measured {
+			t.Errorf("%s: run_started_at %v, start_by %v, judge_run_start %+v, judge_copy_build %+v, want %s and %s beside both judge lines, measured %v",
+				c.name, r.RunStartedAt, r.StartBy, r.JudgeRunStart, r.JudgeCopyBuild, start, startBy, c.measured)
+		}
+		if !slices.ContainsFunc(strings.Split(string(md), "\n"), func(l string) bool {
+			return strings.Contains(l, r.Dir) && strings.Contains(l, start.Format(time.RFC3339)) && strings.Contains(l, startBy.Format(time.RFC3339)) &&
+				strings.Contains(l, string(measureUnmeasured)) != c.measured
+		}) {
+			t.Errorf("%s: %s has no row of run %s with its start %s and start-by %s beside the judge's lines (unmeasured: %v):\n%s", c.name, shapesReportMarkdownFile, r.Dir, start, startBy, !c.measured, md)
+		}
+	}
+}
+
 func TestShapesReportVoidsARunWhoseInstanceDiffersFromItsShape(t *testing.T) {
 	root := t.TempDir()
 	slow := specRun(t, "n4-48", 7000, passingLines())

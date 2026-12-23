@@ -118,15 +118,16 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 	return counts
 }
 
-// readCopySource is the database's source: the dump the restore recorded in it, or, where no
-// restore loaded it, a seed (a target of the run's own) or a database outside the pod (a Cloud SQL
-// target), whose snapshot is recoveryPoint and whose build start is buildStart. Such a source
+// readCopySource is the database's source: the dump or seed the restore recorded in it, or, where
+// no restore loaded it, a seed (a target of the run's own) or a database outside the pod (a Cloud
+// SQL target), whose snapshot is recoveryPoint and whose build start is buildStart. Such a source
 // records neither time of its own, and the judge reads both from copy.json, so a missing
 // recoveryPoint is refused rather than taken as now, which would read as a source made at the
 // copy's own start. A seed is made at its snapshot, so its build starts there unless the run gives
 // another start; a database outside the pod was made from its recovery point later, at a time only
 // the run knows, so it needs buildStart. A build that starts more than buildMaxAge after the
-// snapshot is refused.
+// snapshot is refused, but for a restored seed's: its data is made, not copied from production,
+// so no snapshot bounds its build.
 func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time) (copySource, error) {
 	src, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
@@ -156,6 +157,9 @@ func readCopySource(ctx context.Context, database *store.Store, target copyTarge
 			buildStart = recoveryPoint
 		}
 		src = copySource{Kind: kind, SnapshotTime: recoveryPoint.UTC(), BuildStartedAt: buildStart.UTC()}
+	}
+	if restored && src.Kind == copySourceSeed {
+		return src, nil
 	}
 	if err := checkBuildFresh(src.SnapshotTime, src.BuildStartedAt); err != nil {
 		return copySource{}, err

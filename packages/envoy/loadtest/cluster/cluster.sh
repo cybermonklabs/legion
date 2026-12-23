@@ -677,7 +677,8 @@
 #       dispatch-scratch-runner, which may create Jobs that run as the restore identity.
 #   cluster.sh prepare --namespace NS --instance-part PART --delete-after TIME [create's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
-#                  --prod-address IP --dump-bucket BUCKET --dump-prefix dumps/<snapshot>/ [restore's flags]
+#                  --prod-address IP (--dump-bucket BUCKET --dump-prefix dumps/<snapshot>/
+#                     | --seed-manifest FILE --seed-bucket BUCKET) [restore's flags]
 #                  --mark-sql FILE --guard-sql FILE --neighbour-prefix P
 #                  --private-projects KEYS|none [copy's --multiple, --baseline-*]
 #                  [--before-multiply-sql FILE]... [--neighbour-profile FILE --neighbour-schema FILE]
@@ -776,6 +777,27 @@
 #       dispatch-rank among them, before it serves. derive takes none: it starts no Dispatch. The
 #       instance's memory over each step is Cloud Monitoring's, which the issue pod reads over the
 #       step's times: the Job has no Google identity.
+#       --seed-manifest FILE (a schema 1 replay manifest, the named day's, whose seed the dry run
+#       copies) restores the manifest's seed in place of a dump: --seed-bucket BUCKET is the file
+#       store's bucket, which keeps each of the seed's parts under files/sha256/<its SHA-256>;
+#       --dump-bucket and --dump-prefix are refused beside it, and so are a manifest with no seed or
+#       a failed seed check and a --multiple other than 1, which it copies at (1 without it), each
+#       before the create. After up, loadgen replay-creator-sql must accept the seed's
+#       dump_sha256, the immutable fixture it prepares, or prepare stops before the restore. The
+#       restore Job is the dump's, as the restore identity, with no dump mounted and its /work sized
+#       for the seed's bytes; behind the same guards, loadgen restore -seed-manifest reads each part
+#       in the manifest's order from the bucket with the pod's identity, refuses a part the bucket
+#       does not give (the GET and the bucket's answer on one line of RUN_DIR/logs/restore.log, whose last lines prepare's error quotes), a
+#       part whose size or SHA-256 differs and joined parts that are not the seed's dump_sha256,
+#       before it loads anything, and records the seed as the copy's source (kind seed, the
+#       manifest's name, the dump's SHA-256, the end of the replay window as its snapshot, the
+#       restore's start). After the mark, replay-prepare's preparation of the seed, in the SQL pod
+#       behind the copy's guard (seed-fixture): the restored seed's migration held to the
+#       manifest's seed.migration, loadgen replay-creator-sql's statement, whose record must say it
+#       ran on that dump and changed LINUX's one creation event to person-seed, and the older id
+#       map moved under the names loadgen reads; then the head's migrate step and the copy as
+#       above. state.json's restore and prepare.json's seed ({manifest, dump_sha256, bucket,
+#       fixture_preparation}) name the seed; prepare.json's snapshot is null.
 #   cluster.sh derive --namespace NS --prepared NAME --instance-part PART --delete-after TIME [set's SHAPE flags]
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --shapes NAME[,NAME...] <up's flags but the database's>
@@ -1015,10 +1037,11 @@
 #       loadgen judge-input -base-build, and shape.json records base_build true with that
 #       sentence; it refuses --graph-bound and --prewarm-log-pattern, and, as a control, --headroom
 #       and --prewarm.
-#       The copy's build start and its ready time are the --reuse-copy copy.json's
-#       source.build_started_at and ready_at, copied as it gives them and never measured again;
-#       shape.json records them as copy_build_started_at and copy_ready_at (null where it gives
-#       none). --start-by T (a UTC time YYYY-MM-DDTHH:MM:SSZ, refused by name, and refused where that
+#       The copy's build start, its ready time and its source's kind are the --reuse-copy
+#       copy.json's source.build_started_at, ready_at and source.kind, copied as it gives them and
+#       never measured again; shape.json records them as copy_build_started_at, copy_ready_at and
+#       copy_source_kind (null where it gives none), the last telling a seed's copy, whose snapshot
+#       bounds no build, from a dump's. --start-by T (a UTC time YYYY-MM-DDTHH:MM:SSZ, refused by name, and refused where that
 #       copy.json names no ready_at or before it) is the latest the measured replay's warm-up may
 #       start (the campaign gives the copy's ready time plus 24 hours); shape.json records it as
 #       start_by (null without it), and run_started_at, the measured replay's warm-up start
@@ -2088,7 +2111,7 @@ SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after t
 # second: a run on a copy starts within 24 hours of the copy's ready time, so no
 # measured warm-up starts past it. A run that would is late from its own steps (shape_own_late,
 # SHAPE_OWN_LATE) and ends with SHAPE_OWN_LATE_EXIT, which no other end of shape uses.
-SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
+SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 # --graph-bound KIND>N|KIND>=N, each as given (GRAPH_BOUNDS, graph_bound_split), every
 # graph-walkable call's and pg-statements -meaning-graphs' -bound; and shape's --prewarm-log-pattern
 # (PREWARM_LOG_PATTERN_DEFAULT unless given).
@@ -2645,6 +2668,7 @@ declare -A PLACEHOLDER_KIND=(
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
   [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_PREFIX]=dump_prefix
+  [RESTORE_WORK]=volume [RESTORE_EPHEMERAL]=volume
   [SCRATCH_SQL_JOB]=pod [SCRATCH_SQL_RUN]=run [SCRATCH_SQL_IMAGE]=image [SCRATCH_SQL_ARGS]=scratch_args
   [SCRATCH_SQL_DEADLINE]=restore_deadline [SCRATCH_SQL_WAIT]=restore_deadline [SCRATCH_SQL_CONFIGMAP]=pod [SCRATCH_SQL_KEY]=secret_key
   [CATALOG_JOB]=pod [CATALOG_IMAGE]=image [CATALOG_DEADLINE]=restore_deadline
@@ -5010,13 +5034,14 @@ restore_pod_wait() {
 # shellcheck disable=SC2016 # expanded by the pod's sh
 RESTORE_PSQL='pq() { PGHOST=$DSN_HOST PGPORT=$DSN_PORT PGUSER=$DSN_USER PGPASSWORD=$DSN_PASSWORD PGSSLMODE=$DSN_SSLMODE psql -X -v ON_ERROR_STOP=1 -At "$@"; }'
 
-# restore_cloudsql_script: the restore pod's sh on a database outside the pod, its $1 to $3 the
-# dump's mount, its prefix and the jobs. Each step names itself in the log ("restore step: ..."),
-# and the first that fails ends it: the target guard on database postgres, which with
-# -restore-create admits it only while the server holds no database dispatch; create database
-# dispatch; the guard on dispatch; loadgen restore; and pg_stat_statements, which loadgen
-# pg-statements reads and only a database it was created in holds. Each guard's DSN is composed
-# from the pod's env into a mode-600 file, as the runner's are.
+# restore_cloudsql_script LOAD: the restore pod's sh on a database outside the pod, LOAD its loadgen
+# restore line (RESTORE_DUMP_LOAD: $1 to $3 the dump's mount, its prefix and the jobs;
+# RESTORE_SEED_LOAD: the manifest in the pod, the bucket and the jobs). Each step names itself in
+# the log ("restore step: ..."), and the first that fails ends it: the target guard on database
+# postgres, which with -restore-create admits it only while the server holds no database
+# dispatch; create database dispatch; the guard on dispatch; loadgen restore; and
+# pg_stat_statements, which loadgen pg-statements reads and only a database it was created in
+# holds. Each guard's DSN is composed from the pod's env into a mode-600 file, as the runner's are.
 restore_cloudsql_script() {
   copy_load_state
   # shellcheck disable=SC2016 # expanded by the restore pod's sh
@@ -5024,9 +5049,19 @@ restore_cloudsql_script() {
     'echo "restore step: the target guard on database postgres"' "$(copy_script "" postgres "-check-target -restore-create" "")" \
     'echo "restore step: create database dispatch"' "pq -d postgres -c 'create database dispatch'" 'rm -f "$f"' \
     'echo "restore step: the target guard on database dispatch"' "$(copy_script "" dispatch -check-target "")" \
-    'echo "restore step: loadgen restore"' '/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"' \
+    'echo "restore step: loadgen restore"' "$1" \
     'echo "restore step: create extension pg_stat_statements"' "pq -d dispatch -c 'create extension if not exists pg_stat_statements'"
 }
+
+# shellcheck disable=SC2016 # expanded by the restore pod's sh
+RESTORE_DUMP_LOAD='/work/loadgen restore -dump "$1" -dump-prefix "$2" -dsn-file "$f" -jobs "$3"'
+# shellcheck disable=SC2016 # expanded by the restore pod's sh
+RESTORE_SEED_LOAD='/work/loadgen restore -seed-manifest "$1" -seed-bucket "$2" -seed-dir /work -dsn-file "$f" -jobs "$3"'
+
+# RESTORE_WORK and RESTORE_EPHEMERAL: the restore pod's /work and its storage beside it, which a
+# dump read through its mount fits; a seed's restore sizes both for its joined dump
+# (restore_seed_run).
+RESTORE_WORK=1Gi RESTORE_EPHEMERAL=2Gi
 
 # RESTORE_READ_SCRIPT: the restore pod's read of what it loaded on a database outside the pod: the
 # source loadgen restore recorded, then database dispatch's size, one a line.
@@ -5039,13 +5074,13 @@ RESTORE_READ_SCRIPT=$RESTORE_PSQL$'\n'"pq -d dispatch -c 'select record::text fr
 # RUN_DIR/logs/restore.log, exit 1 and the restore Job deleted; state.json's restore then holds
 # started_at and no snapshot, which copy refuses until a restore finishes.
 restore_run() {
-  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false out step
+  local bucket=$1 prefix=$2 sa=$3 jobs=$4 values=() text job pod log rc=0 record size gib need claim volume cloudsql=false
   log=$RUN_DIR/logs/restore.log
   [ "$(state '.database // "incluster"')" != cloudsql ] || cloudsql=true
   text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
   mapfile -t values <<<"$text"
-  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" \
-    "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
+    "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL" "DUMP_BUCKET=$bucket" "DUMP_PREFIX=${prefix%/}") ||
     die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
   # On a database outside the pod nothing is stopped: no Dispatch serves an instance with no
   # database dispatch, and the restore's first guard refuses one that holds it.
@@ -5078,20 +5113,8 @@ restore_run() {
 
   if "$cloudsql"; then
     note "restore: in the restore's pod, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore of gs://$bucket/$prefix (-jobs $jobs) and pg_stat_statements; log $log"
-    copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" sh -c "$(restore_cloudsql_script)" sh \
-      "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs" </dev/null >"$log" 2>&1 || rc=$?
-    if ((rc == 0)); then
-      out=$(kube_read exec "$pod" -c restore -- sh -c "$RESTORE_READ_SCRIPT" </dev/null) || {
-        restore_delete
-        die "restore: reading the source the restore recorded (loadtest_restore.source) and database dispatch's size in the restore's pod failed"
-      }
-      record=$(sed -n 1p <<<"$out") size=$(sed -n 2p <<<"$out")
-    fi
-    restore_delete
-    if ((rc != 0)); then
-      step=$(sed -n 's/^restore step: //p' -- "$log" | tail -n1)
-      die "restore: the restore into instance $(state .cloudsql.instance) stopped at its step '${step:-before any step}' (exit $rc), so nothing after it ran; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
-    fi
+    restore_cloudsql_load "$pod" "$RESTORE_DUMP_LOAD" "$RESTORE_DUMP_MOUNT" "$prefix" "$jobs"
+    record=$RESTORE_RECORD size=$RESTORE_SIZE
   else
     # The DSN goes on the exec's standard input into a mode-600 file, never on a command line.
     note "restore: loadgen restore of gs://$bucket/$prefix into database dispatch (-jobs $jobs); log $log"
@@ -5133,6 +5156,71 @@ cat >"$f" || exit 1
     die "restore: the restored database at multiple $claim with 30% free needs a ${need}Gi claim, more than this run's $volume; bring the copy up again with --source-size-gib $gib --claim-multiple $claim"
 }
 
+# restore_cloudsql_load POD LOAD ARG...: restore_cloudsql_script LOAD in the restore's pod POD, each
+# ARG its $1 and on, its log RUN_DIR/logs/restore.log, then the source loadgen restore recorded and
+# database dispatch's size (RESTORE_READ_SCRIPT) into RESTORE_RECORD and RESTORE_SIZE; the restore
+# Job is deleted either way. A step that fails stops the command, naming it and the log's last
+# lines, where loadgen restore's refusal is.
+restore_cloudsql_load() {
+  local pod=$1 load=$2 log=$RUN_DIR/logs/restore.log rc=0 out step
+  shift 2
+  copy_exec "$pod" restore "the restore's pod $pod" -t "$RESTORE_SECONDS" sh -c "$(restore_cloudsql_script "$load")" sh "$@" </dev/null >"$log" 2>&1 || rc=$?
+  if ((rc == 0)); then
+    out=$(kube_read exec "$pod" -c restore -- sh -c "$RESTORE_READ_SCRIPT" </dev/null) || {
+      restore_delete
+      die "restore: reading the source the restore recorded (loadtest_restore.source) and database dispatch's size in the restore's pod failed"
+    }
+    RESTORE_RECORD=$(sed -n 1p <<<"$out") RESTORE_SIZE=$(sed -n 2p <<<"$out")
+  fi
+  restore_delete
+  if ((rc != 0)); then
+    step=$(sed -n 's/^restore step: //p' -- "$log" | tail -n1)
+    die "restore: the restore into instance $(state .cloudsql.instance) stopped at its step '${step:-before any step}' (exit $rc), so nothing after it ran; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  fi
+}
+
+# restore_seed_run MANIFEST BUCKET SA JOBS: restore_run's steps on a database outside the pod for
+# the replay manifest MANIFEST's seed in place of a dump (prepare --seed-manifest): the restore Job
+# as SA with no dump mounted, its /work sized for the seed's joined dump (seed.bytes in whole GiB,
+# and 1 GiB more) and its storage 1 GiB beyond that; loadgen and MANIFEST put in its /work,
+# MANIFEST under its own name, which the restore records; then restore_cloudsql_load with
+# RESTORE_SEED_LOAD, which reads the seed's parts from BUCKET. state.json's restore records the
+# seed: kind seed, the manifest's name, the dump's SHA-256 and the bucket, with the record's
+# snapshot (the end of the replay window), the restore's start and the database's size.
+restore_seed_run() {
+  local manifest=$1 bucket=$2 sa=$3 jobs=$4 name=${1##*/} values=() text job pod bytes gib
+  bytes=$(jq -er '.seed.bytes | select(type == "number" and . > 0)' "$manifest") ||
+    die "restore: the manifest $name names no seed.bytes, the size of the dump the restore's pod holds, so nothing was changed"
+  gib=$(((bytes + 1073741823) / 1073741824 + 1))
+  text=$(manifest_values) || die "restore: reading state.json's values for manifests/restore.yaml failed, so nothing was changed"
+  mapfile -t values <<<"$text"
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$sa" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
+    "RESTORE_WORK=${gib}Gi" "RESTORE_EPHEMERAL=$((gib + 1))Gi") ||
+    die "restore: rendering manifests/restore.yaml failed, so nothing was changed"
+  # shellcheck disable=SC2016 # $t is jq's variable
+  state_set '.restore = {started_at: $t}' --arg t "$(utc_now)"
+  copy_is_ours "the restore Job" ||
+    die "restore: refusing to create the restore Job: the lock does not give this run the copy (above)"
+  kube create -f - <<<"$job" >/dev/null ||
+    die "restore: kubectl create of the restore Job (manifests/restore.yaml) failed; if a killed restore left one behind, remove it with: kubectl -n $NS delete job -l $RUN_LABEL=$RUN,$ROLE_LABEL=restore"
+  pod=$(restore_pod_wait "$sa") || {
+    restore_delete
+    die "restore: the restore Job's pod did not run (above)"
+  }
+  if ! copy_is_ours "the restore's pod $pod" || ! kube cp "$LOADGEN" "$pod:/work/loadgen" -c restore >/dev/null ||
+    ! kube cp "$manifest" "$pod:/work/$name" -c restore >/dev/null; then
+    restore_delete
+    die "restore: copying loadgen and the manifest $name into the restore's pod $pod failed"
+  fi
+  note "restore: in the restore's pod $pod, as $sa with its /work ${gib}Gi for the seed's $bytes bytes, the target guard on database postgres of instance $(state .cloudsql.instance) (loadgen copy -check-target -restore-create), create database dispatch, the guard on dispatch, loadgen restore -seed-manifest $name of the seed's parts in gs://$bucket (-jobs $jobs) and pg_stat_statements; log $RUN_DIR/logs/restore.log"
+  restore_cloudsql_load "$pod" "$RESTORE_SEED_LOAD" "/work/$name" "$bucket" "$jobs"
+  [[ $RESTORE_SIZE =~ ^[0-9]+$ ]] || die "restore: database dispatch's size reads '$RESTORE_SIZE', not a number of bytes"
+  # shellcheck disable=SC2016 # $r, $b, $t and $z are jq variables
+  state_set '.restore = ($r | fromjson | {kind, seed_manifest, seed_dump_sha256, seed_bucket: $b, snapshot: .snapshot_time, build_started_at,
+      restored_at: $t, size_bytes: ($z | tonumber)})' --arg r "$RESTORE_RECORD" --arg b "$bucket" --arg t "$(utc_now)" --arg z "$RESTORE_SIZE"
+  note "restore done: the seed $(state .restore.seed_dump_sha256) of $name, its snapshot (the end of its replay window) $(state .restore.snapshot), the restore's start $(state .restore.build_started_at); database dispatch is $(awk -v b="$RESTORE_SIZE" 'BEGIN { printf "%.1f", b / 1073741824 }') GiB"
+}
+
 # sql_pod_up WHAT: the SQL pod, for WHAT: manifests/restore.yaml rendered with no dump, as the
 # namespace's default account, its psql reading the run's database outside the pod from its
 # # @cloudsql env; its pod into RESTORE_POD. It carries the restore Job's name and labels, so
@@ -5140,7 +5228,8 @@ cat >"$f" || exit 1
 sql_pod_up() {
   local what=$1 values=() job
   mapfile -t values < <(manifest_values)
-  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")") ||
+  job=$(render_manifest "$MANIFESTS/restore.yaml" "${values[@]}" "RESTORE_SERVICE_ACCOUNT=$SQL_POD_SERVICE_ACCOUNT" "RESTORE_DEADLINE=$(job_pod_deadline "$RESTORE_SECONDS")" \
+    "RESTORE_WORK=$RESTORE_WORK" "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL") ||
     die "$what: rendering the SQL pod (manifests/restore.yaml with no dump) failed"
   copy_is_ours "the SQL pod's Job" || die "$what: refusing to create the SQL pod's Job: the lock does not give this run the copy (above)"
   kube create -f - <<<"$job" >/dev/null ||
@@ -7663,32 +7752,38 @@ replay_prepare_start_dispatch() {
     die "deployment ${P}dispatch was not ready within $seconds s (kubectl -n $NS describe deployment ${P}dispatch says why)"
 }
 
-# replay_prepare_move_ids: the restored replay seed's id map and anchors under the names loadgen
-# reads. replay-seed writes them as public.loadtest_replay_ids and public.loadtest_replay_anchors,
-# the tables loadgen run -source replay, replay-check-seed and the replay's browser typing read; an
-# older seed dump holds them as loadtest.replay_ids and loadtest.replay_anchors, and the replay
-# stops at once on it. Such
-# a seed (loadtest.replay_ids and no public.loadtest_replay_ids) has both tables moved into public
-# under those names in one transaction, which drops the schema loadtest too unless it holds
-# anything else, and one note names the tables. Their columns and primary keys (kind, logged_id)
-# are the ones replay-seed creates. A seed with the public names is left as it is.
-replay_prepare_move_ids() {
-  local old sql gone left
-  old=$(psql_at dispatch "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null") ||
-    die "replay-prepare: reading where the restored seed keeps its id map failed"
+# replay_move_ids WHO READ WRITE: the restored replay seed's id map and anchors under the names
+# loadgen reads, WHO naming the command, READ SQL and WRITE SQL each one statement on its database
+# dispatch. replay-seed writes them as public.loadtest_replay_ids and
+# public.loadtest_replay_anchors, the tables loadgen run -source replay, replay-check-seed and the
+# replay's browser typing read; an older seed dump holds them as loadtest.replay_ids and
+# loadtest.replay_anchors, and the replay stops at once on it. Such a seed (loadtest.replay_ids
+# and no public.loadtest_replay_ids) has both tables moved into public under those names in one
+# transaction, which drops the schema loadtest too unless it holds anything else, and one note
+# names the tables. Their columns and primary keys (kind, logged_id) are the ones replay-seed
+# creates. A seed with the public names is left as it is.
+replay_move_ids() {
+  local who=$1 read=$2 write=$3 old sql gone left
+  old=$("$read" "select to_regclass('loadtest.replay_ids') is not null and to_regclass('public.loadtest_replay_ids') is null") ||
+    die "$who: reading where the restored seed keeps its id map failed"
   [ "$old" = t ] || return 0
   sql='begin; alter table loadtest.replay_ids set schema public; alter table public.replay_ids rename to loadtest_replay_ids;'
   sql+=' alter table loadtest.replay_anchors set schema public; alter table public.replay_anchors rename to loadtest_replay_anchors;'
   # shellcheck disable=SC2016 # SQL's dollar quotes
   sql+=' do $$ begin drop schema loadtest; exception when dependent_objects_still_exist then null; end $$; commit'
-  psql_write dispatch "$sql" >/dev/null ||
-    die "replay-prepare: moving the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
-  gone=$(psql_at dispatch "select to_regnamespace('loadtest') is null") ||
-    die "replay-prepare: reading whether the schema loadtest is left failed"
+  "$write" "$sql" >/dev/null ||
+    die "$who: moving the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors failed"
+  gone=$("$read" "select to_regnamespace('loadtest') is null") ||
+    die "$who: reading whether the schema loadtest is left failed"
   left='kept the schema loadtest, which holds other objects'
   [ "$gone" != t ] || left='dropped the schema loadtest, which held nothing else'
-  note "replay-prepare: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
+  note "$who: moved the seed's loadtest.replay_ids and loadtest.replay_anchors to public.loadtest_replay_ids and public.loadtest_replay_anchors, the names loadgen reads (the seed is older than their move into public), and $left"
 }
+
+# replay_prepare_move_ids: replay_move_ids on the copy's Postgres pod.
+replay_prepare_move_ids() { replay_move_ids replay-prepare replay_pod_at replay_pod_write; }
+replay_pod_at() { psql_at dispatch "$1"; }
+replay_pod_write() { psql_write dispatch "$1"; }
 
 # replay_prepare_run MANIFEST FROM_DIR: replay-prepare (see the header), on a manifest that its
 # caller has checked (replay_manifest_valid, replay_seed_refusal).
@@ -10435,7 +10530,8 @@ cmd_run_job() {
   # key of its own, is carried in a ConfigMap mounted read-only; the arg is rewritten to the mounted
   # path. Kubernetes holds the sum of a ConfigMap's values to 1 MiB, so a file over it, and files
   # over it together, are refused. recall's script finds its --check-input files beside it by their
-  # names, so those and the script keep theirs.
+  # names, so those and the script keep theirs, and so does prepare's --seed-manifest, whose name
+  # the seed's restore records as the copy's source.
   local mountdir=/etc/loadtest-run-job cmname=$name-files
   local -a rewritten=("${inner[@]}") found_flags=() found_files=() found_paths=()
   local i flag f size total=0 sizes="" key n path items='[]' sample_loadgen="" caller_exit_trap=""
@@ -10446,7 +10542,7 @@ cmd_run_job() {
         ;;
       --mix | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --webhook-rates | --background-base | \
         --hot-set-relations | --embed-query-delays | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql)
+        --mark-sql | --guard-sql | --seed-manifest)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]}
@@ -10475,7 +10571,7 @@ cmd_run_job() {
           n=$((n + 1)) key=$flag-$n
         done
         path=$key
-        [[ $flag != command-file && $flag != check-input ]] || path=$key/${f##*/}
+        [[ $flag != command-file && $flag != check-input && $flag != seed-manifest ]] || path=$key/${f##*/}
         found_flags+=("$key")
         found_files+=("$f")
         found_paths+=("$path")
@@ -11309,6 +11405,34 @@ step_job_files() {
     die "$CMD: loadgen job-files of $* in the step $name failed; they did not reach the Job's log"
 }
 
+# seed_check_opts CMD: the seed's flags from OPT, in place of the dump's (dump_check_opts), CMD
+# naming the command in each message: --seed-manifest (a schema 1 replay manifest whose seed is
+# there and passed its check, with a plain file name, which its restore records) and --seed-bucket
+# (required beside it), --dump-bucket and --dump-prefix refused beside them, --restore-service-account
+# and --jobs as the dump's; into SEED_MANIFEST, SEED_BUCKET, DUMP_SA and DUMP_JOBS. The seed is
+# copied at multiple 1: --multiple 1 where none is given, and any other refused.
+seed_check_opts() {
+  local cmd=$1 why
+  SEED_MANIFEST=${OPT[seed-manifest]} SEED_BUCKET=${OPT[seed-bucket]:-}
+  DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
+  [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}" ] ||
+    die "$cmd: --seed-manifest restores the seed in place of a dump, so --dump-bucket and --dump-prefix are refused beside it"
+  [ -n "$SEED_BUCKET" ] ||
+    die "$cmd: --seed-bucket <bucket> is required with --seed-manifest: the file store's bucket that holds the seed's parts, each under files/sha256/<its SHA-256>"
+  valid bucket "$SEED_BUCKET" || die "$cmd: --seed-bucket '$SEED_BUCKET' is not a bucket name"
+  [[ ${SEED_MANIFEST##*/} =~ ^[A-Za-z0-9._-]+$ ]] ||
+    die "$cmd: --seed-manifest '$SEED_MANIFEST' has no plain file name, which the seed's restore records"
+  replay_manifest_valid "$SEED_MANIFEST"
+  why=$(replay_seed_refusal "$SEED_MANIFEST") || die "$cmd: reading the seed of --seed-manifest '$SEED_MANIFEST' failed"
+  [ -z "$why" ] || die "$cmd: $why"
+  jq -e '.seed.bytes | type == "number" and . > 0' "$SEED_MANIFEST" >/dev/null 2>&1 ||
+    die "$cmd: --seed-manifest '$SEED_MANIFEST' names no seed.bytes, the size of the dump the restore's pod holds"
+  valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
+  [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
+  [ "${OPT[multiple]:-1}" = 1 ] || die "$cmd: --multiple ${OPT[multiple]} with --seed-manifest: the seed is copied at multiple 1"
+  OPT[multiple]=1
+}
+
 # prepare: the prepared copy at ten times on a new scratch instance, as one Job (prepare_run).
 cmd_prepare() {
   scratch_shape_split "$@"
@@ -11326,7 +11450,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after tool-configmap tool-key scratch-sql-image dump-bucket dump-prefix seed-manifest seed-bucket restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects neighbour-profile neighbour-schema graph-build-timeout mark-sql guard-sql neighbour-prefix" "$UP_BOOLEAN_FLAGS" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -11355,7 +11479,13 @@ cmd_prepare() {
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
-  dump_check_opts prepare
+  SEED_MANIFEST="" SEED_BUCKET="" PREPARE_SEED_FIXTURE=null
+  if [ -n "${OPT[seed-manifest]:-}" ]; then
+    seed_check_opts prepare
+  else
+    [ -z "${OPT[seed-bucket]:-}" ] || die "prepare: --seed-bucket goes with --seed-manifest: the file store's bucket that holds the seed's parts"
+    dump_check_opts prepare
+  fi
   copy_check_opts prepare true
   scratch_free prepare
   OPT[db-empty]=1
@@ -11369,9 +11499,11 @@ cmd_prepare() {
 # prepare_run PART DELETE_AFTER PRIVATE: prepare's steps, each timed into SCRATCH_STEPS: the tool's
 # create of an instance named from PART with SHAPE_ARGS (its full name and login Secret from the
 # tool's instance line); up on them, which opens nothing on the instance (--db-empty); the restore of
-# the dump, held to 24 hours before the restore's own start, whose own guard is the first to
-# open it; the restored size against the instance's disk (prepare_disk_check); the mark, before
-# anything else connects (prepare_mark); the head's migrate
+# the dump, held to 24 hours before the restore's own start, or of the seed (SEED_MANIFEST,
+# restore_seed_run, once loadgen replay-creator-sql takes its dump's SHA-256 into
+# SEED_CREATOR_SQL), whose own guard is the first to open it; the restored size against the
+# instance's disk (prepare_disk_check); the mark, before anything else connects (prepare_mark); on
+# the seed, its fixture preparation (prepare_seed_fixture); the head's migrate
 # step (prepare_migrate); each file of PREPARE_BEFORE in its order on dispatch behind a guard, with
 # whether it blocks writes (prepare_before_multiply); the database's settings and extensions, which
 # refuse a track_io_timing off (scratch_settings), after the create's flag set on where it was not
@@ -11400,10 +11532,17 @@ prepare_run() {
   scratch_up "$name"
   scratch_step up "$started"
   started=$(utc_ms)
-  restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
+  if [ -n "$SEED_MANIFEST" ]; then
+    SEED_CREATOR_SQL=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$(jq -r .seed.dump_sha256 "$SEED_MANIFEST")") ||
+      die "prepare: the seed $(jq -r .seed.dump_sha256 "$SEED_MANIFEST") of ${SEED_MANIFEST##*/} is not the immutable fixture loadgen prepares (loadgen replay-creator-sql refuses it, above), so nothing was restored"
+    restore_seed_run "$SEED_MANIFEST" "$SEED_BUCKET" "$DUMP_SA" "$DUMP_JOBS"
+  else
+    restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
+  fi
   scratch_step restore "$started"
   prepare_disk_check
   prepare_mark "$name"
+  [ -z "$SEED_MANIFEST" ] || prepare_seed_fixture
   prepare_migrate
   for i in ${PREPARE_BEFORE[@]+"${!PREPARE_BEFORE[@]}"}; do
     prepare_before_multiply "${PREPARE_BEFORE[i]}" "$((i + 1))"
@@ -11518,6 +11657,49 @@ prepare_mark() {
 prepare_guard_run() {
   sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -v "copy_host=$(state .cloudsql.host)" -v "prod_address=$(state .cloudsql.prod_address)" \
     -v "neighbour_prefix=$PREPARE_NEIGHBOUR_PREFIX" -v "instance_prefix=$SCRATCH_PREFIX" -f /work/guard.sql >>"$1" 2>&1
+}
+
+# prepare_seed_fixture: on the seed, after the mark and before the head's migrate step, the
+# preparation replay-prepare gives the seed, in the SQL pod behind the copy's guard, its psql's
+# output in RUN_DIR/logs/sql-seed-fixture.log: the restored seed's migration held to the
+# manifest's seed.migration; loadgen replay-creator-sql's statement (SEED_CREATOR_SQL), whose
+# record must say it ran on the restored dump (the restore's seed_dump_sha256) and changed LINUX's
+# one creation event to person-seed, kept as PREPARE_SEED_FIXTURE for prepare.json; and the older
+# id map moved under the names loadgen reads (replay_move_ids). Timed as seed-fixture; any failure
+# stops prepare, naming it.
+prepare_seed_fixture() {
+  local what="prepare: the seed's fixture preparation" log=$RUN_DIR/logs/sql-seed-fixture.log started before want sha
+  sha=$(state .restore.seed_dump_sha256) want=$(jq -r .seed.migration "$SEED_MANIFEST")
+  copy_guard "$what" ", so the seed was not prepared; its message is above"
+  started=$(utc_ms)
+  sql_pod_up "$what"
+  before=$(prepare_seed_sql 'select max(version) from schema_migrations') || {
+    restore_delete
+    die "$what: reading the restored seed's migration failed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  }
+  [ "$before" = "$want" ] || {
+    restore_delete
+    die "$what: the restored seed is at migration $before, the manifest says $want"
+  }
+  PREPARE_SEED_FIXTURE=$(prepare_seed_sql "$SEED_CREATOR_SQL") || {
+    restore_delete
+    die "$what: loadgen replay-creator-sql's statement failed on the restored seed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  }
+  jq -e --arg sha "$sha" '.ran == true and .seed_dump_sha256 == $sha and .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
+    <<<"$PREPARE_SEED_FIXTURE" >/dev/null 2>&1 || {
+    restore_delete
+    die "$what: the fixture preparation returned no verified changed-event record for the seed $sha: $PREPARE_SEED_FIXTURE"
+  }
+  note "$what: $PREPARE_SEED_FIXTURE"
+  replay_move_ids prepare prepare_seed_sql prepare_seed_sql
+  restore_delete
+  scratch_step seed-fixture "$started"
+}
+
+# prepare_seed_sql SQL: SQL on database dispatch in the SQL pod, its errors appended to
+# RUN_DIR/logs/sql-seed-fixture.log.
+prepare_seed_sql() {
+  sql_pod_psql "$SQL_POD_PSQL_SECONDS" dispatch -q -c "$1" 2>>"$RUN_DIR/logs/sql-seed-fixture.log"
 }
 
 # prepare_migrate: the head's build's migrate Job on database dispatch right after the restore
@@ -12073,7 +12255,8 @@ prepare_ready() {
 }
 
 # prepare_ship: prepare.json (the instance as the tool described it, whose name is the prepared
-# copy's; the dump's snapshot; each step's start and end; frozen_at, the copy server's now() once
+# copy's; the dump's snapshot, null for a seed, which seed names instead: its manifest's name, its
+# dump's SHA-256, its bucket and its fixture preparation (PREPARE_SEED_FIXTURE); each step's start and end; frozen_at, the copy server's now() once
 # the freeze's checkpoint ended (SCRATCH_FROZEN_AT); the mark (PREPARE_MARK), the guard's sha256 and
 # its end before and after the mark; the database's size, the meaning graphs dropped, the
 # run's --dispatch-env and the restore's start; the restored size against the disk (PREPARE_DISK); whether
@@ -12087,13 +12270,16 @@ prepare_ready() {
 prepare_ship() {
   local files=(instance.json copy.json hnsw-m1.json hnsw-m10.json prepare.json)
   [ -z "${OPT[neighbour-profile]:-}" ] || files+=(neighbour-seed.json)
-  # shellcheck disable=SC2016 # $i, $s, $steps, $fz, $mark, $gs, $gb, $ga, $z, $g, $e, $r, $t, $disk, $before, $set, $tio, $lg, $lgn and $dbs are jq's variables
+  # shellcheck disable=SC2016 # $i, $s, $seed, $fx, $steps, $fz, $mark, $gs, $gb, $ga, $z, $g, $e, $r, $t, $disk, $before, $set, $tio, $lg, $lgn and $dbs are jq's variables
   jq -n --slurpfile i "$RUN_DIR/instance.json" --arg s "$(state .restore.snapshot)" --argjson steps "$SCRATCH_STEPS" --argjson z "$SCRATCH_SIZE" \
+    --argjson seed "$(state '.restore | if .kind == "seed" then {manifest: .seed_manifest, dump_sha256: .seed_dump_sha256, bucket: .seed_bucket} else null end')" \
+    --argjson fx "${PREPARE_SEED_FIXTURE:-null}" \
     --argjson g "$PREPARE_GRAPH_DROP" --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --arg r "$(state .restore.build_started_at)" --arg t "$PREPARE_GRAPH_BUILD_TIMEOUT" \
     --argjson disk "$PREPARE_DISK" --argjson before "$PREPARE_BEFORE_WRITES" --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" \
     --argjson lg "$PREPARE_LARGEST_GRAPH" --arg lgn "$PREPARE_LARGEST_GRAPH_NOTE" --argjson dbs "$PREPARE_DATABASES" --arg fz "$SCRATCH_FROZEN_AT" \
     --argjson mark "$PREPARE_MARK" --arg gs "$(sha256sum <"${OPT[guard-sql]}" | cut -d' ' -f1)" --arg gb "$PREPARE_GUARD_BEFORE" --arg ga "$PREPARE_GUARD_AFTER" \
-    '{instance: $i[0], snapshot: $s, steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
+    '{instance: $i[0], snapshot: (if $seed == null then $s else null end), seed: (if $seed == null then null else $seed + {fixture_preparation: $fx} end),
+      steps: $steps, frozen_at: $fz, mark: $mark, guard_sha256: $gs, guard_before: $gb, guard_after: $ga,
       database_size_bytes: $z, meaning_graphs_dropped: $g, dispatch_env: $e, build_started_at: $r, graph_build_timeout: $t,
       disk: $disk, before_multiply: $before, settings: $set, track_io_flag: $tio, largest_graph: $lg, largest_graph_note: (if $lgn == "" then null else $lgn end),
       databases_before_neighbours: $dbs}' >"$RUN_DIR/prepare.json" ||
@@ -12543,13 +12729,15 @@ cmd_shape() {
   [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
 }
 
-# shape_start_opts REUSE: the copy's build start and ready time, REUSE's source.build_started_at and
-# ready_at as it gives them (empty where it gives none), into SHAPE_COPY_BUILD_START and
-# SHAPE_COPY_READY_AT; and --start-by, a UTC time YYYY-MM-DDTHH:MM:SSZ, into SHAPE_START_BY and
-# SHAPE_START_BY_S, refused by name where malformed, where REUSE names no ready time, or before it.
+# shape_start_opts REUSE: the copy's build start, ready time and source's kind, REUSE's
+# source.build_started_at, ready_at and source.kind as it gives them (empty where it gives none),
+# into SHAPE_COPY_BUILD_START, SHAPE_COPY_READY_AT and SHAPE_COPY_SOURCE_KIND; and --start-by, a UTC
+# time YYYY-MM-DDTHH:MM:SSZ, into SHAPE_START_BY and SHAPE_START_BY_S, refused by name where
+# malformed, where REUSE names no ready time, or before it.
 shape_start_opts() {
   local reuse=$1 by=${OPT[start-by]-} by_s ready_s
-  SHAPE_COPY_BUILD_START=$(jq -r '.source.build_started_at // empty' "$reuse") && SHAPE_COPY_READY_AT=$(jq -r '.ready_at // empty' "$reuse") ||
+  SHAPE_COPY_BUILD_START=$(jq -r '.source.build_started_at // empty' "$reuse") && SHAPE_COPY_READY_AT=$(jq -r '.ready_at // empty' "$reuse") &&
+    SHAPE_COPY_SOURCE_KIND=$(jq -r '.source.kind // empty' "$reuse") ||
     die "shape: --reuse-copy '$reuse' is not a copy.json"
   [ -n "${OPT[start-by]+set}" ] || return 0
   [[ $by =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && by_s=$(date -u -d "$by" +%s 2>/dev/null) && [ "$(hold_at "$by_s")" = "$by" ] ||
@@ -12850,27 +13038,28 @@ shape_pause() {
 # measured step (SHAPE_PAUSE, null without --pause-after-measured), and the measured warm-up: whether the
 # clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
 # replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
-# where the replay wrote none; with the copy's build start and ready time as its copy.json gives
-# them (null where it gives none), --start-by as given (null without it) and run_started_at, that
+# where the replay wrote none; with the copy's build start, ready time and source's kind as its
+# copy.json gives them (null where it gives none), --start-by as given (null without it) and run_started_at, that
 # record's start, when the run's replay began to send load.
 shape_record() {
   local bounds record max=$SHAPE_WARMUP_S
   [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
-  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max, $r, $cb, $cr and $sb are jq's variables
+  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max, $r, $cb, $cr, $ck and $sb are jq's variables
   jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
     --argjson max "$max" --argjson r "$record" --argjson hub "$SHAPE_HUB_CLAIM" --argjson pause "$SHAPE_PAUSE" \
-    --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg sb "$SHAPE_START_BY" \
+    --arg cb "$SHAPE_COPY_BUILD_START" --arg cr "$SHAPE_COPY_READY_AT" --arg ck "$SHAPE_COPY_SOURCE_KIND" --arg sb "$SHAPE_START_BY" \
     '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
       hub_claim: $hub, pause: $pause,
       warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
+      copy_source_kind: (if $ck == "" then null else $ck end),
       start_by: (if $sb == "" then null else $sb end), run_started_at: ($r.start // null)}
       + $late + $g' >"$RUN_DIR/shape.json" ||
     die "shape: writing $RUN_DIR/shape.json failed"

@@ -3562,8 +3562,7 @@ func TestCampaignDryRunRunsTheCheckThroughItsRoute(t *testing.T) {
 			t.Errorf("the dry run's copy %s's check record says %s (%v), want every value's source the head", cp.Key, b, err)
 		}
 	}
-	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so:
-	// each kind's T 9617, cap 6488 and R 9617.
+	// Where the head maps no constant the dry run passes check doc v2's stand-in values, named so.
 	standIns := func(tc *testCampaign) {
 		tc.start = dropFlags(tc.start, "-depth-constant")
 		for _, name := range testCheckNames {

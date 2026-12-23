@@ -133,10 +133,12 @@ const (
 	copySourceOutside = "outside"
 )
 
-// copySource is copy.json's source. For a restored dump the restore wrote it into the database
-// (restore.go), and the copy reads it from there; for a seed or a database outside the pod,
-// SnapshotTime and BuildStartedAt are the times the run gives. BuildStartedAt is the start of the
-// copy's build: the restore's start, or the creation of a database no restore loaded.
+// copySource is copy.json's source. For a restored dump or seed the restore wrote it into the
+// database (restore.go, restore_seed.go), and the copy reads it from there; for a seed no restore
+// loaded or a database outside the pod, SnapshotTime and BuildStartedAt are the times the run
+// gives. BuildStartedAt is the start of the copy's build: the restore's start, or the creation of a
+// database no restore loaded. A restored seed is named by its dump's SHA-256 and its replay
+// manifest's name; its SnapshotTime is the end of that manifest's replay window.
 type copySource struct {
 	Kind                 string     `json:"kind"`
 	SnapshotTime         time.Time  `json:"snapshot_time"`
@@ -144,6 +146,8 @@ type copySource struct {
 	DumpPrefix           string     `json:"dump_prefix,omitempty"`
 	ManifestSHA256       string     `json:"manifest_sha256,omitempty"`
 	ReleaseLastMigration string     `json:"release_last_migration,omitempty"`
+	SeedDumpSHA256       string     `json:"seed_dump_sha256,omitempty"`
+	SeedManifest         string     `json:"seed_manifest,omitempty"`
 	RestoredAt           *time.Time `json:"restored_at,omitempty"`
 }
 
