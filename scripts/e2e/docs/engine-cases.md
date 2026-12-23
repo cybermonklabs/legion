@@ -35,4 +35,5 @@ Use `--test-first` to apply a real child's status change before declaring the wa
 The control must print `FAIL`: the wait has not seen a child status change since it was declared.
 
 Run `scripts/e2e/engine-cases.sh engine-first-turn-receipt` with the same test database to check that a launch without a receipt sends no work.
-Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn. These cases do not crash a live daemon.
+Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn.
+These cases do not crash a live daemon.
