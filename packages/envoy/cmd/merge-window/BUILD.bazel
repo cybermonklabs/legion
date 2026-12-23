@@ -19,10 +19,10 @@ go_binary(
 
 go_test(
     name = "merge-window_test",
+    size = "small",
     srcs = ["main_test.go"],
     data = [":merge-window"],  # keep
     embed = [":merge-window_lib"],
-    # The test starts the command Bazel built (cmdtest's ENVOY_TEST_BINARIES), not a host go build.
     env = {"ENVOY_TEST_BINARIES": json.encode({
         "command": "merge-window",
         "binaries": [{

@@ -121,8 +121,6 @@ func (s *Service) report(final bool) {
 		level := slog.LevelWarn
 		message := "natscallout: refused NATS connections"
 		if counts[labelUnsealed] > 0 {
-			// A request in the clear means the hub's callout lost its curve key and every token
-			// and proof is crossing the wire unencrypted: said loudly.
 			level = slog.LevelError
 			message = "natscallout: refused NATS connections, among them requests that arrived in the clear: the hub's auth_callout names no xkey, so every token and proof crosses the wire unencrypted"
 		}

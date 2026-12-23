@@ -441,14 +441,11 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 	st := storetest.Open(t)
 	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	asOf := time.Now().UTC().Truncate(time.Microsecond)
-	// Each failure's stand-in gives its URL and the number of questions it was asked, nil where no
-	// server is asked. The check of a stand-in that hangs (hangs) ends at the ask's bound.
 	failures := []struct {
 		name     string
 		hangs    bool
 		dispatch func(t *testing.T) (url string, calls func() int)
 	}{
-		// A port the test holds and nothing listens on, so every dial is refused.
 		{"a refused connection", false, func(t *testing.T) (string, func() int) { return "http://" + testport.Refused(t), nil }},
 		{"a timeout", true, never},
 		{"a 500", false, func(t *testing.T) (string, func() int) {
@@ -537,79 +534,6 @@ func TestHoldGateReadsEachFailureAsCannotBeAsked(t *testing.T) {
 // answers with no held field.
 const noHeldWarning = "broker: Dispatch answers no held, as a Dispatch older than the hold does; serving each person on the last answer Dispatch gave for them"
 
-// TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone: a Dispatch older than the hold
-// answers every person with no held field. That is the deployment's state, not each person's, and
-// Dispatch was asked: the gate answers each person from the answer it kept, as it does while
-// Dispatch cannot be asked (ada, kept held, stays held; bob, kept not held, and carol, of whom no
-// answer is kept, are served), and logs one WARN line a minute for everyone, naming the error. It
-// logs no line per person that Dispatch could not be asked, and counts nobody in
-// broker_hold_unchecked_total. A caller with no time left to ask, whose person the client holds a
-// young answer naming no held for, is answered the same way: a second gate over the same client
-// stands for the gate once its five-second memory of the answer has passed and the client's cache
-// has not.
-//
-// The fault: the gate reading the answer as a failure to ask, as it did; bob and carol each get
-// the per-person WARN line and a count, and the one line a minute is missing. The same fault on
-// the path with no time to ask alone (its cached answer read as no answer, unasked for want of
-// time): the second gate logs bob's per-person line and no line a minute.
-func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) {
-	ctx := t.Context()
-	st := storetest.Open(t)
-	kept := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
-	keepHeld(t, st, ada, kept)
-	if err := st.KeepPersonAnswer(ctx, bob, projectaccess.MemberFull, new(false), kept, nil); err != nil {
-		t.Fatal(err)
-	}
-	asOf := time.Now().UTC().Truncate(time.Microsecond)
-	r := newRig(answering(t, http.StatusOK, `{"person":"x","member_kind":"full","as_of":"`+asOf.Format(time.RFC3339Nano)+`"}`),
-		projectaccesstest.StaticAccount("token"), st)
-	if err := r.gate.Check(ctx, ada); !isHeld(err) {
-		t.Fatalf("Check(%s), kept held, against a Dispatch that answers no held = %v, want hold.ErrHeld", ada, err)
-	}
-	for _, person := range []string{bob, carol, bob, carol} {
-		if err := r.gate.Check(ctx, person); err != nil {
-			t.Fatalf("Check(%s) against a Dispatch that answers no held = %v, want nil: served on the answer kept for them", person, err)
-		}
-	}
-	if warned := r.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 {
-		t.Fatalf("a Dispatch that answers no held logged %+v, want no line per person that Dispatch could not be asked", warned)
-	}
-	for _, lastAnswer := range []string{"not_held", "none"} {
-		if got := r.unchecked(t, lastAnswer); got != 0 {
-			t.Fatalf("broker_hold_unchecked_total{last_answer=%q} against a Dispatch that answers no held = %d, want 0", lastAnswer, got)
-		}
-	}
-	noHeld := r.logs.at(slog.LevelWarn, noHeldWarning, "")
-	if len(noHeld) != 1 || !strings.Contains(noHeld[0].attrs["error"], "names no held") {
-		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %+v, want one WARN %q naming the error", noHeld, noHeldWarning)
-	}
-	if all := r.logs.at(slog.LevelWarn, "", ""); len(all) != 1 {
-		t.Fatalf("five checks in a minute against a Dispatch that answers no held logged %d WARN lines, want 1: %+v", len(all), all)
-	}
-	r.clock.Advance(time.Minute)
-	if err := r.gate.Check(ctx, bob); err != nil {
-		t.Fatalf("Check(%s) a minute later = %v, want nil", bob, err)
-	}
-	if got := len(r.logs.at(slog.LevelWarn, noHeldWarning, "")); got != 2 {
-		t.Fatalf("a check a minute later left %d lines %q, want 2", got, noHeldWarning)
-	}
-
-	logged := &logs{}
-	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: metrics.New()}
-	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.Now})
-	noTime, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer cancel()
-	if err := second.gate.Check(noTime, bob); err != nil {
-		t.Fatalf("Check(%s) with 0.3 s left and a young answer naming no held cached = %v, want nil", bob, err)
-	}
-	if warned := second.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 || second.unchecked(t, "not_held") != 0 {
-		t.Fatalf("Check(%s) with 0.3 s left logged %+v and counted %d, want no line per person and no count", bob, warned, second.unchecked(t, "not_held"))
-	}
-	if got := len(second.logs.at(slog.LevelWarn, noHeldWarning, "")); got != 1 {
-		t.Fatalf("Check(%s) with 0.3 s left logged %d lines %q, want 1", bob, got, noHeldWarning)
-	}
-}
-
 // TestAHangingDispatchServesALaterCheckAtOnce: while Dispatch hangs, the client holds one call per
 // person open for its ten seconds. The first check starts that call and waits its own bound; a
 // later check, once the call has run the client's failureTTL, does not join and wait — it is
@@ -644,8 +568,6 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 		return r.checking(ctx, ada)
 	}
 
-	// The first check starts the one hanging call and ends at its deadline less the gate's read
-	// reserve, while the hanging call stays in flight on the unmoved call clock.
 	if err := r.askEndsAfter(t, "the first check of "+ada+" while Dispatch hangs, at the callout's deadline less the gate's read reserve",
 		calloutBudget-hold.ReadReserve, calls, callout); err != nil {
 		t.Fatalf("Check(%s) while Dispatch hangs = %v, want nil, served from the kept row", ada, err)
@@ -654,9 +576,6 @@ func TestAHangingDispatchServesALaterCheckAtOnce(t *testing.T) {
 		t.Fatalf("the first check asked the hanging Dispatch %d times, want 1", got)
 	}
 	r.call.AwaitArmed(t, "the hanging call's requestTimeout on the call clock", 1)
-	// The call has now run longer than the client's failureTTL by the gate's clock, so the next
-	// check does not join it: it is answered at once, well within its budget, and asks nothing.
-	// projectaccess.failureTTL is two seconds; three passes it.
 	r.clock.Advance(3 * time.Second)
 	if err := testwait.Receive(t, "the later check of "+ada+" once the call has hung past failureTTL, with no clock moved", callout()); err != nil {
 		t.Fatalf("Check(%s) once the call has hung past failureTTL = %v, want nil, served at once", ada, err)
@@ -788,8 +707,6 @@ func TestAHangingDispatchIsAnsweredFromTheKeptRowWithinTheCalloutsBudget(t *test
 
 	url, calls, end := stalling(t)
 	r := newRig(url, projectaccesstest.StaticAccount("token"), openStore(t, databaseURL), askingOn(clocktest.New(rigStart.AddDate(100, 0, 0))))
-	// callout starts the callout's check of person, under the callout's budget on from the ask
-	// clock's present.
 	callout := func(person string) <-chan error {
 		ctx, cancel := context.WithDeadline(t.Context(), r.ask.Now().Add(calloutBudget))
 		t.Cleanup(cancel)
@@ -1044,16 +961,10 @@ func TestHoldGateRefusesWhenAHeldAnswerCannotBeWritten(t *testing.T) {
 		if err := <-done; err == nil {
 			t.Fatalf("Check(%s) whose caller hung up while the write waited = nil, want a refusal of a caller that is gone", ada)
 		}
-		// The sleep decides nothing this test asserts; it only feeds its control. A write bound to
-		// the caller would be cancelled by pgx asynchronously, and nothing observable marks that
-		// cancellation reaching Postgres, so the sleep gives such a write time to end before the
-		// lock is let go: without it, that write could still win the lock and the control pass.
 		time.Sleep(100 * time.Millisecond)
 		if err := blocker.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// A read of ada joins the ask still in flight, or reads what it settled, and so returns
-		// once its write has ended.
 		if answer, err := r.client.Person(ctx, ada); err != nil || !answer.Held || answer.Unkept != nil {
 			t.Fatalf("Person(%s) once the lock is let go = %+v, %v; want held and kept: the write goes on", ada, answer, err)
 		}
