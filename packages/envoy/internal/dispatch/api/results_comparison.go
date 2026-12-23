@@ -1600,6 +1600,9 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	repo, read := c.readThroughRepository(ctx, result)
 	switch read {
 	case delivery.RepositoryReadFailed:
+		if errors.Is(c.defaults[repo].err, delivery.ErrTokenMint) {
+			return false
+		}
 		c.discoveryFailed(issue, repo, c.defaults[repo].cause(repo))
 		return true
 	case delivery.RepositoryUnseen:
