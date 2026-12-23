@@ -2618,33 +2618,35 @@ test("a retired decision whose readiness is held while its refused room is tried
       const liveText = (url: URL) =>
         url.pathname === `/api/v1/artifacts/${seeded.artifactId}/text` &&
         !url.searchParams.has("blocks");
-      let admissionRefused: Promise<unknown> | undefined;
+      let refusals = 0;
       if (refused === "admission") {
-        await page.route(liveText, (route) =>
-          route.request().method() === "GET"
-            ? route.fulfill({
-                json: { code: "DOCUMENT_RETIRED", error: "The document was retired." },
-                status: 409,
-              })
-            : route.fallback()
-        );
-        admissionRefused = page.waitForResponse(
-          (response) => liveText(new URL(response.url())) && response.status() === 409
-        );
+        await page.route(liveText, (route) => {
+          if (route.request().method() !== "GET") return route.fallback();
+          refusals += 1;
+          return route.fulfill({
+            json: { code: "DOCUMENT_RETIRED", error: "The document was retired." },
+            status: 409,
+          });
+        });
       }
       const marks = await pressWithMarks(page, landing, seeded.row);
       const pane = inboxPane(page);
-      if (admissionRefused === undefined) {
+      if (refused === "socket") {
         await expect
           .poll(() => rooms().length, {
             message: "SETUP: the page tries the retired document's room with its readiness held",
           })
           .toBeGreaterThan(0);
       } else {
-        await admissionRefused;
+        // The document fails only once the read and its two retries are refused (`queryRetry`).
+        await expect
+          .poll(() => refusals, {
+            message: "SETUP: the live text read and its two retries are refused",
+          })
+          .toBeGreaterThanOrEqual(3);
       }
-      // Past the settle timer and the read grace, a fallback built over the held readiness would
-      // show.
+      // Past the settle timer and the read grace, and past the failure of a refused admission, a
+      // fallback built over the held readiness would show.
       await pause(PAST_SETTLE_AND_GRACE_MS);
       await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
       await expectNothingToActOn(pane);
