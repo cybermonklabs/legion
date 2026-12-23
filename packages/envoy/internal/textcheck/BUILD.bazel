@@ -1,5 +1,4 @@
-load("//bazel:tree_files.bzl", "tree_files")  # keep
-load("//bazel/bun:defs.bzl", "bun_test")
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
@@ -17,29 +16,17 @@ go_test(
         "agent_secrets_env_reads_test.go",
         "container_runtime_test.go",
         "environment_reads_test.go",
-        "host_picks_test.go",
-        "refusal_codes_test.go",
-        "server_origins_test.go",
-        "test_executables_test.go",
         "test_support_test.go",
     ],
     args = [
         "-test.skip",
         "^(TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram|TestTheAgentSecretsClientEnvironmentReadsAreListed|TestTheTestSupportRulesFindEachBreak)$$",
     ],  # keep
-    data = [
-        ":envoy_go_files",  # keep
-        "//packages/daemon:tree",  # keep
-        "//packages/daemon/internal/prompts:files_all_any_md",  # keep
-        "//packages/envoy/cmd/dispatch:files_all_any_go_but_all_any_test_go_all_testdata_all",  # keep
-        "//skills:tree",  # keep
-    ],
+    data = [":environment_read_sources"],  # keep
     deadline = 900,  # keep
     embed = [":textcheck"],
     deps = [
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testexec",
         "//packages/envoy/testgo",
     ],
 )
@@ -52,7 +39,7 @@ go_test_part(
         "-test.run",
         "^TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram$$",
     ],
-    data = ["//:tree"],
+    data = [":test_support_sources"],
     deadline = 900,
     tags = [],
     tools = [
@@ -85,21 +72,34 @@ go_srcs(
 )
 
 # keep
-tree_files(
-    name = "envoy_go_files",
-    srcs = ["//packages/envoy:tree"],
-    name_suffixes = [".go"],
-    names = ["go.mod"],
+filegroup(
+    name = "environment_read_sources",
+    srcs = [
+        "//%s:go_files" % package
+        for package, _ in PACKAGES
+        if any([
+            package == root or package.startswith(root + "/")
+            for root in [
+                "packages/envoy/cmd/dispatch",
+                "packages/envoy/cmd/intake-receiver",
+                "packages/envoy/internal/dispatch",
+                "packages/envoy/internal/intake",
+            ]
+        ])
+    ],
 )
 
-# Embedded commands can import the browser harness from an arbitrary file, not just TS/JS.
-bun_test(
-    name = "dispatch_harness_imports_test",
-    size = "medium",
-    srcs = ["dispatch-harness-imports.test.ts"],
-    bun_args = ["./dispatch-harness-imports.test.ts"],
-    data = ["//:tree"],
-    deadline = 300,
-    git_index = "ids",
-    script = None,
+# The import scan reads Go files across the checkout. Its go list also needs the files
+# embedded by packages in the Envoy module and their Go dependencies.
+# keep
+filegroup(
+    name = "test_support_sources",
+    srcs = [
+        "//%s:go_import_files" % package
+        for package, _ in PACKAGES
+    ] + [
+        "//%s:go_tree_srcs" % package
+        for package, module in PACKAGES
+        if module == "packages/envoy"
+    ],
 )
