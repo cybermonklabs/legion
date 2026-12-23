@@ -1,0 +1,89 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "disposition": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EnginePlanDisposition"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "last_movement_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "merges": {
+      "type": "boolean"
+    },
+    "needs": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkTaskNeed"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "open_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkOpenRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EngineEventPullRequest"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/EngineWorkStep"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sub_owner": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineWorkSubOwner"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task_id",
+    "state",
+    "disposition",
+    "needs",
+    "sub_owner",
+    "merges",
+    "steps",
+    "pull_requests",
+    "last_movement_at",
+    "open_requests"
+  ],
+  "type": "object"
+}

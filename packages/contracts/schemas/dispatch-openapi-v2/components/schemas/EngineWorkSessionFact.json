@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cause": {
+      "type": "string"
+    },
+    "fact_id": {
+      "type": "string"
+    },
+    "recorded_at": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "session_attempt": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "fact_id",
+    "session_attempt",
+    "request_id",
+    "role",
+    "state",
+    "cause",
+    "session_id",
+    "recorded_at"
+  ],
+  "type": "object"
+}

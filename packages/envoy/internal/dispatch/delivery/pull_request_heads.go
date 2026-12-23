@@ -597,6 +597,13 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			return headWritten{}, fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
+	if broker != nil && head.State != "open" {
+		finalized, err := finalizePullRequest(ctx, tx, broker, head.Repo, head.Number)
+		if err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+		written.moved = append(written.moved, finalized...)
+	}
 	// The last statement before the commit: the delivery row's change trigger takes the change
 	// log's lock, which a writer takes only in its last statement (lockChangesStatement).
 	if applied && head.AttributionComplete {
@@ -3553,8 +3560,13 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// (envelopeHeadState), which leaves the row unread for the next pass too. headLaidRules decides
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
+	if state == "merged" && payload["action"] == "closed" {
+		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil && !cannotSeeRepository(err) {
+			in.tuning.log.Warn("dispatch delivery: seed a protected default before finalizing", "repo", repoFull, "error", err)
+		}
+	}
 	var checkedAt *time.Time
-	if attributed.complete && stated {
+	if attributed.complete && stated && (state != "merged" || (payload["base_ref"] != "" && payload["merge_commit_sha"] != "")) {
 		now := time.Now()
 		checkedAt = &now
 	}

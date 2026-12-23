@@ -10,7 +10,9 @@ function workPath(context: CommandContext): string {
 
 function jsonAnswer(answer: RouteAnswer): DispatchToolResult {
   if (!("payload" in answer)) throw new Error("Dispatch did not return a JSON work record answer.");
-  return { text: JSON.stringify(answer.payload, null, 2), details: {} };
+  const refused = typeof answer.payload === "object" && answer.payload !== null &&
+    "answer" in answer.payload && answer.payload.answer === "refused";
+  return { text: JSON.stringify(answer.payload, null, 2), details: {}, refused };
 }
 
 export async function workReadCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -26,7 +28,7 @@ async function sendWorkFile(
   const file = named === "-" ? named : resolve(context.input.cwd, named);
   const body = readFileText(file);
   try {
-    return jsonAnswer(await context.client.sendRoute(method, `${workPath(context)}/${endpoint}`, body));
+    return jsonAnswer(await context.client.sendRoute(method, `${workPath(context)}/${endpoint}`, body, { engineAnswer: true }));
   } catch (error) {
     throw refusalWithCode(error);
   }
@@ -72,7 +74,7 @@ export async function workCloseCommand(context: CommandContext): Promise<Dispatc
     }],
   };
   try {
-    return jsonAnswer(await context.client.sendRoute("POST", `${path}/decisions`, JSON.stringify(body)));
+    return jsonAnswer(await context.client.sendRoute("POST", `${path}/decisions`, JSON.stringify(body), { engineAnswer: true }));
   } catch (error) {
     throw refusalWithCode(error);
   }

@@ -1,0 +1,82 @@
+{
+  "properties": {
+    "attests": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "authority_epoch": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "evidence": {
+      "$ref": "#/components/schemas/EngineReportEvidence"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "failed_tasks": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "rating": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/EngineReportRating"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "round_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_request_id": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "work_round": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

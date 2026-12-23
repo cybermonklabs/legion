@@ -1,0 +1,41 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "current_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
+    "session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "request_id",
+    "step_id",
+    "role",
+    "state",
+    "current_attempt",
+    "session_id"
+  ],
+  "type": "object"
+}
