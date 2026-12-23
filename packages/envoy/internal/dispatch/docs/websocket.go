@@ -631,6 +631,9 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
+	if s.beforePeerApply != nil {
+		s.beforePeerApply(info.Room)
+	}
 	err := apply()
 	s.storeParked(info.Room)
 	return s.refusePageUpdate(info, err)

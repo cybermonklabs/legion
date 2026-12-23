@@ -15,6 +15,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -606,13 +607,14 @@ func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, 
 func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, artifactID, "brown")
 	outerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000003", "quick brown")
 	innerID := insertAnchoredCommentWithID(t, service, artifactID, "00000000-0000-4000-8000-000000000004", "brown")
 
 	editLiveTree(t, service, artifactID, replaceRun("brown", "browner"))
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, `the settlement to refresh the ask and comment anchors over "browner"`, func() (string, bool) {
 		ask, inner := loadAskAnchor(t, service, askID), loadCommentAnchor(t, service, innerID)
 		return fmt.Sprintf("ask %#v, inner comment %#v", ask, inner),
@@ -625,6 +627,7 @@ func TestVersionWriteRefreshesAnchorsByMark(t *testing.T) {
 	}
 
 	editLiveTree(t, service, artifactID, deleteRun("browner"))
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, "the settlement to orphan the ask's anchor at version 1 once its quote was deleted", func() (string, bool) {
 		anchor := loadAskAnchor(t, service, askID)
 		return fmt.Sprintf("%#v", anchor), anchor.Orphaned && anchor.Version == 1
@@ -888,8 +891,9 @@ func TestSettleKeepsTheAnchoredMarkOfAnAskThatAlsoNamesABlock(t *testing.T) {
 func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 10 * time.Millisecond
-	service.unrecordedMarkTTL = 40 * time.Millisecond
+	service.settle, service.unrecordedMarkTTL = time.Hour, markSweepTTL
+	started, aged := time.Now(), new(atomic.Int64)
+	service.now = func() time.Time { return started.Add(time.Duration(aged.Load())) }
 	seedServiceText(t, service, artifactID, "| header |\n| :--- |\n| `one\\|two` |\n")
 	if _, err := service.store.Pool.Exec(context.Background(), `
 		update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1
@@ -898,6 +902,9 @@ func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *
 	}
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	browserMark(t, service, artifactID, "proofComment", "dangling", "one|two")
+	settleCurrentGeneration(t, service, artifactID)
+	aged.Store(int64(markSweepTTL))
+	settleCurrentGeneration(t, service, artifactID)
 	testwait.Until(t, "the settlement after the mark's TTL to sweep the unrecorded mark", func() (string, bool) {
 		_, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "dangling")
 		return fmt.Sprintf("the live document holds the mark: %t", found), !found
@@ -998,10 +1005,10 @@ func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 
 func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = 100 * time.Millisecond
+	service, artifactID, fake := newFakeSettleService(t)
 	seedServiceText(t, service, artifactID, "before")
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
+	waitForLandedAppends(t, service, artifactID)
 
 	tx, err := service.store.Pool.Begin(context.Background())
 	if err != nil {
@@ -1017,6 +1024,8 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 		t.Fatalf("commit projection transaction: %v", err)
 	}
 	ledger.publish()
+	fake.AwaitArmedAt(t, "the settlement the projection re-armed", fake.Now().Add(service.settle))
+	fake.Advance(service.settle)
 	testwait.Until(t, `the re-armed settlement to version the document as "after\n"`, func() (string, bool) {
 		var markdown string
 		var named bool
@@ -1029,6 +1038,17 @@ func TestProjectMarkRearmsPendingSettlement(t *testing.T) {
 		}
 		return fmt.Sprintf("latest version %q, named %t", markdown, named), markdown == "after\n" && !named
 	})
+}
+
+func newFakeSettleService(t *testing.T) (*Service, string, *clocktest.Fake) {
+	t.Helper()
+	database := storetest.Open(t)
+	fake := clocktest.New(time.Now())
+	deps := testServiceDeps(database)
+	deps.Clock, deps.Settle = fake, time.Hour
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	return service, createDocument(t, database, "# First"), fake
 }
 
 // An anchored comment writes its quote mark and its margin projection inside the comment's own
@@ -1067,7 +1087,7 @@ func TestTransactionalMarkWritesSettleWithoutAVersion(t *testing.T) {
 func TestReplaceTextReanchorsOpenRows(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = 20 * time.Millisecond
+	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	askID := insertAnchoredAsk(t, service, artifactID, "brown")
 	commentID := insertAnchoredComment(t, service, artifactID, "fox")
