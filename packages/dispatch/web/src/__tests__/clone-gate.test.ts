@@ -24,10 +24,20 @@
  * no base, which the gate refuses by name rather than fetching it.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { hostTool } from "@legion/test-fixtures/host-tools";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
@@ -39,10 +49,8 @@ const SCRIPTS = resolve(PACKAGE_DIR, "..", "..", ".github", "scripts");
 const START = "jscpd:ignore-start";
 const END = "jscpd:ignore-end";
 
-/** git and node themselves, never a mise shim, since each row's home is its own: jscpd's
- *  launcher runs under `#!/usr/bin/env node`. */
+/** git itself, never a mise shim, since each row's home is its own. */
 const GIT = hostTool("git");
-const NODE = hostTool("node");
 
 /** The jscpd that `bun install` linked, where the gate itself looks for it. */
 const JSCPD = Bun.which("jscpd", {
@@ -52,7 +60,14 @@ const JSCPD = Bun.which("jscpd", {
   ].join(":"),
 });
 
-const scratch = temporaryDirectories("clone-gate-marks-");
+/** Each row makes git repositories, commits in them and runs the gate, which writes its run
+ *  directory under TMPDIR, inside the row's time, so a disk other programs share would set that
+ *  time. The most one run holds at once is the size row's: its files of 1,200,000 and 4,194,305
+ *  bytes and two repositories of about 0.3 MiB each, near 6 MiB; six runs may share a host, as the
+ *  other callers of memoryRoot count. */
+const scratch = temporaryDirectories("clone-gate-marks-", {
+  root: memoryRoot({ need: 6 * 6 * 2 ** 20 }),
+});
 
 /** A function of well over the gate's 50 tokens, which the rows copy. */
 const ORIGINAL = [
@@ -83,12 +98,14 @@ function run(cwd: string, env: Record<string, string>, cmd: string[], stdin?: Ui
 /** A repository whose one commit holds the gate, an empty baseline, the original function under
  *  the dashboard's src and a small file under the proof editor's. */
 function repository(): Repository {
-  if (GIT === null || NODE === null) throw new Error("this host has no git or no node");
+  if (GIT === null) throw new Error("this host has no git");
   if (JSCPD === null) throw new Error("jscpd is not installed: run `bun install`");
   const root = scratch("repo");
   const env = {
     ...versionControlEnvironment(scratch("home")),
-    PATH: [dirname(GIT), dirname(NODE), process.env.PATH ?? ""].join(":"),
+    PATH: [dirname(GIT), process.env.PATH ?? ""].join(":"),
+    TMPDIR: scratch("tmp"),
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
   };
   const dispatch = join(root, "packages", "dispatch");
   for (const dir of ["web/scripts", "web/src", "node_modules/.bin"]) {
@@ -164,6 +181,46 @@ test("a copy with no mark fails, naming both files", () => {
   expect(out).toContain("packages/dispatch/web/src/planted.ts:1-10");
   expect(out).toContain("packages/dispatch/web/src/original.ts:1-10");
   expect(code).toBe(1);
+});
+
+// jscpd's link runs under `#!/usr/bin/env node`, and its script reads Node's diagnostic report,
+// whose list of the host's network interfaces can take minutes on a host whose containers keep
+// adding and removing interfaces. The stand-in is first proved to be the `node` that `env` finds
+// on the gate's PATH, since on a scratch directory mounted noexec `env` would skip it.
+test("the gate runs jscpd without starting Node", () => {
+  const repo = repository();
+  plant(repo, "web/src/planted.ts", ORIGINAL);
+  const standIn = scratch("node");
+  writeFileSync(
+    join(standIn, "node"),
+    '#!/bin/sh\necho "$*" >> "$(dirname "$0")/started"\nexit 1\n'
+  );
+  chmodSync(join(standIn, "node"), 0o755);
+  const env = { ...repo.env, PATH: `${standIn}:${repo.env.PATH ?? ""}` };
+  const started = join(standIn, "started");
+  Bun.spawnSync({ cmd: ["/usr/bin/env", "node", "probe"], env, stdout: "pipe", stderr: "pipe" });
+  expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe("probe\n");
+  rmSync(started);
+  const { code, out } = gate({ dispatch: repo.dispatch, env });
+  expect(existsSync(started) ? readFileSync(started, "utf8") : "").toBe("");
+  expect(out).toContain("clone gate: jscpd ");
+  expect(out).toContain("packages/dispatch/web/src/planted.ts:1-10");
+  expect(code).toBe(1);
+});
+
+// The gate calls jscpd's runJscpd in its own Bun process, and runJscpd reads the diagnostic report
+// to tell glibc from musl. A report that lists the host's network interfaces can take minutes
+// (findJscpd in clone-gate.ts says why). Bun 1.4.4's report lists none, so this row fails on the
+// Bun that starts to list them, before every gate run waits again.
+test("this Bun's diagnostic report lists no network interface", () => {
+  const report = process.report.getReport() as {
+    header?: { networkInterfaces?: unknown };
+    networkInterfaces?: unknown;
+  };
+  expect([report.header?.networkInterfaces ?? [], report.networkInterfaces ?? []]).toEqual([
+    [],
+    [],
+  ]);
 });
 
 test("a copy between a start mark that says why and an end mark passes", () => {

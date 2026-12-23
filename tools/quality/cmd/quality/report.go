@@ -48,6 +48,8 @@ var nowFunc = time.Now
 // cannot be read. A test replaces it.
 var workerStart = func() (time.Time, error) { return jobstart.WorkerStart("/proc", os.Getpid()) }
 
+var removeBaseWorktree = gitx.RemoveWorktree
+
 type reportFlags struct {
 	base, head, repo, out, summary, tools string
 	deadline, jobTimeout                  time.Duration
@@ -389,7 +391,7 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 		return fmt.Sprintf("the base worktree could not be made: %v", err)
 	}
 	env.BaseRoot = root
-	cleanup.add("base worktree "+root, func(ctx context.Context) error { return gitx.RemoveWorktree(ctx, env.Repo, root) })
+	cleanup.add("base worktree "+root, func(ctx context.Context) error { return removeBaseWorktree(ctx, env.Repo, root) })
 	return ""
 }
 
