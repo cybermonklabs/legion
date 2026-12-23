@@ -595,8 +595,15 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
 // here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch a moment, never has more than repositoryReads in flight, and every repository is
-// recorded on.
+// a default branch while the job could still send another beside it, never has more than
+// repositoryReads in flight, and every repository is recorded on.
+//
+// GitHub lets the held reads go once repositoryReads+1 are in flight; once repositoryReads are and
+// the job waits at its limit, its goroutine sending on errgroup's semaphore inside eachRepository,
+// which sends on nothing else; or once every repository's read is in flight or done (recorded on).
+// Without the limit the job never waits in Go and nothing is recorded on while every read is held,
+// so repositoryReads+1 reads are in flight together. The job's state is read rather than errgroup's
+// frame, which would have the test import errgroup.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -617,11 +624,34 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	github := newLimitedGitHub(t, named, func(http.ResponseWriter, string, int) bool {
+	job := goroutineHeader()
+	free := func() bool {
+		// Recorded first: a read is recorded on only after it has left inFlight, so none is counted
+		// twice.
+		var recorded int64
+		for _, repo := range repos {
+			if recordsOn(w, repo) {
+				recorded++
+			}
+		}
+		n := inFlight.Load()
+		if n > repositoryReads || n+recorded == int64(len(repos)) {
+			return true
+		}
+		if n != repositoryReads {
+			return false
+		}
+		state, in := goroutineIn(job, frameOf(eachRepository))
+		return in && state == "chan send"
+	}
+	end := time.Now().Add(testwait.Remaining(t))
+	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
 		now := inFlight.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
+			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
+		}
 		inFlight.Add(-1)
 		return false
 	})
