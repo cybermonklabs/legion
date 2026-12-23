@@ -35,8 +35,6 @@ const phoneRowTagged = [phoneTagged, phoneOnlyTagged];
 // and the twin that greps the row records and replays it (e2e/README.md, "The Playwright
 // configuration").
 const engineOnlyTagged = tagged("engine-only");
-// Shared title pattern for `delivery-live.e2e.ts`'s WebKit-only phone row so `webkit-iphone`
-// selects it and `chromium` inverts it together (e2e/README.md, "The Playwright configuration").
 const webkitPhoneDeliveryRow = /on a phone the delivery page/;
 const webkitTagged = tagged("webkit");
 const firefoxTagged = tagged("firefox");
@@ -66,10 +64,6 @@ const webkitPhoneRows = [
   /the Inbox count is the same badge in the phone top bar and the drawer/,
   /on a phone the issue page a recording answers draws in WebKit on an iPhone/,
 ];
-// Isolates the OIDC multiprocess sign-in spec because it runs only under `DISPATCH_E2E_SIGNIN=oidc`
-// while other multiprocess specs use dev sign-in (e2e/README.md, "The Playwright configuration").
-// The GitHub account, snippet and shared-cache specs (`verifiedGithubSpecs`) run there too and in
-// no other project, since each needs a verified issuer and subject beside two processes.
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
@@ -347,9 +341,6 @@ function stubUse(name: string) {
   };
 }
 
-/** Unconditional recorded-API projects, each naming its own `testIgnore` without `stubSpecs`, and
- * `retries: 0`, so duplicate checks see them and recording bugs fail red (e2e/README.md, "The
- * Playwright configuration"). */
 const stubLayerProjects = [
   {
     name: "stub",
