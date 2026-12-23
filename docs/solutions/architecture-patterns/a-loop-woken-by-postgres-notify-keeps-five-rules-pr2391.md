@@ -31,6 +31,24 @@ Extends docs/solutions/architecture-patterns/turning-a-full-scan-loop-into-a-cha
 Give each new permanent LISTEN connection a place in the per-process connection count
 (`store.permanentListeners`, mirrored by `infra/gcp` `dispatchConnectionsPerPod`).
 
+## Sites that notify where they did not before
+
+These transactions notify without an earlier notify of their own, exceptions to rule 2:
+
+- A step's or a plan's write that sets a field (`api.commitRecordWrite`, for `writeIssueStep` and
+  `putIssuePlanFrom`): the insert of its `step.recorded` or `plan.recorded` event notifies
+  `dispatch_events` at its commit (`0107_events_notify`).
+- The merge bot's record of a group (`mergebotstore.Store.recordGroupOnce`): its
+  `merge_bot.group_recorded` on each project that names the repository, through the same trigger.
+- The merge window's completed pass and its change of the stack lending (`mergewindow`'s
+  `finishPass` and `storeStackLending`): `merge_window.stack_lending_changed` on each project that
+  names the repository, through the same trigger.
+- A session's tie to its person (`access.TieSession`): `dispatch_session_access_changed`
+  (`events.SessionAccessChannel`) where it writes a tie, the first of a session to its person.
+
+A deploy's write (`delivery.RecordDeploy`, `RecordProductionDeploys`) appends `deploy.written` in a
+transaction that notifies its fan-out already (`notifyDeployFanOut`), so it is no exception.
+
 ## Evidence
 
 Pull request sjawhar/legion#2391 moved the embedding queue, reference excerpts, suggestion
