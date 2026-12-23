@@ -1540,8 +1540,9 @@ claim waits `launching` with no process, and the daemon logs one WARN line, `sup
 claim's launches failed launch_failure_limit times within the hour; …`, with `failedLaunches`,
 `limit`, `until` (the moment the claim is launched again) and the `cause` of the latest failure.
 `legion state --json` shows the claim's `wake` as `launch-held`, due at that moment, and does not
-list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn. Only the
-agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
+list it under `wakesWaiting`, which holds only the wakes the pacing lets out in turn.
+Stopping the claim cancels its timer and a workflow start queued before the stop cannot set it again.
+Only the agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
 issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
 among them, but not an architect's `rerun_child`) clears the count: each launches the claim at

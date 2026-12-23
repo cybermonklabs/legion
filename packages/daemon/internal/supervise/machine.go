@@ -269,6 +269,8 @@ type Claim struct {
 	WorkAdvance WorkAdvance
 	// CompletionWrite is a transient proposal used only by a delivery's retirement.
 	CompletionWrite PhaseCompletion
+	// RetirementMark orders the retiring request against queued starts even if its write is owed.
+	RetirementMark int64 `json:"-"`
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -1449,6 +1451,7 @@ type Store interface {
 	// runtime; it returns the named cleanup wait without charging a launch failure.
 	CheckLaunch(ctx context.Context, c Claim) error
 	PutClaim(ctx context.Context, c Claim) error
+	NextRetirementMark(ctx context.Context) (int64, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	// PutClaimAndDelivery writes both in one transaction: a confirmation records the claim and
 	// the delivery its turn started, and half of that is a task nothing sends again.
@@ -3954,11 +3957,14 @@ func (c Claim) UnfinishedLaunch() bool {
 // that prompt can still start the session's next turn, which must not confirm a replacement.
 // A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
 // and no entry, so no entry's task supersedes it and it is sent at the start.
-func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver) error {
+func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver, checkRetirement func(context.Context) error) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "StartedBy"
 	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.repairAndCheckRetirement(ctx, checkRetirement); err != nil {
 		return err
 	}
 	m.dropEndedPauseHold()
@@ -3982,6 +3988,29 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 		return err
 	}
 	return m.releaseHeld(ctx, row, task)
+}
+
+// An outbox start must see the retirement owed by an earlier stop before it changes the
+// claim. These entry points bypass Handle, which normally repairs writes before a retry.
+func (m *Machine) repairAndCheckRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check != nil && m.claim.State == StateRetired && m.owedWrite != nil {
+		m.repair(ctx)
+		if err := m.refused(); err != nil {
+			m.settleRefusal(ctx)
+			return err
+		}
+	}
+	return m.checkStartRetirement(ctx, check)
+}
+
+func (m *Machine) checkStartRetirement(ctx context.Context, check func(context.Context) error) error {
+	if check == nil || m.claim.State != StateRetired {
+		return nil
+	}
+	if m.owedWrite != nil {
+		return ErrRetryWaitsForRetirement
+	}
+	return check(ctx)
 }
 
 // releaseHeld installs a superseding start's task through queue while StartedBy still holds the
@@ -7460,7 +7489,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 // A launch the claim's issue pod's gate holds leaves it as this retirement's at the end of the
 // decision, so the start the gate grants next names a retirement as what ended its wait
 // (endPodPark, podRetirement).
-func (m *Machine) retire(ctx context.Context, cause string, released bool) error {
+func (m *Machine) retire(ctx context.Context, cause string, released bool, mark int64) error {
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, cause)
 	if !released {
@@ -7468,6 +7497,7 @@ func (m *Machine) retire(ctx context.Context, cause string, released bool) error
 	}
 	m.awaitRecord(after)
 	m.claim.State = StateRetired
+	m.claim.RetirementMark = mark
 	// A retired claim leaves its step suspension: it is no longer suspended for a step's own agent,
 	// so a start that names no agent acts on it (Claim.StepSuspended).
 	m.claim.StepSuspended = false

@@ -911,6 +911,8 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 type OutboxRow struct {
 	ID   int64
 	Kind OutboxKind
+	// WriteMark orders the row's payload against a claim's stop or close, not its queue position.
+	WriteMark int64 `json:"-"`
 	// Issue is the issue the effect belongs to. A project-level row carries the bare project key
 	// instead — the deployment's gated-steps publish, which belongs to no issue, and a project
 	// pause's stop of a claim of another project's issue (SuperviseRequest.Issue) — and the same

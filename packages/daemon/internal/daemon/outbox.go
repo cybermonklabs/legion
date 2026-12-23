@@ -4802,22 +4802,22 @@ func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimStat
 	return checkWaitStart(payload) && supervise.FailedOrRetired(state)
 }
 
-// finishCheckerWake ends a rejected wake's unfinished resume without inventing a first turn.
+// finishRejectedWake ends a rejected wake's unfinished resume without inventing a first turn.
 // Supervise rows share the issue's lifecycle lease, but retries run by next_at, not row id
 // (record's outboxInOrder). A later accepted start can therefore precede this obsolete row.
 // Its LastStartRow protects the resume once that start is accepted.
-func (r *outbox) finishCheckerWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
+func (r *outbox) finishRejectedWake(ctx context.Context, row record.OutboxRow, issue string, token claim.Token,
 	machine *supervise.Machine, reason string) error {
 	if machine != nil && machine.Claim().LastStartRow > row.ID {
-		r.log.Info("outbox obsolete checker wake finished; a newer start keeps its resume",
+		r.log.Info("outbox obsolete wake finished; a newer start keeps its resume",
 			"row", row.ID, "issue", issue, "claim", token, "reason", reason)
 		return nil
 	}
 	kept, err := store.FinishRejectedWakeResume(ctx, r.pool, r.project, issue, token, row.ID, r.now().UTC())
 	if err != nil {
-		return fmt.Errorf("finish rejected checker wake row %d of claim %s: %w", row.ID, token, err)
+		return fmt.Errorf("finish rejected wake row %d of claim %s: %w", row.ID, token, err)
 	}
-	r.log.Info("outbox checker wake finished without acting", "row", row.ID, "issue", issue,
+	r.log.Info("outbox wake finished without acting", "row", row.ID, "issue", issue,
 		"claim", token, "reason", reason, "resumeKeptForNewerWake", kept)
 	return nil
 }
@@ -4911,6 +4911,40 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 		return fmt.Errorf("tell the workflow core that the outbox is done with the start of %s's %s it owed: %w", issue, payload.Role, err)
 	}
 	return nil
+}
+
+var errStartPredatesRetirement = errors.New("the start was queued before the claim retired")
+
+func (r *outbox) checkStartRetirement(ctx context.Context, rowID int64, token claim.Token) error {
+	var stopped bool
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		stopped, err = r.records.StartPredatesRetirement(ctx, tx, rowID, token)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("check whether start row %d of %s predates retirement: %w", rowID, token, err)
+	}
+	if stopped {
+		return errStartPredatesRetirement
+	}
+	return nil
+}
+
+func (r *outbox) startFenceError(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, token claim.Token,
+	machine *supervise.Machine, err error) error {
+	if !errors.Is(err, errStartPredatesRetirement) {
+		return err
+	}
+	if payload.WakeKind != "" || payload.ReleaseResume {
+		if err := r.finishRejectedWake(ctx, row, row.Issue, token, machine, errStartPredatesRetirement.Error()); err != nil {
+			return err
+		}
+	} else {
+		r.log.Info("outbox start was queued before its claim retired; finished without starting it",
+			"row", row.ID, "issue", row.Issue, "role", payload.Role, "claim", token)
+	}
+	return r.owedRowDropped(ctx, row.Issue, payload)
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
@@ -5025,13 +5059,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		if waiting == nil || waiting.Role != payload.Role {
-			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "no matching open check and role")
+			return r.finishRejectedWake(ctx, row, issue.Key, token, machine, "no matching open check and role")
 		}
 		if !found {
-			return r.finishCheckerWake(ctx, row, issue.Key, token, nil, "no supervising machine")
+			return r.finishRejectedWake(ctx, row, issue.Key, token, nil, "no supervising machine")
 		}
 		if checkerWakeEnded(payload, machine.Claim().State) {
-			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired")
+			return r.finishRejectedWake(ctx, row, issue.Key, token, machine, "claim failed or retired")
 		}
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
@@ -5313,15 +5347,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.stopElsewhere(ctx, issue); err != nil {
 			return err
 		}
+		var checkRetirement func(context.Context) error
+		if workflowStart(payload) {
+			checkRetirement = func(ctx context.Context) error {
+				return r.checkStartRetirement(ctx, row.ID, token)
+			}
+		}
 		// A child of a closed tree re-admitted as a root of its own keeps its roles' claims, which
 		// still name the tree it left; each is re-pointed before anything else here, so it binds this
 		// tree's lifecycle and launches in this tree's resources, and so does whatever resumes its
 		// agent while this start waits (the resume that lifts a suspension the operator or the
 		// controller holds over that agent). The issue the supervisor keeps beside the machine
 		// (volumeLost) never moves with it: a claim's issue is fixed for its life.
-		if found && machine.Claim().Tree != issue.Tree {
-			if err := machine.Retree(ctx, issue.Tree); err != nil {
-				return err
+		if found && (checkRetirement != nil || machine.Claim().Tree != issue.Tree) {
+			if err := machine.PrepareStart(ctx, issue.Tree, checkRetirement); err != nil {
+				return r.startFenceError(ctx, row, payload, token, machine, err)
 			}
 		}
 		// A suspension that holds — the operator's or the controller's — holds its
@@ -5336,7 +5376,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// start waits as a phase start does: should the hold last to the retro's bound, the bound
 		// ends the retro, and the row's next try finishes (retroHolds).
 		if found {
-			if held := machine.Claim(); held.RuleHolds() {
+			held := machine.Claim()
+			if held.RuleHolds() {
 				if payload.CheckLook > 0 && !payload.LookReissue {
 					return r.checkLookHeld(ctx, row, payload, *check, held.Holder())
 				}
@@ -5546,8 +5587,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// is finished rather than acted on however late it arrives (see "suspend" below). A claim
 		// this row created has no older stop to fence, and recording it here rather than only for
 		// a claim that already existed keeps one rule instead of a special case.
-		if err := machine.StartedBy(ctx, row.ID, task); err != nil {
-			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		if err := machine.StartedBy(ctx, row.ID, task, checkRetirement); err != nil {
+			return r.startFenceError(ctx, row, payload, token, machine, fmt.Errorf("record the start of claim %s: %w", token, err))
 		}
 		// A start whose wake carried an Envoy message marks its claim before it asks for the
 		// launch, so that launch waits in the pacing's message queue (dispatch://INFRA-5682 R1).
@@ -5579,7 +5620,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 		if checkerWakeEnded(payload, machine.Claim().State) {
-			return r.finishCheckerWake(ctx, row, issue.Key, token, machine, "claim failed or retired while the row ran")
+			return r.finishRejectedWake(ctx, row, issue.Key, token, machine, "claim failed or retired while the row ran")
 		}
 		// Mark sign-off before any decision can launch the merger.
 		carriesSignOff, err := r.markSignOff(ctx, machine, token, row, payload, issue.Key, machine.Claim())
@@ -5588,6 +5629,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if carriesSignOff {
 			work.Phase = phase.Merging
+		}
+		retryClaim := func(retry supervise.RequestRetry) error {
+			retry.CheckRetirement = checkRetirement
+			return machine.Handle(ctx, retry)
 		}
 		// A start a person's re-admission produced names it (record.SuperviseRequest.Readmission),
 		// and every decision below that brings the claim back hands it on (readmissionOf): the claim
@@ -5642,7 +5687,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if wake := machine.View().WakeWaiting; payload.Readmission == nil || wake == nil || wake.Kind != supervise.WakeLaunchHeld {
 				break
 			}
-			if err := machine.Handle(ctx, startRetry(token, payload, work)); err != nil {
+			if err := retryClaim(startRetry(token, payload, work)); err != nil {
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
 			readmission := readmissionOf(payload)
@@ -5668,28 +5713,32 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// whole budget, are the API's retry and fresh session (supervise.RequestAskedRetry).
 			again := startRetry(token, payload, work)
 			again.OneAttemptLeft = payload.CheckLook > 0
-			if err := machine.Handle(ctx, again); err != nil {
+			if err := retryClaim(again); err != nil {
 				brought = fmt.Errorf("retry claim %s: %w", token, err)
 			}
 		case supervise.StateRetired:
-			// A retired claim was closed with its issue (a child closed as done) or with its tree
-			// (whose linger also removed the workspace), its agent reported its own exit (a phase
-			// worker or a child's own architect, which supervise's exit retires), or an operator
-			// stopped it. So the workspace is provisioned, which brings back one a linger removed,
-			// before the agent is launched again on the kept session (a new one once supervise's
-			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
-			// the role their record names, in a tree past its linger in the lifecycle reopened
-			// above.
 			retry := startRetry(token, payload, work)
+			if checkRetirement != nil {
+				if err := machine.PrepareStart(ctx, "", checkRetirement); err != nil {
+					return r.startFenceError(ctx, row, payload, token, machine, err)
+				}
+			}
+			// Linger cleanup may have removed the workspace.
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
 				return err
 			}
-			if err := machine.Handle(ctx, retry); err != nil {
+			if err := retryClaim(retry); err != nil {
 				brought = fmt.Errorf("relaunch retired claim %s: %w", token, err)
 				if !errors.Is(err, supervise.ErrStartLeft) {
 					brought = fmt.Errorf("launch again the agent of retired claim %s: %w", token, err)
 				}
 			}
+		}
+		if errors.Is(brought, errStartPredatesRetirement) {
+			return r.startFenceError(ctx, row, payload, token, machine, brought)
+		}
+		if errors.Is(brought, supervise.ErrRetryWaitsForRetirement) {
+			return brought
 		}
 		// The claim takes the re-admission this start names whatever the decision above did: a
 		// claim running a process, or launching one outside a hold, which no decision brings back,
@@ -5974,7 +6023,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "start-row", last)
 			return nil
 		}
-		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestIssueClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the issue of claim %s: %w", token, err)
 		}
 		// The issue is done, so no idle release of its pod is coming: the decline of one goes
@@ -6000,7 +6049,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A close that reserved, or found reserved, its tree's cleanup ran through reservedTreeClose
 		// already; one reaching here closes its claim alone.
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 		// The tree is closing, so no idle release of this member's pod is coming.
@@ -6387,7 +6436,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		return false, nil
 	}
 	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, WriteMark: row.WriteMark}); err != nil {
 			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 	}

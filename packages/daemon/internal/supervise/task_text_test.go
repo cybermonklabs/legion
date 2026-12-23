@@ -202,7 +202,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			}
 
 			start := replacingStart()
-			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+			if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 				t.Fatalf("the replacing start's record against the claim: %v", err)
 			}
 			refused := h.handle(start)
@@ -230,7 +230,7 @@ func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 	h.must(removedTaskResume())
 	start := replacingStart()
 
-	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if stored := h.store.load(testToken); stored.Pending == nil || stored.Pending.ID != start.ID ||
@@ -297,7 +297,7 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 		t.Fatal("the held task has no outstanding prompt")
 	}
 	start := replacingStart()
-	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if p := h.pending(); p.ID != held.ID || len(h.outstanding()) != 1 {

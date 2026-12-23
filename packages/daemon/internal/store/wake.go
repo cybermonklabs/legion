@@ -718,7 +718,7 @@ func FinishRejectedWakeResume(ctx context.Context, pool *Pool, project, issue st
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", rowID, err)
+			return fmt.Errorf("read the unfinished resume of rejected wake row %d: %w", rowID, err)
 		}
 		if kept {
 			return nil

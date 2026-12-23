@@ -364,7 +364,7 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	if !ok {
 		t.Fatalf("no machine for %s", merger.token)
 	}
-	if err := machine.StartedBy(h.ctx, machine.Claim().LastStartRow+1, nil); err != nil {
+	if err := machine.StartedBy(h.ctx, machine.Claim().LastStartRow+1, nil, nil); err != nil {
 		t.Fatalf("run a start against %s: %v", merger.token, err)
 	}
 	settled(h, merger.token)

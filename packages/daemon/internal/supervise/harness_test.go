@@ -273,6 +273,8 @@ type memStore struct {
 	failures map[string]error
 	// onPut, when set, runs on every PutClaim before it is recorded.
 	onPut func(Claim)
+
+	retirementMark int64
 	// holds is the claim each name of a session is held for, as the store's claim_sessions table
 	// keeps it (HoldSessions); every claim of a harness is of one project.
 	holds map[Hold]claim.Token
@@ -434,6 +436,13 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 
 // sessionID is the hold of a session id.
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
+
+func (s *memStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
 	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {

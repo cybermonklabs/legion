@@ -83,16 +83,8 @@ func putWorkerTask(t *testing.T, pool *pgxpool.Pool, token claim.Token, generati
 	}
 }
 
-// markStopAfterTheRow stamps token's claim with a fresh number from outbox_write_mark_seq,
-// which is what the write that records a retirement takes (store's putClaim, whose doc holds
-// what that sequence orders): the claim retired after the row issue is owed was written, so the
-// stop outlived that row. It is set here rather than in putWorkerClaim because the fixture
-// writes the claim before it writes the row, and the mark is taken at the moment the retirement
-// is recorded.
-//
-// A claim left without it carries the column's default, 0, which is below every write mark: the
-// stop came before the row was written, so the row is the workflow's own next start of that
-// worker. Those two are the whole of the stop rule's second term (admit's stopOutlivedStart).
+// The fixture writes the claim before queuing its owed row. Stamp the retirement afterward
+// to model a stop that overtook that start. An unstamped retirement precedes every start.
 func markStopAfterTheRow(t *testing.T, pool *pgxpool.Pool, issue string, token claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -279,10 +271,8 @@ type owedRepairRow struct {
 	state       supervise.ClaimState
 	suspendedBy supervise.SuspendSource
 	// stoppedAfterTheRow marks the claim with a write mark taken after the owed row was written,
-	// which is what the write that records a retirement takes (store's putClaim): the row was
-	// already written when the worker was stopped. Without it the claim carries the column's
-	// default, 0, which is the stop made before the row was written — the workflow's own next
-	// start of that worker.
+	// so the row was already written when the worker was stopped. Without it the claim carries
+	// the column's default, 0, which sorts before every queued start.
 	stoppedAfterTheRow bool
 	// holdsTask gives the claim the owed row's own task, of that row's generation and phase and
 	// unconfirmed, so the claim still works it.
@@ -351,15 +341,8 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 // guard stands behind the release, so those two read the pass's answer rather than the guard.
 // The repair skips the architect's row because of its role, whatever its slot says.
 //
-// The repair of a start that can no longer act (finishFencedStarts) ends an owed start row
-// written before its worker was stopped, because the row's only effect when a slot came would be
-// to start that stopped worker. It is held to exactly that: the second group varies the stop
-// rule's first term, the claim's state, over a worker at work and the two suspends, and reads
-// that every row the fences keep is still owed after the pass; and the third reads the three
-// terms of the rule itself — the claim is retired, the owed row's write mark is at or below the
-// mark its retirement took, and the claim works no task of that row — with, beside them, the row
-// the repair must never end: one written after the stop, which is the workflow's next start of
-// this worker and keeps its issue in the waiting line.
+// A stop ends a start that was already queued, whether or not the claim still holds its task.
+// A worker that is not retired and a start written after the stop both keep their row.
 //
 // Each group is one pool, one table of rows of one fixture shape, and one pass, the controller
 // tick. A row that is passed over is the same fixture as a row that is repaired but for the one
@@ -494,11 +477,11 @@ func TestASlotWhoseWorkerHasNoTaskIsStartedAgain(t *testing.T) {
 				stands: phase.Implementing, state: supervise.StateRetired, kept: true,
 				why: "this row changes the claim's mark alone, leaving it below the owed row: a row written after the stop is the workflow's next start of this worker — the re-admission's, the held phase's retry — and ending it would take the issue out of the waiting line with nothing left to start its phase"},
 			{name: "a retired claim holding an unconfirmed task of the row's own run", root: "LEGION-720", key: "LEGION-721",
-				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true, kept: true,
-				why: "this row changes the task the claim holds alone, giving it this row's own generation and phase unconfirmed: the claim kept the work of this very row, so the row is not a start the stop outlived"},
+				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true, holdsTask: true,
+				why: "a stored, unconfirmed task does not keep a start that predates the stop"},
 			{name: "a retired claim whose owed row stood in the outbox when it was stopped", root: "LEGION-730", key: "LEGION-731",
 				stands: phase.Implementing, state: supervise.StateRetired, stoppedAfterTheRow: true,
-				why: "all three terms hold: the operator stopped the worker, the row was already in the outbox when they did, and the claim works no task of this row, so the row's only effect when a slot came would be to start the stopped worker"},
+				why: "the stop overtook the start, so the row would only revive the stopped worker"},
 		}
 		pool := migratedPool(t)
 		capFiller(t, pool, "LEGION-700", "LEGION-701")

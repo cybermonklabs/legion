@@ -720,7 +720,7 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		if err := pool.QueryRow(ctx, `select id from outbox where issue = $1 and kind = 'supervise'`, childKey).Scan(&suspendRow); err != nil {
 			t.Fatalf("read the linger's suspend row: %v", err)
 		}
-		if err := machine.StartedBy(ctx, suspendRow+1, nil); err != nil {
+		if err := machine.StartedBy(ctx, suspendRow+1, nil, nil); err != nil {
 			t.Fatalf("record the look's start: %v", err)
 		}
 		run("the linger's suspend, superseded by the look's start")
@@ -808,11 +808,20 @@ func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
 	putOutboxIssue(t, pool, records, root)
 	closeRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleImplementer, Claim: second, Generation: 1, Linger: 1}, time.Now())
-	if err := runner.execute(ctx, closeRow); err != nil {
-		t.Fatalf("the tree_close naming %s = %v, want it to close that claim and confirm the cleanup", second, err)
+	enqueueOutbox(t, pool, records, closeRow)
+	var wantMark int64
+	if err := pool.QueryRow(ctx, "select write_mark from outbox where issue = $1 and payload->>'op' = 'tree_close'", root.Key).Scan(&wantMark); err != nil {
+		t.Fatalf("read the queued tree close's write mark: %v", err)
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the queued tree close naming %s: %v", second, err)
 	}
 	if got := machine.Claim().State; got != supervise.StateRetired {
 		t.Fatalf("implementer-2 after the close = %s, want retired: the close reached its claim", got)
+	}
+	var retiredMark int64
+	if err := pool.QueryRow(ctx, "select retired_at_write_mark from claims where token = $1", string(second)).Scan(&retiredMark); err != nil || retiredMark != wantMark {
+		t.Fatalf("the claim retired at mark %d, err=%v; want the tree close's mark %d", retiredMark, err, wantMark)
 	}
 	opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 	if err != nil || opened.Epoch != 2 {

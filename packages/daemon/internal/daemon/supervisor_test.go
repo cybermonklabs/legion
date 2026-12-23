@@ -212,6 +212,7 @@ type relaunchingStore struct {
 	// Holds holds each session name for the first claim that records it, as the store's
 	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -245,6 +246,13 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *relaunchingStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()

@@ -4765,6 +4765,8 @@ type outboxClaimStore struct {
 	// onPut runs after each claim write while it is set, outside the store's lock, with the claim
 	// written: a case's hook into the moment a machine stores its claim (afterPut).
 	onPut func(supervise.Claim)
+
+	retirementMark int64
 }
 
 // afterPut sets, or clears, the hook every later claim write runs (onPut).
@@ -4779,6 +4781,13 @@ func (s *outboxClaimStore) refuse(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refused = err
+}
+
+func (s *outboxClaimStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
 }
 
 func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error {

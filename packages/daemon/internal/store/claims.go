@@ -113,6 +113,12 @@ const claimColumns = `select c.token, c.project, c.tree, c.issue, c.role, c.gene
 const claimSelect = claimColumns + `
 	from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 
+func (s *Store) NextRetirementMark(ctx context.Context) (int64, error) {
+	var mark int64
+	err := s.pool.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
+	return mark, err
+}
+
 // PutClaim persists an admitted claim's state: every write a claim's machine makes. A claim enters
 // the store through AdmitClaim, which binds it to its tree's open lifecycle first; PutClaim alone
 // writes historical state in migrations and test fixtures. The write and any role-holder
@@ -508,41 +514,21 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 
 // upsertClaim writes the row of claim c inside tx, putClaim's transaction.
 //
-// The write that records a retirement stamps the claim with retired_at_write_mark, a number
-// from outbox_write_mark_seq, and every other write leaves the column where it stands: the mark
-// and the state are one write, so no claim is ever read as retired at a moment the store does
-// not hold. It is taken from SQL rather than from the claim in memory, on the transition into
-// retired alone — the inserted state on the insert, `excluded.state = 'retired' and claims.state
-// <> 'retired'` on the update — so a second write of a claim that is already retired leaves the
-// stop's own moment untouched. What reads it is admit's stopOutlivedStart, against the write
-// mark of a start row the issue owes: outbox rows take their numbers from that same sequence,
-// through the column's own default on every insert — the start written in place of one an
-// issue already owed among them (record.Store.EnqueueStart) — so one sequence numbers both
-// sides.
+// Retirement and its cutoff are stored together on the move into retired. A queued close uses
+// its own outbox write mark; a direct stop takes a mark before releasing the process. A repair
+// writes that same mark. A retirement without a request mark still takes one on its write.
+// Writing an already retired claim leaves its stored mark alone.
 //
-// An upsert of a claim already in the table evaluates its insert's case too, since the row to
-// insert is built before the conflict is found, so a write of a retired claim takes a number
-// the update then discards. Only the branch that writes the column decides the mark, and a
-// number nobody reads costs nothing: the sequence orders writes and counts nothing.
-//
-// What the mark guarantees is an order over writes, not over what a reader can see. A sequence
-// hands its numbers out in the order the statements ask for them and never hands one out twice,
-// whatever order the transactions that asked then commit in or whether they commit at all. So a
-// write made after this retirement committed took its number after this one and is above the
-// mark; a write already committed when this retirement ran took its number before it and is
-// below; and a write still in flight when it ran took its number just before or just after,
-// with nothing ordering the two, so its row is read on whichever side it landed. A claim an
-// earlier release retired carries the column's default, 0, which is below every number the
-// sequence hands out, so no owed row of it is ever ended and it behaves as it did before the
-// column existed (20261109191929_outbox_write_mark).
+// The shared sequence orders requests and outbox writes, not transaction commits. A start
+// written after the retiring request has a higher mark even if the retirement write lands
+// later. A claim retired before the column existed has mark 0 and fences no start.
+// Admission and record.Store.StartPredatesRetirement both compare queued starts with this cutoff.
 //
 // The write that moves a claim into suspended or retired from a state that is neither stamps
 // stopped_at with this write's own time, Postgres's now(), a move between the
 // two keeps the moment the claim first stopped, and every write of a claim in any other state
-// clears it. It is taken from SQL on the transition, as the write mark is, so a machine's write
-// carries no time of its own for it, and supervise.Claim holds none: its one reader is the slots
-// reading, which dates a stranded claim's `stopped` by it (record.Store.HolderClaims). A claim an
-// earlier release stopped holds none, which reads as a stop the record holds no time for.
+// clears it. The slot reading dates a stranded claim by it (record.Store.HolderClaims).
+// A claim an earlier release stopped holds none.
 //
 // The write that moves a claim into a state of a start under way that has not reached its agent's
 // ready — supervise's unready set (supervise.UnreadyStates: queued, launch_uncertain, launching,
@@ -746,7 +732,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
-		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
+		case when $11 = 'retired' then coalesce(nullif($97::bigint, 0), nextval('outbox_write_mark_seq')) else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95, $96)
@@ -776,10 +762,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		terminal_capability_hash = excluded.terminal_capability_hash,
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
-		-- The number outbox_write_mark_seq hands this write, taken on the transition into
-		-- retired and left alone by every other write (this function's doc).
+		-- Keep the request's original cutoff when the claim is written again.
 		retired_at_write_mark = case when excluded.state = 'retired' and claims.state <> 'retired'
-			then nextval('outbox_write_mark_seq') else claims.retired_at_write_mark end,
+			then excluded.retired_at_write_mark else claims.retired_at_write_mark end,
 		-- When the claim stopped, for a suspended or a retired claim (record.HolderClaim.StoppedAt):
 		-- this write's own time on the move into either from a state that is neither, the moment
 		-- already held on a move between the two, and nothing once it runs again (this function's
@@ -926,7 +911,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), c.RetirementMark,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)
