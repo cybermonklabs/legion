@@ -54,7 +54,8 @@
 -- `20261105093507_user_agent_thread_dismissed_clear` are the Inbox's dismissal: a thread stays in a
 -- person's Inbox, read or not, until they dismiss it.
 --
--- Each up-file names the lock it takes and the measured row count.
+-- Each up-file of 20261105093500 through 20261105093507 names the lock it takes and a row count
+-- measured on a test database.
 -- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:937db1f169749956b0fceffdd344e3da34e3be11d634b7a1e1352e9e84f18cd4
 -- replaces: 20261105093501_user_threads_record_dismissed.up.sql sha256:3874e0b78e822c096e027814eb7f8ca71a0db1a857883db10d83643ca9257678
 create or replace function user_threads_record(

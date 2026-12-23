@@ -34,7 +34,8 @@
 -- `user_threads_inbox` is on `(login, replied_at desc, thread_id desc) where replied_at is not null
 -- and dismissed_at is null`.
 --
--- Each up-file names the lock it takes and the measured row count.
+-- Each up-file of 20261105093500 through 20261105093507 names the lock it takes and a row count
+-- measured on a test database.
 -- replaces: 20261105093502_user_threads_inbox.up.sql sha256:7862d994cf8b64f070e542811f7480495cc462d5cc5145beb3e13193016ad1af
 -- replaces: 20261105093502_user_threads_inbox.up.sql sha256:96950ae478e7f95aa63932d56deedfe69bb64e551829324218ba7e8081e2922c
 create index user_threads_inbox on user_threads (login, replied_at desc, thread_id desc)

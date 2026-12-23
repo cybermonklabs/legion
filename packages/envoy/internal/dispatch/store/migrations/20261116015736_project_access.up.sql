@@ -5,8 +5,10 @@
 -- 20261116015736_project_access.up.sql — who may see a project: its owner, its access list, the
 -- groups that list names, and whether the project is public or private.
 --
--- A Dispatch project can be private, so that only its people and its agents see it. This
--- migration stores what that rule reads (internal/dispatch/access, access.go):
+-- The schema lets a Dispatch project be private, so that only its people and its agents see it,
+-- though no route makes one private: PUT /api/v2/projects/{key}/access refuses the switch (409
+-- PRIVATE_SWITCH_UNAVAILABLE). This migration stores what that rule reads
+-- (internal/dispatch/access, access.go):
 --
 -- - projects.owner, a non-empty lowercase login (its check): the person who, beside a deployment
 -- administrator (DISPATCH_ADMINS), changes the project's visibility and owner through
@@ -17,7 +19,7 @@
 -- (projects_owner_kept, below), and a project the fill cannot give one is named at boot by
 -- projectowners.EnsureProjectOwners, which DISPATCH_PROJECT_OWNER_FALLBACK or `envoy-dispatch
 -- project-owner` repairs (`docs/site/src/content/docs/dispatch/server/project-ownership.md`). -
--- projects.visibility, `public` (every full member sees the project, as today) or `private`. -
+-- projects.visibility, `public` (every full member sees the project) or `private`. -
 -- project_access, the people and groups a project's owner lists. principal is a person's
 -- lowercase email or a group's name. - access_groups, each with its one owner, the full member
 -- who made it or was given it, and access_group_members, its people. Only a full member is ever
@@ -26,14 +28,12 @@
 -- - agent_tokens.projects, the projects a personal token may use; empty for a token that names
 -- none, which is every token minted before this release. - session_projects, which projects a
 -- session has acted in, and session_projects_filled, the one row that says every older event's
--- pairs are recorded. A later slice adds their writers: the record of a session's first event on
--- a project, and the backfill that writes the marker. It has no unique key, on purpose: a unique
--- key makes a write that records a pair wait for another open transaction that records the same
--- pair, inside two writers that may hold crossed issue locks, which is a deadlock. The writers the
--- later slice adds must record a pair only where no committed row holds it, so two open at once
--- may both record it; every read asks whether a row exists. It has no foreign key to projects
--- either, on purpose: the key's check takes a share lock on the project row inside the event step
--- of every session's write, which the store's lock order (api's
+-- pairs are recorded. No code outside the tests inserts a row of either table. session_projects
+-- has no unique key: one would make a write that records a pair wait for another open transaction
+-- that records the same pair, inside two writers that may hold crossed issue locks, which is a
+-- deadlock; so a pair can stand twice, and every read asks whether a row exists. Nor has it a
+-- foreign key to projects: the key's check would take a share lock on the project row inside the
+-- event step of a session's write, which the store's lock order (api's
 -- TestEveryApiStoreWriterTakesTheStoreLockOrder) puts last, after the issue or document the write
 -- owns. A project's delete sweeps its rows instead (projects_session_projects_swept, below). The
 -- readers (session_clause_visible, session_content_visible) test a row's project_key against the
@@ -52,8 +52,9 @@
 -- left without an owner, and every issue create moves projects.next_number.
 --
 --   - projects_owner_from_default, before insert: a project created with no owner takes its
---     default assignee, which is never null (20261111210103). So every insert stores an owner,
---     the seed's, the tests' and the release before this one's included, and no insert site of
+--     default assignee, which is never null (20261111210103). So every insert stores an owner
+--     while the trigger is enabled, the seed's, the tests' and the release before this one's
+--     included (a few tests disable it to seed a project with no owner), and no insert site of
 --     the 93 files that wrote projects when this migration shipped had to change.
 --   - projects_owner_kept, before update of owner: a write that would clear a stored owner is
 --     refused with check_violation (23514).
