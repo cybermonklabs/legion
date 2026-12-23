@@ -56,7 +56,7 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 }
 
 // inspectAndClaim checks the mention's attempt row and re-takes the relay's claim in one short
-// transaction (Decision 1):
+// transaction (Decision 1), held as every write of the attempt is (holding):
 //   - if the attempt is already settled, reports done with its state;
 //   - if the claim on it is another sender's and still live, reports heldByOther
 //     (intentClaimHeldHere);
@@ -67,13 +67,22 @@ func (c *commentRelay) load(ctx context.Context) (bool, error) {
 //   - otherwise renews claimed_at on both comment_deliveries and delivery_intents to the same
 //     now() value and stamps the intent's first try.
 func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
-	intent := c.intent
-	tx, err := c.s.begin(ctx)
-	if err != nil {
+	var state relayAttemptState
+	if err := c.holding(ctx, RelayClaimApplicationName, func(tx pgx.Tx) (bool, error) {
+		var err error
+		state, err = c.claimTx(ctx, tx)
+		return !state.claim.claimedAt.IsZero(), err
+	}); err != nil {
 		return relayAttemptState{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return state, nil
+}
 
+// claimTx is inspectAndClaim's reads and its claim in tx. It answers a state with a claim where
+// it took one, which its transaction commits, and a done or heldByOther state, which writes
+// nothing, otherwise.
+func (c *commentRelay) claimTx(ctx context.Context, tx pgx.Tx) (relayAttemptState, error) {
+	intent := c.intent
 	// The row lock is a statement over comment_deliveries alone, as the Retry's claim
 	// (claimCommentDeliveryAttempt) takes it: a `for update` whose from-list named comments or
 	// artifacts would lock an owner row, which the owner lock's rule refuses
@@ -132,10 +141,6 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return relayAttemptState{}, err
-	}
-
 	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
 	switch {
 	case commentDeleted:
@@ -149,6 +154,19 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		c.superseded = true
 	}
 	return state, nil
+}
+
+func (c *commentRelay) key() mentionKey {
+	return mentionKey{comment: c.intent.PostID, target: c.intent.Target, attempt: c.intent.Attempt}
+}
+
+func (c *commentRelay) holding(ctx context.Context, prefix string, write func(pgx.Tx) (bool, error)) error {
+	_, err := writeHoldingCommentOwners(ctx, c.s, prefix, commentListOwners(c.comment), []mentionKey{c.key()},
+		func(tx pgx.Tx) (struct{}, bool, error) {
+			commit, err := write(tx)
+			return struct{}{}, commit, err
+		})
+	return err
 }
 
 // prepare re-reads the comment's latest body under the claim, so an edit committed before the
@@ -205,7 +223,7 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {
-	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.read, c.recorded)
+	return c.s.undoStoppedMentionResolution(ctx, c.intent, c.comment, c.read, c.recorded)
 }
 
 func (c *commentRelay) createdAt() time.Time { return c.recorded.CreatedAt }
@@ -303,8 +321,9 @@ func (c *commentRelay) settled(row model.CommentDelivery, reached bool) settledA
 // mirrored while the send runs (Decision 1). It takes the attempt while it carries the intent's
 // own claim, renewed by the outbox since the relay's claim or not, or a claim no sender holds
 // (intentClaimHeldHere), as the relay's first claim does, and reads that claim under the attempt
-// row's lock (lockCommentAttemptTx). Another sender's live claim, or a settled attempt, leaves
-// held false, and the settle that follows reads which.
+// row's lock (lockCommentAttemptTx), in a transaction held as every write of the attempt is
+// (writeHoldingCommentOwners). Another sender's live claim, or a settled attempt, leaves held
+// false, and the settle that follows reads which.
 func (s *server) recordCommentIntentResolution(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -313,35 +332,36 @@ func (s *server) recordCommentIntentResolution(
 	claim attemptClaim,
 	resolveError *string,
 ) (model.CommentDelivery, attemptClaim, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	renewed := claim
-	recorded, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
-		`,
+	renewed, held := claim, false
+	recorded, err := writeHoldingCommentOwners(ctx, s, RelayResolutionApplicationName, commentListOwners(comment),
+		[]mentionKey{{comment: comment.ID, target: target.Target, attempt: claim.attempt}},
+		func(tx pgx.Tx) (model.CommentDelivery, bool, error) {
+			if err := lockCommentAttemptTx(ctx, tx, comment.ID, target.Target, claim.attempt); err != nil {
+				return model.CommentDelivery{}, false, err
+			}
+			row, err := scanCommentDelivery(tx.QueryRow(ctx, intentClaimMirrorSQL("comment_deliveries",
+				`,
 			    delivery = $4,
 			    session_id = coalesce(session_id, $5),
 			    resolve_error = $6`,
-		`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
-		inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
-		comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
-		&renewed.claimedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+				`comment_id = $1 and target = $2 and attempt = $3 and state = 'pending' and `+intentClaimHeldHere("$7"),
+				inboxsql.CommentDeliveryColumns+", claimed_at", "$7"),
+				comment.ID, target.Target, claim.attempt, target.Delivery, target.SessionID, resolveError, intent.ID),
+				&renewed.claimedAt)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return model.CommentDelivery{}, false, nil
+			}
+			held = err == nil
+			return row, held, err
+		})
+	if err != nil {
+		return model.CommentDelivery{}, claim, false, err
+	}
+	if !held {
 		return model.CommentDelivery{
 			CommentID: comment.ID, Target: target.Target, Attempt: claim.attempt,
 			Delivery: target.Delivery, SessionID: target.SessionID,
 		}, claim, false, nil
-	}
-	if err != nil {
-		return model.CommentDelivery{}, claim, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.CommentDelivery{}, claim, false, err
 	}
 	return recorded, renewed, true, nil
 }
@@ -374,37 +394,33 @@ func lockCommentAttemptTx(ctx context.Context, tx pgx.Tx, commentID, target stri
 // an attempt another sender took or settled meanwhile is left as it is. A record that wrote back
 // what the claim read - a resumed attempt's, resolved from what its row holds - leaves nothing to
 // put back, and the undo writes nothing, as unpinStoppedMessageIntent writes nothing for an
-// attempt pinned before its relay. A failure is logged and returned as the relay's error, the
-// turn having stopped the intents behind it already.
+// attempt pinned before its relay. Its transaction is held as every write of the attempt is
+// (writeHoldingCommentOwners). A failure is logged and returned as the relay's error, the turn
+// having stopped the intents behind it already.
 func (s *server) undoStoppedMentionResolution(
-	ctx context.Context, intent model.DeliveryIntent, read, recorded model.CommentDelivery,
+	ctx context.Context, intent model.DeliveryIntent, comment model.Comment, read, recorded model.CommentDelivery,
 ) error {
 	if read.Delivery == recorded.Delivery && equalStringPointers(read.SessionID, recorded.SessionID) &&
 		equalStringPointers(read.ResolveError, recorded.ResolveError) {
 		return nil
 	}
-	err := func() error {
-		tx, err := s.begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if err := lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
+	_, err := writeHoldingCommentOwners(ctx, s, RelayUndoApplicationName, commentListOwners(comment),
+		[]mentionKey{{comment: intent.PostID, target: intent.Target, attempt: intent.Attempt}},
+		func(tx pgx.Tx) (struct{}, bool, error) {
+			if err := lockCommentAttemptTx(ctx, tx, intent.PostID, intent.Target, intent.Attempt); err != nil {
+				return struct{}{}, false, err
+			}
+			_, err := tx.Exec(ctx, `
 			update comment_deliveries
 			set delivery = $4, session_id = $5, resolve_error = $6
 			where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 			  and delivery = $7 and session_id is not distinct from $8 and resolve_error is not distinct from $9
 			  and `+intentClaimHeldHere("$10"),
-			intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
-			recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
-		); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}()
+				intent.PostID, intent.Target, intent.Attempt, read.Delivery, read.SessionID, read.ResolveError,
+				recorded.Delivery, recorded.SessionID, recorded.ResolveError, intent.ID,
+			)
+			return struct{}{}, err == nil, err
+		})
 	if err != nil {
 		slog.Error("dispatch: put back the resolution of a mention whose relay its turn stopped",
 			"intent", intent.ID, "comment", intent.PostID, "target", intent.Target, "attempt", intent.Attempt, "error", err)

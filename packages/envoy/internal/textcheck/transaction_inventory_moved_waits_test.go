@@ -98,6 +98,11 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 			"inside it reads the ask, whether its documents are deleted and the run's ask_rewrites row, by key, and writes the ask's edit, a decision block's document version among them, through the document's prepared write " +
 			"(docs.Service.WithPrepared: a preparation another write made stale rolls it back, and it prepares and writes again), and the run's row by key in the commit's batch; " +
 			"no network call; no statement_timeout"}},
+	"internal/dispatch/api.writeHolding": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "each transaction of the delivery relay that writes an attempt: a mention's claim, resolution, undo and settle (writeHoldingCommentOwners) and a message's claim, prepare, re-check, undo and settle (writeHoldingMessageAttempt). " +
+			"The post's owner, where it has one, is held before BEGIN, and the attempt's row and, for a mention, its list's watermark row are waited for on the held connection before BEGIN and taken NOWAIT in its first round trip, " +
+			"a row another writer took between the two rolling it back to wait again (store.Pool.RunHolding); inside it locks the owner and the attempt row it holds, reads and writes that row and its delivery intent by key, " +
+			"and a settle appends the attempt's receipt and its reached node under the owner; its listener calls run before it; no statement_timeout"}},
 	"internal/dispatch/docs.(*PgVersioned).moveLandedBatch": {way: acquiredBegin, bound: transactionBound{function: "internal/dispatch/docs.landedBatch", text: "guardMoveRows",
 		why: "one batch of a landing's move of its guarded rows (moveLandedGuards), after the landing's own transaction committed with its markers as they stood: the room's lock is held before BEGIN (withRoomLock: the room's in-process lock, then the advisory lock in tries of store.SessionLockTry, each its own implicit transaction), " +
 			"and before BEGIN, each a statement of its own, it reads the row that holds the landed bytes, lists the markers past the last batch's (at most guardMoveMarkers), reads the batch's rows in one statement and cuts them; inside it rewrites those rows by key, at most guardMoveRows within guardMoveBytes past its first, " +

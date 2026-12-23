@@ -66,7 +66,7 @@ var storeWriteCallSites = map[string]string{
 	// session is owed a node (queueAnsweredDelivery, which the reply's driver runs last).
 	"api/comment_delivery.go#queueAnsweredDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/comment_delivery.go#answerCommentDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/relay_intent.go#settleRelayIntent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/relay_intent.go#settleRelayIntentTx":       "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by

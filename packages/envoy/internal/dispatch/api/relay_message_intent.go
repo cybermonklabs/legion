@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -50,18 +51,27 @@ func (m *messageRelay) load(ctx context.Context) (bool, error) {
 }
 
 // inspectAndClaim checks the attempt row and re-takes the relay's claim in one short
-// transaction, as commentRelay.inspectAndClaim does for a mention (Decision 1): a settled attempt
-// is done, a claim another sender holds live leaves the attempt to that sender
-// (intentClaimHeldHere), a deleted message is refused, and otherwise both rows carry the claim
-// this try renewed.
+// transaction, as commentRelay.inspectAndClaim does for a mention (Decision 1), held as every
+// write of the attempt is (holding): a settled attempt is done, a claim another sender holds live
+// leaves the attempt to that sender (intentClaimHeldHere), a deleted message is refused, and
+// otherwise both rows carry the claim this try renewed.
 func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, error) {
-	intent := m.intent
-	tx, err := m.s.begin(ctx)
-	if err != nil {
+	var state relayAttemptState
+	if err := m.holding(ctx, RelayClaimApplicationName, func(tx pgx.Tx) (bool, error) {
+		var err error
+		state, err = m.claimTx(ctx, tx)
+		return !state.claim.claimedAt.IsZero(), err
+	}); err != nil {
 		return relayAttemptState{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return state, nil
+}
 
+// claimTx is inspectAndClaim's read and its claim in tx. It answers a state with a claim where it
+// took one, which its transaction commits, and a done or heldByOther state, which writes nothing,
+// otherwise.
+func (m *messageRelay) claimTx(ctx context.Context, tx pgx.Tx) (relayAttemptState, error) {
+	intent := m.intent
 	var deleted bool
 	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
@@ -104,15 +114,20 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return relayAttemptState{}, err
-	}
-
 	state := relayAttemptState{claim: attemptClaim{attempt: attempt.Attempt, claimedAt: renewed}}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
 	return state, nil
+}
+
+func (m *messageRelay) holding(ctx context.Context, prefix string, write func(pgx.Tx) (bool, error)) error {
+	_, err := writeHoldingMessageAttempt(ctx, m.s, prefix, m.message, m.intent.Attempt,
+		func(tx pgx.Tx) (struct{}, bool, error) {
+			commit, err := write(tx)
+			return struct{}{}, commit, err
+		})
+	return err
 }
 
 // resolve reads the same route for a send and for a receipt of a recorded failure.
@@ -172,7 +187,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 }
 
 func (m *messageRelay) undoStopped(ctx context.Context) error {
-	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.read.SessionID, m.pending)
+	return m.s.unpinStoppedMessageIntent(ctx, m.intent, m.message, m.read.SessionID, m.pending)
 }
 
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
@@ -266,7 +281,8 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 
 // prepareMessageIntentSend pins session_id on message_deliveries (if unpinned), renews claimed_at
 // on both message_deliveries and delivery_intents, reloads the message body for an issue message,
-// and builds the delivery frame with finishPendingMessageDelivery.
+// and builds the delivery frame with finishPendingMessageDelivery, in a transaction held as every
+// write of the attempt is (writeHoldingMessageAttempt).
 func (s *server) prepareMessageIntentSend(
 	ctx context.Context,
 	intent model.DeliveryIntent,
@@ -276,38 +292,39 @@ func (s *server) prepareMessageIntentSend(
 	urgency *string,
 	connectedOnly bool,
 ) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return pendingMessageDelivery{}, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if message.IssueKey != nil {
-		var deleted bool
-		if err := tx.QueryRow(ctx, `
+	held := false
+	pending, err := writeHoldingMessageAttempt(ctx, s, RelayPrepareApplicationName, message, claim.attempt,
+		func(tx pgx.Tx) (pendingMessageDelivery, bool, error) {
+			if message.IssueKey != nil {
+				var deleted bool
+				if err := tx.QueryRow(ctx, `
 			select body, edited_at, deleted_at is not null from messages where id = $1
 		`, message.ID).Scan(&message.Body, &message.EditedAt, &deleted); err != nil {
-			return pendingMessageDelivery{}, false, err
-		}
-		if deleted {
-			return pendingMessageDelivery{}, false, nil
-		}
-	}
+					return pendingMessageDelivery{}, false, err
+				}
+				if deleted {
+					return pendingMessageDelivery{}, false, nil
+				}
+			}
 
-	pending := pendingMessageDelivery{
-		attemptClaim:  claim,
-		resolved:      resolved,
-		urgency:       urgency,
-		connectedOnly: connectedOnly,
-	}
-	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
-	if err != nil {
-		return pendingMessageDelivery{}, false, err
-	}
-	if !held {
-		return pendingMessageDelivery{}, false, nil
-	}
-	if err := finishPendingMessageDelivery(ctx, tx, s, message, &pending); err != nil {
+			pending := pendingMessageDelivery{
+				attemptClaim:  claim,
+				resolved:      resolved,
+				urgency:       urgency,
+				connectedOnly: connectedOnly,
+			}
+			renewed, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intent.ID, &pending)
+			if err != nil || !renewed {
+				return pendingMessageDelivery{}, false, err
+			}
+			// finishPendingMessageDelivery commits tx itself, which then has nothing left to commit.
+			if err := finishPendingMessageDelivery(ctx, tx, s, message, &pending); err != nil {
+				return pendingMessageDelivery{}, false, err
+			}
+			held = true
+			return pending, true, nil
+		})
+	if err != nil || !held {
 		return pendingMessageDelivery{}, false, err
 	}
 	return pending, true, nil
@@ -363,17 +380,13 @@ func renewMessageIntentClaimTx(
 func (s *server) renewMessageIntentClaim(
 	ctx context.Context, message model.Message, pending pendingMessageDelivery, intentID string,
 ) (pendingMessageDelivery, bool, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return pending, false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	next := pending
-	held, err := renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
-	if err != nil || !held {
-		return pending, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+	next, held := pending, false
+	if _, err := writeHoldingMessageAttempt(ctx, s, RelayPrepareApplicationName, message, pending.attempt,
+		func(tx pgx.Tx) (struct{}, bool, error) {
+			var err error
+			held, err = renewMessageIntentClaimTx(ctx, tx, message.ID, intentID, &next)
+			return struct{}{}, held, err
+		}); err != nil || !held {
 		return pending, false, err
 	}
 	return next, true, nil
@@ -389,6 +402,34 @@ func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, atte
 	return err
 }
 
+// A message's attempt row is held, from its update to its commit, by every writer of it: an
+// earlier build's sender, which holds no owner, and this build's writers, which hold the issue's
+// owner where the message has one and nothing more where it has none, as a direct message and a
+// broadcast's copy have none. messageAttemptWait waits for the row outside any transaction, and
+// messageAttemptTake takes it without waiting in the transaction's first round trip.
+const (
+	messageAttemptWait = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`
+	messageAttemptTake = `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update nowait`
+)
+
+// writeHoldingMessageAttempt is writeHoldingCommentOwners for attempt of message: its transaction
+// holds the message's owner, the issue's where it has one, from before it begins and takes its
+// lock first inside it, and waits for the attempt row before it begins (messageAttemptWait) and
+// takes it without waiting in its first round trip, a row another writer took between the two
+// rolling the attempt back to wait again (store.Pool.RunHolding). A message with no owner holds
+// its row alone.
+func writeHoldingMessageAttempt[T any](
+	ctx context.Context, s *server, prefix string, message model.Message, attempt int, write func(pgx.Tx) (T, bool, error),
+) (T, error) {
+	var owners []store.Owner
+	if message.IssueKey != nil {
+		owners = []store.Owner{store.IssueOwner(*message.IssueKey)}
+	}
+	row := []any{message.ID, int32(attempt)}
+	hold := store.HoldOwners(owners...).AwaitingEachRow(messageAttemptWait, [][]any{row}, messageAttemptTake, row...)
+	return writeHolding(ctx, s, prefix, owners, hold, write)
+}
+
 // unpinStoppedMessageIntent takes back the session the relay's prepare pinned on a message's
 // attempt (pending.resolved.attemptSessionID) once the relay's turn stopped it
 // (model.ErrSendTurnStopped), where the attempt named no session when the relay's claim read it
@@ -401,35 +442,30 @@ func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, atte
 // It writes only while the attempt is pending, still names the session the prepare pinned and
 // carries the intent's own claim - the one the prepare left, or the outbox's renewal of it while
 // the relay waited for its turn (intentClaimHeldHere) - read under the row's lock
-// (lockMessageAttemptTx); an attempt another sender took or settled meanwhile is left as it is. A
-// failure is logged and returned as the relay's error, the turn having stopped the intents behind
-// it already.
+// (lockMessageAttemptTx), in a transaction held as every write of the attempt is
+// (writeHoldingMessageAttempt); an attempt another sender took or settled meanwhile is left as it
+// is. A failure is logged and returned as the relay's error, the turn having stopped the intents
+// behind it already.
 func (s *server) unpinStoppedMessageIntent(
-	ctx context.Context, intent model.DeliveryIntent, pinnedBefore string, pending pendingMessageDelivery,
+	ctx context.Context, intent model.DeliveryIntent, message model.Message, pinnedBefore string, pending pendingMessageDelivery,
 ) error {
 	pinned := pending.resolved.attemptSessionID
 	if pinnedBefore != "" || pinned == "" {
 		return nil
 	}
-	err := func() error {
-		tx, err := s.begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		if err := lockMessageAttemptTx(ctx, tx, intent.PostID, pending.attempt); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
+	_, err := writeHoldingMessageAttempt(ctx, s, RelayUndoApplicationName, message, pending.attempt,
+		func(tx pgx.Tx) (struct{}, bool, error) {
+			if err := lockMessageAttemptTx(ctx, tx, intent.PostID, pending.attempt); err != nil {
+				return struct{}{}, false, err
+			}
+			_, err := tx.Exec(ctx, `
 			update message_deliveries set session_id = ''
 			where message_id = $1 and attempt = $2 and state = 'pending' and session_id = $3
 			  and `+intentClaimHeldHere("$4"),
-			intent.PostID, pending.attempt, pinned, intent.ID,
-		); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}()
+				intent.PostID, pending.attempt, pinned, intent.ID,
+			)
+			return struct{}{}, err == nil, err
+		})
 	if err != nil {
 		slog.Error("dispatch: take back the session a message's relay pinned before its turn stopped it",
 			"intent", intent.ID, "message", intent.PostID, "attempt", pending.attempt, "error", err)

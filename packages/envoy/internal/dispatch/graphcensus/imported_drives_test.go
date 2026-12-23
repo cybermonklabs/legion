@@ -138,8 +138,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// The relay's settle of the held mention's send, once the listener answers it: the session
 		// the attempt reached, recorded with its node.
-		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
+		Name: "api/relay_intent.go#settleRelayIntentTx, over the held mention", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntentTx", "graphstore/people.go#QueueReached",
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
@@ -180,8 +180,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// A message the request stores on the issue, targeted at a session the listener takes the
 		// send of at once: the message's node, in the issue's project, and the session's node the
 		// relay's settle of its attempt records.
-		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
-		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#storeMessage",
+		Name: "api/relay_intent.go#settleRelayIntentTx, over a targeted message", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntentTx", "api/messages.go#storeMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
