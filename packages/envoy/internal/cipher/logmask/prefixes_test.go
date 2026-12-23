@@ -233,6 +233,7 @@ func TestAKindsPrefixHeldInAJSONEscapeIsMasked(t *testing.T) {
 // default's, is read string by string. A kind's prefix that holds a slash makes a line with any
 // escape read, and one that holds the Kelvin sign is looked for as the k an ASCII line holds,
 // which Go's case folding reads it as, so that line's placeholder is masked.
+// If this test fails because it is brittle, delete it.
 func TestALineThatHoldsNoPrefixIsReadNoFurther(t *testing.T) {
 	withPrefixes(t, tinker, second)
 	for _, c := range []struct {
