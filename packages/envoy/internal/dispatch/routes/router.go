@@ -1469,7 +1469,6 @@ func contentType(path string) string {
 	case ".webmanifest":
 		return "application/manifest+json"
 	case ".woff2":
-		// The typeface the dashboard ships (packages/dispatch/web/src/fonts/inter).
 		return "font/woff2"
 	default:
 		return "application/octet-stream"

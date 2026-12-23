@@ -954,16 +954,19 @@ export const pageWaitingBg = "bg-page-waiting";
  *  390 px because the header there is held to eight lines and 250 px, nine and 280 px while an
  *  approval request waits on the reader, which leaves no room for more (dispatch://INFRA-1196
  *  R13, rulings 3 and 8 of its build-rulings-md). */
-export const pageHeaderControl =
-  "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center " +
+export const pageHeaderControl = `inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center ${
   // design-allow spacing: this gap lets the compact header control fit its 24 px target.
-  "gap-1.5 " +
+  "gap-1.5"
+} ${
   // design-allow radius: preserve the issue header's approved control shape.
-  "rounded-[7px] border " +
+  "rounded-[7px]"
+} border ${
   // design-allow spacing: retain the horizontal inset of the compact header control.
-  "px-2.5 text-xs " +
-  // design-allow type: 20 px plus two borders and two one-pixel insets makes the desktop tap target 24 px.
-  `leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
+  "px-2.5"
+} text-xs ${
+  // design-allow type: 20 px of text plus padding and borders gives a 24 px desktop target.
+  "leading-5"
+} font-medium md:min-h-0 md:min-w-0 md:py-px border-page-line bg-page-paper text-page-muted ${focusVisibleRing}`;
 /** The filter row's box for words, opened from its control (`IssuePresets.tsx`): the page's
  *  hairline rule, its paper and its ink, the rule in the ink while it holds the caret. */
 export const pageField =
@@ -1164,8 +1167,13 @@ export const pageComposer = {
     // design-allow spacing: keep the target chip's text and clear action together on a narrow phone.
     "flex min-w-0 max-w-full items-center gap-1.5 self-start rounded-md bg-page-pane pl-2 text-xs leading-prose text-page-muted",
   targetAnswering: "bg-page-waiting-tint text-page-waiting-text",
-  // design-allow spacing: the clear button uses the composer chip's compact inset.
-  targetClear: "flex-none px-1.5 text-sm leading-5 text-page-quiet",
+  targetClear: `flex-none ${
+    // design-allow spacing: the clear button uses the composer chip's compact inset.
+    "px-1.5"
+  } text-sm ${
+    // design-allow type: retain the target clear button's line height beside the 22 px label.
+    "leading-5"
+  } text-page-quiet`,
 } as const;
 /** Send as the composer draws it (`#csend`): the ink, the waiting colour's text shade while it
  *  sends an answer, and the hairline grey while it refuses (`RefusableButton`'s `page-send`). */
@@ -1192,32 +1200,41 @@ export const pageRowActs =
   // design-allow type: 24 px rows keep the wrapped inline actions separately tappable.
   "flex min-w-0 flex-wrap items-center gap-x-4 text-xs leading-6 font-medium text-page-muted";
 export const pageRowAct = "hover:text-page-ink hover:underline";
-export const pageRowOption =
+export const pageRowOption = `${
   // design-allow spacing: paint the option bleed without shifting its text from the node column.
-  "-ml-1.5 flex w-[calc(100%+6px)] items-baseline gap-2 " +
+  "-ml-1.5"
+} flex w-[calc(100%+6px)] items-baseline gap-2 ${
   // design-allow radius: preserve the prototype's option shape inside the outline.
-  "rounded-[5px] " +
+  "rounded-[5px]"
+} ${
   // design-allow spacing: return the option label to the node's text after the background bleed.
-  "px-1.5 text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink";
+  "px-1.5"
+} text-left hover:bg-page-waiting-tint aria-pressed:bg-page-waiting-tint aria-pressed:font-semibold aria-pressed:text-page-ink`;
 
 /** The shape of the issue page's Add menu (`IssueAddMenu.tsx`), the prototype's `#menu`. The
  *  caller says which edge it hangs from (`left-0` or `right-0`). */
-export const pageMenu =
+export const pageMenu = `absolute top-full ${
   // design-allow layer: this absolute menu only clears its own issue-page controls.
-  "absolute top-full z-30 mt-1 flex " +
+  "z-30"
+} mt-1 flex ${
   // design-allow size: retain the approved Add menu minimum so the option labels do not reflow.
-  "min-w-[260px] flex-col " +
+  "min-w-[260px]"
+} flex-col ${
   // design-allow radius: retain the approved Add menu shape.
-  "rounded-[10px] border " +
+  "rounded-[10px]"
+} border ${
   // design-allow spacing: keep option paint inside the compact Add menu's frame.
-  `p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
+  "p-1.5"
+} shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg}`;
 /** One item of that menu, the prototype's `.mi`: 14 px in the ink, the mark grey under the
  *  pointer. */
-export const pageMenuItem =
+export const pageMenuItem = `min-h-11 ${
   // design-allow radius: the approved Add menu item follows the menu's inner contour.
-  "min-h-11 rounded-[7px] px-2 " +
+  "rounded-[7px]"
+} px-2 ${
   // design-allow spacing: preserve the compact Add menu's item height on desktop.
-  `py-[7px] text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
+  "py-[7px]"
+} text-left text-sm font-medium md:min-h-0 ${pageInkText} ${pageRowHoverBg}`;
 
 for (const ground of ["page-paper", "page-pane"] as const) {
   for (const ink of ["page-ink", "page-words", "page-muted", "page-quiet"] as const) {
