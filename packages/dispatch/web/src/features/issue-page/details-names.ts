@@ -5,7 +5,7 @@
  * which Playwright's Node does not load.
  */
 
-import { CONTROL_LABELS } from "./page-words";
+import { SHARED_CONTROL_LABELS as CONTROL_LABELS } from "../issue/shared-page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
 /**

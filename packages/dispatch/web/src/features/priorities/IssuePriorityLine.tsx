@@ -7,12 +7,13 @@ import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { Issue, PriorityRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { dsGhostControl, dsHeight } from "../../components/design-controls";
+import { dsGhostControl, dsGhostControlStart, dsHeight } from "../../components/design-controls";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { useSidebarRefusal } from "../issue/IssueSidebar";
+import { SHARED_CONTROL_LABELS } from "../issue/shared-page-words";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -238,20 +239,21 @@ export function IssuePriorityLine({
       })
     : apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = stopped || saveFailure === notSaved;
-  // A refused save stands under the header while Details is closed, named by its row; a stopped
+  // A refused save is reported to its sidebar row, which a folded sidebar opens to; a stopped
   // write is no refusal.
-  useDetailsRefusal(write.error !== null && !stopped ? saveFailure : null);
-  // In a row of Details, with no priority to stand beside, the trigger says what it does, as the
-  // labels' says "Add a label", because that panel raises no tooltip that could say it instead.
-  // Its name then begins with the words it draws and ends with the joining word and the issue's
-  // key ("Add a priority to CORE-1"), so a voice user says what they read (WCAG 2.5.3 Label in
-  // Name). Everywhere else it draws "+" and is named "Edit priorities", as the labels' trigger is
-  // named "Edit labels". Inside `NoTooltips`, while the write and the reads after it hold the
-  // trigger, it says "Saving priorities…" in place of either, as the labels' says "Saving
-  // labels…", and is named by those words (`savingPriorityTriggerName`); `priorityTriggerName`
-  // gives every other name.
-  const addWords =
-    page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
+  useSidebarRefusal(write.error !== null && !stopped ? saveFailure : null);
+  // In a row of the sidebar, or of the new page's Details, with no priority to stand beside, the
+  // trigger says what it does, as the labels' says "Add a label": a bare "+" says nothing, and
+  // the row raises no tooltip that could say it instead. It says it on today's page as well as
+  // on the new one (the design's 11.2, Where it sits; step 9's review, fix 29), from the words
+  // both pages say. Its name then begins with the words it draws and ends with the joining word
+  // and the issue's key ("Add a priority to CORE-1"), so a voice user says what they read
+  // (WCAG 2.5.3 Label in Name). Everywhere else it draws "+" and is named "Edit priorities", as
+  // the labels' trigger is named "Edit labels". Inside `NoTooltips`, while the write and the
+  // reads after it hold the trigger, it says "Saving priorities…" in place of either, as the
+  // labels' says "Saving labels…", and is named by those words (`savingPriorityTriggerName`);
+  // `priorityTriggerName` gives every other name.
+  const addWords = inRow && advances.length === 0 ? SHARED_CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
   const triggerName =
     savingWords === null
@@ -292,22 +294,22 @@ export function IssuePriorityLine({
       // A ghost control at the design language's one control height (`dsGhostControl`: 28 px
       // with a mouse, 36 px with a finger, with the 44 px press square of `ds-control`), never an
       // outlined 22 px square among ghost controls (the design's Part 5, rule 3). With no words
-      // it is the square its mark needs; where it draws its words ("Add a priority", in Details'
-      // add row on an issue that advances none) it hangs its own 8 px of padding outside its
-      // place in the line (triage fix 18), so its words stand where the line puts its next item.
-      // On a phone, after the chips' group (`CappedGroup`, `data-layout-group="advances"`) when
-      // its last entry is a chip, it stands 8 px after that chip's edge
-      // (`PRIORITY_TRIGGER_AFTER_CHIP`). Inside `NoTooltips` it is the same control in the page's
-      // own colours, with no fill until the pointer is on it, and none while a save holds it
-      // (`refused:`, `aria-disabled`).
+      // it is the square its mark needs; where it draws its words ("Add a priority", in a row on
+      // an issue that advances none) it starts the line and hangs its own 8 px of padding outside
+      // its place (`dsGhostControlStart`; triage fix 18), so its words stand on the value's
+      // column. On a phone, after the chips' group (`CappedGroup`,
+      // `data-layout-group="advances"`) when its last entry is a chip, it stands 8 px after that
+      // chip's edge (`PRIORITY_TRIGGER_AFTER_CHIP`). Inside `NoTooltips` it is the same control
+      // in the page's own colours, with no fill until the pointer is on it, and none while a save
+      // holds it (`refused:`, `aria-disabled`).
       triggerClassName={
         page === null
-          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          ? `${addWords === null ? `${dsGhostControl} w-7 justify-center px-0 pointer-coarse:w-9` : dsGhostControlStart} max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP}`
           : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (
-        <span>+</span>
+        <span>{addWords ?? "+"}</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}

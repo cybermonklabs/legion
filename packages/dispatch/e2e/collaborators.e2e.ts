@@ -14,7 +14,7 @@ import {
   setLiveSessions,
 } from "./agents";
 import { createComment, createIssue, listComments } from "./api";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { composerField, composerForm } from "./issue-page-l";
@@ -392,7 +392,9 @@ test("an inline conversation reply keeps the active picker option visible as its
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize(DESKTOP);
+    // Keep the desktop width, but put the option below the initial viewport. At 900 px it
+    // already fits at scroll zero, so the fixture cannot scroll backward to the clipping edge.
+    await page.setViewportSize({ ...DESKTOP, height: 760 });
     await page.goto(`/issues/${issueKey}/conversation`);
     const turn = page.locator(`[data-turn="comment:${root.id}"]`);
     await turn.getByRole("button", { name: "Expand thread" }).click();
@@ -422,14 +424,19 @@ test("an inline conversation reply keeps the active picker option visible as its
 
       // Native scrolling puts the active row just inside the page's clipping edge. Comments on
       // both sides of this thread leave room for that scroll in either conversation order.
-      await highlightedRow(list).evaluate((row) => {
-        row.scrollIntoView({ block: "end" });
-        window.scrollBy({
-          behavior: "instant",
-          top: row.getBoundingClientRect().bottom - document.documentElement.clientHeight + 2,
-        });
+      const activeRow = highlightedRow(list);
+      await activeRow.evaluate((row) => row.scrollIntoView({ behavior: "instant", block: "end" }));
+      // Measure the correction after the first scroll and the resulting layout have settled.
+      await settledScrollTop(page);
+      await activeRow.evaluate((row) => {
+        const root = document.documentElement;
+        const top = window.scrollY + row.getBoundingClientRect().bottom - root.clientHeight + 2;
+        if (top < 0 || top > root.scrollHeight - root.clientHeight) {
+          throw new Error(`The viewport cannot place the selected option at scroll ${top}`);
+        }
+        window.scrollTo({ behavior: "instant", top });
       });
-      await nextFrames(page);
+      await settledScrollTop(page);
       const before = await selectedPickerGeometry(list);
       const edge = await page.evaluate(() => document.documentElement.clientHeight);
       expect(Math.abs(edge - before.bottom - 2)).toBeLessThanOrEqual(1);
@@ -458,6 +465,8 @@ test("an inline conversation reply keeps the active picker option visible as its
       expect(await list.getByRole("option").allTextContents()).toEqual(content);
       expect(after.height).toBe(before.height);
       expect(after.prefixHeight).toBe(before.prefixHeight);
+      expect(after.top).toBeGreaterThanOrEqual(0);
+      expect(after.bottom).toBeLessThanOrEqual(edge + 1);
       await expectPickerSelection(field, list, id, 0);
       expect(growth.optionLayouts).toBeGreaterThan(0);
 

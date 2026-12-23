@@ -3527,7 +3527,7 @@ test("an issue's header names the priorities it advances and links to each", asy
     // (dispatch://INFRA-5200, which moves them from the state row #4316 placed them in).
     await openIssueDetails(page);
     const header = page.getByTestId("issue-header");
-    const stateRow = header.getByTestId("issue-state-actions");
+    const stateRow = header.getByTestId("issue-state");
     const advancesRow = issueDetailsRow(page, "advances");
     const line = chipsLine(page);
     const link = line.getByRole("link", { name: `#1 ${seed.titles[0]}` });
@@ -3588,7 +3588,9 @@ test("an issue's header names the priorities it advances and links to each", asy
     await openIssueDetails(page);
     await expect(chipsLine(page).getByRole("link")).toHaveCount(0);
     await expect(chipsLine(page)).not.toContainText("Advances");
-    await expect(page.getByRole("button", { name: "Edit priorities" })).toBeVisible();
+    await expect(
+      chipsLine(page).getByRole("button", { name: `Add a priority to ${seed.clock}` })
+    ).toBeVisible();
 
     // A priority an issue inherits says so, and the picker offers no row that would take it off:
     // that relation is the ancestor's, and a relation on a child places nothing above it. The
@@ -3724,7 +3726,9 @@ test("a person places an issue under a priority from the issue and takes it off 
 
     // The picker after the chips in the Advances row of the header's Details, as the labels' is
     // after theirs: a tick stages the set and the close writes it.
-    const picker = chipsLine(page).getByRole("button", { name: "Edit priorities" });
+    const picker = chipsLine(page).getByRole("button", {
+      name: /^(Edit priorities|Add a priority to )/,
+    });
     const option = page
       .getByRole("listbox", { name: "Priorities options" })
       .getByRole("option", { exact: true, name: `#2 ${seed.titles[1]}` });

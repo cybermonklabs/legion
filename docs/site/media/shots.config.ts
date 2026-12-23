@@ -197,9 +197,10 @@ async function issuesTableReady(page: Page): Promise<void> {
 
 /** The foundation's surfaces at each of the three widths: the Issues list (its status pills,
  *  status bar and control bar), its Status filter open as the compact popover, today's issue page
- *  with Details open (the status pill and the priority "+"), a comment's references, and, in a
- *  1024 px window and on a phone, the Board's column headings and rails and the Inbox's rows
- *  (priority and urgency), which the set's own `board` and `inbox` shots read at 1440 px. */
+ *  with its properties sidebar (the status's mark in the head and the priority's "+"), a comment's
+ *  references, and, in a 1024 px window and on a phone, the Board's column headings and rails and
+ *  the Inbox's rows (priority and urgency), which the set's own `board` and `inbox` shots read at
+ *  1440 px. */
 const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.flatMap((at) => {
   const desktop = at.suffix === "";
   const where = desktop
@@ -226,16 +227,25 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       },
     },
     {
-      alt: `An issue's page ${where}, with Details open: the status pill's rings icon and the priority line.`,
-      id: id("issue-details"),
+      alt: `An issue's page ${where}, with its properties sidebar ${desktop ? "in the margin's column, above Comments and Pinned" : at.viewport === "phone" ? "after the body" : "open under the header"}.`,
+      id: id("issue-sidebar"),
       ready: async (page) => {
-        await expect(page.getByRole("button", { exact: true, name: "Details" })).toBeVisible();
+        await expect(page.locator("[data-issue-sidebar]")).toBeAttached();
       },
       route: (seeded) => `/issues/${seeded.issues.workflow}`,
       steps: async (page) => {
-        const opener = page.getByRole("button", { exact: true, name: "Details" });
-        if ((await opener.getAttribute("aria-expanded")) !== "true") await opener.click();
-        await expect(page.getByTestId("issue-details")).toBeVisible();
+        // From 761 to 1279 px the sidebar folds under the header behind one control.
+        const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+        if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
+          await fold.click();
+        }
+        const sidebar = page.locator("[data-issue-sidebar]");
+        await sidebar.scrollIntoViewIfNeeded();
+        await expect(sidebar).toBeVisible();
+        // The Review group says it is loading until what stands above it has settled.
+        await expect(sidebar.locator("[data-approval-loading]")).toHaveCount(0, {
+          timeout: 45_000,
+        });
       },
     },
     {

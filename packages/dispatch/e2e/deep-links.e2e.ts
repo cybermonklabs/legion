@@ -183,7 +183,7 @@ async function landingSettled(
 
 /**
  * Waits until the mark a link names has arrived where the document's scroll to it promises to
- * leave it: centred in every scrollport between it and the page, or at the end of a scroll that
+ * leave it: centred in every scrollport's padded viewing area, or at the end of a scroll that
  * cannot centre it. `focusMark` (`packages/proof-editor/src/lib.ts`) scrolls to the mark with
  * `scrollIntoView({ behavior: 'smooth', block: 'center' })`, and a smooth scroll the engine has
  * not begun yet emits no scroll event and moves nothing: stillness reads the same before the
@@ -201,15 +201,21 @@ async function markLanded(page: Page, markId: string): Promise<void> {
           /** How far a scrollport still has to travel to put `offset` at its middle. */
           const toGo = (scroll: number, limit: number, offset: number) =>
             Math.abs(Math.min(Math.max(scroll + offset, 0), Math.max(limit, 0)) - scroll);
+          const paddedMiddle = (height: number, style: CSSStyleDeclaration) => {
+            const top = Number.parseFloat(style.scrollPaddingTop) || 0;
+            const bottom = Number.parseFloat(style.scrollPaddingBottom) || 0;
+            return (height + top - bottom) / 2;
+          };
           const mark = element.getBoundingClientRect();
           const middle = mark.top + mark.height / 2;
           let offBy = toGo(
             window.scrollY,
             document.documentElement.scrollHeight - window.innerHeight,
-            middle - window.innerHeight / 2
+            middle - paddedMiddle(window.innerHeight, getComputedStyle(document.documentElement))
           );
           for (let node = element.parentElement; node !== null; node = node.parentElement) {
-            const overflow = getComputedStyle(node).overflowY;
+            const style = getComputedStyle(node);
+            const overflow = style.overflowY;
             if (overflow !== "auto" && overflow !== "scroll" && overflow !== "overlay") continue;
             const box = node.getBoundingClientRect();
             offBy = Math.max(
@@ -217,7 +223,7 @@ async function markLanded(page: Page, markId: string): Promise<void> {
               toGo(
                 node.scrollTop,
                 node.scrollHeight - node.clientHeight,
-                middle - (box.top + node.clientHeight / 2)
+                middle - (box.top + node.clientTop + paddedMiddle(node.clientHeight, style))
               )
             );
           }
@@ -855,32 +861,32 @@ test("a resolving reference above a linked card does not end the hold", async ({
 test("the margin stops holding a landed card once the reader works the document", async ({
   browser,
 }) => {
-  // Anchored near the top: the quote and its whole card are on screen from the first frame, so
-  // the landing needs no correction at all. A hold that only lets go once it has corrected
-  // something never lets go here, and the asks below drag the margin thousands of pixels while
-  // the reader reads. The landed card holds its Reply box, and the row reads it at 800 px rather
-  // than the default 720 px, so the whole margin is on screen and the landing corrects nothing: a
-  // landing that corrected the margin would test a hold that did.
+  // Give the full Properties sidebar and the expanded card room at scrollTop zero. A hold
+  // that only releases after it has corrected something must still release on document work.
   const { comment, issue, markId } = await seedLongDocument("Paragraph 1: surrounding context");
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
-    await page.setViewportSize({ height: 800, width: 1280 });
+    await page.setViewportSize({ height: 1720, width: 1280 });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
+    const properties = sheet.locator("[data-issue-sidebar]");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+    await expect(card).toHaveAttribute("aria-current", "true");
     await expect(card).toBeInViewport();
-    // The presses below must land in the document: its editor mounts, and the landing its mark
-    // starts, only after the card, and a press before that works nothing.
+    await expect(card).toHaveAttribute("aria-expanded", "true");
+    await expect(properties.getByRole("heading", { name: "About" })).toBeVisible();
     await expect(markSpan(page, markId)).toBeInViewport();
+    await expectSettledInside(properties, sheet);
+    await expectSettledInside(card, sheet);
     const landed = await landingSettled(sheet);
-    expect(landed.scrollTop).toBe(0);
+    expect(landed.scrollTop, "initial landing must not scroll the margin").toBe(0);
 
     // The reader works the document: three presses and a selection, none of them in the margin.
-    for (const offset of [0, 40, 80]) {
-      await page.mouse.click(400, 300 + offset);
+    for (const paragraph of [2, 3, 4]) {
+      await documentEditor(page).getByText(`Paragraph ${paragraph}: surrounding context`).click();
     }
     await selectEditorText(page, "Paragraph 4: surrounding context");
 
@@ -902,16 +908,13 @@ test("the margin stops holding a landed card once the reader works the document"
   }
 });
 
-/** Lets another anchored comment arrive above the linked one - which re-measures the whole
- *  column - and reports where the linked card landed, with the document's own scroll so the
- *  caller can hold that constant: a card follows its mark when the document moves. */
+/** Lets another anchored comment arrive above the linked one and re-measure the whole column. */
 async function placementAfterArrival(
-  page: Page,
   sheet: Locator,
   card: Locator,
   issueKey: string,
   paragraph: number
-): Promise<{ top: string; windowScrollY: number }> {
+): Promise<{ scrollTop: number; top: string; windowScrollY: number }> {
   const arrival = await createComment(issueKey, {
     anchor: {
       artifact: "spec",
@@ -920,10 +923,25 @@ async function placementAfterArrival(
     body: `Another anchored thread ${paragraph}.`,
   });
   await expect(sheet.locator(`[data-margin-item="${arrival.id}"]`)).toBeVisible();
-  await landingSettled(sheet);
+  if (arrival.anchor === null) throw new Error("Expected an anchored comment");
+  await expect(markSpan(sheet.page(), arrival.anchor.mark_id).first()).toBeAttached();
+  const { scrollTop, windowScrollY } = await landingSettled(sheet);
+  const { gap, top } = await card.evaluate((element) => {
+    const placement = element.parentElement as HTMLElement;
+    const previous = placement.previousElementSibling;
+    if (previous === null) throw new Error("Expected an anchored arrival above the linked card");
+    return {
+      gap: placement.getBoundingClientRect().top - previous.getBoundingClientRect().bottom,
+      top: placement.style.top,
+    };
+  });
+  // The normal stack leaves 8 px between colliding cards. A larger gap proves this card's mark
+  // sets its offset, not the Properties sidebar, the section's start or the card above it.
+  expect(gap, "the linked card must not be clamped to the preceding card").toBeGreaterThan(8);
   return {
-    top: await card.evaluate((element) => (element.parentElement as HTMLElement).style.top),
-    windowScrollY: await page.evaluate(() => window.scrollY),
+    scrollTop,
+    top,
+    windowScrollY,
   };
 }
 
@@ -933,38 +951,46 @@ async function placementAfterArrival(
 test("a linked card's placement ignores the margin's own scroll @webkit @firefox", async ({
   browser,
 }) => {
-  // Only the desktop margin places cards by mark, so this row is not tagged `@phone`.
-  // The compact sheet stacks its cards from the top of its column rather than tracking marks -
-  // measured here, the linked card sits at 102 px and an arrival above it moves it to 204 px,
-  // the arriving card's own height - so a placement is not a mark's offset there and holding one
-  // equal across arrivals is not the sheet's contract. The sheet's landing and hold are covered
-  // by the phone tests above.
-  const { comment, issue, markId } = await seedLongDocument();
+  // Only the desktop margin places cards by mark: the compact sheet stacks them from the top.
+  const { comment, issue, markId } = await seedLongDocument("Paragraph 34: surrounding context");
   const context = await asUser(browser, "alice");
 
   try {
     const page = await context.newPage();
+    await page.setViewportSize({ height: 800, width: 1280 });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+    await expect(card).toHaveAttribute("aria-current", "true");
 
     // Both halves of the landing: the card in the margin and the quote on screen. The mark
     // renders once the editor has projected it, which on a loaded machine is later than the
     // card, and a measurement taken before that scroll is of a different document position.
     await expect(card).toBeInViewport();
     await expect(markSpan(page, markId)).toBeInViewport();
+    await markLanded(page, markId);
     await landingSettled(sheet);
 
-    // Each arrival re-measures the column while the margin sits wherever the hold left it, and
-    // the document stands still throughout - so the linked card's placement, its mark's offset
-    // in the document's own layout, is the same measurement both times. Measured against the
-    // margin's scrolled region instead it carries that scroll and moves with it: 5,566 px then
-    // 5,358 px, for a mark 277 px down the column, each correction feeding the next placement.
-    const first = await placementAfterArrival(page, sheet, card, issue.key, 7);
-    const second = await placementAfterArrival(page, sheet, card, issue.key, 11);
+    // Move the document back to the top so the late mark is below Properties and both arriving
+    // cards. Then hold the document still and change only the margin's scroll before the second
+    // arrival. A placement measured against the margin's scrolled box would change with it.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const first = await placementAfterArrival(sheet, card, issue.key, 7);
+    expect(first.windowScrollY).toBe(0);
+
+    const scrollStep = 128;
+    const nextScrollTop =
+      Math.round(first.scrollTop) + (first.scrollTop >= scrollStep ? -scrollStep : scrollStep);
+    await sheet.evaluate((element, top) => {
+      element.scrollTop = top;
+    }, nextScrollTop);
+    expect((await landingSettled(sheet)).scrollTop).toBe(nextScrollTop);
+    const second = await placementAfterArrival(sheet, card, issue.key, 11);
 
     expect(second.windowScrollY).toBe(first.windowScrollY);
+    expect(second.scrollTop).toBe(nextScrollTop);
+    expect(second.scrollTop).not.toBe(first.scrollTop);
     expect(second.top).toBe(first.top);
   } finally {
     await context.close();

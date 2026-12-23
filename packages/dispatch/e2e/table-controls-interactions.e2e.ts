@@ -3329,10 +3329,11 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
         }
         if (multiPick) {
           await navigateInApp(finger, `/issues/${seed.header}`);
-          await openIssueDetails(finger);
-          const editPriorities = finger
-            .getByTestId("issue-header")
-            .getByRole("button", { exact: true, name: "Edit priorities" });
+          // The priorities' trigger stands in the sidebar's Advances row (the design's 11.2); on
+          // an issue that advances none it says "Add a priority" (fix 29).
+          const editPriorities = (await openIssueDetails(finger)).getByRole("button", {
+            name: /^(Edit priorities|Add a priority to )/,
+          });
           await expect(editPriorities).toBeVisible();
           await fingerBox(editPriorities, "the issue header's Edit priorities at 390x664");
         }
@@ -3472,10 +3473,11 @@ for (const [group, singlePickCount, multiPick] of PICK_LIST_GROUPS) {
           ? ["queue", /^#\d+ Cut the review queue$/]
           : ["ledger", /^#\d+ Retire the old ledger$/];
       await navigateInApp(page, `/issues/${seed.header}`);
-      // Edit priorities and the chips are the Advances row of the header's Details.
-      await openIssueDetails(page);
-      const header = page.getByTestId("issue-header");
-      const editPriorities = header.getByRole("button", { exact: true, name: "Edit priorities" });
+      // Edit priorities and the chips are the sidebar's Advances row (the design's 11.2).
+      const header = await openIssueDetails(page);
+      const editPriorities = header.getByRole("button", {
+        name: /^(Edit priorities|Add a priority to )/,
+      });
       const chipLink = header.getByRole("link", { name: priorityOption });
       const drawn = await expect(editPriorities)
         .toBeVisible()
@@ -3733,11 +3735,10 @@ test("Edit priorities opens its list in view with the focus in its text box, and
     for (const press of ["Enter", "click"] as const) {
       const at = `${size.width}x${size.height}, by ${press}`;
       await page.goto(`/issues/${issue.key}`);
-      // Edit priorities is in the Advances row of the header's Details, which the reader opens.
-      await openIssueDetails(page);
-      const trigger = page
-        .getByTestId("issue-header")
-        .getByRole("button", { exact: true, name: "Edit priorities" });
+      // The priorities' trigger is in the sidebar's Advances row (the design's 11.2).
+      const trigger = (await openIssueDetails(page)).getByRole("button", {
+        name: /^(Edit priorities|Add a priority to )/,
+      });
       await expect(trigger).toBeVisible();
       if (press === "Enter") {
         await trigger.focus();

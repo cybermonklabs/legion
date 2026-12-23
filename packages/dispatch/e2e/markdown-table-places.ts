@@ -54,7 +54,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { answerEntries, askCard, inboxPane, openAnswered, selectRow } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueReferencedBy } from "./issue-details";
 import { openDetails } from "./issue-page";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
 import { marginSection } from "./issue-page-h";
@@ -1049,7 +1049,8 @@ export async function visitBlockPlaces(
           if (width !== size.width) await page.setViewportSize({ ...size, width });
         }
         await page.goto(`/issues/${target.key}`);
-        const details = await openIssueDetails(page);
+        // What references the issue stands at the page's foot (the design's Part 2, 11.3).
+        const details = issueReferencedBy(page);
         await details.getByRole("button", { name: /^Referenced by/ }).click();
         const panel = details.getByRole("region", { name: "Referenced by" });
         await panel.getByRole("button", { name: "Show more" }).click();

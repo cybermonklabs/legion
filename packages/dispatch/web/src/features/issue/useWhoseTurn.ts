@@ -1,0 +1,24 @@
+import type { IssueDetails } from "../../api/types";
+import { useWaitingItems } from "../dashboard/useWaitingItems";
+import { waitingOnHuman } from "../inbox/BlockedOnYou";
+
+/** Whose turn the issue is, as both issue pages' headers say it (the design's 11.1 row 6). */
+export interface WhoseTurn {
+  /** How many of the issue's open asks wait on an agent, or 0 where an ask does not say whose
+   *  turn it is: a response without `waiting_on` on every open ask cannot say it, so the
+   *  indicator stays off rather than shown wrong. */
+  readonly agentsTurn: number;
+  /** Dashboard's exact item count, or null when this view has not read enough to know it. */
+  readonly waitingOnYou: number | null;
+}
+
+/** Whose turn `issue` is: what waits on the reader, and how many open asks wait on agents. */
+export function useWhoseTurn(issue: IssueDetails, fetch = true): WhoseTurn {
+  const { items, loaded } = useWaitingItems(issue.key, fetch);
+  const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
+  const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
+  return {
+    agentsTurn: knowsWhoseTurn ? openAsks.length - waitingOnHuman(openAsks).length : 0,
+    waitingOnYou: fetch || loaded ? items.length : null,
+  };
+}

@@ -14,6 +14,7 @@ import {
 import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { openIssueDetails } from "./issue-details";
 import { onBody } from "./keyboard-issue";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -163,8 +164,9 @@ test("a correction that lands after a live update took away the control the read
   const header = page.getByTestId("artifact-header");
   await expect(documentEditor(page)).toBeAttached();
   await expect(header.getByRole("heading", { name: "Lauch notes" })).toBeVisible();
-  const release = page
-    .getByTestId("issue-attention")
+  // The claim's Release stands in the sidebar's People group (the design's 11.2, People).
+  const release = (await openIssueDetails(page))
+    .locator('[data-sidebar-row="Claimed by"]')
     .getByRole("button", { name: `Release the claim on ${issue.key}` });
   await expect(release).toBeVisible();
 

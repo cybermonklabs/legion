@@ -105,11 +105,13 @@ test("the default issue page sets, changes and clears the due date in its header
     await page.goto(`/issues/${issue.key}`);
     await openIssueDetails(page);
     const row = issueDetailsRow(page, "due-date");
-    await expect(row.locator("dt")).toHaveText("Due date");
+    // The sidebar's Due date row, its label first, in "Where it sits" after All under it (the
+    // design's 11.2).
+    await expect(row.locator(":scope > span").first()).toHaveText("Due date");
     await expect(
       row.locator("xpath=preceding-sibling::div[1]"),
-      "Details does not draw Due date directly after Repository"
-    ).toHaveAttribute("data-testid", "issue-details-repository");
+      "the sidebar draws Due date directly after All under it"
+    ).toHaveAttribute("data-sidebar-row", "All under it");
     const box = row.getByLabel(`Due date of ${issue.key}`, { exact: true });
     const clear = row.getByRole("button", {
       exact: true,

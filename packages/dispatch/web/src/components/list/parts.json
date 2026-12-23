@@ -251,7 +251,8 @@
       "file": "features/issue-page/IssuePropertiesRow.tsx",
       "parts": ["status", "priority", "labels"]
     },
-    { "file": "features/issue/IssueHeader.tsx", "parts": ["status", "priority", "holder"] },
+    { "file": "features/issue/IssueHeader.tsx", "parts": ["status", "priority"] },
+    { "file": "features/issue/sidebar/PeopleGroup.tsx", "parts": ["holder"] },
     { "file": "features/issue-map/IssueMap.tsx", "parts": ["status", "priority", "holder", "age"] },
     { "file": "features/issue-page/details-more.tsx", "parts": ["status"] },
     { "file": "features/issue-page/IssueChildren.tsx", "parts": ["status", "holder"] },
@@ -527,7 +528,7 @@
       "elements": [
         {
           "kind": "JsxOpeningElement",
-          "text": "<time className={part} dateTime={takeableAt} {...page.authorText}>"
+          "text": "<time className={PART} dateTime={takeableAt} {...page.authorText}>"
         }
       ]
     },
@@ -535,11 +536,11 @@
       "file": "features/issue/IssueHeader.tsx",
       "part": "status",
       "rule": "outside-the-set",
-      "reason": "The header's Status pick: MultiSelect uses statusText only for its own rows, search and trigger title. Its other props are literals, booleans, the status keys, a data attribute holding the shown key (statusMarks) and two handlers it calls with a boolean and with a picked key; its child is StatusSelectPill's own label.",
+      "reason": "The header's Status picker uses statusText to label the choices. StatusGlyph draws the trigger; the callbacks receive only a boolean or a status key.",
       "elements": [
         {
           "kind": "JsxElement",
-          "text": "<MultiSelect ariaDisabled={statusHeld} chevron={false} emptyMessage=\"No status matches that.\" label=\"Status\" marks={statusMarks(shownStatus)} mode=\"single\" onOpenChange={(next) => setStatusOpen(next && !statusHeld)} onPick={(picked) => { if (!statusHeld && picked !== shownStatus) requestStatus(picked); }} open={statusOpen} optionLabel={statusText} options={selectableStatuses} searchLabel=\"Search statuses\" triggerClassName=\"flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50\" value={shownStatus} > {label} </MultiSelect>"
+          "text": "<MultiSelect ariaDisabled={statusHeld} chevron={false} emptyMessage=\"No status matches that.\" label=\"Status\" marks={statusMarks(shownStatus)} mode=\"single\" onOpenChange={(next) => setStatusOpen(next && !statusHeld)} onPick={(picked) => { if (!statusHeld && picked !== shownStatus) requestStatus(picked); }} open={statusOpen} optionLabel={statusText} options={selectableStatuses} searchLabel=\"Search statuses\" triggerClassName={dsGhostTrigger} value={shownStatus} > {/* One inline row: the shared trigger draws the words it is given inside a box of its own, which lays them out inline, so a squeezed head wrapped the mark and the chevron onto lines of their own. */} <span className=\"inline-flex items-center gap-1\"> <StatusGlyph status={shownStatus} /> {isClosed ? null : <ChevronDownIcon />} </span> </MultiSelect>"
         }
       ]
     },
