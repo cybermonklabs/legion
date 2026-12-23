@@ -345,6 +345,12 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 	if err := r.sweepGitHubReadiness(ctx); !errors.Is(err, errReadinessIncomplete) || readGitHubReadinessTest(t, r)["review"] != "" {
 		t.Fatalf("a subsequent replica missed Alice's replacement but restored approval: %v", err)
 	}
+	fake.readinessReviewNode = map[string]any{"id": "review-703", "state": "APPROVED",
+		"commit": map[string]any{"oid": "head-7"}, "pullRequest": map[string]any{"number": 7, "headRefOid": "head-7", "reviewDecision": "APPROVED",
+			"repository": map[string]any{"nameWithOwner": "acme/widgets"}}}
+	if err := r.sweepGitHubReadiness(ctx); err != nil || readGitHubReadinessTest(t, r)["review"] != "APPROVED" {
+		t.Fatalf("the exact replacement proved the decision, but its absence from the review page still hid it: %v", err)
+	}
 }
 
 func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
