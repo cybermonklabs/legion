@@ -491,8 +491,10 @@ func (g *statesGitHub) installationAnswer(method, path string) (int, any) {
 }
 
 // daemonAnswer answers the daemon's own reads, as the whole-daemon proofs' stand-ins do: each
-// repository with default branch main, each pull request the run holds, open at its head and
-// mergeable, with no reviews, and a GraphQL root that knows no pull request.
+// repository with default branch main, its main at the merge window's base where a window serves
+// it and at repositoriesGitHubHead otherwise, which a launch's read of its role file answers
+// (answerRoleFileRead: no role file, an empty tree), each pull request the run holds, open at its
+// head and mergeable, with no reviews, and a GraphQL root that knows no pull request.
 func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	if method == http.MethodPost && path == "/graphql" {
 		return http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"pullRequest": nil}}}
@@ -517,6 +519,9 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 				}
 			}
 		}
+		return http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": repositoriesGitHubHead, "type": "commit"}}
+	case isRepository && len(parts) == 5 && strings.Join(parts[2:], "/") == "git/trees/"+repositoriesGitHubHead:
+		return http.StatusOK, map[string]any{"sha": repositoriesGitHubHead, "tree": []any{}, "truncated": false}
 	case isRepository && len(parts) == 3 && parts[2] == "pulls":
 		g.mu.Lock()
 		var listed []any

@@ -14,8 +14,8 @@ import (
 
 // statesCase is one case of the proof and the fixture it needs. Project is the Dispatch project key
 // its fixtures name, empty where any key does; Repo is the repository Dispatch files its issues in;
-// Pane, for a case whose Stack holds the tester pane, names the issue and pull request whose tester
-// runs in that pane once the issues are filed.
+// Panes, for a case whose Stack holds the tester pane, names each issue and pull request whose
+// tester runs in a pane of its own once the issues are filed.
 type statesCase struct {
 	Name    string
 	Order   int
@@ -24,7 +24,7 @@ type statesCase struct {
 	Project string
 	Repo    string
 	Issues  []statesIssueSpec
-	Pane    func(*statesProof) statesPaneTarget
+	Panes   func(*statesProof) []statesPaneTarget
 	Run     func(*statesProof)
 }
 
@@ -35,8 +35,8 @@ func registerStatesCase(c statesCase) {
 	if c.Name == "" || c.Run == nil || c.Repo == "" || c.Bound < 0 || slices.ContainsFunc(statesCaseOrder, func(other statesCase) bool { return other.Name == c.Name }) {
 		panic("invalid or duplicate check-states case: " + c.Name)
 	}
-	if c.Pane != nil && !slices.Contains(c.Stack, statesTesterPaneStack) {
-		panic("check-states case " + c.Name + " names a pane target without the tester pane in its stack")
+	if c.Panes != nil && !slices.Contains(c.Stack, statesTesterPaneStack) {
+		panic("check-states case " + c.Name + " names pane targets without the tester pane in its stack")
 	}
 	if c.Bound == 0 {
 		c.Bound = 10 * time.Minute
@@ -124,20 +124,20 @@ func (r *statesProof) startStack(cases []statesCase) {
 	}
 }
 
-// paneTarget is the issue and pull request that the one selected case naming a pane target names
-// (statesCase.Pane), once the issues are filed. The seed records that issue on that pull request,
-// with its tester's run started.
-func (r *statesProof) paneTarget() statesPaneTarget {
-	var naming []statesCase
+// paneTargets is every pane target the selected cases name (statesCase.Panes), once the issues are
+// filed. The seed records each target's issue on its pull request, with its tester's run started.
+func (r *statesProof) paneTargets() []statesPaneTarget {
+	var targets []statesPaneTarget
 	for _, c := range r.cases {
-		if c.Pane != nil {
-			naming = append(naming, c)
+		if c.Panes != nil {
+			targets = append(targets, c.Panes(r)...)
 		}
 	}
-	if len(naming) != 1 {
-		r.t.Fatalf("the tester pane needs one selected case to name its issue and pull request (statesCase.Pane); %d do", len(naming))
+	if len(targets) == 0 {
+		r.t.Fatalf("the tester pane is in the stack, and no selected case names a pane target (statesCase.Panes)")
 	}
-	target := naming[0].Pane(r)
-	target.issue.opened, target.issue.tester = target.pull, true
-	return target
+	for _, target := range targets {
+		target.issue.opened, target.issue.tester = target.pull, true
+	}
+	return targets
 }

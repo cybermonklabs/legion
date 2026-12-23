@@ -29,12 +29,13 @@ func init() {
 		issues = append(issues, statesIssueSpec{row: row, title: "Check applicability " + row, verification: statesApplicabilityVerification})
 	}
 	registerStatesCase(statesCase{Name: statesApplicabilityGroup, Order: 20, Stack: []string{statesMergeWindowStack, statesLandStack, statesTesterPaneStack},
-		Project: "ACME", Repo: "acme/legion", Issues: issues, Pane: (*statesProof).appPaneTarget, Run: (*statesProof).applicability})
+		Project: "ACME", Repo: "acme/legion", Issues: issues, Panes: (*statesProof).appPaneTargets, Run: (*statesProof).applicability})
 }
 
-// appPaneTarget is the pull request the tester pane tests: named's first part, legion/<key>.a in
-// acme/legion, at a commit of its own on that window's main.
-func (r *statesProof) appPaneTarget() statesPaneTarget {
+// appPaneTargets is the pull request the group's tester pane tests: named's first part,
+// legion/<key>.a in acme/legion, at a commit of its own on that window's main. Its testing turn
+// makes one call, the completion with the verdict pass, which the group releases at its end.
+func (r *statesProof) appPaneTargets() []statesPaneTarget {
 	issue := r.issues["named"][0]
 	number, err := statesAppNumber(issue, 1)
 	if err != nil {
@@ -42,8 +43,14 @@ func (r *statesProof) appPaneTarget() statesPaneTarget {
 	}
 	w := r.windows["acme/legion"]
 	head := w.commit(w.base, fmt.Sprintf("%s .a", issue.key), map[string]string{fmt.Sprintf("%s-.a.txt", issue.key): "change\n"})
-	return statesPaneTarget{issue: issue, pull: statesPull{number: number, repo: "acme/legion", head: head,
-		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()}}
+	return []statesPaneTarget{{issue: issue, pull: statesPull{number: number, repo: "acme/legion", head: head,
+		branch: "legion/" + issue.key + ".a", title: issue.key + ": " + issue.title, body: statesClaim(issue.key), updatedAt: time.Now()},
+		calls: []map[string]any{{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(issue.key, "test", head))}}}}
+}
+
+// appPane is the group's tester pane, whose session records every result of the group.
+func (r *statesProof) appPane() *statesPane {
+	return r.paneFor(r.issues["named"][0])
 }
 
 func statesApplicabilityVerification(issue *statesIssue) string {
@@ -69,7 +76,8 @@ type statesApplicablePull struct {
 
 func (r *statesProof) applicability() {
 	started := time.Now()
-	defer r.appClose(&statesApplicablePull{repo: r.pane.target.pull.repo, pull: r.pane.target.pull}, false)
+	target := r.appPane().target
+	defer r.appClose(&statesApplicablePull{repo: target.pull.repo, pull: target.pull}, false)
 	fmt.Printf("== %s\n", statesApplicabilityGroup)
 	failed := len(r.failed)
 	for _, row := range []struct {
@@ -94,7 +102,7 @@ func (r *statesProof) applicability() {
 				}
 			}
 		}()
-		r.finishStatesTesterPane()
+		r.finishStatesTesterPane(r.appPane())
 	}()
 	if len(r.failed) != failed {
 		fmt.Printf("FAIL %s: the rows %s failed\n", statesApplicabilityGroup, strings.Join(r.failed[failed:], ", "))
@@ -119,7 +127,7 @@ func (r *statesProof) appOpen(issue *statesIssue, repo, suffix string, index int
 		r.fail("issue-number", "%v", err)
 	}
 	var pull statesPull
-	if target := r.pane.target; target.issue == issue && target.pull.repo == repo && target.pull.branch == "legion/"+issue.key+suffix {
+	if target := r.appPane().target; target.issue == issue && target.pull.repo == repo && target.pull.branch == "legion/"+issue.key+suffix {
 		pull = target.pull
 	} else {
 		head := w.commit(w.base, fmt.Sprintf("%s %s", issue.key, suffix), map[string]string{fmt.Sprintf("%s-%s.txt", issue.key, suffix): "change\n"})
@@ -326,19 +334,11 @@ func (r *statesProof) appRequireMerged(issue *statesIssue, id string, p *statesA
 }
 
 func (r *statesProof) appResult(issue *statesIssue, check, verdict, head string) string {
-	output := r.statesTesterCLI("result", "--issue", issue.key, "--check", check, "--verdict", verdict,
-		"--commit", head, "--surface", "cli", "--run", "check "+check, "--observed", "observed "+verdict,
-		"--negative-control", "the broken check fails")
-	_, after, found := strings.Cut(output, "Result ")
-	id, _, _ := strings.Cut(after, ".")
-	if !found || len(id) != 36 {
-		r.fail("record-result", "dispatch result did not print its result id: %s", output)
-	}
-	return id
+	return r.paneResult(r.appPane(), issue, check, verdict, head)
 }
 
 func (r *statesProof) appRetract(id string) {
-	r.statesTesterCLI("result", "--retract", id, "--reason", "The check is rerun.")
+	r.statesTesterCLI(r.appPane(), "result", "--retract", id, "--reason", "The check is rerun.")
 }
 
 func (r *statesProof) appRequireAnswer(issue *statesIssue, id, answer string) {

@@ -24,9 +24,9 @@ A stack part a case starts checks the host programs it needs when it starts, and
 The driver runs, each as a process of its own over the run's broker: the real Envoy listener, with its GitHub webhook route on and its CI record in the bucket `envoy_ci_state`, serving on a loopback socket the driver holds for the whole run, so a restart serves on the same port;
 and the real `envoy-dispatch`, on a database of its own, with its events on the broker, its delivery intake, its CI record watch, its check states settler and its CI reconcile pass running, and a GitHub App of the run's own, a client id and a key made for the run, whose every call goes to the driver's stand-in of GitHub's REST API.
 It boots the whole daemon through `run` with `dispatch_url` at that Dispatch, which takes Dispatch's events off the broker.
-The daemon runs over the fake runtime, unless a selected case starts the tester pane: a real tester under `legion worker-shim` with a scripted model stand-in.
+The daemon runs over the fake runtime, unless a selected case starts the tester pane: then each issue a selected case names a pane for has a real tester under `legion worker-shim` with a scripted model stand-in of its own, and every other claim runs a placeholder process.
 The project and its issues are made through Dispatch's routes, and the daemon's record of each issue is seeded in testing on its open pull request, with its spec's design gate opened.
-Each case registers the fixture it needs: the project key its fixtures name, if any, the repository Dispatch files its issues in, and, for a case that starts the tester pane, the issue and pull request whose tester runs there.
+Each case registers the fixture it needs: the project key its fixtures name, if any, the repository Dispatch files its issues in, and, for a case that starts the tester pane, each issue and pull request whose tester runs in a pane.
 The project's default repository is the first selected case's.
 Each `pull_request` and `check_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…`, Dispatch's `check_states`, and what the daemon holds; its case document names what else it reads.

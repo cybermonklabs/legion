@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -52,10 +53,13 @@ const statesRecordLifetime = 3 * time.Minute
 // DISPATCH_TEST_CI_RECONCILE_AT_START): a deployment runs it every five minutes.
 const statesReconcileInterval = 10 * time.Second
 
-// statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
+// statesIssueSpec is one issue a case files: the row of the case it is driven by, its title, its
+// Verification document (statesCIVerification where nil), and whether the daemon's record holds its
+// tester's open run (statesIssue.tester), as a tester the driver plays needs.
 type statesIssueSpec struct {
 	row, title   string
 	verification func(*statesIssue) string
+	tester       bool
 }
 
 // statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
@@ -197,7 +201,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Cleanup(r.dispatchDB.Close)
 	r.setUpDispatch()
 	if r.pane != nil {
-		r.prepareStatesTesterPane(r.paneTarget())
+		r.prepareStatesTesterPanes(r.paneTargets())
 	}
 	// Every read of a head the CI reconcile pass makes must carry a token the stand-in knows as
 	// the pass's (statesGitHub), and the pass lists the CI-results runs of the project's default
@@ -219,7 +223,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	if r.pane != nil {
-		r.awaitStatesTesterPane()
+		r.awaitStatesTesterPanes()
 	}
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
@@ -272,9 +276,9 @@ func (r *statesProof) setUpDispatch() {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}
 			base++
-			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key), tester: spec.tester}
 			// The daemon's record holds each issue's pull request on liveRepo, where the CI-record
-			// group drives its heads, except the one the tester pane tests (paneTarget).
+			// group drives its heads, except each issue a tester pane tests (paneTargets).
 			issue.opened = statesPull{repo: liveRepo, number: issue.number, branch: issue.branch, head: issue.head("opened")}
 			verification := statesCIVerification
 			if spec.verification != nil {
@@ -293,9 +297,9 @@ func (r *statesProof) setUpDispatch() {
 // Legion, in testing, on its open pull request (statesIssue.opened), with its spec's design gate
 // opened, which the merge bot reads before it stages or lands a pull request (mergebot's
 // readIssue), holding its tree's admission slot with its lifecycle open, and a role prompt file of
-// its tester, its implementer and its reviewer. The issue the tester pane tests also holds its
-// tester's open run (statesIssue.tester). The daemon holds the check states of an issue it records
-// alone (workflow's checkState).
+// its tester, its implementer and its reviewer. Each issue a tester pane tests or the driver plays
+// the tester of also holds its tester's open run (statesIssue.tester). The daemon holds the check
+// states of an issue it records alone (workflow's checkState).
 func (r *statesProof) seed() {
 	t := r.t
 	t.Helper()
@@ -314,7 +318,9 @@ func (r *statesProof) seed() {
 	if slices.ContainsFunc(all, func(issue *statesIssue) bool { return issue.tester }) {
 		engine = workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	}
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	// A tester's start applies a workflow event, which takes the project barrier, and only a
+	// transaction store.TransactScoped opens holds it.
+	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), "the check states proof's seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range all {
 			listed := r.dispatch.issue(issue.key)
 			pull := issue.opened
