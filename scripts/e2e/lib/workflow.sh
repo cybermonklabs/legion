@@ -42,8 +42,6 @@ set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{st
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
 claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
 issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[$issue].phase == $phase'; }
-# issue_worker_at_rest ISSUE ROLE: the daemon serves the role's claim of ISSUE as running and not in
-# a turn (the claim words: `state` and `inTurn`), an agent whose last turn has ended.
 issue_worker_at_rest() {
   daemon_state | jq -e --arg issue "$1" --arg role "$2" '
     (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim

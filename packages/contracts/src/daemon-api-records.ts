@@ -534,9 +534,6 @@ export function daemonApiRecords(fixtureDir: string): DaemonApiRecords {
   }));
   const composed = composeEntries(base, entries);
   const newest = composed.at(-1) ?? base;
-  // An entry fixture adds routes to answer rows and edits none it holds, as the daemon's gate
-  // composes them, so a route an entry removes stays on its row. The build serves no answer on a
-  // removed route (`410 ROUTE_REMOVED`), so the table this returns drops it.
   const removed = new Set(
     entries.flatMap(({ fixture }) =>
       fixture.routes.filter((change) => change.change === "remove").map((change) => change.route)
