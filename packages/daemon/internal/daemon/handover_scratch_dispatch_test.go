@@ -54,7 +54,6 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 		t.Fatalf("read the mid-run child: %v", err)
 	}
 
-	// The closed tree, as the record holds it once its root's linger ended with the root done.
 	const root = "LEGION-900"
 	until := time.Now().UTC()
 	parent := root

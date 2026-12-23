@@ -62,11 +62,10 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		state supervise.ClaimState
-		by    supervise.SuspendSource
-		given int64
-		// lingers puts the tree in its linger, and held stands the member in held.
+		name          string
+		state         supervise.ClaimState
+		by            supervise.SuspendSource
+		given         int64
 		lingers, held bool
 		queued        bool
 	}{
@@ -105,7 +104,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 				t.Fatalf("the pair recorded = %t, want it recorded only where a member is owed it", recorded)
 			}
 
-			// The start as it would meet the claim when it runs, queued or not.
 			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
@@ -154,8 +152,6 @@ func TestNoNewsOnlyStartIsQueuedBehindATaskTheHolderHasNotTaken(t *testing.T) {
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
 			token := r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateWorking, "", 1)
-			// The phase's task names its phase and run; the relaunch's delivery names neither, and
-			// its text is the record's sentence alone (supervise's queueRelaunch).
 			id, task, generation, worked := "outbox:7", "Review the change.", 1, string(phase.Reviewing)
 			if tc.relaunch {
 				id, task, generation, worked = "relaunch:QXKZ7TRWJ5", "Your previous process ended.", 0, ""
@@ -332,8 +328,6 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 		t.Fatalf("the news-only starts = %v, want the root architect's summary and the start of %s's own architect", got, reconcileChild)
 	}
 
-	// Both architects run when either start does, so each start reads the other's claim as the
-	// outbox holds it. The root's goes first, while the child's architect holds no task yet.
 	root := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	own := r.machine(reconcileChild, claim.RoleArchitect, supervise.StateIdle, "", 0)
 	for _, start := range starts {

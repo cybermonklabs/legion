@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A role lane's name has two forms while every reader takes both (dispatch://INFRA-3862): the old
-// form names the role alone, notifications.role.<role>, and the new one its project first,
-// notifications.role.<PROJECT>.<role>. The listener reports a failed forward on the lane's own
-// name under notifications.envoy.exceptions., so the daemon hears and reads a report of either.
-
 // A report on an architect's lane in the new form is this daemon's only under its own Dispatch
 // project: the same role token under another project, or under no project, is another lane's, and
 // changes nothing, as a report of another project's architect in the old form changes nothing.

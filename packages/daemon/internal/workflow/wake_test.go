@@ -308,10 +308,6 @@ func laterSettlement(head string, generation int64, failing ...string) intake.Pu
 	return fact
 }
 
-// A second settlement of the head that woke the implementer, applied before the woken session is
-// back, takes no second wake, and its CI message is addressed to the woken implementer: the wake's
-// task names only the first settlement. The outbox holds that message for the role until its
-// session holds its topic (internal/daemon's wokenMessageOwed).
 func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -328,12 +324,6 @@ func TestASecondSettlementBeforeTheWokenRoleIsBackIsToldToIt(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head1")
 }
 
-// A settlement wake's task lists the head's check runs as the record holds them once the
-// settlement applied, which is what the woken role reads in place of GitHub's check runs: each
-// name with the word it is named by, the id of its run where the check failed or was cancelled,
-// and the App that posted the run, or that no settlement named one; the failed and cancelled
-// checks first, then the rest, each in name order. After them it lists the commit statuses the
-// record keeps for the head, and the list ends the task.
 func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -372,9 +362,6 @@ func TestASettlementWakeListsTheHeadsChecksAndTheirApps(t *testing.T) {
 	}
 }
 
-// A settlement can name thousands of checks, and the task is read into the woken agent's prompt,
-// so the list stops at wakeChecksBytes and says how many checks it left out. The failed check
-// comes first, so the cut never takes it, whatever its name.
 func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
 	t.Parallel()
 	const checks = 2000
@@ -401,10 +388,6 @@ func TestASettlementWakeCutsALongListOfChecks(t *testing.T) {
 	}
 }
 
-// The list's bound takes the failed and cancelled checks first, then the commit statuses, then
-// the checks that passed: a head with more statuses than the bound holds keeps its failed check
-// and that check's run id. A cut list of statuses keeps its lead and says how many it left out,
-// and the list's last sentence ends the task whatever the cut.
 func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
 	t.Parallel()
 	const statuses = 400
@@ -433,9 +416,6 @@ func TestASettlementWakeBoundsTheStatusesAfterTheFailedChecks(t *testing.T) {
 	}
 }
 
-// The task's summary names the failed commit statuses the record keeps for the head once the
-// settlement applied, the ones its list names: a settlement that carries an older state of a
-// context than the one kept says nothing of that older state in either.
 func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -459,10 +439,6 @@ func TestASettlementWakesSummaryAndListAgreeOnTheStatuses(t *testing.T) {
 	}
 }
 
-// A settlement whose commit statuses the decoder could not read says so in the list, beside the
-// statuses the record keeps from an earlier settlement of the head, and the list ends by saying
-// where a status's current state is, since the record keeps a context's last state that reached an
-// end and no pending one.
 func TestASettlementWakeSaysItsStatusesWereUnread(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -483,8 +459,6 @@ func TestASettlementWakeSaysItsStatusesWereUnread(t *testing.T) {
 	}
 }
 
-// A settlement can name thousands of checks failed, and the summary names each, so the summary
-// stops at wakeChecksBytes too and says how many names it left out.
 func TestASettlementWakesSummaryIsBounded(t *testing.T) {
 	t.Parallel()
 	const failed = 2000
@@ -517,8 +491,6 @@ func TestASettlementWakesSummaryIsBounded(t *testing.T) {
 	}
 }
 
-// The summary's bound takes a sole failed commit status as it takes a list of them: a context
-// longer than the bound is left out and counted, not written whole.
 func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -537,17 +509,6 @@ func TestASettlementWakesSummaryBoundsASoleFailedStatus(t *testing.T) {
 	}
 }
 
-// R2 and the late-apply rule of dispatch://INFRA-1575: a settlement wakes a released worker only
-// when it is one the record applies for the pull request's head now. A settlement of a head the
-// pull request has left, or one of the head that is older than the settlement the record holds
-// (classify.SettlementStale), wakes nobody, however late it arrives: a webhook delivered late, or a
-// message the intake gave up on and replayed. The woken worker's task would name a verdict that is
-// no longer the head's. In every case after the first the newer settlement woke the pod, the worker
-// came back and its pod was released again, so the late settlement finds the role released with no
-// open resume, which is the one state a wake can be taken in. The pull request closed and reopened
-// at the head between the two empties its check fence; the late settlement is then weighed against
-// the fence the record remembers for the head (classify.SettlementFor), so one that names fewer
-// checks than the newer one, or an older commit status, is stale as it is with the fence standing.
 func TestASettlementOfAnotherHeadWakesNoReleasedWorker(t *testing.T) {
 	t.Parallel()
 	ofRun := func(head string, id, generation int64, failing ...string) intake.PullRequestChecks {
@@ -643,20 +604,6 @@ func openResumes(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
 	return open
 }
 
-// R2 and R5: a wake of a role whose open resume is of a pod that has gone away arrives rather
-// than being refused, and the wake after it is refused as any second wake is. The state is the
-// one an unowned release leaves (internal/daemon's
-// TestAnIssueWithNoLiveClaimHasItsSandboxReleased): the idle release that suspended the
-// implementer, a wake of it that no first turn ever stamped, and then the release of the pod no
-// claim of the issue could use, which suspends no role and so closes no resume. Without the heal
-// that open row refuses every later wake of the role for as long as the issue lives — the
-// settlement below queues nothing, and the backstop is spent on the refusal, since podBackstopDue
-// fires the row first.
-//
-// The second wake is what tells a sound heal from one that reads the resume it has just taken as
-// stale: the row this wake wrote was written after every release there is, so nothing stands
-// above it, and a heal keyed on the release a wake pairs with would close it and queue a second
-// start row against R6's one task per wake.
 func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -716,12 +663,6 @@ func TestAWakeTakesOverAResumeOfAPodSinceReleased(t *testing.T) {
 	}
 }
 
-// R2: a wake of a role whose open resume is of the pod now coming back is refused, which is the
-// case the heal must not swallow. The resume is the newest fact of the issue in both of these:
-// in the first no release followed it, and in the second a release of a pod no claim could use
-// came before the wake, which is the state that fools a heal reading the release a wake pairs
-// with — that release is roleless, so the pairing passes over it and the resume's own pairing
-// release stays older than it for ever.
 func TestAWakeIsRefusedWhileThePodOfTheOpenResumeIsComingBack(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -763,8 +704,6 @@ func TestAWakeIsRefusedWhileThePodOfTheOpenResumeIsComingBack(t *testing.T) {
 	}
 }
 
-// R3: the same report delivered twice wakes the pod once; the mark is keyed on the listener's own
-// report id.
 func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -775,8 +714,6 @@ func TestARoleMessageReportedTwiceWakesThePodOnce(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeRoleMessage, string(token))
 }
 
-// R4: a message sent to the agent subject of a released session wakes the role that kept that
-// session, and the woken role's task names the session.
 func TestAnAgentMessageWakesTheReleasedSession(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -784,8 +721,6 @@ func TestAnAgentMessageWakesTheReleasedSession(t *testing.T) {
 	oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeAgentMessage, "session-implementer", "sent to your session")
 }
 
-// R4: a report naming a session no released claim of this daemon's project kept wakes nothing.
-// Every daemon consumes the subject, and only the one that owns the session acts.
 func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -795,8 +730,6 @@ func TestAnAgentMessageForAnotherDaemonsSessionWakesNothing(t *testing.T) {
 	}
 }
 
-// A followed-topic wake stores the topic, not the session used to find the claim, and names
-// the topic in the woken role's task.
 func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -808,7 +741,6 @@ func TestAFollowedTopicWakeNamesTheTopic(t *testing.T) {
 	}
 }
 
-// R7: the listener's liveness report is recorded and wakes nothing.
 func TestAListenerReadyReportIsRecordedAndWakesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -835,8 +767,6 @@ func armBackstop(t *testing.T, pool *pgxpool.Pool, role claim.Role, due time.Tim
 	return id
 }
 
-// R5: a backstop two passes read fires once. The row's conditional fire is what decides it, so
-// the second fact changes nothing even under a different event id.
 func TestABackstopReadTwiceFiresOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -880,13 +810,6 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 	return fired
 }
 
-// R9 of dispatch://INFRA-2746, the backstop handler's half. A due backstop of a released role of
-// an issue the daemon records as waiting on another issue (record.Issue.ReleasedForWaitAt) wakes
-// nothing while it was armed less than WaitSilenceBound ago: the fact leaves the row unfired and
-// is not spent, so the next wake tick reads the row again. Armed more than a day ago, it wakes
-// the pod. With the mark cleared, as admission clears it when the issue takes a slot again, it
-// wakes the pod at the next application. The control, an issue with no mark, wakes at its due
-// time, from a row inserted with no armed_at, which takes the column's default.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t *testing.T) {
 	t.Parallel()
 	fact := func(id int64) intake.PodBackstopDue {
@@ -940,9 +863,6 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNoBackstopWakeUnderADay(t
 	})
 }
 
-// OpenStepsOf answers no worker for a phase the architect works or a phase no role works.
-// A settlement of an issue in accepting wakes the architect that owns its acceptance
-// (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -971,8 +891,6 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	}
 }
 
-// R8: a linger, a park and a close each take the issue out of the workflow or stop its tree, and
-// a wake of any kind then does nothing.
 func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	lingerUntil := wakeAt.Add(time.Hour)
@@ -1006,8 +924,6 @@ func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// R8: an operator's suspend of a released claim re-stamps its suspension source, and a wake then
-// finds no released claim to act on.
 func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -1020,8 +936,6 @@ func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
-// over the same way, and a wake then does nothing either.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -1042,10 +956,6 @@ func seedWakePause(t *testing.T, pool *pgxpool.Pool, at time.Time) int64 {
 	return id
 }
 
-// Decision 15 of dispatch://INFRA-3759: a wake taken while the project is paused is held by the
-// pause. Its resume records the pause and pairs with release 0, though the issue has a release
-// recorded, and its start row names the wake's kind and the pause. A wake taken once the pause has
-// ended is an ordinary wake again.
 func TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -1090,16 +1000,6 @@ func TestAWakeTakenWhileThePausedProjectHoldsItRecordsThePauseAndNoRelease(t *te
 	}
 }
 
-// Decision 16 of dispatch://INFRA-3759, through the engine: the task of a wake says the pause
-// stopped the session when the role's newest stop is a pause's stop that ended as `stopped` after
-// both the issue's newest pod release and the role's last ready, and says the release did once a
-// release is recorded after that stop. The same read decides whose wake it is (decision 15): a
-// wake of a role the ended pause stopped last is that pause's held wake, which pairs with no
-// release, and the wake of a role a later release stopped pairs with that release and names no
-// pause. A role whose agent was ready after the pause's stop was launched since, by the resume:
-// an idle release that stops it suspends it before its teardown records the release, and a wake
-// taken in between is the release's, which names no pause and pairs with the issue's newest
-// release.
 func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1165,15 +1065,6 @@ func TestAWakeOfARoleThePauseStoppedLastIsToldThePauseStoppedIt(t *testing.T) {
 	}
 }
 
-// A settlement that wakes a released worker also tells the roles what it says (tellChecks), and
-// one of those roles is the very worker it woke. Its message's listener report then arrives while
-// the claim is still released, and the mark's key, the wake's own identity, does not hold it: a
-// second kind is a second wake. Two things keep R6's one task per wake — the woken role is told no
-// message of the settlement that woke it, and a release takes one resume whatever else reaches it
-// — so the record names the cause that brought the pod back, `checks`, rather than describing the
-// daemon's own settlement to the worker as a message somebody published to its topic. The
-// architect is told as before: a settlement wakes an architect only where the issue stands in
-// accepting (TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt).
 func TestASettlementTellsTheRoleItWokeNoMessageOfItself(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1240,14 +1131,6 @@ func roleMessageTokens(t *testing.T, pool *pgxpool.Pool) []string {
 	return tokens
 }
 
-// Every wake reads the start the outbox already holds for its role (wakeReleased,
-// Pods.StartQueued). A cancelled release queues a start for each claim it suspended, and the claim
-// reads `released` until that start runs; the pod never went away. So a CI settlement and a
-// backstop of such a role take no wake, record no resume and queue no second start, as a
-// listener's report does. The settlement still reaches the role: a settlement that woke nobody is
-// told to the phase's worker by a role message (tellChecks). A backstop owes the role only its
-// return, which the queued start brings. The start here is the cancel's resume, written as the
-// daemon's builder writes it (a start of the role at the issue's generation, with no task).
 func TestAWakeOfARoleWhoseStartIsQueuedTakesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1307,28 +1190,6 @@ func exitWakeStart(t *testing.T, pool *pgxpool.Pool, kind string) record.Supervi
 	return starts[0]
 }
 
-// Each listener report kind that wakes a released claim wakes a tree
-// root's architect its own exit suspended, through the released claim's gate: a role message, a
-// message to its session and a message on a topic it follows each queue one start of it, marked as
-// an exit's wake, whose task says its own exit stopped the session, and record no pod resume. Over
-// every suspension source supervise records (supervise.SuspendSources), a role message wakes the
-// architect only where its own exit or an idle release suspended it: the operator's, the
-// controller's, the daemon's and an unknown suspension hold, a project release's waits for the
-// daemon's next boot while its tree runs, and a source with no row fails the
-// test. An exit suspension of an issue that left the workflow, or of a lingering tree, wakes
-// nothing, a start already queued for the architect takes the wake, and a wake while a pause holds
-// the project carries the pause on its start. With listenerWakeExited taken away, listenerWake
-// marks the exit-suspended claim and queues no start.
-//
-// A role message to the root architect of a closed tree, while a retro after that close is open,
-// is the wake of a retro's finding (retroWake), over every suspension source too: one start of a
-// retro's wake where its own exit, the tree's close (the daemon's suspension), an idle release
-// (wakeReleased) or the project release suspended it, and no start where the operator, the
-// controller or an unknown source did. The exit's start is the retro's wake, with the retro's task
-// and no exit's mark.
-// While a pause holds the project, that start is queued and the pause holds it in the outbox
-// (record.Store.PauseHeldRows). With retroWake's acceptance of an exit's suspension taken away,
-// the exit's case and the pause's case queue no start.
 func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	t.Parallel()
 	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }
@@ -1533,8 +1394,6 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 }
 
-// The task of a wake of a role its own exit stopped says the exit stopped the session and that
-// this wake starts it again, for each wake kind, and says nothing of a pod a release took.
 func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeChecks, pods.WakeBackstop} {
@@ -1548,12 +1407,6 @@ func TestTheWakeTaskOfARoleItsOwnExitStoppedSaysTheExit(t *testing.T) {
 	}
 }
 
-// A tree root's architect starts at the tree's run, which a next change of the root leaves behind
-// the root's own generation (record.Issue.GenerationOf). A cancelled release queued the
-// architect's start at that run, as the daemon's builder writes it (outbox.releaseResume), so a
-// role message for the architect takes nothing: the wake looks for the start at the run it serves
-// (wakeReleased, Pods.StartQueued), records no resume and queues no second start. The control is
-// the implementer, whose start serves the root's own generation.
 func TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {

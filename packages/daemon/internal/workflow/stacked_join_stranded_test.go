@@ -16,20 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A change merged into another issue's join branch (claim.JoinBranchSuffix) does not reach its
-// task's branch on its own: the daemon's task_branch row makes a join branch and merges it into its
-// task's branch in one run, and nothing Legion records merges the join again unless the task's join
-// row runs again (daemon's TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin), so no merge
-// Legion records carries the change to the default branch. ACME-1, a child of ACME-0, merges its
-// own #43 into ACME-0's join branch legion/ACME-0.join, directly or through the branch of ACME-2,
-// whose #44 merges into that join branch before or after ACME-1's close. Each case leaves no production
-// check and no wait, after ACME-1's close and after ACME-0's #42 merges legion/ACME-0 into main,
-// and tells ACME-1's architect, in pr-merged-into-base, that the change is on the join branch,
-// naming the pull request that merged into it. The control is the same merge into legion/ACME-0
-// itself, whose wait ends with #42's merge, which opens the check.
-//
-// The fault it catches is a reading of the join branch as the branch it is merged into, under which
-// the check waits for legion/ACME-0 and opens on #42's merge, which does not hold the change.
 func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 	t.Parallel()
 	const root, child, middle = "ACME-0", "ACME-1", "ACME-2"

@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The merge moves the issue from merging into verifying while the retro beside the merge is open,
-// and the retro goes on there: the merge leaves the run's run_retros row open and drops nothing of
-// the retro, so the start of the retro the sign-off queued for the implementer is still queued
-// after the merge, with the same task. The retro's report is then taken while the issue verifies:
-// it ends the row passed by the report, and the issue stays in verifying. That such a start still
-// reaches the implementer while the issue verifies is the daemon's to show, where the outbox's
-// fence of the start runs (internal/daemon's
-// TestARetroStartReachesTheImplementerWhileTheIssueVerifies).
 func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -60,20 +52,6 @@ func TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies(t *testing.T) {
 	issueStandsIn(t, r.pool, key, phase.Verifying)
 }
 
-// The close from verifying keeps the open retro beside the merge, as a close from merging does
-// (TestACloseAfterAMergersReturnOwesNoSecondRetroAndACloseFromMergingKeepsItsOpenRetro). The issue
-// walks into merging, where the sign-off starts the merger and the retro beside it; its pull
-// request merges while the retro is open, so it stands in verifying with the retro open; then the
-// terms of its close are met, a read of its checks and the pass of its production check, and it
-// closes from verifying to done (closeOnChecks). The close owes no second retro, since the run's
-// retro started at the sign-off (retroAtClose), and the root's close spares the retro's agent from
-// the linger's suspension (beginLinger). After the close the run_retros row is still open, with no
-// end and no outcome, nothing stops the implementer's claim, and no IssueSuspend takes its pod. The
-// retro's later report is then taken: it ends the row passed by the report and rates the plan on
-// the retro's step record, and that end, not the close, retires the implementer
-// (finishRetroAfterClose). Its control: the close from verifying ending the open retro
-// (EndOpenRetro in closeOnChecks), under which the row is no longer open after the close and the
-// report is refused RETRO_NOT_OPEN.
 func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	t.Parallel()
 	t.Run("a root, whose close lingers its tree", func(t *testing.T) {
@@ -123,17 +101,6 @@ func TestTheCloseFromVerifyingKeepsTheOpenRetroBesideTheMerge(t *testing.T) {
 	})
 }
 
-// The next change a check's fail starts waits for run 1's retro beside the merge (R22): that
-// retro's step run is open while the retro is (openRetroOn), and no change starts while
-// a run of the issue is open (startChangeIfDue). LEGION-208 walks into merging, which opens the
-// retro of run 1, merges into verifying with the retro still open, and the read an hour after the
-// merge (changeDue) answers a check failed: the issue stays at generation 1 with no next change
-// and the retro open. The retro's report then ends the retro passed by its report, and its run at
-// that fact's settle, whose judge of the close starts the change: generation 2, which holds no
-// open retro of run 1 or of any run. A late report of run 1's retro is refused naming its end by
-// the report. Its control: startChangeIfDue without its read of the open runs, under which the
-// read starts the change at once and ends the retro stopped by the next change's start
-// (record.RetroEndNextChange).
 func TestANextChangeWaitsForTheOpenRetroBesideTheMergeOfTheRunBefore(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -313,12 +280,6 @@ func leftItsMerge(t *testing.T, r *retroRig, key string, gen uint64, cause recor
 	return relaunched
 }
 
-// A task of one run stopped by its owner at its merge while the retro beside the merge is open,
-// and started again at its first step by a later version of the plan (startAtFirstStep), leaves
-// its merge: the retro beside the merge ends stopped by the restart (endRetroBesideMerge,
-// record.RetroEndRestart), and nothing of it stays queued. Version 2 (`implementer tester`) starts
-// task a again in implementing. Its control: startAtFirstStep without its call of
-// endRetroBesideMerge, under which the retro stays open after the restart.
 func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetro(t *testing.T) {
 	t.Parallel()
 	r, root := stopAtTheMerge(t)
@@ -339,18 +300,6 @@ func TestALaterVersionRestartingATaskStoppedInMergingEndsItsRetro(t *testing.T) 
 	}
 }
 
-// A task stopped at its merge that a later version restarts while a task it needs is not done
-// waits at no act (startAtFirstStep, waitAtNoAct), and leaves its merge all the same: its retro
-// beside the merge ends stopped by the restart (endRetroBesideMerge, record.RetroEndRestart),
-// before its needs are read, so no open run of a retro stands under a task that has not started.
-// Version 2 adds task c and makes a
-// need it: a waits for c at no act. A relaunch of the retro's agent then starts no retro again,
-// and the retro's late report is refused RETRO_NOT_OPEN and writes nothing (leftItsMerge).
-//
-// The fault it catches is the retro left open by the restart that waits (its control:
-// startAtFirstStep ending the retro only after its read of the needs, under which the retro stays
-// open, the relaunch starts a's retro again, and the late report is taken and rates the plan on
-// a's retro record).
 func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing.T) {
 	t.Parallel()
 	r, root := stopAtTheMerge(t)
@@ -366,8 +315,6 @@ func TestARestartOfATaskStoppedInMergingThatWaitsForANeedEndsItsRetro(t *testing
 	leftItsMerge(t, r, key, gen, record.RetroEndRestart, "the restart that waits for c")
 }
 
-// A version cannot replace a stopped task that reached its merge. The refusal must keep the
-// existing plan, the task's open pull request and records, and its retro beside the merge.
 func TestALaterVersionCannotRemoveATaskStoppedInMerging(t *testing.T) {
 	t.Parallel()
 	r, root := stopAtTheMerge(t)
@@ -424,15 +371,6 @@ func mergeMoved(t *testing.T, key string, gen uint64) intake.PlanGiven {
 	return ownersPlan(t, key, gen, 2, kept, needing)
 }
 
-// A later version that keeps the task stopped at its merge, unchanged, and makes a new task need
-// it moves the merge away from it (writeVersion): a stays stopped where it stood, and no longer
-// merges, so its retro beside the merge ends stopped by the move of the merge
-// (endRetroBesideMerge, record.RetroEndMergeMoved), in the version's own fact. A relaunch of the
-// retro's agent then starts no retro again, and the retro's
-// late report is refused RETRO_NOT_OPEN and writes nothing (leftItsMerge).
-//
-// If moving the merge leaves the earlier retro open, the relaunch would start it again and
-// a late report could rate the plan on the wrong task's retro record.
 func TestALaterVersionMovingTheMergeFromATaskStoppedInMergingEndsItsRetro(t *testing.T) {
 	t.Parallel()
 	r, root := stopAtTheMerge(t)
@@ -445,17 +383,6 @@ func TestALaterVersionMovingTheMergeFromATaskStoppedInMergingEndsItsRetro(t *tes
 	leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the move of the merge from a to d")
 }
 
-// The retro beside the merge goes on while its issue verifies, and a later version given then that
-// makes a new task need the task that merged moves the merge away from it (writeVersion), so that
-// retro ends stopped by the move of the merge (endRetroBesideMerge, record.RetroEndMergeMoved), in
-// the version's own fact, with no rating, as any move out of merging ends a retro that has not
-// reported (transition). A relaunch of the
-// retro's agent then starts no retro again, and the retro's late report is refused RETRO_NOT_OPEN
-// and writes nothing (leftItsMerge).
-//
-// The fault it catches is the retro left open under a task that no longer merges (its control:
-// writeVersion ending the retro only for a removed task, under which the retro stays open, the
-// relaunch starts a's retro again, and the late report rates the plan on d's retro record).
 func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing.T) {
 	t.Parallel()
 	r, root := retroAtTheMerge(t)
@@ -473,16 +400,6 @@ func TestALaterVersionMovingTheMergeAfterItLandedEndsTheRetroBesideIt(t *testing
 	leftItsMerge(t, r, key, gen, record.RetroEndMergeMoved, "the move of the merge from a to d after a's merge")
 }
 
-// A retro left open under a task the plan no longer names as the one that merges, as data an
-// earlier release wrote can hold it past a version that removed that task or made a new task need
-// it, is the retro of that task still: its report is taken, ends the retro's own run passed and
-// writes its rating onto that run's record (retroRunStep, rateRetroRun), and writes no record of
-// the task that merges now. Each case writes the version's rows by hand, past writeVersion, which
-// ends such a retro.
-//
-// The fault it catches is a report rated on the record of the plan's task that merges (its
-// control: retroReported rating and naming the end of the retro of retroScope's task, under which
-// the rating lands on b's or d's retro record and a's own run ends stopped).
 func TestTheReportOfARetroLeftOpenPastAMoveOfTheMergeRatesItsOwnRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

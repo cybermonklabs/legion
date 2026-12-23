@@ -13,40 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestEveryAskTransitionAndKeepTakesTheStoreLockOrder holds the routes of this package that write
-// an ask's answer state through asks' one writer (asks.PlanSettle, queued), and the Keep of an
-// agent's decision, to the store's lock order, with the machinery of
-// TestEveryApiStoreWriterTakesTheStoreLockOrder: each path lists its steps in the order it takes
-// them, the list is checked against the order written on api/inbox_read.go's markInboxReadThreads
-// (requireTheWrittenOrderAdmits), and each step is held in turn while the path's own backend is
-// read at the statement it waits at, at the table locks it holds and at the rows it has locked
-// (requireEachStepIsWaitedAtInTurn). Each path takes its owner's lock first, reads under it
-// holding no transaction id, and writes in one write phase, the batch its ledger or its own
-// store.RunWrite sends. The paths are:
-//
-//   - a person's answer of an open ask (closeAskTx, through the answer route): the issue's owner
-//     lock, then in the write phase the answerer's node, which the settle writes before the row it
-//     settles, the ask's row written, the ask.answered, and the answer's facts under it;
-//   - the close of an issue that holds an open ask (recordWithdrawnAsksTx, through the issue's
-//     PATCH): the issue's owner lock, then the ask's row written withdrawn, the ask.resolved, and
-//     the withdrawal's facts under it, which come before the issue.closed;
-//   - the reopen of that issue (prepareRestoration, which queues the restore of the withdrawn
-//     ask's row, and queueRestoredAskEvents, through recordRestoredAsksTx, which queues its
-//     ask.opened and the restoration's facts under it): the issue's owner lock, the ask's row
-//     written open, the ask.opened, and those facts;
-//   - a person's Keep of an agent's decision (keepDecisionNode, through the Keep route): the
-//     issue's owner lock, then in one batch the person's node, the decision_keeps row that
-//     projects the Keep, the decision.kept, and the kept_by and kept_text_sum under it.
-//
-// The ask's row is the row its node projects (asks.node_kind), and none of these paths writes
-// that node, so no node step orders the row; the answerer, whose node an answer writes, is the far
-// end of a tuple, which no row names. No path locks the ask's row before it writes it: every
-// writer of an ask takes its owner's lock first, under which the row is read plainly. A Keep's
-// decision_keeps row names its keeper (kept_by), whose node the Keep writes before it. Each run
-// answers, closes or keeps something of its own, made just before it through the rig's own server;
-// the answer and the Keep are a person's no write has recorded, whose node is held as a row another
-// transaction inserted and has not committed. Every other write of a step is the path's first of
-// its table, held as that table.
 // If this test fails because it is brittle, delete it.
 func TestEveryAskTransitionAndKeepTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()

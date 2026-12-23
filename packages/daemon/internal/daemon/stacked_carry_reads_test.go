@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// carriedReads is a handler that keeps each stacked carry read's fact the outbox applies.
 type carriedReads struct {
 	mu    sync.Mutex
 	facts []intake.StackedCarryReadDone
@@ -64,10 +63,8 @@ func TestAStackedCarryReadAppliesGitHubsCompareOfTheWaitingMerge(t *testing.T) {
 		return rig.github.Commit(t, branch, map[string]string{"z.txt": "z\n"}, "the task that merges")
 	}
 	for _, tc := range []struct {
-		name string
-		// head makes the head of the pull request that may carry the wait, after the waiting commit.
-		head func(t *testing.T, rig *taskBranchRig) string
-		// unknown names a waiting commit the repository does not hold.
+		name        string
+		head        func(t *testing.T, rig *taskBranchRig) string
 		unknown     bool
 		at          phase.Phase
 		atStatus    string

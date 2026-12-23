@@ -10,6 +10,7 @@ set -euo pipefail
 : "${POSTGRES:?pg_cluster_server.sh: POSTGRES names no runfiles path of the archive bin/postgres}"
 : "${LOCALE_CTYPE:?pg_cluster_server.sh: LOCALE_CTYPE names no compiled locale input}"
 : "${CLUSTER:?pg_cluster_server.sh: CLUSTER names no runfiles path of a postgres_cluster archive}"
+: "${CLUSTER_TAR:?pg_cluster_server.sh: CLUSTER_TAR names no runfiles path of the tar executable}"
 : "${TEST_TMPDIR:?pg_cluster_server.sh: TEST_TMPDIR is unset (svcinit and bazel test set it)}"
 case $PORT in
   "" | *[!0-9]*) echo "pg_cluster_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
@@ -50,7 +51,7 @@ timing() {
 rm -rf -- "$data" "$data.started" "$data.timed"
 began=$(now_us)
 mkdir -m 0700 -- "$data"
-tar -xf "$runfiles/$CLUSTER" -C "$data"
+"$runfiles/$CLUSTER_TAR" -xf "$runfiles/$CLUSTER" -C "$data"
 timing copy "$began"
 
 started=$(now_us)

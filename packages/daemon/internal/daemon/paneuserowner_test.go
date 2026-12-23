@@ -26,11 +26,8 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
-		name string
-		// make is what the daemon left on the volume: a clone of a repository, or an issue's
-		// workspace with no clone beside it.
-		make func(t *testing.T, located workspace.Workspace)
-		// names is what the refusal must name beyond the pane user and the chown.
+		name  string
+		make  func(t *testing.T, located workspace.Workspace)
 		names func(located workspace.Workspace) string
 	}{
 		{
@@ -57,9 +54,6 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 			}
 			tc.make(t, located)
 
-			// The pane user of a deployment that set runtime.tmux.pane_user after this daemon had
-			// provisioned: another uid than the one that owns what is on the volume, which here is
-			// the test process's own.
 			account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"}
 			paneCfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 			o := bootEnviron(paneCfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -77,8 +71,6 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 					t.Errorf("the refusal is %q, and it does not name %q", err, want)
 				}
 			}
-			// Nothing was walked and nothing re-owned: what the daemon found it left exactly as
-			// it was.
 			found := tc.names(located)
 			info, statErr := os.Stat(found)
 			if statErr != nil {
@@ -88,8 +80,6 @@ func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 				t.Errorf("%s is %04o after the refusal, want the 0750 it was made with", found, mode)
 			}
 
-			// The same volume, with no pane user: every clone is the daemon's own, and the boot
-			// says nothing of it.
 			none := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			if _, err := prepare(cfg, quietLogger(), none); err != nil {
 				t.Errorf("a boot with no pane user refused the daemon's own clones: %v", err)
@@ -170,8 +160,6 @@ func TestABootAfterTheRemedyKeepsEveryRowAndTheTreeBelowIt(t *testing.T) {
 	}
 }
 
-// makeDir makes dir and the directories above it, owned by this process, as a daemon that
-// provisioned before the pane user was set left them.
 func makeDir(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -187,8 +175,7 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
 	for _, tc := range []struct {
-		name string
-		// clone is the directory an earlier daemon left, and held the one it holds.
+		name  string
 		clone func(located workspace.Workspace) string
 		held  string
 	}{
@@ -249,9 +236,6 @@ func TestConfigCheckRefusesWhatAnEarlierDaemonLeftUnderAPaneUser(t *testing.T) {
 func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
-	// elsewhere is a directory outside the state directory that holds held, each directory of it
-	// the daemon's user's with no setgid bit, as an earlier daemon's clone is: what a boot that
-	// followed a symlink to it would take for one.
 	elsewhere := func(t *testing.T, held string) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "elsewhere")
@@ -272,12 +256,8 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name string
-		// leave is what is left after a first boot under the pane user, given the issue's
-		// workspace and the modes the daemon makes the layout above it with: the path of the
-		// entry, and the directory it leads to or is, which the boot must leave as it found it.
-		leave func(t *testing.T, stateDir string, located workspace.Workspace, modes paneuser.Modes) (left, kept string)
-		// logged is whether the boot's log names the entry.
+		name   string
+		leave  func(t *testing.T, stateDir string, located workspace.Workspace, modes paneuser.Modes) (left, kept string)
 		logged bool
 	}{
 		{
@@ -317,9 +297,6 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			},
 		},
 		{
-			// The pane renames the workspace layout's repository directory to `.git` inside the
-			// owner's, and moves the owner's to the clone's name: a directory of the daemon's
-			// holding a `.git` of the daemon's, both of the layout it makes under a pane user.
 			name: "a directory of the daemon's moved to a shared clone's name with another renamed .git in it",
 			leave: func(t *testing.T, _ string, located workspace.Workspace, modes paneuser.Modes) (string, string) {
 				act(t, ensureLayout(located, modes))
@@ -354,7 +331,6 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 			cfg, panes := standInPaneUser(cfg, account, &paneUserSwitch{})
 			o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 			o.paneUser = panes
-			// The first boot under the pane user makes the rows the pane writes in.
 			if _, err := prepare(cfg, quietLogger(), o); err != nil {
 				t.Fatalf("the first boot under the pane user: %v", err)
 			}
@@ -382,9 +358,6 @@ func TestABootGoesOnOverWhatAPaneLeftBelowTheClones(t *testing.T) {
 	}
 }
 
-// checkGetenv is the environment `legion config check` resolves Oh My Pi from in these rows:
-// LEGION_OMP_PATH naming this test binary, which is an executable, and nothing else. The boots
-// beside it run no host Oh My Pi at all, since their runtime is replaced.
 func checkGetenv(t *testing.T) func(string) string {
 	t.Helper()
 	omp, err := os.Executable()
@@ -399,14 +372,11 @@ func checkGetenv(t *testing.T) func(string) string {
 	}
 }
 
-// stands is what is at a path, read with no symlink followed: its kind and mode bits, its owner
-// and group, and where a symlink there leads.
 type stands struct {
 	mode, uid, gid uint32
 	link           string
 }
 
-// standing is what stands at path, which must be there.
 func standing(t *testing.T, path string) stands {
 	t.Helper()
 	info, err := os.Lstat(path)

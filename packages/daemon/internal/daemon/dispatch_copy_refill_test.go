@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// copyRefillLine is the line the boot that refills its project's rows of the copy of Dispatch's
-// issues logs, once, at info.
 const copyRefillLine = "workflow: the first boot on this release refilled the copy of Dispatch's issues from the listing"
 
 // The first boot of a project on this release empties that project's rows of the copy of
@@ -47,8 +45,6 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 			}
 		})
 	})
-	// The database as the release before dispatchValueSequencesMigration leaves it, so the boot's
-	// own Store.Migrate applies that one over the rows seeded here.
 	st, dsn := storeWithholding(t, "legion_copy_refill", dispatchValueSequencesMigration)
 	cfg.PostgresDSN = dsn
 	pool := st.Pool()
@@ -107,8 +103,6 @@ func TestTheFirstBootRefillsTheCopyFromAListingOnce(t *testing.T) {
 	}
 }
 
-// listedBacklog is one summary of a Dispatch listing: key in backlog at seq under parent ("" for
-// none), with no label and no claim, which admission takes nothing of.
 func listedBacklog(key, parent string, seq int64) map[string]any {
 	summary := map[string]any{"key": key, "title": "The copy's " + key, "status": "backlog", "rank": "a0",
 		"labels": []string{}, "last_seq": seq, "blocked_by": []string{}}
@@ -118,15 +112,12 @@ func listedBacklog(key, parent string, seq int64) map[string]any {
 	return summary
 }
 
-// copyRow is a row of the copy of Dispatch's issues as this test reads it: its status, its
-// parent ("" for none), its blockers, the sequence of its parent and the row's own sequence.
 type copyRow struct {
 	status, parent string
 	blockers       []string
 	parentSeq, seq int64
 }
 
-// copyRows is every row of the copy, by key.
 func copyRows(t *testing.T, pool *store.Pool) map[string]copyRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select key, status, coalesce(parent, ''), blockers, parent_seq, dispatch_seq
@@ -150,8 +141,6 @@ func copyRows(t *testing.T, pool *store.Pool) map[string]copyRow {
 	return held
 }
 
-// refillMarks is the refilled_at of every project's refill mark, as Postgres spells it, by
-// project, and "" for a mark not stamped.
 func refillMarks(t *testing.T, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select project, coalesce(refilled_at::text, '') from dispatch_issue_refills`)

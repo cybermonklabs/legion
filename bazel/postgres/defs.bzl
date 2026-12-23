@@ -38,9 +38,10 @@ def postgres_server(name, args = [], scram_iterations = 1, cluster = None, visib
     }
     exe = "//bazel/postgres:pg_server"
     if cluster:
-        data.append(cluster)
+        data.extend([cluster, "@tar//:tar"])
         env.pop("SCRAM_ITERATIONS")
         env["CLUSTER"] = "$(rlocationpath %s)" % cluster
+        env["CLUSTER_TAR"] = "$(rlocationpath @tar//:tar)"
         exe = "//bazel/postgres:pg_cluster_server"
     itest_service(
         name = name,

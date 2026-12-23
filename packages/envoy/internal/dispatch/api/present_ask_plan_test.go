@@ -19,12 +19,6 @@ import (
 
 const askPayloadIndex = "events_ask_payload_id"
 
-// TestPresentAskReadsDoNotUseEventsAskState checks that present ask routes do not use the
-// index for cuts. Its predicate includes created_at is not null because a comparison
-// with a cut implies it but a present lookup by ask ID does not. The single-ask route
-// must use the ask-ID-keyed payload index for its opening ID, edits, and answer history.
-// The control adds the same index with only the type predicate: at least one of the same
-// statements must take it, so a fixture too small to prefer it cannot pass the test.
 // If this test fails because it is brittle, delete it.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()

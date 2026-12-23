@@ -93,12 +93,6 @@ func closedAt(head string, at time.Time) intake.Fact {
 
 var lateMerged intake.Fact = intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}
 
-// After a pull request's lifecycle was recorded - an opened or a reopen the daemon's read of the
-// issue found, a head it followed, or a close its webhook carried - a webhook of an event before
-// it, delivered late, changes nothing: the recorded fact carries GitHub's updated_at as it was
-// read, which no event before that is newer than, and an event older than the recorded clock is a
-// late redelivery (classify.LateLifecycle). The webhook of the event already recorded, arriving
-// afterwards, changes nothing either.
 func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
 	t.Parallel()
 	read := lateApplied
@@ -144,13 +138,6 @@ func TestALateLifecycleEventAfterTheRecordedOneChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub sends nothing of a pull request after its merge: it never synchronizes, closes or reopens
-// a merged pull request, and sends the merge once. So a synchronize, a close or a reopen observed
-// after the merge is older than it, and so is a second copy of the merge, whether the merge came
-// from its webhook or from the daemon's read of the pull request; the merge carries no clock to
-// fence them by (classify.LateLifecycle), and each changes nothing. A synchronize newer than the
-// last lifecycle event the record applied, which the clock does not fence, would otherwise move
-// the merged pull request's head and queue a disarm of its merge.
 func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	t.Parallel()
 	merged := lateApplied
@@ -201,11 +188,6 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// GitHub orders a pull request's deciding reviews by when they were submitted, then by id, and
-// the pull request keeps the newest it has had (record.PullRequest.ReviewSeen), whether that one
-// came by its webhook or by the daemon's read of the reviews (the daemon's readReviews, which applies
-// a review its webhook did not bring as the webhook would). A deciding review submitted before it,
-// delivered late, records nothing: the round keeps the newer decision.
 func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
@@ -234,21 +216,6 @@ func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
 	}
 }
 
-// A deciding review submitted before the entry the reviewer's run stands at was raised, the start
-// of that run (record.Run.StartedAt), is a review of an earlier round, and decides nothing of the round
-// that stands, however late it is applied - a webhook redelivered late, or a message the intake
-// gave up on and replayed: a person's by that time alone, and the review App's when its record also
-// names an entry other than the run's (record.SubmittedReview.Entry). It is dropped before
-// anything is written, so the round records no refusal of it either, even where its record names
-// a head that is no longer the pull request's. Here round 1 (entry 1) ended undecided at the head
-// it reviewed and round 2 (entry 2) stands at that same head, raised at raised.
-//
-// What the rule leaves deciding: the review App's review of the earlier entry whose submission
-// time is after the raise, which is the reviewer's review of the round that stands after a carried
-// hand-over's promotion raised its entry in the middle of that round, and is also a late review
-// whose GitHub time runs ahead of the daemon's clock (decided only when its record names the
-// current head, refusesRound); a record that names no entry; a person's review with no submission
-// time; and any review submitted after the raise.
 func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 9, 21, 0, 0, 0, 0, time.UTC)
@@ -300,9 +267,6 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 	}
 }
 
-// A CI settlement whose runs are older, check by check, than the settlement the record holds - the
-// listener's earlier settlement of the head, delivered late - is stale and changes nothing, whether
-// the head stays green and the issue in testing, though the late settlement is red.
 func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
 	t.Parallel()
 	settlement := func(id, generation int64, snapshot string, failing ...string) intake.PullRequestChecks {
@@ -327,14 +291,6 @@ func TestALateSettlementWithLowerRunsChangesNothing(t *testing.T) {
 	}
 }
 
-// A settlement of a head the fence no longer stands at is applied to the fence the record remembers
-// for that head (classify.SettlementFor, record.PullRequest.SettledHeads): so an earlier settlement
-// of a head, delivered late or replayed from a message the intake gave up on, however late, is
-// stale against it and changes nothing once the fence has left that head. Here head settled (ci,
-// run 5), and then its fence was reset in each of the three ways one is: the branch moved to
-// head-2, which settled (ci, run 7), and came back to head; the pull request was closed and
-// reopened at head; or a new generation of the issue cleared it. The settlement of head before run
-// 5 then arrives.
 func TestALateSettlementOfAHeadWhoseFenceWasResetChangesNothing(t *testing.T) {
 	t.Parallel()
 	const dev = "legion-implementer[bot]"
@@ -413,12 +369,6 @@ func latePushDecidesNothing(t *testing.T, pool *pgxpool.Pool, apply func(string,
 	}
 }
 
-// The review App pushes the tester's red tests twice onto the implementer's red code, and the
-// daemon's read rebuilds both pushes from the branch's activity and applies the head it read, so
-// the head is judged by its chain of pushes. The push webhooks arriving late decide nothing - the
-// push the chain began from, whose move the record made before the read, and a copy of each push
-// the read rebuilt: the judgement, the pushes waiting for a link, the phase and the outbox stand,
-// and the record keeps each as its move's push or a repeat of it.
 func TestALatePushAfterTheReadRebuiltItsChainDecidesNothing(t *testing.T) {
 	t.Parallel()
 	const implementer = "legion-implementer[bot]"

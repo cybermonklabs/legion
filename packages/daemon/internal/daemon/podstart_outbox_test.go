@@ -1,14 +1,5 @@
 package daemon
 
-// One session load at a time in an issue pod (dispatch://INFRA-5297), as the daemon's own paths
-// meet it: a claim whose start waits at its issue pod's gate while another role of the issue loads
-// is stopped by the outbox's suspend, release, issue_close and tree_close rows and by a pause's
-// stop, each of which reads the claim before it stops it, and by a stop row queued behind the
-// waiting start on the issue's lifecycle lane. A suspension, a release or a deletion of the pod
-// never waits: each acts within podStopBound of real time while the other role still loads, and
-// the waiting role's process is never asked of the runtime. supervise's own
-// TestAPodStartsItsRolesOneLoadAtATime holds the gate itself.
-
 import (
 	"context"
 	"log/slog"
@@ -27,24 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podStopBound is how much real time a stop of a claim waiting at its pod's gate may take, from
-// the row's run to its act: a second, where a wait for the other role's load would hold it for as
-// long as that load runs, which on a clock whose timers never fire (stillClock) is for ever.
 const podStopBound = time.Second
 
-// cutShortLine is the line a launch writes when something takes its start out of the pod's gate
-// before it ran (supervise's endPodPark).
 const cutShortLine = "supervise: launch cut short while it waited for its issue pod's start"
 
-// waitsAtGateLine is the line a launch writes when its start parks at the pod's gate behind
-// another role's start or load (supervise's askPod).
 const waitsAtGateLine = "supervise: the launch waits for its issue pod's start"
 
-// podGated has sup's machines start their processes through one pod start gate, as a Kubernetes
-// daemon's do (supervise.Deps.PodStarts, podStarts), on sup's clock, whose timers never fire
-// (stillClock): a load the gate holds ends neither at its settle nor at its bound while the test
-// runs. It answers the JSON log the machines write, each line naming its claim. It is set before
-// any machine is made, since a machine takes the deps it is made with.
 func podGated(sup *supervisor) *testlog.Buffer {
 	logs := &testlog.Buffer{}
 	sup.deps.PodStarts = supervise.NewPodStarts(sup.deps.Clock)
@@ -52,16 +31,11 @@ func podGated(sup *supervisor) *testlog.Buffer {
 	return logs
 }
 
-// podPair is LEGION-208's implementer, whose process the gate let start and whose session load
-// holds the pod for as long as the test runs, and its tester, suspended by the daemon or failed
-// over a session of its own, whose launch a test makes wait at the gate behind that load.
 type podPair struct {
 	loading, waiting           *supervise.Machine
 	loadingToken, waitingToken claim.Token
 }
 
-// loadingPair makes the pair's two claims in sup, the tester in waiting (suspended by the daemon,
-// or failed), and starts the implementer's process.
 func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) podPair {
 	t.Helper()
 	ctx := context.Background()
@@ -93,13 +67,6 @@ func loadingPair(t *testing.T, sup *supervisor, waiting supervise.ClaimState) po
 	return p
 }
 
-// parkedBehindALoad is loadingPair with the tester suspended and its resume by rule asked of its
-// machine, as the outbox's start asks it: the tester's launch waits at the gate behind the
-// implementer's load and parks on its claim (supervise's askPod), so the resume returns with the
-// claim written launching with no process, the line that the launch waits for its pod's start
-// written once, and its process asked of no runtime. The resume is asked on a goroutine of its own
-// and answered within podStopBound (actsPromptly), so a decision that waits at the gate fails the
-// test there rather than holding it until go test's own deadline.
 func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *testlog.Buffer) podPair {
 	t.Helper()
 	p := loadingPair(t, sup, supervise.StateSuspended)
@@ -122,8 +89,6 @@ func parkedBehindALoad(t *testing.T, sup *supervisor, rt *fake.Runtime, logs *te
 	return p
 }
 
-// testerLines is how many lines of the machines' log whose message starts with msg name the
-// tester's claim.
 func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int {
 	t.Helper()
 	n := 0
@@ -135,8 +100,6 @@ func (p podPair) testerLines(t *testing.T, logs *testlog.Buffer, msg string) int
 	return n
 }
 
-// wantStopped is wantNeverStarted with the tester's start taken out of the pod's gate, which its
-// launch writes once.
 func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffer, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	p.wantNeverStarted(t, rt, state, by)
@@ -145,9 +108,6 @@ func (p podPair) wantStopped(t *testing.T, rt *fake.Runtime, logs *testlog.Buffe
 	}
 }
 
-// wantNeverStarted is the tester after its stop: in state, suspended by by where state is
-// suspended, and its process never asked of the runtime; and the implementer still loading, on the
-// process the gate let start.
 func (p podPair) wantNeverStarted(t *testing.T, rt *fake.Runtime, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	if c := p.waiting.View().Claim; c.State != state || state == supervise.StateSuspended && c.SuspendedBy != by {
@@ -164,14 +124,11 @@ func (p podPair) wantNeverStarted(t *testing.T, rt *fake.Runtime, state supervis
 	}
 }
 
-// actsPromptly is the answer on done, which must come within podStopBound of real time.
 func actsPromptly(t *testing.T, what string, done <-chan error) error {
 	t.Helper()
 	return testwait.ReceiveWithin(t, podStopBound, what, "it waits on the load of another role of its pod", done)
 }
 
-// runsPromptly is row run through runner's executor (outbox.execute) on a goroutine of its own,
-// answered within podStopBound (actsPromptly).
 func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRow) error {
 	t.Helper()
 	done := make(chan error, 1)
@@ -179,11 +136,6 @@ func runsPromptly(t *testing.T, runner *outbox, what string, row record.OutboxRo
 	return actsPromptly(t, what, done)
 }
 
-// podStopRig is LEGION-208, recorded as issue, on a database of its own with its admission slot
-// held, the outbox runner its stop rows run through, the runtime, and the log of its machines,
-// whose starts go through one pod start gate (podGated). tree is whether its tree's lifecycle is
-// opened, as admission opens it: a tree close of a tree with none reserves no cleanup and is
-// decided on the claim alone (reservedTreeClose), which is the close that reads the claim.
 type podStopRig struct {
 	pool   *store.Pool
 	st     *store.Store
@@ -211,21 +163,16 @@ func newPodStopRig(t *testing.T, issue record.Issue, tree bool) *podStopRig {
 	return &podStopRig{pool: pool, st: st, sup: sup, runner: runner, rt: rt, logs: logs}
 }
 
-// podIssueRecord is LEGION-208 in implementing at generation 1, the implementer the open phase's
-// worker: the issue the pod stop rigs record, and the pause rigs (newPauseRig).
 func podIssueRecord() record.Issue {
 	return record.Issue{Key: pauseIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: pauseIssue, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
 }
 
-// testerSuspendRow is the outbox's suspend row of the tester, as a park of its tree makes it.
 func testerSuspendRow(t *testing.T, _ *podStopRig) record.OutboxRow {
 	return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue, Role: claim.RoleTester,
 		Generation: 1, Reason: "the tree was parked"}, time.Now())
 }
 
-// testerReleaseRow is the tester's role stop of the idle release of the pod, marked with its rows
-// as the idle tick marks it (idleReleaseRows): the tester's role stop is its boundary.
 func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	t.Helper()
 	marked, err := r.st.ReleaseIdleIssue(context.Background(), "legion", pauseIssue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
@@ -244,14 +191,11 @@ func testerReleaseRow(t *testing.T, r *podStopRig) record.OutboxRow {
 	return row
 }
 
-// testerPauseStopRow is pause's stop row of the tester, as the pause service writes it.
 func testerPauseStopRow(t *testing.T, pause int64) record.OutboxRow {
 	return mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue, Role: claim.RoleTester,
 		Generation: 1, Pause: pause, Reason: "project LEGION is paused"}, time.Now())
 }
 
-// podPauseRunner is the outbox runner a pause's stop row runs through on p's database, its machines
-// sup's.
 func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 	return &outbox{pool: p.pool, records: record.NewStore(), supervisor: sup, trees: p.st, project: "legion",
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -265,13 +209,11 @@ func podPauseRunner(p *pauseRig, sup *supervisor) *outbox {
 //nolint:paralleltest // each stop must act within podStopBound (a second) of real time, which the load of the package's parallel tests on a 4-CPU runner can take from a row that does not wait.
 func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// lingers is whether the issue's tree lingers at generation 1, which a tree close is for.
+		name    string
 		lingers bool
-		// row is the stop row of the tester, made on the rig.
-		row   func(t *testing.T, r *podStopRig) record.OutboxRow
-		state supervise.ClaimState
-		by    supervise.SuspendSource
+		row     func(t *testing.T, r *podStopRig) record.OutboxRow
+		state   supervise.ClaimState
+		by      supervise.SuspendSource
 	}{
 		{name: "the outbox's suspend row", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon, row: testerSuspendRow},
 		{name: "the outbox's release row", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, row: testerReleaseRow},
@@ -308,8 +250,6 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		sup.deps.PauseStopped = p.pauses.stopped
 		p.pauses.supervisor = sup
 		logs := podGated(sup)
-		// The tester's launch waits at the gate before the pause: a launch asked while the project
-		// is paused is held by the pause's own gate instead (supervise's pauseGate).
 		pair := parkedBehindALoad(t, sup, rt, logs)
 		held := p.pauseLegion()
 		runner := podPauseRunner(p, sup)
@@ -326,8 +266,6 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 	t.Run("a stop row behind a start row whose launch waits, on the issue's lifecycle lane", func(t *testing.T) {
 		r := newPodStopRig(t, podIssueRecord(), true)
 		pair := loadingPair(t, r.sup, supervise.StateSuspended)
-		// The tester's start, then its stop: two rows of the issue's lifecycle lane, which runs them
-		// one at a time in the order they were queued.
 		for _, row := range []record.OutboxRow{
 			mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "start", Tree: pauseIssue, Role: claim.RoleTester, Generation: 1}, time.Now()),
 			mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "suspend", Tree: pauseIssue, Role: claim.RoleTester, Generation: 1,
@@ -341,9 +279,6 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 			drained <- done
 		}()
 
-		// The tester starts suspended by the daemon at generation 1, which a stop leaves it in as
-		// well: what says the start row launched it is the launch's generation, which the try
-		// wrote before it waited at the gate (supervise's launchTries).
 		launched := func() bool { return pair.waiting.View().Claim.Generation > 1 }
 		testwait.Eventually(t, "the start row to launch the tester", launched)
 		testwait.WithinPolling(t, podStopBound, testwait.Poll, "the suspend row behind the start row to act within a second", func() bool {

@@ -78,14 +78,6 @@ func blockedNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) []record
 	return blocked
 }
 
-// A5. A root whose gate opens with two Dispatch children in backlog does its own work after
-// theirs: it starts no phase while either is open, it gives back the row it took at its
-// admission for as long as the wait lasts (INFRA-3036), its architect is told once,
-// admission.blocked names it with both children, and it takes a row again and starts planning
-// once both have left the workflow. The children are
-// released in the architect's design-approved turn, after the gate opened, which is exactly
-// the window the tree's own members cannot answer for — neither child is a member of the tree
-// until it is released.
 func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -138,9 +130,6 @@ func TestARootWaitsForTheChildrenItFiledBeforeItsGateOpened(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: cfRoot, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A5. A parent below the root waits for its own child exactly as the root does: the released
-// child of the root starts, and its own unreleased child holds its first phase while the root's
-// wait on it goes on.
 func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -170,10 +159,6 @@ func TestAParentBelowTheRootWaitsForItsOwnChild(t *testing.T) {
 	}
 }
 
-// A5. A mirror row written before the release — the boot listing's view of a child the daemon
-// has never recorded — holds the parent just as a live event's row does: the parent comes from
-// that listing, and the wait is complete from it. A parked child, one the tree ran and took out
-// of the workflow, holds nothing.
 func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -206,10 +191,6 @@ func TestAListedChildHoldsItsParentAndAParkedOneDoesNot(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A5. A child a Dispatch blocked_by link holds against an issue above it on its own parent chain
-// is a cycle: the child waits for its parent and the parent waits for the child. The daemon
-// names the child, the ancestor and the link, in one fixed sentence, and does nothing else about
-// it.
 func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -235,10 +216,6 @@ func TestAChildBlockedByItsOwnParentIsNamedAsACycle(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A5. One children-first notice per parent per run: every pass (the pass rule, Admission.Apply)
-// and boot runs the admission pass again, and a child filed later during one wait is no second
-// telling, while a run the tree has not had yet — the one a re-admission opens, and the one a
-// hand-over gives a sub-parent in a tree of its own — is.
 func TestTheChildrenFirstNoticeIsToldOncePerIssueAndGeneration(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

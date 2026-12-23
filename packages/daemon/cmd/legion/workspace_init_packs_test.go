@@ -189,19 +189,6 @@ func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr st
 	}
 }
 
-// `provision` says where a fresh clone's history came from, before its summary line, against the
-// real cache command and a double of Cloud Storage. From a bucket whose every object holds it
-// prints `source=bucket`, one `bucket object=` line for each pack and index with the object's
-// name, exact size and the SHA-256 of the cache's own file, which it verified, and then the
-// summary of the bucket's bytes and times, the cache named as `<url> (bucket)`, and the delta's;
-// its downloads carry no Authorization; the clone's main is the remote's; and a provision onto the
-// clone it filled prints the kept clone's line, and no source. A signed download the bucket refuses
-// (an address past its expiry) has it print `source=/tar` with the failed download's reason, then
-// /tar's summary; a cache with no bucket has it print that /packs is not served, then /tar's
-// summary, and sends the double nothing. Between /tar's two lines it may print the cache's vouch
-// for the history (vouchedLine). A provision with no cache named prints the line it
-// did before the bucket and no source. No provision prints the cache's bearer, the provisioning
-// token, or a signed address's query or signature.
 func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
 	t.Parallel()
 	t.Run("a bucket whose every object holds fills the clone", func(t *testing.T) {

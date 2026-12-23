@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseLogRow runs one start row of LEGION-208's implementer, a claim created queued on sup,
-// once, through an outbox that logs JSON at Debug into the buffer it returns, the row having made
-// attempts attempts before. The outbox holds no release mark, so the row runs: it stands for a row
-// that began before the release marked. The row is kept to run again.
 func releaseLogRow(t *testing.T, sup *supervisor, attempts int) *syncBuffer {
 	t.Helper()
 	ctx := context.Background()

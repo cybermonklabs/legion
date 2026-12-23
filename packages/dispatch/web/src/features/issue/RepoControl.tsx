@@ -521,9 +521,7 @@ function RepositoryBox({
                         }
                   }
                   onClick={() => {
-                    if (page !== null) {
-                      box.current?.focus();
-                    }
+                    box.current?.focus();
                     restore();
                     write.submit(null);
                     setOpened(false);

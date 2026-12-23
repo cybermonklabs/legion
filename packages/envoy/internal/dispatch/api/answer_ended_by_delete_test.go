@@ -1,12 +1,3 @@
-// answer_ended_by_delete_test.go holds R3 of dispatch://INFRA-1523 on the two answers a delete's
-// own writes do not reach: the answer a key kept before the delete, which a repeat of the key
-// would replay (answerEndedByDelete, request_keys.go), and a conditional read whose validator was
-// given before the delete, which would answer 304 over the deleted text (referencesETag,
-// commentListETag, eventFeedETag). The kept answer is ended whatever time its delete began, and
-// only where it holds the deleted text: a refusal, and a success that holds none of it, are
-// replayed as they were kept, and the replay of one it ends says whether the request wrote. The
-// references validator moves for every change of its answer, a rename of a cited document on
-// another issue included.
 package api
 
 import (
@@ -59,22 +50,6 @@ func keyedSend(t *testing.T, handler http.Handler, method, target string, body m
 	}
 }
 
-// The census: every keyed route whose kept answer can carry the text of a comment or of an issue
-// message and is not answered by a reread of the post (keyedRereads, whose rows are
-// TestAKeyedRepeatAfterADeleteGivesThePostAsItStandsNow), one row each. A row's write is sent
-// under a key and answers the deleted text - a post's snippet in a related-item check, in its own
-// route or in a write's advice; a document version an accept named after a suggestion's body; a
-// created post, or the block text of the post a reply answers - then the post is deleted and the
-// same key sent again.
-//
-// The repeat is a replay, under the first answer's status, and gives no part of the deleted text.
-// A route answered from its stored bytes answers ANSWER_NOT_KEPT, as for an answer it did not
-// keep. A route that commits a recovery point answers what it made as it stands now and keeps no
-// member of the first answer (replayKeptMembers); a row whose first answer carries one fails
-// where the replay copies it. The reply to a block is the one row whose first answer holds the
-// deleted text only where the replay reads the post afresh, the block text of the post it
-// answers (reply_block): the delete ends nothing of that answer, and its replay keeps the first
-// answer's members, which hold none of the text.
 func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -261,14 +236,6 @@ func TestAKeyedRepeatOfAnAnswerADeleteEndedGivesNoPartOfTheDeletedText(t *testin
 	}
 }
 
-// A delete's deleted_at is when its transaction began (clearDeletedPostBody), before it waited
-// for the owner's lock, so a keyed write that claims its key after that, takes the lock first and
-// reads the post before the delete commits keeps the body under a key newer than the delete. Each
-// row stands for that race, one row for each arm of answerEndedQuery: the write is sent under a
-// key and answers the deleted text, the post is deleted through its route, its deleted_at is moved
-// an hour back, before the key was claimed, and the same key is sent again. The repeat is a
-// replay, under the first answer's status, answered ANSWER_NOT_KEPT, with no part of the deleted
-// text: a delete ends the answer whatever time it began (answerEndedByDelete).
 func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -359,13 +326,6 @@ func TestADeleteEndsAKeptAnswerWhateverTimeItBegan(t *testing.T) {
 	}
 }
 
-// Every conditional read whose answer can carry a post's text, one row each: the read is made,
-// its answer holds the text and carries an ETag, the post is deleted, and the read is made again
-// under that ETag. It answers 200 with a new ETag and no part of the deleted text, never 304. The
-// references read carries a document version an accept named after a suggestion's body, of a
-// document on another issue than the one whose references they are, which the delete renames;
-// the comment lists and the activity feed carry the post itself, and the comment body read the
-// body the delete clears, under the revision the delete's index moves.
 func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -451,12 +411,6 @@ func TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText(t *testing.T) 
 	}
 }
 
-// The references read's validator is a hash of the answer itself (referencesETag). A member is a
-// document of another owner, and a rename of it (PATCH /api/v1/artifacts/{id}) appends its
-// artifact.renamed event on that owner, so nothing of the citing issue moves, nor the closure,
-// nor any version of the document. The read made again under the ETag given before the rename
-// answers 200 under a new ETag with the new name, never 304 over the old one. One row for each
-// variant: the full answer and ?versions=latest.
 func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -498,13 +452,6 @@ func TestAReferencesReadAfterACitedDocumentIsRenamedAnswersTheNewName(t *testing
 	}
 }
 
-// A kept refusal is replayed as it was given, whatever post it names and however it names it:
-// answerEndedByDelete reads a success alone. No keyed route's refusal lists a post as an object
-// of its own - the one refusal that does, 409 ID_AMBIGUOUS (writeAmbiguousID), is answered before
-// the keyed layer - so the row writes that shape into the refusal its key kept: a reply to a block
-// its parent lacks, kept as 400 INVALID_COMMENT, made to list the parent as a candidate by its
-// id. After the parent's delete the repeat answers those kept bytes under the kept status, and
-// never ANSWER_NOT_KEPT.
 func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -533,13 +480,6 @@ func TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept(t *testing.T)
 	}
 }
 
-// A kept success that holds no part of a deleted post is replayed as it was kept, whatever uuid it
-// carries (answerEndedByDelete). One row for each answer an earlier rule ended for a uuid alone:
-// an issue's edit, whose answer names the issue's spec, after the delete of a plain comment
-// anchored on that spec; the markdown round trip, whose answer is the caller's own text citing
-// the deleted comment; and a document's rename, whose answer is the document, after the delete of
-// a plain comment anchored on it, which made no version. Each first answer carries that uuid, and
-// the repeat after the delete answers it byte for byte.
 func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)
@@ -591,11 +531,6 @@ func TestAKeptAnswerHoldingNoTextOfADeletedPostIsReplayedAsKept(t *testing.T) {
 	}
 }
 
-// The key records whether its request wrote (committed_at, markRequestKeyCommitted), and the
-// replay of an answer Dispatch does not give says so by it (replayStoredAnswer), so the record
-// must hold for the routes whose kept answer a delete ends most: the related-item check and the
-// markdown round trip, each sent under a key, write nothing and leave their key unmarked, where a
-// document's rename, the control, marks its key.
 func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -627,13 +562,6 @@ func TestAKeyedRequestThatWritesNothingLeavesItsKeyUncommitted(t *testing.T) {
 	}
 }
 
-// The replay of an answer a delete ended says what its request did, as its key records it
-// (replayStoredAnswer): one row for each sentence. A related-item check that finds a comment
-// wrote nothing, and after the comment's delete its repeat is told the answer is not kept and it
-// may be sent again under a new key; a rename of a document whose version an accept named after
-// a suggestion's body wrote, and after the suggestion's delete renamed that version its repeat is
-// told the request ran and to read what it wrote. Each is a replay under the first answer's
-// status, ANSWER_NOT_KEPT, and gives no part of the deleted body.
 func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -702,12 +630,6 @@ func TestARepeatOfAnAnswerADeleteEndedSaysWhetherTheRequestWrote(t *testing.T) {
 	}
 }
 
-// The objects a kept answer holds, as answerEndedByDelete reads them (answerHoldingsOf): the own
-// id of each object - a comment's, a message's, a related-item hit's, in a check or in a write's
-// advice, and the message whose body the accept of a delivery carries - and each version a
-// document lists. A uuid in a text, in a member naming a post from another object (reply_to,
-// answers, reply_block, a delivery's comment_id or message_id) or in a member naming a document
-// (primary_artifact_id) is none of them. One row for each shape.
 func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 	t.Parallel()
 	const (

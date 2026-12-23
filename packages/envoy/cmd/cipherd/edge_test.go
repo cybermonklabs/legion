@@ -1,7 +1,3 @@
-// edge_test.go holds the broker's edge (BROKER_EDGE_LISTEN_ADDR) to its place in the boot and the
-// stop, and drives the REAL compiled broker with the edge and without it, over HTTP on a real
-// Postgres: the edge is a fourth socket the boot binds and the stop drains beside the API, and a
-// broker with none of its settings binds exactly the sockets it bound before the edge existed.
 package main
 
 import (

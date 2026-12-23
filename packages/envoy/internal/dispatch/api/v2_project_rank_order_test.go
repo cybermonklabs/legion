@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// A v2 project PATCH that names rank_order changes nothing by it, as the release before answers
-// it: beside gated_steps it writes the steps alone and answers no rank_order member, and alone it
-// names no field the route writes and is 400 INVALID_PROJECT. The one project.updated appended is
-// the steps'.
 func TestV2ProjectPatchNamingRankOrderChangesNothingByIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

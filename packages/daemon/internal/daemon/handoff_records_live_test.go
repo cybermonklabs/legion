@@ -76,36 +76,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// handoffRecordsUser is the person the driver sets Dispatch up as: the project, its default
-// repository and the issues, through the trusted identity header the scratch server takes.
 const handoffRecordsUser = "legion-e2e"
 
-// handoffBodyMax is Dispatch's handoff body cap (contracts DISPATCH_HANDOFF_BODY_MAX).
 const handoffBodyMax = 262144
 
-// handoffRecordsLive is one run of the proof: the booted daemon over the real Dispatch, the
-// stand-ins it reads, and the issues the steps drive.
 type handoffRecordsLive struct {
 	liveProof
-	rt       *fake.Runtime
-	built    *built
-	root     string
-	dispatch *handoffDispatch
-	github   string
-	cliHome  string
-	// a6 is the issue A6 writes to, on Dispatch alone; a3 and a10 are in planning, a7 in testing,
-	// and renew implementing, on the pull request whose rounds the rounds step completes. headNamed
-	// and headNone keep completed runs so their reports cannot infer a completion phase from the
-	// issue's standing.
+	rt                                          *fake.Runtime
+	built                                       *built
+	root                                        string
+	dispatch                                    *handoffDispatch
+	github                                      string
+	cliHome                                     string
 	a6, a3, a7, renew, a10, headNamed, headNone string
-	// claimants is each claim's latest registered claimant (its latest launch's pane), by token.
-	claimants map[claim.Token]*handoffClaimant
-	// a10Report is the report of the planner's completion A10 sends with Dispatch stopped, and
-	// again once it is back.
-	a10Report string
-	// renewHead is the head GitHub shows renew's pull request at, the commit its implementer last
-	// pushed: the daemon refuses an implementer's completion at any other commit.
-	renewHead handoffRecordsHead
+	claimants                                   map[claim.Token]*handoffClaimant
+	a10Report                                   string
+	renewHead                                   handoffRecordsHead
 }
 
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
@@ -128,8 +114,6 @@ func TestHandoffRecordsLive(t *testing.T) {
 	r.step("retry-the-landed-completion-sent-again-changed-is-refused", r.retryChanged)
 }
 
-// newHandoffRecordsLive starts Dispatch, sets up its project, default repository and issues, seeds
-// the daemon's store with those issues where each step starts them, and boots the daemon at Dispatch.
 func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 	t.Helper()
 	r := startOnDispatch(t, "scripts/e2e/handoff-records.sh", "HR", "Handoff records live proof")
@@ -139,17 +123,9 @@ func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 	return r
 }
 
-// startOnDispatch readies a whole-daemon proof over the real Dispatch, for this driver and for
-// review_range_live_test.go's, which embeds what it returns. It starts Dispatch, writes its agent
-// token where the daemon reads it and names it the daemon's dispatch_url, and creates the run's
-// project, prefix and six characters of the run's own, titled name, with liveRepo set as its
-// default repository in Dispatch. The caller creates its issues (createIssue), seeds them
-// (seedIssues), sets github and boots the daemon (boot).
 func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsLive {
 	t.Helper()
 	proof := newLiveProof(t, script)
-	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
-	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = prefix + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
 	proof.cfg.AdmissionCap = 8
@@ -173,7 +149,6 @@ func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsL
 	return r
 }
 
-// boot boots the whole daemon at the run's Dispatch, with r.github as GitHub's REST API.
 func (r *handoffRecordsLive) boot() {
 	r.t.Helper()
 	o := fakeRuntime(r.rt, r.built)
@@ -184,7 +159,6 @@ func (r *handoffRecordsLive) boot() {
 		r.dispatch.base, r.cfg.Project, liveRepo, r.cfg.DispatchURL)
 }
 
-// setUpDispatch creates the run's issues on Dispatch.
 func (r *handoffRecordsLive) setUpDispatch() {
 	r.t.Helper()
 	r.a6 = r.createIssue("A6: a 40 KB handoff round trip", "backlog", []string{})
@@ -192,14 +166,10 @@ func (r *handoffRecordsLive) setUpDispatch() {
 	r.a7 = r.createIssue("A7: the tester's report reaches the reviewer", "in_progress", []string{"legion"})
 	r.renew = r.createIssue("Rounds: the implementer's second round", "in_progress", []string{"legion"})
 	r.a10 = r.createIssue("A10: Dispatch stops under a completion", "in_progress", []string{"legion"})
-	// Dispatch refuses a second issue whose title shares most of a first one's words as a possible
-	// duplicate, so the step's two issues are titled apart.
 	r.headNamed = r.createIssue("completion head: reports naming the commit their work was done against", "backlog", []string{})
 	r.headNone = r.createIssue("the control for bodies carrying no such field", "backlog", []string{})
 }
 
-// createIssue creates an issue titled title in the run's project on Dispatch, with status and
-// labels, and returns its key.
 func (r *handoffRecordsLive) createIssue(title, status string, labels []string) string {
 	r.t.Helper()
 	var created struct {
@@ -213,8 +183,6 @@ func (r *handoffRecordsLive) createIssue(title, status string, labels []string) 
 	return created.Key
 }
 
-// seed records the four workflow issues as the daemon would hold them (seedIssues): a3 and a10 in
-// planning, a7 in testing and renew implementing, the last two on open pull requests.
 func (r *handoffRecordsLive) seed() {
 	t := r.t
 	t.Helper()
@@ -222,11 +190,6 @@ func (r *handoffRecordsLive) seed() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The implementer's completion of implementing reads GitHub for the open pull request on its
-	// branch, so GitHub lists the one the record holds for the issue that completes rounds here, at
-	// the head the record holds until its implementer pushes a round. A7's tester passes, and the
-	// reviewer that pass starts is launched at the head the record holds, a full commit ID, over the
-	// base tip GitHub answers for that pull request (readReviewBase), so GitHub answers A7's.
 	renew := handoffRecordsPull{number: int(number) + 2, branch: claim.IssueBranch(r.renew), head: "head-" + r.renew}
 	r.renewHead.pushed(renew.head)
 	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
@@ -239,8 +202,6 @@ func (r *handoffRecordsLive) seed() {
 	})
 }
 
-// dispatchSeed is one workflow issue seedIssues records: its key, the phase it stands in, the role
-// that works that phase, and its open pull request's number and head, none when pr is 0.
 type dispatchSeed struct {
 	key   string
 	phase phase.Phase
@@ -249,11 +210,6 @@ type dispatchSeed struct {
 	head  string
 }
 
-// seedIssues records issues as the daemon would hold them: each the root of its own tree with its
-// admission slot and its lifecycle under the workflow, on generation 1 with its title, rank and
-// sequence as Dispatch lists them, on its open pull request when it has one; and each phase's
-// worker as a launch a previous daemon began and never recorded, serving run 1, which the boot
-// relaunches.
 func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 	t := r.t
 	t.Helper()
@@ -298,8 +254,6 @@ func (r *handoffRecordsLive) seedIssues(issues []dispatchSeed) {
 	}
 }
 
-// Step A6. A 40 KB handoff written with `dispatch handoff-write` reads back with `dispatch
-// handoff-read` byte for byte, and two writes are versions 1 and 2.
 func (r *handoffRecordsLive) a6RoundTrip() {
 	t := r.t
 	const session = "ses_a6_writer"
@@ -330,10 +284,6 @@ func (r *handoffRecordsLive) a6RoundTrip() {
 	}
 }
 
-// Step A6's control. A body of the cap plus one byte is refused, by Dispatch, which owns every
-// bound: the CLI sends it and exits non-zero carrying the server's 413 CAP_EXCEEDED (contracts'
-// handoffProblem checks no length of its own), and Dispatch itself, sent the same body raw,
-// answers 413 CAP_EXCEEDED. The issue still holds two versions.
 func (r *handoffRecordsLive) a6OverCap() {
 	t := r.t
 	const session = "ses_a6_writer"
@@ -366,8 +316,6 @@ func (r *handoffRecordsLive) a6OverCap() {
 	r.note("GET /api/v1/issues/%s/handoffs still lists versions %d and %d", r.a6, listed[0].Version, listed[1].Version)
 }
 
-// Step A3. The planner's completion that carries no report is refused 400
-// HANDOFF_REPORT_REQUIRED, the issue stays in planning, and Dispatch holds no record of it.
 func (r *handoffRecordsLive) a3Refused() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a3, "ses_a3_planner")
@@ -383,9 +331,6 @@ func (r *handoffRecordsLive) a3Refused() {
 	r.note("GET /api/v1/issues/%s/handoffs lists no record", r.a3)
 }
 
-// Step A3's control. The same completion carrying the planner's report is taken: the daemon
-// writes the report as version 1 of the issue's plan record, under the planner's registered
-// session and byte for byte, and the issue moves to implementing.
 func (r *handoffRecordsLive) a3Accepted() {
 	t := r.t
 	planner := r.claimants[r.token(r.a3, claim.RolePlanner)]
@@ -400,10 +345,6 @@ func (r *handoffRecordsLive) a3Accepted() {
 	r.recorded(r.a3, "plan", 1, planner.session, report)
 }
 
-// Step A7. The tester's passing completion carries its report, which the daemon writes as version
-// 1 of the issue's test record under the tester's session; the reviewer the pass starts is
-// prompted with a task that names that version, the tester's session and the report itself
-// (workflow's startReport), and reads the same record back with `dispatch handoff-read`.
 func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	t := r.t
 	tester := r.claimant(claim.RoleTester, r.a7, "ses_a7_tester")
@@ -414,16 +355,11 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its report (verdict pass): %d", tester.session, status)
 	written := r.recorded(r.a7, "test", 1, tester.session, report)
-	// The tester's turn ends with its completion, as a worker's does.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
 
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
-	// internal/workflow holds the words of the task's handoff sentence
-	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads only the values
-	// the daemon fills into it: the command that reads the version it wrote, the session it wrote
-	// that version for and the report.
 	task := reviewer.awaitPrompt(handoffLine(r.a7, "test", written.Version))
 	if !strings.Contains(task.Message, tester.session) || !strings.Contains(task.Message, strings.TrimSpace(report)) {
 		t.Fatalf("the reviewer was prompted %q, want it to name the tester's session %s and carry the report %q", task.Message, tester.session, report)
@@ -437,16 +373,9 @@ func (r *handoffRecordsLive) a7ReportReachesTheReviewer() {
 	r.note("handoff-read as %s: %s", reviewer.session, meta)
 }
 
-// Step rounds. The implementer's round-1 completion carries its report, which the daemon writes as
-// version 1 of the issue's implement record; the tester the daemon starts is prompted with that
-// version and report, and fails the round with a report of its own, which sends the issue back to
-// implementing; the implementer's round-2 completion, at its new head and with its new report, is
-// written as version 2, and the tester's next task names version 2 and carries that report.
 func (r *handoffRecordsLive) rounds() {
 	t := r.t
 	implementer := r.claimant(claim.RoleImplementer, r.renew, "ses_renew_implementer")
-	// Each round completes inside the turn of its own task: the shim holds a prompt until the step
-	// reads it, so a round that read no task would end the earlier turn and leave its own running.
 	task := implementer.awaitPrompt()
 	r.note("the implementer's shim was prompted: %q", task.Message)
 	first := string(r.smallBody(r.renew, "implement", "round 1"))
@@ -457,7 +386,6 @@ func (r *handoffRecordsLive) rounds() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s with its round-1 report: %d", implementer.session, status)
 	r.recorded(r.renew, "implement", 1, implementer.session, first)
-	// The implementer's turn ends with its completion, as the tester's does below.
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
@@ -492,12 +420,6 @@ func (r *handoffRecordsLive) rounds() {
 	r.note("read back: %s is in testing again; the tester's shim was prompted: %q", r.renew, task.Message)
 }
 
-// Step completion head. The completion the real findHandoffReport builds from a report that names
-// a head carries that head as its commit, beside the report itself, for the tester, the planner
-// and the reviewer alike, each completing the phase the daemon names for its retained claim;
-// control: a report naming no head gives a completion with no commit at all, and a claim of
-// another issue gets no completion. Keeping both issues done distinguishes each claim's
-// completion phase from aggregate standing.
 func (r *handoffRecordsLive) completionHead() {
 	t := r.t
 	roles := []struct {
@@ -547,7 +469,6 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 	listed := r.dispatch.issue(key)
 	claims := make(map[claim.Role]supervise.Claim, 3)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		// Matching Dispatch's status makes later issue events edits that preserve the done standing.
 		seeded, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: key, Project: r.cfg.Project,
 			Title: listed.Title, Generation: 1, Status: "done", DispatchStatus: listed.Status, Rank: listed.Rank,
@@ -585,9 +506,6 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 	return claims
 }
 
-// Step A10. With the Dispatch process stopped, the planner's completion carrying its report is
-// refused 502 DISPATCH_WRITE_FAILED, since Dispatch took no record of it, and the issue stays in
-// planning.
 func (r *handoffRecordsLive) a10Down() {
 	t := r.t
 	planner := r.claimant(claim.RolePlanner, r.a10, "ses_a10_planner")
@@ -602,9 +520,6 @@ func (r *handoffRecordsLive) a10Down() {
 	r.holdPhase(r.a10, phase.Planning)
 }
 
-// Step A10's control. Dispatch restarted on the same database and port, the same completion is
-// taken and moves the issue to implementing, and the issue's handoff list - what Conversation
-// reads - holds one plan record, version 1, written for the planner's session with the report.
 func (r *handoffRecordsLive) a10Restarted() {
 	t := r.t
 	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
@@ -623,10 +538,6 @@ func (r *handoffRecordsLive) a10Restarted() {
 	}
 }
 
-// Step retry. The planner's A10 completion, taken, sent again with the same report, as a worker
-// whose answer was lost sends it, is answered 409 HANDOFF_ALREADY_RECORDED; sent again with
-// another report it is refused 409 HANDOFF_RETRY_CHANGED; neither writes a second record or moves
-// the issue.
 func (r *handoffRecordsLive) retryChanged() {
 	t := r.t
 	planner := r.claimants[r.token(r.a10, claim.RolePlanner)]
@@ -645,9 +556,6 @@ func (r *handoffRecordsLive) retryChanged() {
 	r.holdPhase(r.a10, phase.Implementing)
 }
 
-// recorded requires that Dispatch holds version as the newest of key's records of word, and as
-// many records of word as that version counts, the newest written by the issue's daemon for
-// session (writtenForStep) with report as its body byte for byte, and answers it.
 func (r *handoffRecordsLive) recorded(key, word string, version int, session, report string) handoffRecord {
 	r.t.Helper()
 	latest := r.dispatch.latest(key, word)
@@ -667,7 +575,6 @@ func (r *handoffRecordsLive) recorded(key, word string, version int, session, re
 	return latest
 }
 
-// holdPhase holds that key is still in want, for liveSettle, as the refusal left it.
 func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
 	deadline := time.Now().Add(liveSettle)
@@ -680,7 +587,6 @@ func (r *handoffRecordsLive) holdPhase(key string, want phase.Phase) {
 	r.note("read back: %s is still in %s", key, want)
 }
 
-// waitPhase waits for key to reach want.
 func (r *handoffRecordsLive) waitPhase(key string, want phase.Phase) api.Issue {
 	r.t.Helper()
 	var last api.Issue
@@ -691,7 +597,6 @@ func (r *handoffRecordsLive) waitPhase(key string, want phase.Phase) api.Issue {
 	return last
 }
 
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *handoffRecordsLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -701,25 +606,20 @@ func (r *handoffRecordsLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// handoffWritten is one record `dispatch handoff-write` reported.
 type handoffWritten struct {
 	id      string
 	version int
 	line    string
 }
 
-// write runs `dispatch handoff-write` as session with body, and returns the record it reported.
 func (r *handoffRecordsLive) write(session, issue, word string, body []byte) handoffWritten {
 	r.t.Helper()
 	out, code := r.cli(session, "handoff-write", "--issue", issue, "--phase", word, "--body-file", r.bodyFile(session+"-"+word, body))
 	return parseWritten(r.t, out, code)
 }
 
-// parseWritten reads the record `dispatch handoff-write` printed: `Recorded the <phase> handoff of
-// <KEY>, version <n> (id <uuid>)`.
 func parseWritten(t *testing.T, out string, code int) handoffWritten {
 	t.Helper()
-	// The whole first line the command printed, its surrounding space trimmed.
 	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	var word, key, id string
 	var version int
@@ -729,7 +629,6 @@ func parseWritten(t *testing.T, out string, code int) handoffWritten {
 	return handoffWritten{id: strings.TrimSuffix(id, ")"), version: version, line: line}
 }
 
-// read runs `dispatch handoff-read` as session and returns its metadata line and the body below it.
 func (r *handoffRecordsLive) read(session, issue, word string, extra ...string) (string, []byte) {
 	r.t.Helper()
 	out, code := r.cliOut(session, append([]string{"handoff-read", "--issue", issue, "--phase", word}, extra...)...)
@@ -740,8 +639,6 @@ func (r *handoffRecordsLive) read(session, issue, word string, extra ...string) 
 	return string(meta), body
 }
 
-// bodyFile writes body (when not nil) to the run's own file name, outside any checkout, and
-// returns its path.
 func (r *handoffRecordsLive) bodyFile(name string, body []byte) string {
 	r.t.Helper()
 	path := filepath.Join(r.cliHome, "bodies", name+".json")
@@ -757,36 +654,26 @@ func (r *handoffRecordsLive) bodyFile(name string, body []byte) string {
 	return path
 }
 
-// cliOutput is what one CLI run printed on each stream.
 type cliOutput struct {
 	stdout, stderr []byte
 }
 
-// cli runs the dispatch CLI as session and returns both streams together and its exit code.
 func (r *handoffRecordsLive) cli(session string, args ...string) (string, int) {
 	r.t.Helper()
 	out, code := r.cliOut(session, args...)
 	return string(out.stdout) + string(out.stderr), code
 }
 
-// cliOut runs `bun packages/envoy-client/bin/dispatch.ts args...` as an omp session's shell runs
-// `dispatch`.
 func (r *handoffRecordsLive) cliOut(session string, args ...string) (cliOutput, int) {
 	r.t.Helper()
 	return r.bun(session, nil, dispatchCLI(r.root), args...)
 }
 
-// bun runs `bun program args...` as an omp session's shell runs a program of its pane's, with the
-// run's Dispatch and its agent token (cliShell), and extra after the shell's own variables.
 func (r *handoffRecordsLive) bun(session string, extra []string, program string, args ...string) (cliOutput, int) {
 	r.t.Helper()
 	return cliShell{t: r.t, dir: r.cliHome, session: session, base: r.dispatch.base, token: r.dispatch.token}.bun(extra, program, args...)
 }
 
-// liveCheckout is the checkout a live proof's script runs from, whose packages/envoy its driver
-// builds Dispatch from. testbuild.RootEnv names it, and the proof's script exports it, because the
-// driver binary runs from the caller's directory, not the package's. Unset (a plain `go test -tags
-// e2e`, which runs in the package directory), the checkout is four directories up.
 func liveCheckout(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
@@ -800,8 +687,6 @@ func liveCheckout(t *testing.T) string {
 	return root
 }
 
-// liveCLICheckout is liveCheckout for a live proof that also runs the dispatch CLI of the
-// checkout's packages/envoy-client under bun. It fails the test when bun is not on PATH.
 func liveCLICheckout(t *testing.T) string {
 	t.Helper()
 	root := liveCheckout(t)
@@ -811,25 +696,15 @@ func liveCLICheckout(t *testing.T) string {
 	return root
 }
 
-// dispatchCLI is the dispatch CLI's entry under root, a checkout liveCLICheckout answers, which
-// bun runs.
 func dispatchCLI(root string) string {
 	return filepath.Join(root, "packages", "envoy-client", "bin", "dispatch.ts")
 }
 
-// cliShell is an omp session's shell as it runs a program of its pane's: DISPATCH_HOST omp,
-// DISPATCH_SESSION_ID the session, Dispatch named by DISPATCH_URL (base) and DISPATCH_TOKEN
-// (token). Nothing else of the caller's environment reaches the program but PATH: its working
-// directory, its home, its configuration file (absent, so the variables are the whole of its
-// Dispatch settings) and its session state are under dir, the run's own, so no operator's file or
-// session is read.
 type cliShell struct {
 	t                         *testing.T
 	dir, session, base, token string
 }
 
-// bun runs `bun program args...` in the shell, with extra after the shell's own variables, and
-// answers both streams and the exit code.
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
 	s.t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -839,9 +714,6 @@ func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput
 	return s.run(extra, bun, append([]string{program}, args...)...)
 }
 
-// run runs `name args...` in the shell, with extra after the shell's own variables, where a
-// variable extra names again replaces the shell's (os/exec keeps the last), and answers both
-// streams and the exit code.
 func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, int) {
 	s.t.Helper()
 	home := filepath.Join(s.dir, "home")
@@ -884,17 +756,11 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	return cliOutput{stdout: stdout.Bytes(), stderr: stderr.Bytes()}, code
 }
 
-// completionHeadReport is the completion a `handoff_complete` would send, as
-// scripts/e2e/completion-head.ts prints the real findHandoffReport's answer: a completion carrying
-// no commit prints no `commit` field at all, and Commit stays nil.
 type completionHeadReport struct {
 	Commit *string `json:"commit"`
 	Report *string `json:"report"`
 }
 
-// completionReport is the completion c's pane would send for the report given, as
-// completion-head.ts prints it, after the daemon's record of c's issue, read for c, names want as
-// the phase c completes.
 func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phase, given []byte) (string, completionHeadReport) {
 	r.t.Helper()
 	path := "/legion/v1/issues/" + c.Issue + "/record?claim=" + string(c.Token)
@@ -920,9 +786,6 @@ func (r *handoffRecordsLive) completionReport(c supervise.Claim, want phase.Phas
 	return line, report
 }
 
-// bigBody is a handoff of at least 40 KB for issue, distinct per n: a JSON object with today's
-// fields and a proof list long enough to reach the size, holding non-ASCII text and escapes a
-// re-encoding would change, indented, and ending in a newline.
 func (r *handoffRecordsLive) bigBody(issue string, n int) []byte {
 	var b strings.Builder
 	fmt.Fprintf(&b, "{\n  \"schemaVersion\": 1,\n  \"phase\": \"implement\",\n  \"issue\": %q,\n", issue)
@@ -937,28 +800,20 @@ func (r *handoffRecordsLive) bigBody(issue string, n int) []byte {
 	return []byte(b.String())
 }
 
-// smallBody is a short handoff of issue's phase word, its summary what.
 func (r *handoffRecordsLive) smallBody(issue, word, what string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n", word, issue, what, what))
 }
 
-// headBody is a handoff report of issue's phase word as a file-backed role gives one: smallBody's
-// fields and `head`, the commit the work it reports was done against.
 func headBody(issue, word, head string) []byte {
 	return []byte(fmt.Sprintf("{\"schemaVersion\": 1, \"phase\": %q, \"issue\": %q, \"summary\": %q, \"head\": %q, \"proof\": [{\"criterion\": \"live\", \"observed\": %q}]}\n",
 		word, issue, "worked against "+head, head, "the head this report names"))
 }
 
-// headCommit is the commit a record of word on issue names as its head: 40 lower-case hexadecimal
-// characters, the shape every role's prompt asks for, derived from this run's own issue key and
-// the phase's word, so no two records of the run name one commit and no constant of this file can
-// be read back as a head.
 func headCommit(issue, word string) string {
 	sum := sha256.Sum256([]byte(issue + " " + word))
 	return hex.EncodeToString(sum[:])[:40]
 }
 
-// capBody is a JSON object of exactly size bytes.
 func capBody(size int) []byte {
 	const opening, closing = `{"pad":"`, `"}`
 	return []byte(opening + strings.Repeat("a", size-len(opening)-len(closing)) + closing)
@@ -969,9 +824,6 @@ func digest(b []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// handoffClaimant is one role's claim as its pane reaches it: the shim connected with the launch's
-// boot token, the session registered and ready, and a reader that answers what the daemon asks of
-// the shim and hands each prompt to the step, starting its turn as the agent would.
 type handoffClaimant struct {
 	r          *handoffRecordsLive
 	token      claim.Token
@@ -982,25 +834,16 @@ type handoffClaimant struct {
 	sh         *shim
 	mu         sync.Mutex
 	turnSince  time.Time
-	// replaced is whether a relaunch let this pane go (relaunchClaimant): its write half is shut,
-	// so it sends the daemon nothing more, while its reader goes on to the connection's end.
-	replaced bool
-	prompts  chan shimwire.Prompt
+	replaced   bool
+	prompts    chan shimwire.Prompt
 }
 
-// claimant waits for the daemon to launch role's claim on issue and brings it to ready as session.
 func (r *handoffRecordsLive) claimant(role claim.Role, issue, session string) *handoffClaimant {
 	r.t.Helper()
 	launch := r.awaitClaimantLaunch(r.token(issue, role), 0)
 	return r.registerClaimant(launch, session)
 }
 
-// relaunchClaimant waits for a newer launch, lets the old pane go, and registers the new pane on
-// the same session. The fake runtime records the replacement but does not end the old pane's
-// connection, so the old pane shuts its own write half, as a process that exits does: the daemon
-// reads the end of the stream and closes its side, and the old pane's reader goes on reading every
-// frame the daemon sent it before that close, to the connection's end, so a prompt the daemon sent
-// the old generation still reaches its prompts (sentNothingMore).
 func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handoffClaimant {
 	r.t.Helper()
 	launch := r.awaitClaimantLaunch(previous.token, previous.generation)
@@ -1011,8 +854,6 @@ func (r *handoffRecordsLive) relaunchClaimant(previous *handoffClaimant) *handof
 	return r.registerClaimant(launch, previous.session)
 }
 
-// letGo shuts the write half of c's connection, under the lock every write takes, and marks it
-// replaced, so no answer of its reader is written after it.
 func (c *handoffClaimant) letGo() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1026,8 +867,6 @@ func (c *handoffClaimant) letGo() {
 	}
 }
 
-// awaitClaimantLaunch waits for the fake runtime to record a launch of token whose generation is
-// greater than after, and answers the latest such launch.
 func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64) runtime.SpawnSpec {
 	r.t.Helper()
 	return testwait.Until(r.t, fmt.Sprintf("a launch of %s after generation %d", token, after), func() (runtime.SpawnSpec, bool) {
@@ -1040,7 +879,6 @@ func (r *handoffRecordsLive) awaitClaimantLaunch(token claim.Token, after uint64
 	})
 }
 
-// registerClaimant starts the launch's shim, registers its session, and reports ready.
 func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session string) *handoffClaimant {
 	t := r.t
 	t.Helper()
@@ -1078,18 +916,11 @@ func (r *handoffRecordsLive) registerClaimant(launch runtime.SpawnSpec, session 
 	return c
 }
 
-// handoffSessionFile is the Oh My Pi session file a claimant registers for session, which a
-// relaunch of its claim resumes.
 func handoffSessionFile(session string) string {
 	return "/sessions/" + session + ".jsonl"
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes or the test ends
-// it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt - answering it and starting the turn, as Oh My Pi
-// does - for the step to read.
 func (c *handoffClaimant) serve() {
-	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -1124,8 +955,6 @@ func (c *handoffClaimant) serve() {
 	}
 }
 
-// send writes one frame to the daemon; the reader and the step both write. A pane a relaunch let
-// go (letGo) writes nothing: its write half is shut, as a process that has exited writes nothing.
 func (c *handoffClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1137,9 +966,6 @@ func (c *handoffClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// endTurn waits for the daemon to record the turn's start before posting its report. It logs
-// a refused report and still sends agent_end because the plugin reports activity on a
-// best-effort basis.
 func (c *handoffClaimant) endTurn() {
 	c.r.t.Helper()
 	c.mu.Lock()
@@ -1161,12 +987,6 @@ func (c *handoffClaimant) endTurn() {
 	c.send(shimwire.AgentEnd{})
 }
 
-// awaitPrompt waits for the next task the daemon prompts this claim with whose message holds each
-// of want, and returns it. A prompt before it that does not is noted and passed over, so a caller
-// that names its round's task reads that task and no other message the daemon sent the claim; a
-// caller naming nothing takes the next prompt. It waits two minutes, or what is left of the test
-// binary's deadline less a second when that is sooner (testwait.Bounded), and its failure names
-// the bound it waited.
 func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
 	c.r.t.Helper()
 	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
@@ -1185,7 +1005,6 @@ func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
 	}
 }
 
-// holdsAll says whether text holds each of parts.
 func holdsAll(text string, parts []string) bool {
 	for _, part := range parts {
 		if !strings.Contains(text, part) {
@@ -1195,16 +1014,10 @@ func holdsAll(text string, parts []string) bool {
 	return true
 }
 
-// handoffLine is the part of a task's handoff line that names the handoff of word on key at
-// version: the command that reads the version the daemon accepted (workflow's task). It is that
-// command and not the line's words, which internal/workflow holds
-// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so a proof reads what a task names.
 func handoffLine(key, word string, version int) string {
 	return fmt.Sprintf("dispatch handoff-read --issue %s --phase %s --version %d", key, word, version)
 }
 
-// grant is a capability grant minted for this claim now, as its `legion` tool mints one per
-// operation.
 func (c *handoffClaimant) grant() string {
 	t := c.r.t
 	t.Helper()
@@ -1220,8 +1033,6 @@ func (c *handoffClaimant) grant() string {
 	return granted.GrantID
 }
 
-// complete posts a completion for this claim with a grant minted for it now, as the `legion`
-// tool's handoff_complete does, and returns the status and the refusal, if any.
 func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Failure) {
 	t := c.r.t
 	t.Helper()
@@ -1236,17 +1047,11 @@ func (c *handoffClaimant) complete(req api.HandoffCompleteRequest) (int, api.Fai
 	return status, failure
 }
 
-// handoffDispatch is the real Dispatch server this run builds and runs (startScratchDispatchOn's,
-// with NATS off), and the requests the driver sends it. Its port is kept across a restart, since
-// the daemon's dispatch_url and the CLI's DISPATCH_URL name it.
 type handoffDispatch struct {
 	*scratchDispatch
 	client *http.Client
 }
 
-// startHandoffDispatch starts the run's Dispatch server from root's packages/envoy on a database
-// of its own. Dispatch's own log goes beside the daemon's in the evidence directory when the
-// script names one.
 func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
 	options := scratchDispatchOptions{root: root}
@@ -1256,8 +1061,6 @@ func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// user sends one request as the person handoffRecordsUser and requires want, decoding the answer
-// into into when it is not nil.
 func (d *handoffDispatch) user(method, path string, body any, want int, into any) {
 	d.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1281,7 +1084,6 @@ func (d *handoffDispatch) user(method, path string, body any, want int, into any
 	}
 }
 
-// agentPost posts body with the agent's bearer token and returns Dispatch's answer as it is.
 func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	d.t.Helper()
 	encoded, err := json.Marshal(body)
@@ -1297,7 +1099,6 @@ func (d *handoffDispatch) agentPost(path string, body any) (int, []byte) {
 	return d.do(request)
 }
 
-// agentGet reads path with the agent's bearer token into into, requiring 200.
 func (d *handoffDispatch) agentGet(path string, into any) {
 	d.t.Helper()
 	request, err := http.NewRequest(http.MethodGet, d.base+path, nil)
@@ -1328,7 +1129,6 @@ func (d *handoffDispatch) do(request *http.Request) (int, []byte) {
 	return response.StatusCode, answer
 }
 
-// handoffDispatchIssue is the part of a Dispatch issue the seed copies into the daemon's record.
 type handoffDispatchIssue struct {
 	Title             string `json:"title"`
 	Status            string `json:"status"`
@@ -1343,8 +1143,6 @@ func (d *handoffDispatch) issue(key string) handoffDispatchIssue {
 	return issue
 }
 
-// handoffRecord is a handoff as Dispatch's routes answer it. StepSession is the step's session a
-// record the issue's daemon wrote as itself names (Dispatch's step_session), "" on a session's own.
 type handoffRecord struct {
 	ID          string `json:"id"`
 	IssueKey    string `json:"issue_key"`
@@ -1359,37 +1157,22 @@ type handoffRecord struct {
 	} `json:"author"`
 }
 
-// writtenForStep says whether a handoff record of key is one the issue's daemon wrote as itself
-// for session's step: its author is the session of the daemon of key's project
-// (dispatch.DaemonSession), which only that daemon's broker token proves, and it names session as
-// its step_session.
 func writtenForStep(kind, author, stepSession, key, session string) bool {
 	return kind == "session" && author == dispatch.DaemonSession(key) && stepSession == session
 }
 
-// handoffs is GET /api/v1/issues/<key>/handoffs, newest first: what Conversation lists.
 func (d *handoffDispatch) handoffs(key string) []handoffRecord {
 	var listed []handoffRecord
 	d.agentGet("/api/v1/issues/"+key+"/handoffs", &listed)
 	return listed
 }
 
-// latest is GET /api/v1/issues/<key>/handoffs/<word>/latest, with its body.
 func (d *handoffDispatch) latest(key, word string) handoffRecord {
 	var latest handoffRecord
 	d.agentGet("/api/v1/issues/"+key+"/handoffs/"+word+"/latest", &latest)
 	return latest
 }
 
-// handoffRecordsDaemonGitHub is GitHub's REST API as the daemon reads it through this proof: every
-// repository has default branch main, and the open pull requests of branch are the one numbered
-// number, at the head head holds, which the implementer's completion of implementing reads before
-// it moves its issue on. The pull request reviewed (GET /pulls/{number}) answers at its head, on
-// its base tip, mergeable and clean: the reviewer's launch reads that base (readReviewBase), and
-// the daemon's own read of that pull request (readIssuePullRequest) finds the head the record
-// holds. Each launch of one of Legion's roles reads its repository's role file before it starts
-// (repositoryRoles.fetch), which answerRoleFileRead answers after the stand-in's own answers. Every
-// other route is a 404: nothing else of GitHub is read here.
 func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -1413,39 +1196,27 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 	}})
 }
 
-// writeOpenPull writes GitHub's answer to GET /pulls/{number} for an open pull request of repo:
-// number, open on branch at head over the base tip base, mergeable and clean, with the clock the
-// stand-ins' list answers carry. A reviewer's launch reads its base from it (readReviewBase), and
-// the daemon's own read of the pull request (readIssuePullRequest) its head.
 func writeOpenPull(w io.Writer, repo string, number int, branch, head, base string) {
 	_, _ = fmt.Fprintf(w, `{"number":%d,"state":"open","head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"full_name":%q}},"updated_at":"2026-10-28T00:00:00Z","mergeable":true,"mergeable_state":"clean"}`,
 		number, branch, head, repo, base, repo)
 }
 
-// handoffRecordsPull is one pull request of the proof: its number, the branch it is open on, the
-// head it stands at, and, for the one the stand-in answers whole, the base tip it is on, its head
-// and its base each a full commit ID.
 type handoffRecordsPull struct {
 	number             int
 	branch, head, base string
 }
 
-// handoffRecordsHead is the head GitHub shows a pull request at: the commit the implementer last
-// pushed to its branch (pushed), read by the stand-in's answer while the daemon serves (at).
 type handoffRecordsHead struct {
 	mu  sync.Mutex
 	sha string
 }
 
-// pushed is the implementer's push of sha to the pull request's branch, which GitHub then shows
-// the pull request at.
 func (h *handoffRecordsHead) pushed(sha string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sha = sha
 }
 
-// at is the head GitHub shows the pull request at now.
 func (h *handoffRecordsHead) at() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()

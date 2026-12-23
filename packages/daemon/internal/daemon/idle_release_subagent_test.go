@@ -17,16 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The issues of the two rigs below, one pod each: the session of the first runs a subagent, and
-// the session of the second, the control, runs nothing.
 const (
 	idleRigSubagent       = "running-subagent"
 	idleRigNothingRunning = "nothing-running"
 )
 
-// idleRigHeldPasses is how many passes of the daemon's idle tick the subagent's report holds the
-// pod for before the test ends the subagent: more than one, so the hold is seen to stand pass
-// after pass for as long as the report does, and not to be read once and dropped.
 const idleRigHeldPasses = 4
 
 // A session whose host runs a `task` subagent keeps its pod: R1 of dispatch://INFRA-3276, over
@@ -67,8 +62,6 @@ func TestIdleReleaseHoldsForARunningSubagent(t *testing.T) {
 		}
 	}
 
-	// The subagent ends between turns. The session reports that nothing runs, and the pod is
-	// released at the next pass that reads it quiet.
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true})
 	rig.awaitReported(token, "")
 	rig.awaitReleased(issue)
@@ -126,9 +119,6 @@ func TestIdleReleaseReleasesASessionWithNothingRunning(t *testing.T) {
 	rig.kube.requireServed(t)
 }
 
-// awaitStartTask waits until the issue's role has been given its start task, the phase task the
-// daemon's boot sends the implementer of an issue at `implementing`. The role process takes its
-// turn and reports as soon as it has recorded the task (idleRigRoleProcess.prompted).
 func (r *idleWakeRig) awaitStartTask(issue idleRigIssue) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the start task of "+issue.key+"'s role", func() bool {
@@ -136,12 +126,6 @@ func (r *idleWakeRig) awaitStartTask(issue idleRigIssue) {
 	})
 }
 
-// awaitHeld waits until the daemon's idle tick has held the issue's pod for background work over
-// at least passes passes of one streak, and answers that streak as the route the `legion` tool's
-// read_release_records posts to reads it (releaseRecords). The claim rows are back-dated every
-// couple of seconds, as awaitReleased back-dates them, since they are the clock the rule reads
-// the idle period against. A claim that stops being live on the way is a release, or a stop,
-// that the report should have held off, and fails the test at once.
 func (r *idleWakeRig) awaitHeld(issue idleRigIssue, passes int64) api.HoldRecord {
 	r.t.Helper()
 	token := r.token(issue)
@@ -167,11 +151,6 @@ func (r *idleWakeRig) awaitHeld(issue idleRigIssue, passes int64) api.HoldRecord
 	return held
 }
 
-// awaitReported waits until the claim row holds a report of its session's that names kinds as the
-// background work running, comma-joined as the store keeps them (store.Store.PutClaimActivity),
-// and "" for a report that nothing runs. The role process sends a new one within a second of a
-// change of what its plan says runs (idleRigRoleProcess.watchActivity), so a wait on the row is a
-// wait on that report.
 func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 	r.t.Helper()
 	idleRigEventually(r.t, fmt.Sprintf("the report of %s naming background work %q", token, kinds), func() bool {
@@ -190,15 +169,6 @@ func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 	})
 }
 
-// awaitReleaseRecords is every release, resume and hold of the rig's project as the store holds
-// them, once they hold the release of issue's pod: the read behind the route releaseRecords posts
-// to (store.Store.PodReleaseRecords). It is read from the store and not through that route
-// because the route authenticates by a live claim, and every claim of a released pod is
-// suspended. The release writes its record only after the runtime has deleted the pod and its
-// Sandbox and its claims read suspended (the outbox's releaseIssue: ReleaseIssue, then
-// recordPodRelease), which is what awaitReleased reads, so the record is waited for rather than
-// read once: a read at that moment can find no release yet. One store is opened for the whole
-// wait, not one a poll.
 func (r *idleWakeRig) awaitReleaseRecords(issue idleRigIssue) store.PodReleaseRecords {
 	r.t.Helper()
 	ctx := context.Background()
@@ -219,8 +189,6 @@ func (r *idleWakeRig) awaitReleaseRecords(issue idleRigIssue) store.PodReleaseRe
 	return records
 }
 
-// idleRigReleaseOf is the one release records hold of the issue's pod, failing the test when they
-// hold none or more than one.
 func idleRigReleaseOf(t *testing.T, records store.PodReleaseRecords, issue idleRigIssue) store.PodRelease {
 	t.Helper()
 	var releases []store.PodRelease

@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The cases here are two traces, and the final credit they stand on. In each trace, a delivery's
-// confirmation credited news its turn's result has not yet made final, and something then built on
-// that credit: a start that computed its news from the row the credit raised, and the reconcile's
-// raise past it. The credit is then given back. Since a credit is the delivery's own and a raise is
-// a credit counted from the version its pair names, the give-back ends exactly that credit, and
-// whatever was counted from the version it gave reaches nothing: the news of the pair before it is
-// told, never lost. The third case is the credit no give-back can end, made final by the turn's
-// result through the machine that writes it.
-
-// creditRig is the reconcile rig with its child in implementing, its holder's row at version 3 of
-// the spec, its implementer's claim, and the daemon's claim store on the rig's pool.
 type creditRig struct {
 	*newsReconcileRig
 	store *store.Store
@@ -35,21 +24,17 @@ type creditRig struct {
 	child record.Issue
 }
 
-// newCreditRig is a creditRig on a database of its own.
 func newCreditRig(t *testing.T) *creditRig {
 	t.Helper()
 	r := &creditRig{newsReconcileRig: newNewsReconcileRig(t)}
 	r.child = r.member(reconcileChild, reconcileRoot, phase.Implementing)
 	r.told(reconcileChild, record.AudienceHolder, 3)
-	// The root stands in reviewing, and its holder took the version the gate stands at, so the
-	// child's holder is the one row the tree owes anything.
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
 	r.store = outboxTreeStore(t, r.pool)
 	return r
 }
 
-// claim is the implementer's claim as the store holds it.
 func (r *creditRig) claim() supervise.Claim {
 	r.t.Helper()
 	c, found, err := r.store.ReadClaim(r.ctx, r.token)
@@ -62,8 +47,6 @@ func (r *creditRig) claim() supervise.Claim {
 	return c
 }
 
-// confirmedTask writes the implementer's task id, whose prompt carried version to of the spec
-// since version from, as confirmed by its turn, its result not yet come: the delivery's credit.
 func (r *creditRig) confirmedTask(id string, from, to int) supervise.Delivery {
 	r.t.Helper()
 	news, err := json.Marshal(record.DeliveryNews{Task: "Implement the plan.", Items: []record.DeliveryNewsItem{
@@ -80,7 +63,6 @@ func (r *creditRig) confirmedTask(id string, from, to int) supervise.Delivery {
 	return d
 }
 
-// took is the version of the spec the child's holder took, as every reader reads it.
 func (r *creditRig) took() int {
 	r.t.Helper()
 	took, known := r.toldOf(reconcileChild, record.AudienceHolder).Took(record.DesignStepSpec)
@@ -90,7 +72,6 @@ func (r *creditRig) took() int {
 	return took
 }
 
-// owed is what record.OwedNews owes the child's holder now.
 func (r *creditRig) owed() []record.NewsItem {
 	r.t.Helper()
 	var items []record.NewsItem

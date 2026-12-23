@@ -16,35 +16,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ProjectReleaseRoute is the operator's route of the project release:
-// `POST` starts it, or a dry run of it, and `GET` reads the newest release of the project.
 const ProjectReleaseRoute = "/legion/v1/operator/project/release"
 
-// ProjectReleaseRunsNoPod is the sentence a daemon on the tmux runtime refuses a project release
-// with: the release moves Kubernetes pods, and that runtime runs none.
 const ProjectReleaseRunsNoPod = "the tmux runtime runs no pod; a project release moves Kubernetes pods"
 
-// ErrProjectReleaseRunsNoPod is ProjectRelease.Start's answer on a runtime that runs no pod, which
-// the route answers 409 with ProjectReleaseRunsNoPod.
 var ErrProjectReleaseRunsNoPod = errors.New(ProjectReleaseRunsNoPod)
 
 const projectReleaseNoPod = "PROJECT_RELEASE_NO_POD"
 
-// ProjectReleaseRunsNoWorkflow is the sentence a daemon that runs no workflow refuses a project
-// release with: the release asks a pod's roles through the workflow's outbox, and the workflow's
-// boot is what starts the claims a release stops.
 const ProjectReleaseRunsNoWorkflow = "this daemon cannot release its project: it runs no workflow (legion.yaml names no dispatch_url), " +
 	"so it has no outbox to ask a pod's roles to push their work through and no boot step that starts the claims a release stops; nothing changed"
 
-// ErrProjectReleaseRunsNoWorkflow is ProjectRelease.Start's answer on a daemon that runs no
-// workflow, which the route answers 409 with ProjectReleaseRunsNoWorkflow.
 var ErrProjectReleaseRunsNoWorkflow = errors.New(ProjectReleaseRunsNoWorkflow)
 
 const projectReleaseNoWorkflow = "PROJECT_RELEASE_NO_WORKFLOW"
 
-// ProjectRelease is the daemon's project release as the routes reach it (internal/daemon's
-// projectReleaser): one release per process, its record in the daemon's database, and the answers
-// of the roles it asked.
 type ProjectRelease interface {
 	Start(ctx context.Context, bound time.Duration, dryRun bool) (view ProjectReleaseResponse, started bool, err error)
 	Read(ctx context.Context) (ProjectReleaseResponse, bool, error)
@@ -52,19 +38,11 @@ type ProjectRelease interface {
 	Answer(ctx context.Context, token claim.Token, session string, generation uint64, head string) error
 }
 
-// ProjectReleaseRequest is the body of `POST /legion/v1/operator/project/release`: the bound, a
-// Go duration ("" for the daemon's pod_update_grace_minutes), and whether this is a dry run,
-// which reads each pod's workspace and asks, stops, deletes and records nothing.
 type ProjectReleaseRequest struct {
 	Bound  string `json:"bound,omitempty"`
 	DryRun bool   `json:"dryRun,omitempty"`
 }
 
-// ProjectReleaseResponse is one project release as the routes and the state show it: its record's
-// id (none on a dry run), when it started and when it deletes every pod still waiting (BoundAt),
-// that bound as a Go duration, when it finished its acts and when a boot ended it, each absent
-// until it happens, who ended it (store.ProjectReleaseEndedByBoot), and its result as the release
-// last recorded it. A dry run is finished when it is answered and is never recorded.
 type ProjectReleaseResponse struct {
 	ID         int64                     `json:"id,omitempty"`
 	DryRun     bool                      `json:"dryRun,omitempty"`
@@ -77,76 +55,29 @@ type ProjectReleaseResponse struct {
 	Result     ProjectReleaseResult      `json:"result"`
 }
 
-// ProjectReleaseResult is what the release did, or on a dry run what it would do from the reads
-// now, without the settle of replacement records: one line per Sandbox of the project, in name
-// order, followed in name order by any Sandbox the release found only when it listed the project
-// again from the API server, and one per claim of its stop set, in token order. Both are never
-// null. Failure is what stopped the release short of its acts, absent while nothing did.
 type ProjectReleaseResult struct {
 	Sandboxes []ReleasedSandbox `json:"sandboxes"`
 	Claims    []ReleasedClaim   `json:"claims"`
 	Failure   string            `json:"failure,omitempty"`
 }
 
-// ReleaseOutcome is how the release ended a Sandbox's line (ReleasedSandbox.Outcome).
 type ReleaseOutcome string
 
-// The outcomes of a Sandbox's line. An issue pod ends as one of the four deleted_* outcomes
-// (deleted_clean, deleted_unread, deleted_lost or deleted_read_refused) or as left, and every
-// other Sandbox as deleted or left; a line not yet ended is waiting.
 const (
-	// ReleaseWaiting: the release has not ended this Sandbox yet.
-	ReleaseWaiting ReleaseOutcome = "waiting"
-	// ReleaseDeletedClean: deleted, its last read finding nothing unpushed; for a pod no role
-	// process other than the reviewer's ran in at any read, that read is its launcher's,
-	// whose narrower count the reason names.
-	ReleaseDeletedClean ReleaseOutcome = "deleted_clean"
-	// ReleaseDeletedUnread: deleted unread: no role process other than the reviewer's ran
-	// in it at any read, and its launcher did not answer the read or refused it, which the reason
-	// gives.
-	ReleaseDeletedUnread ReleaseOutcome = "deleted_unread"
-	// ReleaseDeletedLost: deleted with the work its last read found unpushed; for a pod no role
-	// process other than the reviewer's ran in at any read, that read is its launcher's,
-	// whose narrower count the reason names.
-	ReleaseDeletedLost ReleaseOutcome = "deleted_lost"
-	// ReleaseDeletedReadRefused: deleted with its workspace unread at the end: its shim refused
-	// the last read, or no role process other than the reviewer's ran at the last read
-	// while an earlier read reached one. The line then keeps that earlier read's count or
-	// refusal, and its reason says so.
+	ReleaseWaiting            ReleaseOutcome = "waiting"
+	ReleaseDeletedClean       ReleaseOutcome = "deleted_clean"
+	ReleaseDeletedUnread      ReleaseOutcome = "deleted_unread"
+	ReleaseDeletedLost        ReleaseOutcome = "deleted_lost"
 	ReleaseDeletedReadRefused ReleaseOutcome = "deleted_read_refused"
-	// ReleaseDeleted: a controller's, a cache's or a probe's Sandbox deleted.
-	ReleaseDeleted ReleaseOutcome = "deleted"
-	// ReleaseLeft: the Sandbox stays, with its disk, for the reason the line gives.
-	ReleaseLeft ReleaseOutcome = "left"
+	ReleaseDeleted            ReleaseOutcome = "deleted"
+	ReleaseLeft               ReleaseOutcome = "left"
 )
 
-// ReleaseOutcomes is every outcome, in the order declared above: the roster of the set, which
-// nothing in Go can read off the constants themselves. TestProjectReleaseWordsGolden writes it to
-// `packages/contracts/fixtures/daemon-api/project-release-words.json`, and
-// `packages/contracts/src/legion-api.test.ts` holds that file equal to `LEGION_RELEASE_OUTCOMES`,
-// the strict enum a plugin reads `outcome` through. An outcome added above and left out of this
-// list fails no test, so add every new outcome here as well.
 var ReleaseOutcomes = []ReleaseOutcome{ReleaseWaiting, ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost,
 	ReleaseDeletedReadRefused, ReleaseDeleted, ReleaseLeft}
 
 var releaseDeletedOutcomes = []ReleaseOutcome{ReleaseDeletedClean, ReleaseDeletedUnread, ReleaseDeletedLost, ReleaseDeletedReadRefused, ReleaseDeleted}
 
-// ReleasedSandbox is one Sandbox's line of a release: its name, its kind (issue, controller, cache,
-// probe or unknown), its issue for an issue pod, and its outcome. A line of work lost carries the
-// count of unpushed commits and whether the working copy held a change at the last read; one of a
-// workspace unread, the shim's refusal. A deleted_read_refused line whose last read found no role
-// process that works in the issue workspace keeps the count, the flag or the refusal of the latest
-// read that reached one instead. A left line gives its reason — such as an ask to its roles that
-// could not be written by the bound, so no role of it was asked — and a deleted_read_refused line
-// whose last read found no such role process says that as its reason. The line of a pod no role
-// process other than the reviewer's ran in at any read gives as its reason that its
-// launcher made its ordinary workspace read, including local tags and clone-made side heads but
-// not the shim's issue attribution, or that the launcher did not read it and why; several
-// reasons are joined by "; ". OtherImage marks an issue pod whose pod runs an image other than the
-// daemon's own. Asked is, until the bound, each claim the release's ask was written to, and from
-// the bound only those of them the ask reached a session of before the bound or that answered; on
-// a dry run it is each claim a release would ask. Each carries when it answered or whether the
-// bound passed first.
 type ReleasedSandbox struct {
 	Name               string                     `json:"name"`
 	Kind               runtime.ProjectSandboxKind `json:"kind"`
@@ -162,12 +93,6 @@ type ReleasedSandbox struct {
 
 func (s ReleasedSandbox) Deleted() bool { return slices.Contains(releaseDeletedOutcomes, s.Outcome) }
 
-// ReleasedAsk is one asked claim on a pod's line (ReleasedSandbox.Asked): its token, its role, and
-// when it answered, or Bound once the bound passed with no answer; neither while it may still
-// answer, and neither on a dry run. The token tells two agents of one role on one issue apart. The
-// line keeps a claim at the bound only when the ask reached a session of it before the bound or it
-// answered, so a claim with Bound set is one the ask reached. An answer that comes once Bound is
-// set is not recorded, so the two are never both set.
 type ReleasedAsk struct {
 	Token      claim.Token `json:"token"`
 	Role       claim.Role  `json:"role"`
@@ -175,14 +100,8 @@ type ReleasedAsk struct {
 	Bound      bool        `json:"bound,omitempty"`
 }
 
-// ReleasedClaimEnd is how a claim of the stop set ended as its own record holds it at the
-// release's end (ReleasedClaim.Ended): the source of its suspension (supervise.SuspendSource)
-// when it is suspended, its state (supervise.ClaimState) otherwise, so never `suspended`, or
-// ReleasedClaimUnrecorded.
 type ReleasedClaimEnd string
 
-// ReleasedClaimUnrecorded is how a claim of the stop set ended when the store holds no record of
-// it at the release's end: the next boot starts no claim it holds no record of.
 const ReleasedClaimUnrecorded ReleasedClaimEnd = "unrecorded"
 
 func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
@@ -192,14 +111,6 @@ func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
 	return ReleasedClaimEnd(c.State)
 }
 
-// ReleasedClaimEnds is every ReleasedClaimEnd, in order: each claim state but suspended
-// (supervise.States), each suspension source (supervise.SuspendSources), and
-// ReleasedClaimUnrecorded. TestProjectReleaseWordsGolden writes it to
-// `packages/contracts/fixtures/daemon-api/project-release-words.json`, and
-// `packages/contracts/src/legion-api.test.ts` holds that file equal to
-// `LEGION_RELEASED_CLAIM_ENDS`, the strict enum a plugin reads `ended` through. supervise holds
-// each of its two lists to the constants of its type, so a state or a source added there reaches
-// this list, and fails that golden test and then the contracts suite until the enum names it.
 var ReleasedClaimEnds = releasedClaimEnds()
 
 func releasedClaimEnds() []ReleasedClaimEnd {
@@ -216,19 +127,6 @@ func releasedClaimEnds() []ReleasedClaimEnd {
 	return append(ends, ReleasedClaimUnrecorded)
 }
 
-// ReleasedClaim is one claim of the release's stop set: its token, issue, role and session, and how
-// it ended as its own record holds it at the end — `project_release` for a claim the release
-// stopped, which the daemon's next boot starts where BootStarts says so (it leaves a claim of an
-// issue out of the workflow that issue no longer runs, one of a tree that lingers or waits in the
-// line, or whose root has no record, and one of the role whose step a stopped task stands at while
-// the task's stop holds its issue), or the source or state of a claim the release did not hold,
-// such as `operator`, `daemon`, `exit`, `failed` or `retired`, or ReleasedClaimUnrecorded for a
-// claim the store holds no record of; absent while the release has not ended it, and when the
-// release could not read the claims, or which of them the next boot starts, at its end. The claim
-// the boot leaves to a stopped task gets its work when the task, started again, reaches the step
-// it stood stopped at. A task stopped at the architect's acceptance stands at no role's step, so
-// the boot starts the architect's claim. Detail is why a claim the release stopped, or held for an
-// operator, was not stored suspended in time, or that its record could not be read at the end.
 type ReleasedClaim struct {
 	Token      claim.Token      `json:"token"`
 	Issue      string           `json:"issue,omitempty"`
@@ -239,9 +137,6 @@ type ReleasedClaim struct {
 	Detail     string           `json:"detail,omitempty"`
 }
 
-// ProjectReleaseResponseOf is a release's record as the routes and the state show it. The result
-// is the release's own JSON, which the store keeps unread; a record whose result names nothing yet
-// (`{}`) shows empty lists.
 func ProjectReleaseResponseOf(release store.ProjectRelease) (ProjectReleaseResponse, error) {
 	view := ProjectReleaseResponse{
 		ID: release.ID, StartedAt: release.StartedAt.UTC(), BoundAt: release.BoundAt.UTC(),
@@ -264,8 +159,6 @@ func ProjectReleaseResponseOf(release store.ProjectRelease) (ProjectReleaseRespo
 	return view, nil
 }
 
-// Listed is result with each list present, so a result that names nothing yet reads as two empty
-// lists rather than two absent ones.
 func (r ProjectReleaseResult) Listed() ProjectReleaseResult {
 	if r.Sandboxes == nil {
 		r.Sandboxes = []ReleasedSandbox{}

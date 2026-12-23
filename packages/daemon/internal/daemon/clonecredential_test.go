@@ -17,24 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// realGit is the host's git, which the fix-up runs through the provisioning runner: a fake would
-// not read or write a repository's configuration as git does.
 const realGit = "/usr/bin/git"
 
-// git runs the real git over the clone's own repository and returns its stdout.
 func git(t *testing.T, clone string, args ...string) string {
 	t.Helper()
-	// --git-dir is not a working directory: the helper runs in the clone it reads, never in the
-	// directory the test process happens to have, and under an environment of its own, so no
-	// GIT_ variable of this process can send it to another repository or configuration.
 	argv := append([]string{realGit, "--git-dir=" + filepath.Join(clone, ".git")}, args...)
 	return fixturegit.Isolated(t, t.TempDir()).Out(clone, argv...)
 }
 
-// gitConfig runs git config with args over the clone's own repository, as git above does, and
-// returns what it printed. git config exits 1 for a read of a key that is not set and 5 for an
-// unset of one, printing nothing; neither fails the test here, so the caller's assertion says what
-// the clone lacks. Any other failure of git fails the test.
 func gitConfig(t *testing.T, clone string, args ...string) string {
 	t.Helper()
 	argv := append([]string{realGit, "--git-dir=" + filepath.Join(clone, ".git"), "config"}, args...)
@@ -72,7 +62,6 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
-	// `git config --get-all` reads every scope, including any helper a host writes outside the clone.
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	for _, tc := range literalRootCases {
@@ -91,12 +80,8 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 			tools := map[string]string{"git": realGit}
 			var logs bytes.Buffer
 			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-			// The acts of a daemon with no pane user: the fix-up runs in this process, over the git the
-			// tools name, as a tmux daemon whose panes are its own user runs it.
 			acts := newPaneActs(nil, tools, "")
 
-			// No clone yet: a daemon that has provisioned nothing skips the fix-up without a word.
-			// Its state directory holds no clone directory at all.
 			if _, err := os.Lstat(workspace.CloneRoot(cfg.StateDir)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("the clone directory before any clone: %v, want it missing", err)
 			}
@@ -116,17 +101,12 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 				if err := os.MkdirAll(located.Clone, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				// The clone's directory is made just above, so the init runs inside it rather than in
-				// whatever directory the test process has, and under an environment of its own, as the
-				// git helper above does.
 				fixturegit.Isolated(t, t.TempDir()).Run(located.Clone, append([]string{realGit}, fixturegit.InitWorkTree(located.Clone, "")[1:]...)...)
 				old := "!gh auth git-credential"
 				git(t, located.Clone, "config", "--add", "credential.helper", old)
 				git(t, located.Clone, "config", "--add", "credential.https://github.com.helper", old)
 				clones = append(clones, located.Clone)
 			}
-			// A directory of the layout that holds no git checkout is not a clone: the fix-up
-			// passes over it and leaves what it holds.
 			noCheckout := filepath.Join(workspace.CloneRoot(cfg.StateDir), "acme", "gadgets")
 			if err := os.MkdirAll(noCheckout, 0o700); err != nil {
 				t.Fatal(err)
@@ -168,7 +148,6 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 				t.Errorf("%s's file = %q (%v), want it unchanged", noCheckout, body, err)
 			}
 
-			// The next boot: the helpers are current, so nothing is written and nothing logged.
 			logs.Reset()
 			var before []string
 			for _, clone := range clones {
@@ -186,8 +165,6 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 				t.Errorf("current clones logged %q", logs.String())
 			}
 
-			// A clone with the current helper and no useHttpPath answers every repository with one
-			// owner's token, so it is rewritten too.
 			gitConfig(t, clones[1], "--unset", "credential.useHttpPath")
 			logs.Reset()
 			if err := reconfigureCloneCredential(context.Background(), cfg, tools, acts, log); err != nil {

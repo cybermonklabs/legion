@@ -29,8 +29,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// failedImplementer is issue's implementer failed under cause with budgets, its session kept:
-// the claim a production check's look finds when its checking role failed in an earlier look.
 func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause supervise.FailureCause, budgets supervise.Budgets) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
@@ -46,10 +44,6 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	return machine
 }
 
-// checkLookRetry runs the start of look 1 of root's open production check against its
-// implementer failed under cause with budgets, and answers the claim after it and the runtime's
-// resumes of it. The outbox supervisor's limits are 2 launch failures, 2 prompt failures and 2
-// prompt retirements (newOutboxSupervisor).
 func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervise.Budgets) (supervise.Claim, int) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -137,7 +131,6 @@ func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T
 	}
 }
 
-// checkLookStart is the start row the workflow queued for look of issue's production check.
 func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.OutboxRow {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
@@ -246,7 +239,6 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	check.Role, check.Generation = claim.RoleTester, issue.Generation
 	worked := tester.Token
 	if retired {
-		// An ended step can record a different role from the claim that worked it.
 		worked = reviewer.Token
 	}
 	const task = "a"
@@ -766,7 +758,6 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	if closedTree {
 		r.openTree(issue.Key)
 	} else if clearDecline {
-		// The release has cleared the workspace decline, but the old pod is still present.
 		if err := r.st.ForgetIdleDecline(r.ctx, "legion", issue.Key); err != nil {
 			t.Fatalf("clear the pod's decline: %v", err)
 		}

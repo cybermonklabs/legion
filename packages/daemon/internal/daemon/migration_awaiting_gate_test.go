@@ -35,8 +35,6 @@ func TestTheMigrationLeavesTheGateOfARootWaitingOnItsFirstApprovalUnopened(t *te
 	records := record.NewStore()
 	waiting := bootProject + "-1"
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		// The root as the pre-release daemon left it: version 1 of its spec with a person, the
-		// wait recorded, and the row it keeps while that wait lasts.
 		root := bootIssue(waiting, waiting, "in_progress", phase.AwaitingPerson)
 		root.Awaiting = &record.Awaiting{GateVersion: 1, Artifact: "spec",
 			Since: record.EventMark{Seq: 3, At: time.Now().UTC()}}

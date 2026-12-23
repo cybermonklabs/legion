@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/proxy_trust.go
-//
-// The skip decision: whether a command reaches the broker's proxy with the trust it already has,
-// so that agent-secrets writes no bundle and sets no trust variable for it (proxyRootsTrusted),
-// and the bounded reads it makes to answer that (readRegularFile, certDirTrustsEvery).
-// prepareProxyTrustForCommand in airlock.go asks it first.
 package main
 
 import (

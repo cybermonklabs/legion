@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// A project document upload and another write to the same document, started together, both
-// finish. The upload is held inside its transactional append, holding whatever it took before
-// it, until the second request has either entered its document operation (it holds the owner
-// row by then) or queued behind a lock. A write that waits for the in-memory writer slot while
-// holding a lock the slot's holder needs is a cycle Postgres cannot see, so both would hang.
 func TestProjectDocumentUploadAndAConcurrentWriteBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

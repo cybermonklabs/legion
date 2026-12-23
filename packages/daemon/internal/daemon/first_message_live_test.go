@@ -69,8 +69,6 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 		assertOneFirstMessageProcess(t, r, tester)
 	})
 	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
-		// A reviewer reviews only a recorded pull request, and waits for one;
-		// TestAReviewerFirstMessageWaitsForItsPullRequest proves the wait.
 		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 		r.front.blockRole(reviewer)
 		text := "FIRST-DISPATCH-INPUT-" + issue
@@ -83,35 +81,21 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	})
 }
 
-// firstMessagePullRequest is the number of the pull request a first-message proof records for its
-// issue, so that its reviewer, which reviews only recorded commits, can start.
 const firstMessagePullRequest = 86
 
-// firstMessageRepository is the repository a first-message proof's issue is on, as its GitHub
-// stand-in answers it: its default branch, the commit that branch and the pull request's base
-// stand at, and the pull request's head.
 type firstMessageRepository struct {
 	name, branch, base, head string
 }
 
-// firstMessageLiveRepository is liveGitHub's repository, whose commits no pane fetches.
 var firstMessageLiveRepository = firstMessageRepository{
 	name: liveRepo, branch: "main", base: liveBaseSHA, head: "1111111111111111111111111111111111111111",
 }
 
-// firstMessagePodRepository is the issue-pod proof's repository as GitHub holds it: the pod clones
-// it and fetches the recorded review commits from it, so the base and head are commits it has,
-// its master and test branches'.
 var firstMessagePodRepository = firstMessageRepository{
 	name: burstableLiveRepository.String(), branch: "master",
 	base: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d", head: "b3cbd5bbd7e81436d2eee04537ea2b4c0cad4cdf",
 }
 
-// serveFirstMessageGitHub points the rig's daemon at a GitHub stand-in for issue's repository
-// repo: it answers the repository-role reads every launch makes (the branch's commit, no role file)
-// and GET /pulls/86 for issue's pull request, which a reviewer's launch reads for its base.
-// liveRepo is liveGitHub's; another repository, the issue-pod proof's, is answered the same way
-// here. Call it before the daemon boots.
 func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
 	github := &liveGitHub{t: t, base: repo.branch, sha: repo.head, key: issue,
@@ -128,12 +112,6 @@ func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessa
 	r.githubAPI = github.url
 }
 
-// answerFirstMessageRepository answers a GET of path in repo as liveGitHub answers liveRepo's:
-// the repository with its default branch, every branch at repo.base but issue's at repo.head, no
-// role file and an empty tree at any commit, and pull request 86 from issue's branch onto the
-// default branch. It says whether path was one of these. The repository's name is matched
-// without regard to case, as GitHub matches it: a project's default repository comes back from
-// Dispatch in lower case, and a controller reads its role file there.
 func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue string, repo firstMessageRepository) bool {
 	prefix := "/repos/" + repo.name
 	if len(path) < len(prefix) || !strings.EqualFold(path[:len(prefix)], prefix) {
@@ -173,8 +151,6 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	return true
 }
 
-// recordFirstMessagePullRequest records issue's open pull request in repo at repo.head, the one
-// serveFirstMessageGitHub answers.
 func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -186,9 +162,6 @@ func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firs
 	}
 }
 
-// seedFirstMessagePlan replaces the plan the seed of issue wrote with task p, an implementer, a
-// tester and a reviewer step, as putTwoStepPlan replaces an agent-start rig's: it ends the issue's
-// open runs, keeping their history, writes the plan, and seeds p at the issue's standing.
 func seedFirstMessagePlan(t *testing.T, r *rig, issue string, owner claim.Token) {
 	t.Helper()
 	now := time.Now().UTC()
@@ -300,8 +273,6 @@ func firstMessageAwaitInput(t *testing.T, r *rig, token claim.Token, text string
 	})
 }
 
-// firstMessageInputCount is how many of the inputs in token's transcript carry text: the Envoy
-// messages and user turns sessionsReadTranscript reads, every one of them, not only the first.
 func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string) int {
 	t.Helper()
 	view, found := r.heldClaim(token)
@@ -321,8 +292,6 @@ func firstMessageInputCount(t *testing.T, r *rig, token claim.Token, text string
 	return count
 }
 
-// waitFirstMessageStartSettled waits until issue's first-message start of token's role
-// (record.SuperviseRequest.FirstMessage) and its replays have all finished.
 func waitFirstMessageStartSettled(t *testing.T, r *rig, issue string, token claim.Token) {
 	t.Helper()
 	r.await("the first-message start and its replays to finish", 3*time.Minute, func() bool {

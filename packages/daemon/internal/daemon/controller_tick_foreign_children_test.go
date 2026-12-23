@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The parent these tests start from, an issue of this daemon's project in accepting, and the
-// child of another project a person files under it. The child sends this daemon no event: an
-// event whose subject is another project's issue is dropped undecoded (intake.decodeDispatchFact),
-// and the project's own listing names no issue of another project.
 const (
 	acceptingParent    = "LEGION-1"
 	otherProjectChild  = "OTHR-5"
@@ -33,9 +29,6 @@ const (
 	otherProjectParent = "OTHR-6"
 )
 
-// childrenListing is tickDispatch with Dispatch's list of an issue's children in every project
-// (dispatch.Client.ListChildren): it answers each parent's children from its own table, and fails
-// every such list while err is set.
 type childrenListing struct {
 	*tickDispatch
 	mu       sync.Mutex
@@ -52,8 +45,6 @@ func (d *childrenListing) ListChildren(_ context.Context, parent string) ([]disp
 	return d.children[parent], nil
 }
 
-// serveChild is what Dispatch shows of the child of the other project from now on: its single read
-// and the list of its parent's children.
 func (d *childrenListing) serveChild(status, parent string, seq int64) {
 	d.tickDispatch.serve(dispatch.Issue{Key: otherProjectChild, Project: otherProject, Status: status, Parent: &parent, LastSeq: seq})
 	d.mu.Lock()
@@ -63,7 +54,6 @@ func (d *childrenListing) serveChild(status, parent string, seq int64) {
 	}
 }
 
-// failLists makes every list of an issue's children fail from now on.
 func (d *childrenListing) failLists() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -81,8 +71,6 @@ func (d *childrenListing) failLists() {
 func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// opened is a runtime of project LEGION whose one tick has read the child, open under the
-	// parent, and moved the parent into awaiting_children.
 	opened := func(t *testing.T) (*store.Pool, *childrenListing, *workflowRuntime) {
 		t.Helper()
 		pool := isolatedOutboxPool(t)
@@ -125,10 +113,6 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 		})
 	}
 
-	// A child the copy already holds closed, and that Dispatch still lists closed, holds nothing,
-	// so a later tick reads it no more: its parent stands while the list keeps naming it, and one
-	// read of it every tick would be spent for nothing. Its reopening shows in the list, which is
-	// read again at once.
 	t.Run("a closed child the copy holds closed", func(t *testing.T) {
 		for _, status := range []string{"done", "icebox"} {
 			t.Run(status, func(t *testing.T) {
@@ -154,9 +138,6 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 		}
 	})
 
-	// A closed child the copy holds under one parent and the list shows under another is read
-	// again, so its row takes the parent Dispatch shows: a closed child is still a child, and a
-	// parent's children of any status decide whether it is a parent at all.
 	t.Run("a closed child the list shows under another parent", func(t *testing.T) {
 		_, client, w := opened(t)
 		client.serveChild("icebox", acceptingParent, 2)
@@ -190,10 +171,6 @@ func TestControllerTickReadsChildrenOfAnotherProject(t *testing.T) {
 	})
 }
 
-// seedAcceptingParent records acceptingParent as a root of project LEGION in accepting, its
-// reviewed head waiting for its architect's sign-off: its record, its mirror row and its tree
-// lifecycle open under the workflow. It holds no slot, as an issue past its review holds none
-// (record.KeepsSlot), and no child of it is in the copy.
 func seedAcceptingParent(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	seedTickIssue(t, pool, record.Issue{
@@ -222,7 +199,6 @@ func seedAcceptingParent(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// foreignChildRow is the copy's row of the child of the other project, and whether it holds one.
 func foreignChildRow(t *testing.T, pool *store.Pool) (record.DispatchIssueRow, bool) {
 	t.Helper()
 	var rows []record.DispatchIssueRow

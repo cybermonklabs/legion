@@ -197,7 +197,6 @@ func TestTheOwnerDoesTheRetroOfATaskWithNoImplementationStep(t *testing.T) {
 	}
 }
 
-// startedAfter requires each input's own-step pass, not its later external attestation.
 func (r *tasksRig) startedAfter(task string, needs ...string) {
 	r.t.Helper()
 	states, seen := r.firstRunning[task]
@@ -212,8 +211,6 @@ func (r *tasksRig) startedAfter(task string, needs ...string) {
 	}
 }
 
-// startsFrom fails the test unless the commit the working copy of task started at has the last
-// commit each of from pushed as an ancestor.
 func (r *tasksRig) startsFrom(task string, from ...string) {
 	r.t.Helper()
 	branch := claim.TaskBranch(r.key, task)
@@ -232,9 +229,6 @@ func (r *tasksRig) startsFrom(task string, from ...string) {
 	}
 }
 
-// committedInItsCopy fails the test unless the first step of task named its own working copy (the
-// issue's for a, the one of its own branch beside it for each other) and the last commit its
-// implementer pushed is that directory's head.
 func (r *tasksRig) committedInItsCopy(task string) {
 	r.t.Helper()
 	branch := claim.IssueBranch(r.key)
@@ -250,8 +244,6 @@ func (r *tasksRig) committedInItsCopy(task string) {
 	}
 }
 
-// readsTheJoinedTree fails the test unless the tester of e read each task's file with that task's
-// work, and each of also with its content.
 func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	r.t.Helper()
 	want := map[string]string{}
@@ -268,8 +260,6 @@ func (r *tasksRig) readsTheJoinedTree(also map[string]string) {
 	}
 }
 
-// legionOpensThePullRequestOf fails the test unless the pull request of task, which no step of it
-// implements, was opened against main by Legion, with the token of its App, and by no agent.
 func (r *tasksRig) legionOpensThePullRequestOf(task string) {
 	r.t.Helper()
 	branch := claim.TaskBranch(r.key, task)
@@ -284,8 +274,6 @@ func (r *tasksRig) legionOpensThePullRequestOf(task string) {
 	r.t.Fatalf("no pull request was opened on %s; GitHub holds %+v", branch, r.repo.PullRequests())
 }
 
-// inOnePod fails the test unless the runtime created one pod and every launch went into it, and
-// Legion asked the runtime to replace no pod.
 func (r *tasksRig) inOnePod() {
 	r.t.Helper()
 	launches, creates := r.podLaunches()

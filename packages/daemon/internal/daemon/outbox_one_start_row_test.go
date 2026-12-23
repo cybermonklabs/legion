@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// wholeStartRow is the one supervise start row a transition left, with the fields the executor
-// acts on read out of its payload.
 type wholeStartRow struct {
 	row    record.OutboxRow
 	role   claim.Role
@@ -33,9 +31,6 @@ type wholeStartRow struct {
 	stands phase.Phase
 }
 
-// theOneStartRow is the single supervise start row issue holds, and the assertion that it is
-// single. A start of a phase worker is one row that carries the worker's task, so the row this
-// returns is the whole of the start the transition wrote.
 func theOneStartRow(t *testing.T, pool *store.Pool, issue string) wholeStartRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, payload, coalesce(payload->>'role', ''),
@@ -69,9 +64,6 @@ func theOneStartRow(t *testing.T, pool *store.Pool, issue string) wholeStartRow 
 	return found[0]
 }
 
-// oneStartRig is the fixture these cases share: an issue whose planner has just completed, the
-// implementer start that completion wrote, the engine that applied it, and the outbox over a
-// supervisor of its own.
 type oneStartRig struct {
 	pool        *store.Pool
 	issue       record.Issue
@@ -83,10 +75,6 @@ type oneStartRig struct {
 	provisioned *int
 }
 
-// newOneStartRig records the issue in planning with its planner's phases row, applies that
-// planner's completion, and builds the outbox runner that will run what the completion wrote.
-// The completion is a transition that gives the implementer its first task of the run, so every
-// start row the issue holds afterwards belongs to that one start.
 func newOneStartRig(t *testing.T) oneStartRig {
 	t.Helper()
 	ctx := context.Background()

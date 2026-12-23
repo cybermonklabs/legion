@@ -1,9 +1,5 @@
 //go:build linux
 
-// The machine and grant commands act under this machine's login: the CLI asks the helper for a
-// launcher proof (sign-launcher) and calls the broker's operator routes with it. These tests drive
-// the real CLI against a real helper and a real broker (ciphertest.NewRig), as
-// relogin_linux_test.go does. Linux-only for the real helper's pidfd pinning.
 package main
 
 import (

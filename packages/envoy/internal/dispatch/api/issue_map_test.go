@@ -148,7 +148,6 @@ func (mapReadTransactionTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 	return ctx
 }
 
-// Only this request's transaction counts; background work can borrow the same pool meanwhile.
 func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
 	state, ok := ctx.Value(mapReadTransactionKey{}).(*mapReadTransactionState)
 	if !ok {
@@ -164,8 +163,6 @@ func (mapReadTransactionTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Con
 	}
 }
 
-// Deferring the read transaction until the handler returns holds the only request connection
-// while a slow reader blocks the response, even though every database read has finished.
 func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -239,7 +236,6 @@ func TestIssueMapReleasesConnectionBeforeWriting(t *testing.T) {
 	}
 }
 
-// Missing the recursive descendants or lifting only drawn endpoints loses B2 -> C1.
 func TestIssueMapAnswersTheSeed(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -300,7 +296,6 @@ func TestIssueMapAnswersTheSeed(t *testing.T) {
 	}
 }
 
-// Counting only open descendants, or excluding a closed card's open child, disagrees with children.
 func TestIssueMapCountsMatchTheChildrenRead(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -331,7 +326,6 @@ func TestIssueMapCountsMatchTheChildrenRead(t *testing.T) {
 	}
 }
 
-// Resolving only an issue's own priority misses the nearest priority above it.
 func TestIssueMapResolvedPriority(t *testing.T) {
 	t.Parallel()
 	f := seedIssueMap(t)
@@ -368,7 +362,6 @@ func TestIssueMapResolvedPriority(t *testing.T) {
 	}
 }
 
-// Opposing lifted waits and a three-card loop must retain every arrow and form one group.
 func TestIssueMapLoops(t *testing.T) {
 	t.Parallel()
 	for _, withT := range []bool{false, true} {
@@ -435,7 +428,6 @@ func seedIssueMapCards(t *testing.T, f issueMapFixture, root string, count int) 
 	}
 }
 
-// Rejecting 200 or leaving lane heads out of the 201-card count breaks the drawing bound.
 func TestIssueMapTooManyCards(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixture(t)
@@ -473,7 +465,6 @@ func TestIssueMapUnknownIssue(t *testing.T) {
 	}
 }
 
-// The same server field bounds a walk at exactly the limit and stops it at limit plus one.
 func TestIssueMapWalkBound(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixtureWithOptions(t, testServerOptions{issueMapWalkLimit: 3})
@@ -573,7 +564,6 @@ func TestIssueMapWalkKeepsTheParentIndexWithPinnedStats(t *testing.T) {
 	}
 }
 
-// A repeated walk key must keep the first, drawn node's priority and count only once.
 func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []int{0, 3} {
@@ -599,7 +589,6 @@ func TestIssueMapRepeatedWalkKeysKeepTheDrawnPriority(t *testing.T) {
 	}
 }
 
-// Repeated SQL rows must not spend the walk bound before all unique descendants are counted.
 func TestIssueMapWalkBoundCountsUniqueDescendantsInParentCycle(t *testing.T) {
 	t.Parallel()
 	for _, cycleParent := range []string{"R", "A"} {
@@ -658,8 +647,6 @@ func (mapReadChangeTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, dat
 func (mapReadChangeTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 func (mapReadChangeTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
 
-// A reparent between the walk and the remaining reads must not pair the old tree with its new
-// inherited priority and links. Every field of one answer must come from one database snapshot.
 func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
@@ -709,8 +696,6 @@ func TestIssueMapKeepsOneSnapshotDuringAReparent(t *testing.T) {
 	}
 }
 
-// A project boundary must not cut the tree, a lifted arrow, or inherited priority. The root and
-// its parent have no drawn cards, so waits on them are named blockers rather than phantom arrows.
 func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixture(t)
@@ -776,8 +761,6 @@ func (mapUnexpectedPriorityTracer) TraceBatchStart(ctx context.Context, _ *pgx.C
 	return ctx
 }
 
-// A priority row for a key absent from the walk is an invariant error, not permission to
-// overwrite the first node through the zero value of a failed map lookup.
 func TestIssueMapRefusesAPriorityForAnUnwalkedIssue(t *testing.T) {
 	t.Parallel()
 	f := newIssueMapFixtureWithOptions(t, testServerOptions{tracer: mapUnexpectedPriorityTracer{}})

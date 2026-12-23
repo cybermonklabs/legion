@@ -218,18 +218,6 @@ func requireOrderedBody(tb testing.TB, name string, plan json.RawMessage, kind s
 	}
 }
 
-// A query that writes a condition few rows of each kind meet reads those rows whole
-// (searchBM25ConditionFirst): each kind's rows that meet it, read through the GIN index with every
-// test the kind's ordered scan makes, at most searchBM25ConditionCutoff of them, are its body
-// candidates, scored from their texts as the narrow read scores every candidate, and the ordered
-// scan of the kind's own bm25 index never runs. The fixture's three comments that meet the phrase
-// say it 5, 3 and 1 times in texts of one length, written medium, weak, strong, an order neither
-// their scores nor its reverse give, so the body list holds them strong, medium, weak only where
-// each is scored from its text; twenty comments hold both words apart, which the ordered comment
-// scan reads and the condition holds back.
-//
-// Control: the read with the cut-off at 0, where the comments' three matches are more than the
-// cut-off, runs the ordered comment scan and fails the plan's check.
 // If this test fails because it is brittle, delete it.
 func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 	t.Parallel()
@@ -269,16 +257,6 @@ func TestAConditionWithFewMatchesReadsThemAllScoredFromTheirText(t *testing.T) {
 		controlPlan, func(tb testing.TB) { requireConditionFirstBodies(tb, "the control", controlPlan, kinds) })
 }
 
-// A kind whose condition more rows meet than the cut-off reads as the narrow read read it before
-// (searchBM25ConditionFirst): its condition-first rows, read to one past the cut-off, are not
-// answered, and the ordered scan of the kind's own bm25 index answers its body candidates, the
-// rows the read without condition-first rows answers (the read while the GIN index is missing,
-// which holds none), in its order. Read at a cut-off of 2, the fixture's five comments that meet
-// the phrase are more than the cut-off, and the body list holds all five, where the condition-first
-// rows hold three.
-//
-// Control: the read at searchBM25ConditionCutoff, which five matches are within, answers the
-// comments from their condition-first rows and fails the plan's check.
 // If this test fails because it is brittle, delete it.
 func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T) {
 	t.Parallel()
@@ -315,17 +293,6 @@ func TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan(t *testing.T)
 		control, func(tb testing.TB) { requireOrderedBody(tb, "the control", control, "comment") })
 }
 
-// The condition-first rows of a kind are the rows its ordered scan would answer of every row that
-// meets the condition: they pass the same tests, the reader's access among them, before they are
-// counted against the cut-off (searchBM25ConditionFirst), so a row the reader may not read is
-// neither answered nor counted. Two comments of OPEN, which bob reads, and one of VAULT, which he
-// does not, meet the phrase; read as bob at a cut-off of 2, the comments' condition-first rows are
-// the two of OPEN, within the cut-off, so the read answers them and runs no ordered comment scan.
-//
-// Control: the same read without its owner filter (bm25ReadWithoutOwnerFilter) counts VAULT's
-// comment too, three past the cut-off of 2, so it runs the ordered scan and fails the plan's check,
-// and it answers VAULT's comment, so the comment is one the condition and the filters but the
-// owner's hold in.
 // If this test fails because it is brittle, delete it.
 func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 	t.Parallel()
@@ -348,20 +315,6 @@ func TestAnUnreadableMatchNeitherAppearsNorCountsTowardTheCutoff(t *testing.T) {
 	}
 }
 
-// The condition's candidates, the read's cost gate (searchBM25ConditionCandidates), count the rows
-// of every project that hold the condition's words, those the reader may not read among them, as
-// the keyword statistics do (INFRA-6722 spec v17's R5, widened by Sami's answer at 2026-12-18
-// 01:16Z, dispatch://INFRA-6722/ask/b88a37ab-4cc0-4f05-a937-d5e6aed5e068), and nothing of them
-// reaches the answer: each kind reads its own rows from them with every test its ordered scan
-// makes, the owner's among them. Two comments of OPEN, which bob reads, and one of VAULT, which he
-// does not, meet the phrase, three candidates. Read as bob at a candidate limit of 3, the gate
-// passes and the comments answer their condition-first rows; at a limit of 2 it fails, which only
-// VAULT's comment can make it do, since bob reads two, and the comments' ordered scan answers. Neither
-// read answers VAULT's comment.
-//
-// Controls: the read at the limit of 3, whose gate passes, fails the check of the ordered scan the
-// limit of 2 makes; and the read at the limit of 3 without its owner filter
-// (bm25ReadWithoutOwnerFilter) answers VAULT's comment, so the owner filter is what holds it out.
 // If this test fails because it is brittle, delete it.
 func TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered(t *testing.T) {
 	t.Parallel()
@@ -457,17 +410,6 @@ func requireTheReadsBefore(tb testing.TB, name string, plan, before json.RawMess
 	requireTheSameReadsOutsideConditions(tb, name, plan, before)
 }
 
-// A query that writes no condition reads what the narrow read read before
-// (searchBM25ConditionFirst): each kind's condition-first rows test that the query's conditions are
-// not empty, which the conditions, a literal in the read's text, make false where Postgres plans
-// the read, so their CTEs read nothing and no scan of them runs. Every read of a relation in the
-// read's analyzed plan is then the read of the read without condition-first rows (the read while
-// the GIN index is missing, which holds none), in the same order and as many times, each ordered
-// body scan directly under its Limit, the plan node pg_textsearch 1.5.1 reads its top-k from (its
-// planner hook's tp_attach_seed_hints). The read's text holds a condition-first CTE for every
-// kind, so the check is not vacuous.
-//
-// Control: the same check of the read of the phrase, which runs its condition-first rows, fails.
 // If this test fails because it is brittle, delete it.
 func TestASearchWithNoConditionRunsTheReadBefore(t *testing.T) {
 	t.Parallel()
@@ -546,15 +488,6 @@ func requireTheConditionReadOnce(tb testing.TB, name string, plan json.RawMessag
 	}
 }
 
-// The kinds of the read of a query that writes a condition read the condition's matches once
-// between them (searchBM25ConditionCandidates): one scan of the words function, run once, and each
-// kind's condition-first rows then read those of its kind by ctid. A first form whose kinds each
-// read them ran a phrase's heap recheck once a kind (the Search page,
-// docs/site/src/content/docs/dispatch/server/search.md, holds that form's measurement).
-//
-// Control: the read with each kind's ctid test planted as the candidates' own test of the condition,
-// so each kind reads its rows from the table itself as the read first did, reads them once a kind
-// and fails the check.
 // If this test fails because it is brittle, delete it.
 func TestTheKindsReadTheConditionOnce(t *testing.T) {
 	t.Parallel()
@@ -583,16 +516,6 @@ func TestTheKindsReadTheConditionOnce(t *testing.T) {
 		controlPlan, func(tb testing.TB) { requireTheConditionReadOnce(tb, "the control", controlPlan) })
 }
 
-// A condition whose words more rows hold than the candidate limit reads each kind's ordered scan,
-// as the read before condition-first rows did (searchBM25ConditionCandidates): the candidates are
-// read to one past the limit and no further, no kind's condition-first rows are read or answered,
-// and the read answers what the read without condition-first rows answers
-// (bm25ReadWithoutConditionFirst); searchBM25ConditionCandidateLimit holds why the limit exists.
-// Read at a limit of 10, the fixture's 3 comments that meet the phrase and 20 that hold both words
-// apart are 23 candidates, past the limit.
-//
-// Control: the read at searchBM25ConditionCandidateLimit, which 23 candidates are within, answers the
-// comments from their condition-first rows and fails the plan's check.
 // If this test fails because it is brittle, delete it.
 func TestAConditionWithMoreCandidatesThanTheLimitReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()

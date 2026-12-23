@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-// GET /api/v2/issues/{key} answers blocks, the keys of the issues whose blocked_by names the
-// issue, and comment_count, how many comments GET /api/v2/issues/{key}/comments lists, each
-// where include= names it and never where it does not, with the values GET /api/v1/issues/{key}
-// answers. An issue that blocks nothing and holds no comment answers blocks [] and comment_count
-// 0 when they are named, where /api/v1 leaves the count out.
 func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -85,8 +80,6 @@ func TestTheV2IssueReadNamesWhatItBlocksAndCountsItsComments(t *testing.T) {
 	}
 }
 
-// GET /api/v2/search-results names the author of a comment's, a message's and an ask's hit, the
-// actor that wrote it, as GET /api/v1/search does, and an issue's hit and a document's carry none.
 func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -132,11 +125,6 @@ func TestTheV2SearchNamesWhoWroteACommentAMessageAndAnAsk(t *testing.T) {
 	}
 }
 
-// GET /api/v2/going-actions serves an argument's bounds as its tool's spec states them, min
-// and max, the ones GET /api/v1/going/catalogue serves: dispatch_issue_update's labels_add holds
-// at most contracts.MaxIssueLabels labels, each 1 to contracts.IssueLabelMax characters, the
-// bounds PATCH /api/v2/issues/{key} enforces, and its route argument, which states none, carries
-// neither.
 func TestTheV2CatalogueServesEachArgumentsBounds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
