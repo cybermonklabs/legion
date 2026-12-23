@@ -1308,16 +1308,25 @@ def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKe
 /-- A covered switch to the legacy decider (including abort back to it) is
 outside native start responsibility. The historical edge must account for
 the old typed effects; a bare issue mode or stale generation is not enough. -/
-def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey)
+    (authoredAt : Option Nat := none) : Prop :=
   let s := r.state n
   let ledger := s.native.drain.ledger s.fleet key.issue
   ∃ row res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
     row.stepless = false ∧ res ∈ (fleet s).occupied ∧ res.key = key ∧
     ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch ∧
     ∃ m < n, ∃ epoch old target abort,
-      CutoverConclusion r m key.issue epoch old target abort ∧
-      (if abort then old else target) = .a1 ∧
-      (if abort then epoch + 1 else epoch) = row.modeEpoch
+      let installed := CutoverConclusion r m key.issue epoch old target abort ∧
+        (if abort then old else target) = .a1 ∧
+        (if abort then epoch + 1 else epoch) = row.modeEpoch
+      match authoredAt with
+      | none => installed
+      | some source =>
+        installed ∧ m < source ∧ source ≤ n ∧
+        ∀ k, m < k → k ≤ n →
+          CutoverRunAt (r.state k) key row.modeEpoch res ∧
+          let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
+          ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch
 
 /-- Returning to A2 does not deliver the duty. It must still have a delivery,
 valid disposition, an owed architect, or a permitted wait. A current reader
@@ -1363,8 +1372,21 @@ def LateDutyCutover {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     else ∃ row, (world (r.state (settled + 1))).dispatch.issues key.issue = some row ∧
       row.key key.issue = key ∧ row.modeEpoch = generation ∧ row.stepless = false
 
+/-- Dispatch opens this exact duty after the covered installation of its
+current legacy decider. Old duties in the native fence snapshot do not
+use this exclusion, nor do duties opened while the switch was draining. -/
+def LegacyDutySource {rules : Rules} (r : Runner rules) (n : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ source < n, ∃ debt,
+    r.owner source = .dispatch ∧ debt.key = key ∧
+    NativeDutyDrain.source (timed (r.state source)) duty.native = none ∧
+    NativeDutyDrain.source (timed (r.state (source + 1))) duty.native = some debt ∧
+    DutyOpen (r.state n) key duty ∧ DutyClock (r.state n) duty = some (debt.since, debt.deadline) ∧
+    LegacyDeciderOwns r n key (some source)
+
 def LiveDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty attempt, FirstExecutable r n key duty → (world (r.state n)).currentArchitect key attempt →
+    ¬ LegacyDutySource r n key duty →
     DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt ∨ DutyModeDisposition r n key duty ∨
       LateDutyCutover r b n key duty
 
