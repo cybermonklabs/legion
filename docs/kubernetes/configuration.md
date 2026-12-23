@@ -653,9 +653,10 @@ Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon r
 
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>`, using scratch-only credentials and the scoped broker entry.
-Give the scratch notification stream both wake subjects, enable direct reads, and provision the candidate's project consumer with a scratch boundary before running the proof.
-The proof verifies the running build and reply inbox, stores a wake for each project, waits for the candidate to acknowledge its own wake, and checks that the hub refuses the foreign read and reply subscription.
+Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry. The release must include and enable the per-project wake consumer.
+Give the scratch notification stream both wake subjects and enable direct reads. Start the daemon with a scratch wake boundary so it opens its own project durable.
+Give only that daemon write access to the disposable PostgreSQL database named after the hub with hyphens replaced by underscores. Give the proof's reader access to `public.processed_events`.
+The proof verifies the running build and reply inbox, stores one wake for each project, and requires both an acknowledgement and the daemon database's exact applied event. It also checks the broker refuses foreign consumer creation, stored message reads, and reply subscriptions.
 As the control, run a release without the scoped calls on the same grant in a fresh scratch instance. It must fail before the proof reports a pass.
 
 The narrower grant keeps the shared wake during the wake rollout, and gives the daemon access to the public and private project wake subjects of its own project, not another project's wake subjects.

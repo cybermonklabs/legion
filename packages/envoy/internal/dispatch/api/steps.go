@@ -56,8 +56,8 @@ import (
 // set (model.StepRecordedEventPayload); a write that sets no field appends none. The
 // event is a row no issue owns, which the outbox publishes on the record family alone
 // (contracts.DispatchRecordSubject): it never moves the issue's last_seq, so no expected_sequence
-// fence and no unread mark sees it, no issue event list holds it, and no Legion daemon receives
-// it. It is quiet and notifies nobody. The writes read the issue with no open check, because the
+// fence and no unread mark sees it, and no issue event list holds it. It is quiet and notifies
+// nobody. The writes read the issue with no open check, because the
 // merge that closes an issue ends a step of it.
 //
 // The step write and the commits write take one more writer, for a run of role acceptance alone:

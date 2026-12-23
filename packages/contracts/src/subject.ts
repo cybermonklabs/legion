@@ -169,9 +169,8 @@ export function dispatchDocumentSubject(project: string, slug: string, type: str
 /** A Legion record of one run of an issue (`step.recorded`, `plan.recorded`), named under the
  * issue's project and then its key: `notifications.dispatch.record.ACME.ACME-12.step.recorded`.
  * The record is a row of Dispatch's event log that no issue owns: it never takes the issue's
- * sequence, it goes out on this family alone and never on the issue's subjects, and no Legion
- * daemon's durable filter takes it. A session that wants an issue's records subscribes to
- * `notifications.dispatch.record.<PROJECT>.<KEY>.>`. */
+ * sequence, and it goes out on this family alone, never on the issue's subjects.
+ * A session that wants an issue's records subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`. */
 export type DispatchRecordSubject<
   Project extends string = string,
   IssueKey extends string = string,
