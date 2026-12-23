@@ -52,6 +52,14 @@ filegroup(
 
 # keep
 filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+filegroup(
     name = "role_epoch_model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + [
@@ -138,6 +146,7 @@ with_tools_test(
         tags = ["block-network"] + _AGENTSESSION_PARTS[part],
         test = "//bazel/sh:checkout.sh",
         tools = [
+            "git",
             "model_tools",
             "source_tree",
         ],

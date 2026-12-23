@@ -75,10 +75,6 @@ case $mode in
     ;;
 esac
 
-# Only the checkout routes without a declared Quint tool can use the installer.
-if [[ -z ${QUINT_ROW:-} ]]; then
-  variables+=("MODELS_TOOLS_DIR=${MODELS_TOOLS_DIR:-$TEST_TMPDIR/model-tools}")
-fi
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?Bazel sets TEST_UNDECLARED_OUTPUTS_DIR}
 exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --enforce-limit \
   --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"

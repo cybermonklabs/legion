@@ -9,7 +9,6 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 )
 
@@ -94,8 +93,6 @@ func matrixLeg(m Model, depth, id, name string) Leg {
 func FuzzApplies(test manifest.GoTest, duration string) bool {
 	return test.Fuzz != "" && duration != ""
 }
-
-const FamilyCIRoute = "a direct invocation: MODELS_JAVA=1 models run <model> --depth deep --run-number N"
 
 // The routes of a leg of the deep run (select --lists).
 const (
@@ -183,8 +180,7 @@ func runnerText(r manifest.Runner) string {
 	return fmt.Sprintf("%d CPUs, %d GiB and a %d-minute limit", r.CPUs, r.MemoryGiB, r.LimitMinutes)
 }
 
-// jobReason names what a leg needs that the deep job does not install, and the build Job command
-// for the part of it that models job runs, where it runs any.
+// jobReason names dependencies not supplied by the hosted runner profile.
 func jobReason(s selectedLeg) string {
 	var needs []string
 	if s.leg.Postgres {
@@ -193,12 +189,7 @@ func jobReason(s selectedLeg) string {
 	if s.leg.Bun {
 		needs = append(needs, "Bun")
 	}
-	reason := "needs " + strings.Join(needs, " and ") + ", which the hosted runner profile does not supply; "
-	m := s.model
-	if m.Kind == "quint" && m.Depths["deep"].Exhaustive != nil && slices.Contains(m.Stages, "exhaustive") && !m.RunsFamilies("deep") {
-		return reason + "run its exhaustive stage in a build namespace: models job " + m.ID + " --depth deep --stage exhaustive --image '" + buildjob.Image + "'"
-	}
-	return reason + "models job runs no stage of it, since it runs only the exhaustive stage of a Quint model whose deep depth runs no family"
+	return "needs " + strings.Join(needs, " and ") + ", which the hosted runner profile does not supply; use a Bazel target that declares those dependencies"
 }
 
 // DeepChecks lists each property that models check at deep, with its check, in manifest order.

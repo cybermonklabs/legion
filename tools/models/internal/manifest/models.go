@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const ToolRows = ".github/ci-tools.yaml"
-
 type Model struct {
 	ID, Kind, Dir string
 	Code          []string
