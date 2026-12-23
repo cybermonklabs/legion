@@ -38,9 +38,8 @@
  *  Ctrl-C or SIGTERM ends the watch at any time. Then `--body-file` writes the body it holds, and
  *  `--compare` reads the matching GET routes for the last window it applied and writes, for each,
  *  whether the pull request ids, run ids and every measure are equal (for a legion view, the
- *  board's every field but `computed_at` and `header.facts_cursor_age_seconds`, each `issues`
- *  entry of both bodies grown to one moment first, `legionIssuesAt`, and its values compared to
- *  0.001 hour). Dispatch refusing the view ends the watch at once and the probe exits 1 with
+ *  board's every field but `computed_at` and `telemetry.window`, which move with each read).
+ *  Dispatch refusing the view ends the watch at once and the probe exits 1 with
  *  neither: no body is written and no route is read.
  *
  *    bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
@@ -55,11 +54,7 @@
  *  Dispatch refuses the view, or a frame breaks the contract; 2 on a usage error. */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import {
-  type LegionBoardFacts,
-  type LegionBoardResponse,
-  LIVE_SOCKET_MAX_AGE_CLOSE,
-} from "@legion/contracts";
+import { type LegionBoardResponse, LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
@@ -237,11 +232,6 @@ const PIPELINE_FIELDS: Readonly<Record<PipelineField, true>> = {
   staging_e2e: true,
   targets: true,
 };
-
-/** The hours a legion view's `issues` entries may differ by once both are grown to one moment
- *  (0.001 hour, 3.6 s): the server rounds each grown value as its computation rounds, and the
- *  probe grows each value again from the rounded one. */
-export const LEGION_HOURS_TOLERANCE = 0.001;
 
 const SERVER_FRAME_TYPES: Readonly<Record<DeliveryServerFrame["type"], true>> = {
   delta: true,
@@ -485,8 +475,8 @@ function listChanges(
   return { remove: [...changes.remove], upsert: changes.upsert.map((item) => item.id) };
 }
 
-/** What a snapshot's body holds, counted. A timeline body has lists, maps and counts, and a
- *  Legion board one map, its `issues`; no other body has any. */
+/** What a snapshot's body holds, counted. A timeline body has lists, maps and counts; no other
+ *  body has any. */
 function holds(body: DeliveryLiveBody): Sections {
   const none: Sections = {
     counts: null,
@@ -496,8 +486,6 @@ function holds(body: DeliveryLiveBody): Sections {
     session_groups: null,
     set: null,
   };
-  if (isLegionBoard(body))
-    return { ...none, maps: { issues: Object.keys(body.issues ?? {}).length } };
   if (!isTimeline(body)) return none;
   return {
     counts: Object.fromEntries(
@@ -810,68 +798,20 @@ function compareFields<F extends string>(
   return { differ, equal: differ.length === 0 };
 }
 
-/** A Legion board's `issues` entry grown to `moment`, the rule the server's read closes a row by
- *  (`legionfacts.Row.At`): each value its `growth` names plus its rate times the hours from its
- *  `as_of`, and `as_of` moved to `moment`. An entry whose values stand (no `as_of`), and a moment
- *  at or before its `as_of`, is the entry as it stands. For comparison alone, `work_last_at` is
- *  answered as hours since the epoch, so one tolerance in hours holds every value, and an hours
- *  column that grows to nothing is left out, as the server leaves it. */
-export function legionEntryAt(entry: LegionBoardFacts, moment: number): Record<string, unknown> {
-  const asOf = entry.as_of === null ? null : Date.parse(entry.as_of);
-  const hours = asOf === null || moment <= asOf ? 0 : (moment - asOf) / 3_600_000;
-  const growth = entry.growth;
-  const phases: Record<string, number> = { ...(entry.hours_by_phase ?? {}) };
-  for (const [column, rate] of Object.entries(growth?.hours_by_phase ?? {})) {
-    phases[column] = (phases[column] ?? 0) + rate * hours;
-  }
-  for (const [column, value] of Object.entries(phases)) {
-    if (Math.abs(value) < LEGION_HOURS_TOLERANCE / 2) delete phases[column];
-  }
-  const lastAt = entry.work_last_at === null ? null : Date.parse(entry.work_last_at) / 3_600_000;
-  return {
-    ...entry,
-    as_of: null,
-    growth:
-      growth === null ? null : { ...growth, hours_by_phase: { ...(growth.hours_by_phase ?? {}) } },
-    hours_by_phase: phases,
-    slot_hours: entry.slot_hours + (growth?.slot_hours ?? 0) * hours,
-    work_hours: entry.work_hours + (growth?.work_hours ?? 0) * hours,
-    work_last_at: lastAt === null ? null : lastAt + (growth?.work_last_at ?? 0) * hours,
-  };
-}
-
-/** Every `issues` entry of a board grown to `moment` (`legionEntryAt`). */
-export function legionIssuesAt(
-  issues: LegionBoardResponse["issues"],
-  moment: number
-): Record<string, Record<string, unknown>> {
-  return mapValues(issues ?? {}, (entry) => legionEntryAt(entry, moment));
-}
-
 /** A Legion board held from the live view against the board the GET answers: every field but
- *  `computed_at`, which moves on every compute, and `header.facts_cursor_age_seconds`, which the
- *  read measures at its own moment; each `issues` entry of both grown to the GET's `computed_at`
- *  first, so a push and a read made at two moments compare as one, and its values held to
- *  `LEGION_HOURS_TOLERANCE`. */
+ *  `computed_at`, which moves on every compute, and `telemetry.window`, the seven days up to each
+ *  read. The telemetry store's numbers are compared as they stand: an open segment's minutes run to
+ *  the moment of each read, so a push and a read made minutes apart can differ there. */
 export function compareLegionBoards(
   held: LegionBoardResponse,
   answer: LegionBoardResponse
 ): NonNullable<Checked["measures"]> {
-  const moment = Date.parse(answer.computed_at);
   const without = (board: LegionBoardResponse) => {
-    const { computed_at: _computed, issues: _issues, header, ...rest } = board;
-    const { facts_cursor_age_seconds: _age, ...kept } = header;
-    return { ...rest, header: kept };
+    const { computed_at: _computed, telemetry, ...rest } = board;
+    const { window: _window, ...kept } = telemetry;
+    return { ...rest, telemetry: kept };
   };
-  const differ = [
-    ...differences(without(held), without(answer), "board"),
-    ...differences(
-      legionIssuesAt(held.issues, moment),
-      legionIssuesAt(answer.issues, moment),
-      "issues",
-      LEGION_HOURS_TOLERANCE
-    ),
-  ];
+  const differ = differences(without(held), without(answer), "board");
   return { differ, equal: differ.length === 0 };
 }
 

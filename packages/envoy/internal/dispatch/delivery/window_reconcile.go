@@ -474,6 +474,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	var errs []error
 	var cost windowPassCost
 	var stopped []string
+	var catchUp []windowFileBatch
 	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
 		errs = append(errs, err)
 	}
@@ -513,7 +514,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 				break
 			}
 		}
-		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &cost)...)
+		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &catchUp, &cost)...)
 		if ctx.Err() != nil {
 			stopped = r.repos[i+1:]
 			break
@@ -524,6 +525,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
 		}
 	}
+	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, &cost)...)
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "read_id", id, "failed", len(errs), "queries", cost.queries, "points", cost.points,
@@ -541,7 +543,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 // (answerApprovalCheckAsks), then the queue, then the linked pull requests. A rate limit, or the
 // end of ctx, at a read ends the repository's reads where they stand; any other failure leaves the
 // other reads to run.
-func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, cost *windowPassCost) []error {
+func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, catchUp *[]windowFileBatch, cost *windowPassCost) []error {
 	var errs []error
 	// failed keeps err, naming what failed to read, and answers whether it ends the reads.
 	failed := func(what string, err error) bool {
@@ -549,6 +551,7 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		_, limited := githubapp.AsRateLimit(err)
 		return limited || ctx.Err() != nil
 	}
+	var deferred []PullRequestHead
 	if direct := asks.with(approvals); len(direct) > 0 {
 		err := r.readDirect(ctx, repo, direct, cost)
 		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, cost); answerErr != nil {
@@ -557,17 +560,23 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, ask
 		if err != nil && failed("approvals", err) {
 			return errs
 		}
-		if err := r.readApprovedFiles(ctx, repo, direct, cost); err != nil && failed("approved pull requests' files", err) {
+		if err := r.readApprovedFiles(ctx, repo, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
+			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
 	if queueDue {
 		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
+			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
-	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil {
-		failed("linked pull requests", err)
+	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil && failed("linked pull requests", err) {
+		cost.filesLeft += len(deferred)
+		return errs
+	}
+	if len(deferred) != 0 {
+		*catchUp = append(*catchUp, windowFileBatch{repo, deferred})
 	}
 	return errs
 }
