@@ -311,6 +311,7 @@ export function SessionAgentName({
   className,
   cutNameByWords = false,
   inline,
+  readState = true,
   stateWords,
   subject,
   variant,
@@ -318,15 +319,17 @@ export function SessionAgentName({
   className: string | undefined;
   cutNameByWords?: boolean;
   inline: boolean | undefined;
+  readState?: boolean;
   stateWords?: AgentStateWords;
   subject: SessionRef;
   variant: AgentVariant;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
-  const registry = useAgentRegistry({
-    sessions: ["actor" in subject ? subject.actor.id : subject.sessionId],
-  });
+  const registry = useAgentRegistry(
+    { sessions: ["actor" in subject ? subject.actor.id : subject.sessionId] },
+    readState
+  );
   const { attribution, sessionId } = resolveAgent(subject, registry);
   // Every form names a session by the one rule for a drawn session name, whether the host gave
   // the session's actor or its bare id: inside `NoTooltips` by a title, else the page's word, and
@@ -336,7 +339,7 @@ export function SessionAgentName({
   // carries that mark and stands outside the mark of a name somebody was given.
   const fallbackMark = unnamed ? page?.pageChrome : undefined;
   const shownName = fallbackMark === undefined ? name : <span {...fallbackMark}>{name}</span>;
-  const state = registry.state(sessionId);
+  const state = readState ? registry.state(sessionId) : undefined;
   const linkClass = tooltips ? LINK_CLASS : PAGE_LINK_CLASS;
   const to = buildAgentLivePath({ left: sessionId, right: null });
   const cutLink = cutNameByWords && variant.kind !== "control" && variant.kind !== "static";
@@ -390,7 +393,9 @@ export function SessionAgentName({
       title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
       {...(fallbackMark === undefined ? page?.authorText : undefined)}
     >
-      <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      {state === undefined ? null : (
+        <AgentStateMark lastSeen={registry.lastSeen(sessionId)} state={state} words={stateWords} />
+      )}
       {named}
       {cutLink ? null : variant.kind === "control" && attribution !== "" ? (
         <span

@@ -10,7 +10,7 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, issueAskThreadsQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -242,17 +242,8 @@ function AskThreadFacts({
   // the Details drawer, which opens shut.
   const drawer = useMarginDrawer();
   const open = drawer === undefined || drawer.open;
-  // The key and the read are those of `ConversationTab.tsx`'s read of the issue's questions with
-  // their threads (`["asks", key, "thread"]`): an observer that sends no read (`enabled: false`)
-  // shares that read only while the two keys are equal, and with any other key it holds nothing
-  // and every focused question reads its own thread. The factory `issueAskThreadsQuery` that the
-  // threaded asks read brings, in its `useIssueTree.ts`, takes the place of this key and this
-  // read when the second of the two changes, that read and this page, merges.
-  const threads = useQuery({
-    enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-    queryKey: ["asks", issueKey, "thread"],
-  });
+  // Observe the shared issue read without starting it for a single focused question.
+  const threads = useQuery({ ...issueAskThreadsQuery(issueKey), enabled: false });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
   const ask = held ?? own.data?.ask;

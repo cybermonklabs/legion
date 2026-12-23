@@ -8,7 +8,13 @@ import {
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { api } from "../../api/client";
-import { issueCoverageQuery, issueQuery, myRepliesKey, whoAmIQuery } from "../../api/queries";
+import {
+  issueAsksQuery,
+  issueCoverageQuery,
+  issueQuery,
+  myRepliesKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import type {
   AskApprovalDocument,
   Comment,
@@ -39,9 +45,9 @@ import { EVENT_FRESH } from "../refs/reference-target";
  * each listed once, newest first. Dashboard's list and the new page's header count read this one
  * rule (R10), so the count is the number of items and never the `total` of a read.
  *
- * - The questions: each open ask of `asks?state=open` other than an approval request whose turn
- *   is the reader's, by the turn rule `readersTurn` reads: it waits on a person
- *   (`waitingOnHuman`) and that person (`waiting_on_person`) is the reader.
+ * - The questions: each open non-approval ask from the issue's shared list whose turn is the
+ *   reader's: it waits on a person (`waitingOnHuman`) and that person (`waiting_on_person`) is
+ *   the reader.
  * - The decisions: each decision of the review list (`inReviewList`, over the statements of the
  *   coverage read, `coverageStatements`), less one a person asked to change since it last changed
  *   (`decisionChanges`, a Change matched to its decision by its anchor, with no blocks read). A
@@ -82,7 +88,7 @@ export interface WaitingReads {
    *  resolved. */
   readonly viewer: string | undefined;
   readonly issue: WaitingIssue | undefined;
-  /** The issue's open asks (`asks?state=open`). */
+  /** The shared issue ask list (`asks?state=all`); the waiting rule selects open asks from it. */
   readonly asks: readonly IssueAskRow[] | undefined;
   readonly decisions: IssueDecisions | undefined;
   /** The comments of each document a decision a Change can be asked of stands in
@@ -271,14 +277,6 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-/** The issue's open asks, under the key R12 names, so an ask event's refresh of the prefix
- *  `["asks", key]` (`api/event-refresh.ts`) reaches it. */
-export const openAsksQuery = (key: string) =>
-  queryOptions({
-    queryKey: ["asks", key, "open"],
-    queryFn: () => api.listIssueAsks(key, "open"),
-  });
-
 /** The comments of one document a decision of the issue stands in, which hold the Changes asked
  *  of it: one document's comments, never the issue's whole list, read through the issue's route,
  *  since the document's own refuses an issue's document (`400 ARTIFACT_LINKED`). A comment event's
@@ -330,7 +328,7 @@ export function useWaitingItems(issueKey: string, fetch = true): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
   const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
-  const askOptions = openAsksQuery(issueKey);
+  const askOptions = issueAsksQuery(issueKey);
   const decisionOptions = issueDecisionsQuery(issueKey, fetch);
   const coverageOptions = issueCoverageQuery(issueKey);
   const replyOptions = dashboardRepliesQuery(issueKey);
@@ -404,7 +402,11 @@ export type WaitingRequest = Extract<WaitingItem, { kind: "approval" }>;
  */
 export function useWaitingRequests(issueKey: string): readonly WaitingRequest[] {
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
-  const asks = useQuery({ ...openAsksQuery(issueKey), ...EVENT_FRESH }).data;
+  const asks = useQuery({
+    ...EVENT_FRESH,
+    queryKey: ["asks", issueKey, "open"],
+    queryFn: () => api.listIssueAsks(issueKey, "open"),
+  }).data;
   return useMemo(
     () =>
       waitingItems({

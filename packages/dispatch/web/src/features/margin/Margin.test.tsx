@@ -33,6 +33,7 @@ import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { MarginAskCard } from "./CommentsTab";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -613,12 +614,13 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     },
     state: "answered",
   };
-  queryClient.setQueryData(["issue", issue.key], issue);
+  const issueWithPriority: IssueDetails = { ...issue, priority: 1, resolved_priority: 1 };
+  queryClient.setQueryData(["issue", issue.key], issueWithPriority);
   queryClient.setQueryData(["asks", issue.key], [askRow(unanchoredAsk)]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = answerAskThreads(unanchoredAsk);
-  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueWithPriority);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([askRow(answeredAsk)]);
   const answerAsk = answerAskAnswers().mockResolvedValue(answeredAsk);
   const view = render(
@@ -635,6 +637,15 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     expect(await screen.findByRole("heading", { name: "Needs you" })).toBeTruthy();
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
+    // The issue's ask list has no hydrated issue title or priority; the card reads the issue.
+    const head = needsYou.querySelector<HTMLElement>("[data-ask-card-head]");
+    if (head === null) throw new Error("the margin ask has no card head");
+    expect(within(head).getByRole("link", { name: "CORE-1 Review the spec" })).toBeDefined();
+    const priority = within(head).getByRole("button", { name: /Priority of CORE-1/ });
+    expect(priority).toHaveTextContent("P1");
+    await user.click(priority);
+    expect(await screen.findByRole("option", { name: "P0" })).toBeDefined();
+    await user.keyboard("{Escape}");
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
     // The answer box stands in place: no disclosure folds it.
     expect(within(needsYou).getByLabelText("Ask a question back")).toBeInTheDocument();
@@ -2530,6 +2541,52 @@ const documentArtifact = {
   issue_key: null,
   primary: false,
 };
+
+test("a project-document margin card names the document without inventing issue priority", async () => {
+  const documentAsk: Ask = {
+    ...unanchoredAsk,
+    artifact_id: documentArtifact.id,
+    issue_key: null,
+  };
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(
+    ["artifact-ref", `${documentArtifact.project}/${documentArtifact.slug}`],
+    documentArtifact
+  );
+  const getAsk = answerAskThreads(documentAsk);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <MarginAskCard
+          artifactSlug={documentArtifact.slug}
+          ask={documentAsk}
+          owner={{
+            artifactId: documentArtifact.id,
+            kind: "document",
+            project: documentArtifact.project,
+            slug: documentArtifact.slug,
+          }}
+          section="needs-you"
+          selected={false}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const card = await marginAskCard(documentAsk.id, "needs-you");
+    const head = card.querySelector<HTMLElement>("[data-ask-card-head]");
+    expect(head).not.toBeNull();
+    expect(head).toHaveTextContent("CORE");
+    expect(head).toHaveTextContent("spec.md");
+    expect(head).toHaveTextContent("Project document");
+    expect(head?.querySelector("[data-ask-head-priority]")).toBeNull();
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+  }
+});
 
 function documentComment(id: string, body: string, replyTo: string | null = null): Comment {
   return {

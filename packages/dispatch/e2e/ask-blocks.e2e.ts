@@ -88,7 +88,7 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     await page.screenshot({ path: testInfo.outputPath("specchrome-390.png") });
 
     const hosted = await expectHosted(ask);
-    await expect(ask.locator("[data-dispatch-ask-pill]")).toHaveText("High");
+    await expect(ask.locator("[data-ask-head-urgency]")).toHaveText("High");
     await expect(ask).toHaveAttribute("data-dispatch-ask-urgency", "high");
     // The block hosts the Inbox's ask card for its indexed ask; the card's provenance line, which
     // the block draws in its own header, says when it was asked (and by whom, once the server
@@ -310,7 +310,7 @@ test("a resolved decision block is read-only", async ({ browser }) => {
     const ask = documentEditor(page).locator('[data-dispatch-ask-block="resolved-decision"]');
     // The hosted card's resolution record, with its reason; no composer.
     const hosted = await expectHosted(ask);
-    await expect(hosted.getByTestId("ask-resolution-badge")).toHaveText("Resolved");
+    await expect(ask.locator("[data-ask-card-head] [data-ask-state]")).toHaveText("Resolved");
     await expect(hosted).toContainText("The decision is no longer needed.");
     await expect(ask.locator("form")).toHaveCount(0);
   } finally {
@@ -507,7 +507,16 @@ test("decision blocks read as urgency-accented cards in the document and its ver
       ["naming", "low", "Low"],
     ] as const) {
       const block = editor.locator(`[data-dispatch-ask-block="${blockId}"]`);
-      await expect(block.locator("[data-dispatch-ask-pill]")).toHaveText(label);
+      // An answered live block keeps its recorded urgency without drawing an open urgency chip.
+      if (blockId === "naming") {
+        await expect(block.locator("header[data-ask-header]")).toHaveAttribute(
+          "data-ask-urgency",
+          urgency
+        );
+        await expect(block.locator("[data-ask-card-head] [data-ask-state]")).toHaveText("Answered");
+      } else {
+        await expect(block.locator("[data-ask-head-urgency]")).toHaveText(label);
+      }
       await expect(block).toHaveAttribute("data-dispatch-ask-urgency", urgency);
       await expect(block.getByText("Decision", { exact: true })).toBeVisible();
     }

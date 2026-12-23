@@ -53,6 +53,7 @@ import { useFollowingReaderActs } from "../reader-acts";
 import { ViewStage } from "../slots/stage";
 import { AppProviders } from "../slots/stage-fixtures";
 import { targetNaming } from "../target-naming";
+import asksThreadBody from "../threads/fixtures/asks-thread.json";
 import { decisionBehind, nodesInOrder } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -358,6 +359,10 @@ function renderBody(
   // The reads the page's tree is built from, under the keys it reads them by.
   if (made !== null) client.setQueryData(["decisions", KEY], decisionsRead(made), answered);
   if (asks !== null) client.setQueryData(["asks", KEY], asks, answered);
+  client.setQueryData(
+    ["asks", KEY, "thread"],
+    (asks ?? []).filter((ask) => "thread" in ask)
+  );
   client.setQueryData(["comments", KEY], comments, answered);
   // The spec's blocks, the one document of the issue its decisions stand in: none, so a Change is
   // placed by its quote alone, and no case makes a request for them.
@@ -542,6 +547,29 @@ function chromeOf(scope: Element): string[] {
 // the page's engine reads and projects, so it is loaded before any row runs.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+test("a Decisions question draws its complete shared card and names its issue", async () => {
+  const captured = asksThreadBody.threads.find((row) => row.state === "open");
+  if (captured === undefined) throw new Error("The captured asks need an open question.");
+  const question = "Which of these paths should the issue take, and why?";
+  const ask = { ...captured, id: "q-open", issue_key: KEY, question };
+  const view = renderBody({
+    asks: [ask as unknown as DecisionsAsk],
+    children: [openAsk("q-open")],
+  });
+  try {
+    const card = await waitFor(() => {
+      const found = rowOf(view, "q-open").querySelector<HTMLElement>('[data-ask-card="q-open"]');
+      expect(found).toBeTruthy();
+      return found as HTMLElement;
+    });
+    expect(card.querySelector("[data-ask-head-issue]")).toHaveTextContent(KEY);
+    await waitFor(() => expect(card).toHaveTextContent(question));
+    expect(card.querySelector("[data-ask-answer-form]")).not.toBeNull();
+  } finally {
+    view.unmount();
+  }
 });
 
 // R2, c-decisions: four parts under their own headings and in this order: the open questions,

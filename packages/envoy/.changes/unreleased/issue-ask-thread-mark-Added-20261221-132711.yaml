@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}/asks?thread=1` includes the caller's snooze mark on
+  each returned ask when read at the present with the person scope. This applies
+  to lists and activity pages, which send `Cache-Control: private, no-store` for
+  these answers. An ask with no snooze has `snoozed_until: null`; bare lists and
+  reads at a historical cut or without the person scope omit the mark.
+time: 2026-12-21T13:27:11Z
+custom:
+    Issue: INFRA-6758
