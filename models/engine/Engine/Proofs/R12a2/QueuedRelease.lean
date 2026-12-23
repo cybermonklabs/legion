@@ -5,6 +5,8 @@ import Engine.Proofs.R12a2.StopCleanup
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.ReleaseSample
 import Engine.Proofs.FairContinuation.Script
+import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12a2.StartReceipt
 import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -290,9 +292,6 @@ theorem configuredSecondEndIsShared (merge : OpaqueMerge.State) :
 
 #print axioms configuredSecondEndIsShared
 
-private theorem fleetDrainOf {rules : Rules} {s t : RuleRunner.State} {part e}
-    (move : RuleRunner.Step rules s part (.fleet e) t) : rules.permitsDrainFleet s e t.fleet := by
-  cases move <;> assumption
 
 private theorem sendAfterSecond (merge : OpaqueMerge.State) :
     RuleRunner.Step skipsDrain (completeSecond (repaused merge)) .daemon (.fleet (.send 3))
@@ -308,8 +307,10 @@ private theorem sendAfterSecond (merge : OpaqueMerge.State) :
     have same : pending = a := Option.some.inj found
     subst a
     exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
-  · have before := fleetDrainOf (sendOriginal merge)
-    exact before
+  · change s.native.drain.permitsFleet s.fleet (.send 3) t .original
+    exact StartReceipt.send (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl
+      rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+      ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
 
 theorem configuredUndrainedCanSendInNextGap (merge : OpaqueMerge.State) :
     ∃ later : RuleRunner.State,
@@ -319,11 +320,6 @@ theorem configuredUndrainedCanSendInNextGap (merge : OpaqueMerge.State) :
 
 #print axioms configuredUndrainedCanSendInNextGap
 
-private theorem readyDrainOf {rules : Rules} {s t : RuleRunner.State} {part id}
-    (move : RuleRunner.Step rules s part (.acceptReady id) t) :
-    rules.permitsDrainFleet s (.connected id) t.fleet := by
-  cases move
-  assumption
 
 private def secondLive (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
   connected (bufferReady (if bad then sendTicket (completeSecond (repaused merge))
@@ -339,7 +335,8 @@ private theorem acceptReadyAfterSecond (merge : OpaqueMerge.State) (bad : Bool) 
       ⟨.inl ⟨issue, rfl, rfl, .inl rfl⟩, .inr (Rules.permitsEpochZero _ _ _ rfl)⟩
       (Nat.zero_lt_succ 0) (.receiveRunning _ 3 pending issue rfl rfl rfl rfl rfl)
       (by intro _ impossible; cases impossible) ?_⟩ <;>
-    exact readyDrainOf (connectInSecondPause merge)
+    exact StartReceipt.ready (x := issue) (key := key) ⟨rfl, rfl, rfl⟩ rfl rfl rfl rfl rfl
+      ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩ rfl rfl
 
 /-- Both executions accept the same raw ready input after their different
 send edges: the original sent before the second pause; the mutant sent in
@@ -1540,8 +1537,10 @@ private theorem finiteReleaseStep (merge : OpaqueMerge.State) (bad : Bool) (n : 
   · cases bad
     · exact localEdge (releaseSampleStep rfl rfl rfl rfl) rfl
     · exact localEdge (sendAfterSecond merge) rfl
-  · exact localEdge (acceptReadyAfterSecond merge bad).1 (by cases bad <;> rfl)
-  · exact ⟨(acceptReadyAfterSecond merge bad).2, rfl, .inr (.inr ⟨_, by cases bad <;> rfl, .inl rfl⟩)⟩
+  · cases bad <;> exact localEdge (acceptReadyAfterSecond merge _).1 rfl
+  · cases bad <;>
+      exact ⟨(acceptReadyAfterSecond merge _).2, rfl, .inr (.inr ⟨.ready 3, rfl,
+        (show RuleRunner.NativeUrgency.handles (.ready 3) (.acceptReady 3) from Or.inl rfl)⟩)⟩
   · exact localEdge (secondStopSubmit merge bad) (by cases bad <;> rfl)
   · exact localEdge (secondStopAnswer merge bad) (by cases bad <;> rfl)
   · exact localEdge (secondRetireRelease merge bad).1 (by cases bad <;> rfl)
@@ -1801,6 +1800,9 @@ local macro "finite_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
     _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
 
+@[local simp] private theorem finiteAfterTape (n : Nat) :
+    ¬ n + 26 < 26 := by omega
+
 local macro "finite_outside " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| finite_index $n <;> cases $b <;> simp (disch := omega))
 
@@ -1834,7 +1836,10 @@ private theorem finiteFits (merge : OpaqueMerge.State) (bad : Bool) :
     all_goals
       intro fixed
       subst ep
-      exact .inr ⟨9, by decide, actor, rfl, rfl, rfl⟩
+      first
+      | exact Or.inl rfl
+      | exact ⟨9, by decide, actor, rfl, rfl, rfl⟩
+      | exact Or.inr ⟨9, by decide, actor, rfl, rfl, rfl⟩
   · intro n ep; finite_outside n, bad
   · intro n id; finite_outside n, bad
   · intro n; finite_outside n, bad
@@ -1949,8 +1954,8 @@ private theorem undrainedFault : SingleFault skipsDrain := by
     subst property <;> exact fun mismatch => mismatch rfl
 
 private def finiteMerge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-private def finiteGood : Runner Original := undrainedRun finiteMerge false
-private def finiteBad : Runner skipsDrain := undrainedRun finiteMerge true
+private noncomputable def finiteGood : Runner Original := undrainedRun finiteMerge false
+private noncomputable def finiteBad : Runner skipsDrain := undrainedRun finiteMerge true
 private def finiteProbe : Nat × SessionId × StartClock := (1, 3, ticket)
 
 private theorem finiteSharedStates :
@@ -1962,8 +1967,8 @@ private theorem finiteSharedStates :
   change (undrainedRun finiteMerge false).state n = (undrainedRun finiteMerge true).state n ∧
     (undrainedRun finiteMerge false).sender n = (undrainedRun finiteMerge true).sender n
   rw [a, b, c, d]
-  have prefix : n ≤ 12 := by omega
-  simp only [finiteReleaseState, prefix, ite_true, and_self]
+  have shared : n ≤ 12 := by omega
+  simp only [finiteReleaseState, shared, ite_true, and_self]
 
 private theorem finiteSharedEvents :
     ∀ n < 11, finiteGood.owner n = finiteBad.owner n ∧ finiteGood.event n = finiteBad.event n ∧
@@ -1973,8 +1978,8 @@ private theorem finiteSharedEvents :
   obtain ⟨o, e, s⟩ := (finiteBefore finiteMerge false).2 n within
   obtain ⟨o', e', s'⟩ := (finiteBefore finiteMerge true).2 n within
   have same : finiteReleaseEvent false n = finiteReleaseEvent true n := by
-    have prefix : n < 12 := by omega
-    simp only [finiteReleaseEvent, prefix, ite_true]
+    have shared : n < 12 := by omega
+    simp only [finiteReleaseEvent, shared, ite_true]
   exact ⟨o.trans o'.symm, e.trans (same.trans e'.symm), s.trans s'.symm⟩
 
 private theorem finiteGoodOutcome :
