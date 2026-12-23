@@ -76,7 +76,6 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
 
-// within reports whether directory inner is outer or lies below it, symbolic links resolved.
 func within(inner, outer string) bool {
 	if resolved, err := filepath.EvalSymlinks(inner); err == nil {
 		inner = resolved
@@ -99,18 +98,8 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// keptGit are the prefixes of the caller's GIT_* variables a git command of the carry keeps: how
-// to reach a remote (a lazy fetch in a partial clone), tracing, and an identity. Every other GIT_*
-// variable could point git at another store, index or configuration, or change what a pathspec
-// or an object name means (GIT_LITERAL_PATHSPECS, GIT_REPLACE_REF_BASE), so it is dropped.
 var keptGit = []string{"GIT_SSH", "GIT_ASKPASS", "GIT_TERMINAL_PROMPT", "GIT_TRACE", "GIT_AUTHOR_", "GIT_COMMITTER_"}
 
-// environment is what every git command of the carry runs with: the caller's environment with
-// only the GIT_* variables keptGit names; no system or global configuration and no system or
-// global attributes file, so a merge driver, a rename setting or a conflict style of the person's
-// own cannot change what the carry computes; no replace refs; and C messages, so what git prints
-// parses the same everywhere. The repository's own configuration and .gitattributes still apply:
-// they are the repository's, and reviewed.
 func environment(extra []string) []string {
 	env := make([]string, 0, len(os.Environ())+len(extra)+5)
 	for _, kv := range os.Environ() {
@@ -124,7 +113,6 @@ func environment(extra []string) []string {
 	return append(env, extra...)
 }
 
-// exitError describes a subprocess that ran but exited unsuccessfully.
 type exitError struct {
 	program string
 	args    []string
@@ -146,7 +134,6 @@ func commandError(program string, args []string, err error, stderr string) error
 	return fmt.Errorf("%s %s: %w", program, refuse.Paths(args), quotedCause{err})
 }
 
-// exec runs git with args, stdin as its standard input, and extra appended to the environment.
 func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...string) ([]byte, error) {
 	full := append([]string{"--git-dir=" + r.GitDir, "-c", "core.attributesFile=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
@@ -177,7 +164,6 @@ func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// exitCode is the exit status of a subprocess that ran and failed, or -1.
 func exitCode(err error) int {
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -554,8 +540,6 @@ func (r *Repo) SelectPaths(ctx context.Context, pathspecs, paths []string) (map[
 	return selected, nil
 }
 
-// scratchIdentity is the author and committer of the parentless commits MergeTree wraps a tree
-// in. The date is fixed, so one tree is always wrapped in one commit.
 var scratchIdentity = []string{
 	"GIT_AUTHOR_NAME=legion-carry", "GIT_AUTHOR_EMAIL=legion-carry@localhost.invalid", "GIT_AUTHOR_DATE=1700000000 +0000",
 	"GIT_COMMITTER_NAME=legion-carry", "GIT_COMMITTER_EMAIL=legion-carry@localhost.invalid", "GIT_COMMITTER_DATE=1700000000 +0000",
@@ -572,8 +556,6 @@ func (r *Repo) CommitTree(ctx context.Context, env []string, tree string, parent
 	return strings.TrimSpace(string(out)), err
 }
 
-// asCommit is a commit merge-tree can take for rev: rev's commit, or, where rev names a tree, a
-// parentless commit of that tree. git 2.43's merge-tree refuses a tree for any of its arguments.
 func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	kind, err := r.Line(ctx, "cat-file", "-t", rev)
 	if err != nil {

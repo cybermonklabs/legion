@@ -82,9 +82,9 @@ class RowsTest(unittest.TestCase):
     setUp = RunTest.setUp
 
     def test_a_row_holding_U2028_U2029_or_U0085_raw_is_read_as_one_row(self):
-        # What psql prints for three rows: row_to_json escapes each character below U+0020 and writes
-        # these three raw, so each stands in its line as the character itself, not as a \uXXXX escape.
-        # str.splitlines() would end a line at each of them.
+
+
+
         printed = ['{"v":"a\u2028b"}', '{"v":"c\u2029d"}', '{"v":"e\u0085f"}']
         stdout = self.calls.parent / "stdout"
         stdout.write_bytes("".join(line + "\n" for line in printed).encode())
@@ -93,9 +93,8 @@ class RowsTest(unittest.TestCase):
         self.assertEqual(read, [{"v": "a\u2028b"}, {"v": "c\u2029d"}, {"v": "e\u0085f"}])
 
 
-# The corpus the three splits share: packages/dispatch/e2e/__tests__/psql-password.test.ts and
-# packages/envoy/scripts/dev-broker.test.sh read it too, so the three are held to one table, each
-# case of which was checked against libpq's own PQconninfoParse.
+
+
 CORPUS = pathlib.Path(__file__).resolve().parents[2] / "packages/envoy/scripts/fixtures/pg-url.json"
 
 

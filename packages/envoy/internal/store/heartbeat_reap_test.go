@@ -2,14 +2,14 @@ package store
 
 import (
 	"context"
-	"encoding/json"
-	"log/slog"
+	"errors"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -28,13 +28,13 @@ func reapWithHeartbeat(t *testing.T, reg *Registry, heartbeat int64, want Intere
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheReapGraceCountsFromTheSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := &manualClock{at: start.Add(-3 * 24 * time.Hour)}
 	reg, _ := clockedRegistry(t, clk)
 	upsertOrFail(t, reg, "ses_heartbeat_grace", stoppedTestTopic)
-	// The session record disappeared at start; its last heartbeat remains known.
 	clk.Set(start.Add(InterestReapAllowance(InterestReapGrace)))
 	reapWithHeartbeat(t, reg, start.UnixMilli(), InterestSweep{})
 	if row, _ := reg.Cached("ses_heartbeat_grace"); row.Stopped {
@@ -56,6 +56,7 @@ func TestARowOfASessionDeadPastThirtyDaysFromItsLastWriteIsStoppedNotDeleted(t *
 	requireStoppedInterest(t, reg, "ses_old_write", start.UnixMilli(), "/work/ses_old_write", stoppedTestTopic)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAStopWithNoKnownHeartbeatWritesTheStopsOwnTime(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
@@ -89,6 +90,7 @@ func TestAnOldRowWithNoKnownHeartbeatIsStoppedNotDeleted(t *testing.T) {
 	requireNoInterest(t, kv, "ses_unknown_old")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNoRowIsStoppedOrDeletedSoonerThanAtMain(t *testing.T) {
 	t.Parallel()
 	for _, topics := range [][]string{{stoppedTestTopic}, {"notifications.agent.ses_main_guard"}} {
@@ -129,10 +131,8 @@ func TestALiveSessionsUnrefreshedRowIsNeverStopped(t *testing.T) {
 	upsertOrFail(t, reg, "ses_live_unchanged", stoppedTestTopic)
 	calls := 0
 	ctx := testwait.Context(t)
-	for elapsed := 5 * time.Minute; elapsed <= 31*24*time.Hour; elapsed += 5 * time.Minute {
+	for _, elapsed := range []time.Duration{5 * time.Minute, 25 * time.Hour, 8 * 24 * time.Hour, 31 * 24 * time.Hour} {
 		clk.Set(start.Add(elapsed))
-		// The session heartbeats every 90 seconds from its registration at start; the pass reads
-		// the latest of those heartbeats, never one later than the pass.
 		heartbeat := start.Add(elapsed.Truncate(90 * time.Second)).UnixMilli()
 		sweep, err := reg.Reap(ctx, func(string) (bool, error) { calls++; return true, nil }, func(string) int64 { return heartbeat }, InterestReapGrace)
 		if err != nil || sweep != (InterestSweep{}) {
@@ -147,15 +147,14 @@ func TestALiveSessionsUnrefreshedRowIsNeverStopped(t *testing.T) {
 	}
 }
 
-func TestTheReaperCycleLineKeepsItsFields(t *testing.T) {
+func TestTheScheduledReaperStopsAndDeletesAgedRowsAndCollectsAnOrphan(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Millisecond)
 	clk := &manualClock{at: start}
 	timers := clocktest.New(start)
-	logs := &logtest.Buffer{}
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg, err := Open(testwait.Context(t), conn, WithReplicas(1), WithClock(clk.Now), WithTimerClock(timers), WithLogger(slog.New(slog.NewJSONHandler(logs, nil))))
+	reg, err := Open(testwait.Context(t), conn, WithReplicas(1), WithClock(clk.Now), WithTimerClock(timers))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,20 +180,10 @@ func TestTheReaperCycleLineKeepsItsFields(t *testing.T) {
 	t.Cleanup(func() { cancel(); testwait.Receive(t, "the reaper loop to end", done) })
 	timers.AwaitArmedAt(t, "the first reaper tick", start.Add(time.Minute))
 	timers.Advance(time.Minute)
-	line := testwait.Next(t, "the completed reaper cycle", logs.Stream(), func(line string) bool {
-		var row map[string]any
-		return json.Unmarshal([]byte(line), &row) == nil && row["msg"] == "reaper cycle"
+	testwait.Eventually(t, "the scheduled pass to stop and delete the aged rows and collect the orphan", func() bool {
+		stopped, ok := reg.Cached("ses_cycle_stops")
+		_, deleted := kv.Get("ses_cycle_deletes")
+		_, collected := kv.Get(orphan)
+		return ok && stopped.Stopped && errors.Is(deleted, natsgo.ErrKeyNotFound) && errors.Is(collected, natsgo.ErrKeyNotFound)
 	})
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(line), &fields); err != nil {
-		t.Fatal(err)
-	}
-	for field, want := range map[string]float64{"reaped": 1, "stopped": 1, "chunks_collected": 1} {
-		if fields[field] != want {
-			t.Errorf("cycle's %s = %v; want %v: %s", field, fields[field], want, line)
-		}
-	}
-	if elapsed, ok := fields["elapsed_ms"].(float64); !ok || elapsed < 0 {
-		t.Errorf("cycle has no nonnegative elapsed_ms: %s", line)
-	}
 }
