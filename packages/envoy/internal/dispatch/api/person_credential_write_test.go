@@ -91,7 +91,7 @@ func TestAPausedPersonalTokenMintRechecksExpiry(t *testing.T) {
 	requireHoldDatabase(t)
 	handler, database, _ := newTestServer(t, testServerOptions{standing: standingAnswers{}})
 	const person = "alice"
-	token := personalTokenOwnedBy(t, database, person, model.ScopePerson)
+	token := personalTokenOwnedBy(t, database, person, model.ScopePerson, model.ScopeApprove)
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email) values ($1) on conflict do nothing`, person); err != nil {
 		t.Fatal(err)
 	}
