@@ -146,7 +146,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 	googleKey := google.PublishKey(t, "google-key")
 	ciphertest.SignIn(cluster, clusterKey)
 	db := connectToBroker(t, databaseURL)
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	from, to := "person:"+fleetPerson, kubernetes.Principal(podAccount)
 	declarations := []handoverDeclaration{}
 	for _, session := range []string{handoverPrimary, handoverWrongHolder, handoverReleased, handoverOtherRegistrar, handoverRace, handoverRollback, handoverNoSetting} {
@@ -169,6 +169,7 @@ func TestTheBinaryHandsOverOnlyDeclaredRegisteredSessionNames(t *testing.T) {
 		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount+" second-registrar="+handoverRegistrar2,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount+" "+registrarAccount+"="+listedAccount+" "+handoverRegistrar2+"="+podAccount,
 		"BROKER_SESSION_ACCOUNT_PAIRS=",
+		giveUp,
 	)
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(slices.Clone(baseEnv), "BROKER_SESSION_HANDOVERS="+handoverJSON(t, declarations))})
 	requireHealthy(t, broker.Addr)

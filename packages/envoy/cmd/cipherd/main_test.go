@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -220,12 +221,12 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the twenty-one test-only settings of the broker's local stack: the
-// airlock's fourteen, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the judge's one, each as a Config the refusal below reads and as the
-// environment a real broker is started with, with what else that environment needs for the setting
-// to load at all (with). One row per setting: the refusal has to name whichever one it found,
-// since an operator reads from it which setting to take out.
+// airlockTestSettings is the twenty-two test-only settings of the broker's local stack: the
+// airlock's fourteen, the result grant's one, the time unit's one, the test give-up's one, project
+// access's one, the proxy chain's three and the judge's one, each as a Config the refusal below
+// reads and as the environment a real broker is started with, with what else that environment
+// needs for the setting to load at all (with). One row per setting: the refusal has to name
+// whichever one it found, since an operator reads from it which setting to take out.
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -258,6 +259,7 @@ func airlockTestSettings() []struct {
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", func(c *config.Config) { c.AirlockTestGitHubAPIHost = "api.github.test" }, "api.github.test", nil},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", func(c *config.Config) { c.ResultGrantTestSeconds = 2 }, "2", nil},
 		{"BROKER_TEST_SECOND", func(c *config.Config) { c.TestSecond = 50 * time.Millisecond }, "50ms", nil},
+		{"BROKER_TEST_GIVE_UP", func(c *config.Config) { c.TestGiveUp = clock.DeadlineAt(time.Time{}, false) }, "none", nil},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", func(c *config.Config) { c.ProjectAccessTestFailureTTL = 50 * time.Millisecond }, "50ms", []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}},
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
@@ -266,10 +268,10 @@ func airlockTestSettings() []struct {
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the twenty-one points the broker at
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the twenty-two points the broker at
 // a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
-// cache below what production gives it, moves its clock, or turns a check off, so each on its own
-// refuses a start that is not a local run, naming itself.
+// cache below what production gives it, moves a bound or its clock, or turns a check off, so each
+// on its own refuses a start that is not a local run, naming itself.
 func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	t.Parallel()
 	for _, setting := range airlockTestSettings() {
@@ -286,7 +288,7 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all twenty-one at once, on the development store
+// TestEveryAirlockTestSettingIsFineForALocalRun: all twenty-two at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
@@ -296,7 +298,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all twenty-one on the memory store: want nil, got %v", err)
+		t.Fatalf("all twenty-two on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -322,7 +324,7 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 }
 
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the twenty-one, as the port-0 row above drives it: the helper's rows prove it is correct, and
+// the twenty-two, as the port-0 row above drives it: the helper's rows prove it is correct, and
 // this proves the broker runs it at boot, before it migrates the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.
@@ -586,13 +588,41 @@ func buildBroker(t *testing.T) string {
 }
 
 // buildBrokerWithTestTimeUnit builds cmd/cipherd with the cipher_test_time_unit tag so tests that
-// run the broker on BROKER_TEST_SECOND or BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL can use it.
+// run the broker on BROKER_TEST_SECOND, BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL or
+// BROKER_TEST_GIVE_UP can use it.
 func buildBrokerWithTestTimeUnit(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "cipherd-test-time-unit",
 		Flags: []string{"-tags", "cipher_test_time_unit"},
 	})
+}
+
+// brokerGivingUp is the broker a test of its own issuers' answers starts: the
+// cipher_test_time_unit build and the BROKER_TEST_GIVE_UP line that gives the broker's reads of
+// those issuers, and the route bounds its API server arms, the test's own give-up
+// (testwait.GiveUpAt; none under -timeout 0), so a slow local issuer is not taken for an outage.
+// A test of one of those bounds starts an ordinary broker without it.
+func brokerGivingUp(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return buildBrokerWithTestTimeUnit(t), giveUpLine(t)
+}
+
+// brokerGivingUpInCluster is brokerGivingUp for a test that starts its broker in a cluster
+// (KUBERNETES_SERVICE_HOST set), where every other build refuses BROKER_TEST_GIVE_UP: the
+// cipher_test_time_unit build linked with config's testGiveUpInCluster on, which only this
+// package's tests build (cipherd_test_time_unit_in_cluster under Bazel).
+func brokerGivingUpInCluster(t *testing.T) (binary, giveUp string) {
+	t.Helper()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:  "cipherd-test-time-unit",
+		Flags: []string{"-tags", "cipher_test_time_unit", "-ldflags", "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on"},
+	}), giveUpLine(t)
+}
+
+// giveUpLine is the BROKER_TEST_GIVE_UP line of t's own give-up.
+func giveUpLine(t *testing.T) string {
+	return "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 }
 
 // refusedBrokerEnv is the environment of a broker start that must be refused: the test's own

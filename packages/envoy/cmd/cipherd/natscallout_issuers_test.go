@@ -75,7 +75,8 @@ func TestANatsServiceIsAdmittedFromTheIssuersItsEntryNames(t *testing.T) {
 	hub := testnats.StartWithCallout(t, keys)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), append(calloutSeedEnv(t, keys), giveUp,
 		"BROKER_NATS_URLS="+hub,
 		"BROKER_NATS_SERVICES=daemon/-/*="+namingNone+" daemon/-/*="+namingBoth+"=a,b"+
 			" stepdown/-/*="+steppingB+"=b jsread/-/*="+steppingB,

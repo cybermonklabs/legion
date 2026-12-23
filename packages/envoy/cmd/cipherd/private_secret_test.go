@@ -71,7 +71,9 @@ func TestThePrivateSecretGoesOnlyToTheSessionThatNamesIt(t *testing.T) {
 	store.write(t)
 	cli := buildAgentSecrets(t)
 
-	broker := startBroker(t, brokerOptions{Env: []string{
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		giveUp,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

@@ -107,7 +107,8 @@ func TestTheBinaryRevokesAReplacedAccountBySubject(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	googleKey := google.PublishKey(t, "google-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
 	plain := newPlainBroker(broker.Addr)
 	machineToken := func() string {
 		return mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)

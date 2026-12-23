@@ -31,14 +31,15 @@ const agentSecretsUsageExit = 2
 
 // TestProductionBinariesRefuseTheTestTimeUnit: the ordinary builds every deployment runs, the
 // broker of buildBroker and the agent-secrets of buildAgentSecrets, refuse each test-only time
-// setting at start, naming it. The broker refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL on every store the registry holds before it opens its
-// database: on a production store as a local stack's setting, on the development store as one no
-// ordinary build takes, in a cluster as a setting KUBERNETES_SERVICE_HOST refuses, and blank or
-// without BROKER_PROJECT_ACCESS_URL as a value it cannot read. agent-secrets renew refuses
-// AGENT_SECRETS_RENEW_TEST_SECOND, in the environment of a pod's renewal and of a sign-in's, and
-// in the settings file, with a usage error and before it sends the broker anything, never
-// printing the value; an unknown key of the settings file stays unnamed, as before.
+// setting at start, naming it. The broker refuses BROKER_TEST_SECOND,
+// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL and BROKER_TEST_GIVE_UP on every store the registry holds
+// before it opens its database: on a production store as a local stack's setting, on the
+// development store as one no ordinary build takes, in a cluster as a setting
+// KUBERNETES_SERVICE_HOST refuses, and blank or without BROKER_PROJECT_ACCESS_URL as a value it
+// cannot read. agent-secrets renew refuses AGENT_SECRETS_RENEW_TEST_SECOND, in the environment of
+// a pod's renewal and of a sign-in's, and in the settings file, with a usage error and before it
+// sends the broker anything, never printing the value; an unknown key of the settings file stays
+// unnamed, as before.
 //
 // The named reverts: take refuseTestTimeUnitInOrdinaryBuild out of main, and the development
 // store's rows outside a cluster reach for the database instead of naming the setting; take
@@ -62,8 +63,8 @@ func TestProductionBinariesRefuseTheTestTimeUnit(t *testing.T) {
 // BROKER_TEST_SECOND=50ms with BROKER_LEASE_SECONDS=30 and BROKER_SWEEP_SECONDS=1 and answers 200
 // on /healthz; on every non-development store in backends.All() outside a cluster, and on the
 // development store inside a cluster (KUBERNETES_SERVICE_HOST set), it still refuses
-// BROKER_TEST_SECOND=50ms and BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms before opening its
-// database, naming each setting.
+// BROKER_TEST_SECOND=50ms, BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms and BROKER_TEST_GIVE_UP=none
+// before opening its database, naming each setting.
 func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing.T) {
 	t.Parallel()
 	binary := buildBrokerWithTestTimeUnit(t)
@@ -91,11 +92,13 @@ func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing
 		rows := []brokerRefusalRow{
 			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"test give-up none", []string{"BROKER_TEST_GIVE_UP=none"}, []string{"BROKER_TEST_GIVE_UP", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 		}
 		if b.Development() {
 			rows = []brokerRefusalRow{
 				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
 				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
+				{"test give-up in a cluster", []string{"BROKER_TEST_GIVE_UP=none", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_GIVE_UP", "KUBERNETES_SERVICE_HOST"}},
 			}
 		}
 		return rows
@@ -155,15 +158,20 @@ func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 			{"test second 1s", []string{"BROKER_TEST_SECOND=1s"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"project access failure TTL 2s", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=2s"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"test give-up none", []string{"BROKER_TEST_GIVE_UP=none"}, []string{"BROKER_TEST_GIVE_UP", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"test give-up at a moment", []string{"BROKER_TEST_GIVE_UP=2026-12-23T12:00:00Z"}, []string{"BROKER_TEST_GIVE_UP", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
 			{"test second blank", []string{"BROKER_TEST_SECOND= "}, []string{"BROKER_TEST_SECOND", "1ms", "1s"}},
 			{"project access failure TTL blank", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL= "}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "1ms", "2s"}},
+			{"test give-up blank", []string{"BROKER_TEST_GIVE_UP= "}, []string{"BROKER_TEST_GIVE_UP", "RFC 3339"}},
 		}
 		if b.Development() {
 			rows = []brokerRefusalRow{
 				{"test second outside a cluster", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "for tests alone"}},
 				{"project access failure TTL outside a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "for tests alone"}},
+				{"test give-up outside a cluster", []string{"BROKER_TEST_GIVE_UP=none"}, []string{"BROKER_TEST_GIVE_UP", "for tests alone"}},
 				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
 				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, stackProjectAccessEnv...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
+				{"test give-up in a cluster", []string{"BROKER_TEST_GIVE_UP=none", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_GIVE_UP", "KUBERNETES_SERVICE_HOST"}},
 				{"project access failure TTL with no project access URL", []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "BROKER_PROJECT_ACCESS_URL="}, []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_PROJECT_ACCESS_URL"}},
 			}
 		}
@@ -208,6 +216,7 @@ func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv fu
 				"BROKER_PUBLIC_URL=https://secrets.internal.example",
 				"BROKER_SECRETS_STORE=" + storeName,
 				"BROKER_TEST_SECOND=",
+				"BROKER_TEST_GIVE_UP=",
 				"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=",
 				"BROKER_PROJECT_ACCESS_URL=",
 				"BROKER_PROJECT_ACCESS_TOKEN_FILE=",

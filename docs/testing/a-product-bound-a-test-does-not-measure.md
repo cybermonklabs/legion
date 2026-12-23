@@ -20,6 +20,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   `New` has no wait-arm option either: build with `NewKeys` and `NewWithKeys`.
   The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
 
+- The broker's approval page builds its own code flow: `approval.Config.WaitArm` carries a test's arm to it, and `ciphertest.NewApprovalPage` gives it `testwait.BoundArm(t)`.
+  `cmd/cipherd`'s `checkSignInClient` takes the arm of its discovery and code request as a parameter.
+  Production leaves both nil.
+
 - The broker's Kubernetes identity provider reads its clusters' issuers itself, through an `oidc.NewIssuerSet` of its own, and never reads through the key source its boot hands it.
   Give the test's arm to `kubernetes.Config.WaitArm` where a test builds the provider with `kubernetes.New`, and to `boot.Settings.WithWaitArm` on the settings `boot.Load` answered where it builds the provider through `boot.Open`.
   The arm then reaches each discovery attempt, key-set read and `IssuerSet.Boot` try of those issuers.
@@ -63,6 +67,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A broker test of a route bound, the identity or exchange keys deadline, the member-kind read or the edge health ping keeps the server clock it measures unwrapped and the arm of the bound it measures unset.
   An issuer read the test does not measure can stay armed beside it.
 
-- A test that runs the real `cipherd` binary cannot set these Go-only arms through its environment.
+- A test that runs the real `cipherd` binary gives it `BROKER_TEST_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, on the `cipher_test_time_unit` build (`brokerGivingUp` in `cmd/cipherd`'s tests).
+  The binary gives that give-up to the approval page's code flow, the sign-in client check, the Google and GitHub key sources, the Kubernetes provider's issuer set (`boot.Settings.WithWaitArm`), the exchange's keys deadline, and the API server's clock, whose `WithTimeout` arms the route bounds, the machine-login page's member-kind read and the edge health ping.
+  The 45 s request deadline, the 60 s write timeout and the 30 s boot discovery bound stay.
+  Every ordinary build refuses the setting, and every build refuses it on a production store.
+  In a cluster every build refuses it too, but for the test-only link `cipherd_test_time_unit_in_cluster` (config's `testGiveUpInCluster`), which a test that starts its broker in a cluster takes (`brokerGivingUpInCluster`).
+  A test of one of those bounds starts the ordinary build without the setting, as `TestATokenOfAnIssuerWhoseDiscoveryHangsIsAnswered503OnEveryRoute` does.
   An in-process test that calls `config.Load` and `boot.Open` itself can arm the returned settings with `Settings.WithWaitArm`.
-  Keep the distinction even when that test lives in `cmd/cipherd`.

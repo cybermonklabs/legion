@@ -188,15 +188,15 @@ type brokerFleet struct {
 	env    []string
 }
 
-// startBrokerPair starts two brokers from binary on a database of this test's own — a whole
-// database rather than a schema, because the Postgres channel the reread fan-out listens on and
-// the advisory lock the migration takes are both database-wide (storetest.DatabaseURL) — and
+// startBrokerPair starts two brokers from binary, with env, on a database of this test's own — a
+// whole database rather than a schema, because the Postgres channel the reread fan-out listens on
+// and the advisory lock the migration takes are both database-wide (storetest.DatabaseURL) — and
 // returns once both have logged the address they bound. Neither process drains: nothing a row
 // sharing this pair leaves in flight when it ends, so a drain would only make every row's
 // cleanup wait out a budget it has no use for.
-func startBrokerPair(t *testing.T, binary string) *brokerFleet {
+func startBrokerPair(t *testing.T, binary string, env ...string) *brokerFleet {
 	t.Helper()
-	return startBrokerFleet(t, binary, make([]time.Duration, 2))
+	return startBrokerFleet(t, binary, make([]time.Duration, 2), env...)
 }
 
 // startBrokerFleet starts one broker per entry of drains, each with that entry as its
@@ -491,15 +491,15 @@ type soloBroker struct {
 	DatabaseURL string
 }
 
-// startSoloBroker starts one broker from binary with drain as its BROKER_DRAIN_SECONDS, on a
-// database and a memory secrets file of its own, and returns once it has logged the address it
-// bound.
+// startSoloBroker starts one broker from binary with drain as its BROKER_DRAIN_SECONDS and env
+// beside its own settings, on a database and a memory secrets file of its own, and returns once it
+// has logged the address it bound.
 //
 // Its BROKER_PUBLIC_URL is dev-broker.sh's derive-from-bind convention (http://127.0.0.1:0,
 // which main resolves from the real bound address), so the one address its client dials is also
 // the URL every proof that client signs names. The pair's shared public URL stands for a load
 // balancer in front of two pods, and there is no second pod here to stand in front of.
-func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBroker {
+func startSoloBroker(t *testing.T, binary string, drain time.Duration, env ...string) *soloBroker {
 	t.Helper()
 	solo := &soloBroker{DatabaseURL: storetest.DatabaseURL(t)}
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
@@ -507,7 +507,7 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 	caller := newListedCaller(t)
 	solo.Process = startBroker(t, brokerOptions{
 		Binary: binary,
-		Env: append([]string{
+		Env: append(append([]string{
 			"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 			"BROKER_DATABASE_URL=" + solo.DatabaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
@@ -515,7 +515,7 @@ func startSoloBroker(t *testing.T, binary string, drain time.Duration) *soloBrok
 			"BROKER_SECRETS_STORE=memory",
 			"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 			"BROKER_DRAIN_SECONDS=" + strconv.Itoa(int(drain/time.Second)),
-		}, caller.Env...),
+		}, caller.Env...), env...),
 	})
 	solo.Client = newBrokerClient(t, "http://"+solo.Process.Addr, solo.Process.Addr, caller.Token)
 	return solo
@@ -658,8 +658,8 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 //
 //nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
-	binary := buildBroker(t)
-	pair := startBrokerPair(t, binary)
+	binary, giveUp := brokerGivingUp(t)
+	pair := startBrokerPair(t, binary, giveUp)
 	conn := pair.database(t)
 
 	t.Run("1_TwoConcurrentRefreshesOfOneRefreshToken", func(t *testing.T) {
@@ -749,7 +749,7 @@ func TestTwoBrokers(t *testing.T) {
 	})
 
 	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		fresh := startBrokerPair(t, binary)
+		fresh := startBrokerPair(t, binary, giveUp)
 		for i, process := range fresh.Processes {
 			if process.Addr == "" {
 				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
@@ -882,7 +882,7 @@ func TestTwoBrokers(t *testing.T) {
 			t.Fatalf("the row holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
 				holdFor, releaseMargin, wire.ReleaseDeadline)
 		}
-		solo := startSoloBroker(t, binary, drain)
+		solo := startSoloBroker(t, binary, drain, giveUp)
 		t.Cleanup(func() { _ = solo.Process.Cmd.Process.Kill() })
 		machineKey := ciphertest.NewSigningKey(t)
 		authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
@@ -970,7 +970,7 @@ func TestTwoBrokers(t *testing.T) {
 				gaveUp[0]["error"], holdFor, oldShutdownBudget, solo.Process.Log())
 		}
 
-		control := startSoloBroker(t, binary, 0)
+		control := startSoloBroker(t, binary, 0, giveUp)
 		if status, body := mustRequest(t, control.Process.Addr, "/v1/settings"); status != http.StatusOK {
 			t.Fatalf("GET /v1/settings at the control broker %s before its signal = %d %s; want 200",
 				control.Process.Addr, status, body)
@@ -993,7 +993,7 @@ func TestTwoBrokers(t *testing.T) {
 
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
 		const drain = 30 * time.Second
-		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain})
+		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain}, giveUp)
 		draining := stopping.Processes[1]
 
 		signalled := draining.Terminate(t)
@@ -1201,7 +1201,7 @@ type rolloutBroker struct {
 // Every process is started with no drain, since nothing is in flight when one is stopped.
 func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	t.Parallel()
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	databaseURL := storetest.URL(t)
 	conn := connectToBroker(t, databaseURL)
 	cluster, github := oidctest.New(t), oidctest.New(t)
@@ -1212,7 +1212,7 @@ func TestAFixedSessionNameAcrossARollout(t *testing.T) {
 	start := func(t *testing.T, name, fixer string) rolloutBroker {
 		t.Helper()
 		process := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
-			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars())})
+			"BROKER_EXCHANGE_ACCOUNTS="+rolloutAccounts(fixer), "BROKER_POD_REGISTRARS="+rolloutRegistrars(), giveUp)})
 		return rolloutBroker{name: fmt.Sprintf("%s (%s)", name, process.Addr), fixer: fixer, process: process, client: newLiveBroker(process.Addr, key)}
 	}
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)

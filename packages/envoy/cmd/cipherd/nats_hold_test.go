@@ -166,7 +166,9 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	keys := testnats.NewCalloutKeys(t)
 	hub := testnats.StartWithCallout(t, keys)
 	operatorKey, signingKey := holdKeyText(t)
-	broker := startBroker(t, brokerOptions{Env: append(calloutSeedEnv(t, keys),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(calloutSeedEnv(t, keys),
+		giveUp,
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

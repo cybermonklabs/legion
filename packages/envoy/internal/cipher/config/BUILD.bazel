@@ -34,6 +34,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/backends",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/redact",

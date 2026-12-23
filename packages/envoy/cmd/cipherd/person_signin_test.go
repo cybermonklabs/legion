@@ -66,7 +66,8 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 	}
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 
-	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
 	live := newLiveBroker(broker.Addr, firstBox)
 	secondLive := newLiveBroker(broker.Addr, secondBox)
 	plain := newPlainBroker(broker.Addr)
@@ -242,7 +243,8 @@ func TestTheBinaryGivesASignInApproveOnlyThroughDispatchsBrowserFlag(t *testing.
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	googleKey := google.PublishKey(t, "google-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
-	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
 	box := proofKey(t)
 	live := newLiveBroker(broker.Addr, box)
 	jkt, err := proof.Thumbprint(&box.PublicKey)
@@ -340,7 +342,8 @@ func TestASignInTradeNamesTheProjectsItsSessionWorksOn(t *testing.T) {
 	}
 	env := append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds),
 		"BROKER_PROJECT_ACCESS_URL="+dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE="+tokenFile)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
 	live := newLiveBroker(broker.Addr, proofKey(t))
 	trade := func(session, projects string) (int, map[string]any) {

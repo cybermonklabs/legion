@@ -84,7 +84,9 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 	store.write(t)
 	cli := buildAgentSecrets(t)
 
-	broker := startBroker(t, brokerOptions{Env: append([]string{
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
+		giveUp,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
@@ -208,7 +210,9 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 		dispatch := projectaccesstest.NewServer(t, rows, map[string]string{personPodPerson: projectaccess.MemberFull})
 		tokenFile := filepath.Join(t.TempDir(), "dispatch-access-token")
 		writeWhole(t, tokenFile, dispatch.Token+"\n")
-		broker := startBroker(t, brokerOptions{Env: append([]string{
+		binary, giveUp := brokerGivingUp(t)
+		broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
+			giveUp,
 			"BROKER_DATABASE_URL=" + databaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",

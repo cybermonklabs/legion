@@ -125,7 +125,8 @@ type resultsBroker struct {
 
 func (e *resultsEnvironment) start(t *testing.T) *resultsBroker {
 	t.Helper()
-	broker := startBroker(t, brokerOptions{Env: e.env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(append([]string{}, e.env...), giveUp)})
 	broker.AwaitRecord(t, "token exchange", map[string]any{"state": "on", "github": true, "result_workflows": 1})
 	thumbprint, _ := broker.AwaitRecord(t, dpopKeyLine, nil)["thumbprint"].(string)
 	if thumbprint == "" {

@@ -69,7 +69,8 @@ func TestTheBinaryRevokesOneOfItsOwnAccessTokens(t *testing.T) {
 	listenerToken := accountToken(t, cluster, clusterKey, listenerAccount)
 	registrarToken := accountToken(t, cluster, clusterKey, registrarAccount)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 
@@ -151,7 +152,8 @@ func TestTheBinaryRevokesAMachineLoginsAccessTokenAndLeavesItsLogin(t *testing.T
 	key := proofKey(t)
 	dispatchToken := accountToken(t, cluster, clusterKey, apiAccount)
 
-	broker := startBroker(t, brokerOptions{Env: exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, key)
 

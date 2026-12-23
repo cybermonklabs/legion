@@ -751,6 +751,39 @@ func TestLoadReadsTheTestSecond(t *testing.T) {
 	}
 }
 
+// TestLoadReadsTheTestGiveUp pins BROKER_TEST_GIVE_UP: unset, TestGiveUp is the zero deadline;
+// outside a cluster, an RFC 3339 moment and none each load as that deadline; a value that is
+// neither is refused naming the setting; and in a cluster (KUBERNETES_SERVICE_HOST set) a moment
+// and none are each refused naming both variables.
+func TestLoadReadsTheTestGiveUp(t *testing.T) {
+	t.Parallel()
+	if cfg, err := Load(env(validEnv())); err != nil || !cfg.TestGiveUp.IsZero() {
+		t.Fatalf("Load with BROKER_TEST_GIVE_UP unset = (TestGiveUp %q, %v), want the zero deadline and nil", cfg.TestGiveUp, err)
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if cfg, err := Load(env(e)); err != nil || cfg.TestGiveUp.String() != raw {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: got (TestGiveUp %q, %v), want (%q, nil)", raw, cfg.TestGiveUp, err, raw)
+		}
+	}
+	for _, bad := range []string{" ", "tomorrow", "12s", "2026-12-23 12:00:00"} {
+		e := validEnv()
+		e["BROKER_TEST_GIVE_UP"] = bad
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q: err = %v, want a refusal naming BROKER_TEST_GIVE_UP", bad, err)
+		}
+	}
+	for _, raw := range []string{"2026-12-23T12:00:00Z", "none"} {
+		e := validEnv()
+		e["KUBERNETES_SERVICE_HOST"] = "34.118.224.1"
+		e["BROKER_TEST_GIVE_UP"] = raw
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_TEST_GIVE_UP") || !strings.Contains(err.Error(), "KUBERNETES_SERVICE_HOST") {
+			t.Errorf("BROKER_TEST_GIVE_UP=%q in a cluster: err = %v, want a refusal naming BROKER_TEST_GIVE_UP and KUBERNETES_SERVICE_HOST", raw, err)
+		}
+	}
+}
+
 // TestLoadReadsTheProjectAccessTestFailureTTL pins BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL: unset,
 // it is 0; set in [1ms, 2s] beside BROKER_PROJECT_ACCESS_URL outside a cluster, it holds the parsed
 // duration; without BROKER_PROJECT_ACCESS_URL it is refused naming both; out-of-range, invalid or

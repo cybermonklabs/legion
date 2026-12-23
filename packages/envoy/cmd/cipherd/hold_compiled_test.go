@@ -251,7 +251,7 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	}
 	r.booted = env
 	profiles := "BROKER_PROFILES_FILE=" + profilesFile(t, atGeneration(t, r.profiles, r.generation))
-	r.broker = startBroker(t, brokerOptions{Binary: r.f.binary, Env: append(slices.Clone(env), profiles)})
+	r.broker = startBroker(t, brokerOptions{Binary: r.f.served, Env: append(slices.Clone(env), profiles, r.f.giveUp)})
 	r.public.route(t, r.broker)
 	r.proxyAddr = airlockProxyAddr(t, r.broker)
 	r.client.UIToken = r.f.dispatchToken(t)

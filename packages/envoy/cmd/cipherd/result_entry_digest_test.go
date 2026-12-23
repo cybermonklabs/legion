@@ -147,7 +147,7 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	elsewhere := standIn("127.0.0.3:0", "127.0.0.3")
 	a := e.start(t)
 	g := e.grant(t, a, "7")
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 
 	routing := []string{
 		"BROKER_AIRLOCK_TEST_RESOLVE=" + resultsBoundHost + "=" + e.dispatch.service.Addr() + " " + otherResultsHost + "=" + evil.Addr(),
@@ -156,11 +156,11 @@ func TestABrokerOfAnotherResultsEntryServesNoGrant(t *testing.T) {
 	b := startEntryBroker(t, binary, append(append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_RESOLVE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW",
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS", "BROKER_PROXY_PRIVATE_UPSTREAM"), routing...),
 		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfilesBinding(`"`+otherResultsHost+`"`), 1)),
-		"BROKER_PROXY_PRIVATE_UPSTREAM="+otherResultsHost+"=https://"+otherResultsHost))
+		"BROKER_PROXY_PRIVATE_UPSTREAM="+otherResultsHost+"=https://"+otherResultsHost, giveUp))
 	c := startEntryBroker(t, binary, append(withoutSettings(e.env, "BROKER_PROFILES_FILE", "BROKER_AIRLOCK_TEST_DIAL_ALLOW", "BROKER_PROXY_PRIVATE_UPSTREAM"),
 		"BROKER_PROFILES_FILE="+profilesFile(t, atGeneration(t, resultsProfiles, 2)),
 		"BROKER_PROXY_PRIVATE_UPSTREAM="+resultsBoundHost+"=https://"+elsewhere.Addr(),
-		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+elsewhere.Addr()))
+		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+elsewhere.Addr(), giveUp))
 
 	for _, row := range []struct {
 		name    string

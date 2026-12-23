@@ -107,7 +107,9 @@ func TestMainInAClusterStartsWithItsRangesAndItsProxyRefusesThem(t *testing.T) {
 	]}`)
 	airlock := airlockEnv(t)
 	certFile := envSetting(t, airlock, "BROKER_AIRLOCK_CA_CERT_FILE")
-	broker := startBroker(t, brokerOptions{Env: append(airlock,
+	binary, giveUp := brokerGivingUpInCluster(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(airlock,
+		giveUp,
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

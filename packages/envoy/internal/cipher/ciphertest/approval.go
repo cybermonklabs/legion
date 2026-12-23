@@ -63,11 +63,14 @@ func WithApprovalClock(c clock.Clock) ApprovalOption {
 }
 
 // NewApprovalPage builds the broker's approval page as cmd/cipherd/main.go does, for a broker at
-// publicURL whose records m reads and decides and whose sessions st keeps.
+// publicURL whose records m reads and decides and whose sessions st keeps. Its sign-in's reads of
+// the test's provider wait on the test's give-up (approval.Config.WaitArm, testwait.BoundArm), so a
+// slow local issuer is not taken for an outage.
 func NewApprovalPage(t *testing.T, signIn approval.SignIn, publicURL string, st *store.Store, m *requests.Machine, options ...ApprovalOption) *approval.Page {
 	t.Helper()
 	cfg := approval.Config{
 		SignIn: signIn, PublicURL: publicURL, MachineLoginURL: MachineLoginURL, Store: st, Machine: m,
+		WaitArm: testwait.BoundArm(t),
 	}
 	for _, option := range options {
 		option(&cfg)

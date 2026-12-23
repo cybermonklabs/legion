@@ -79,6 +79,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -201,6 +202,7 @@ func main() {
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
 	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	fatal(refuseHoldReadWithoutOperator(cfg))
+	giveUp, apiClock := testGiveUp(cfg)
 	profiles, err := readProfiles(cfg.ProfilesFile, serviceNames(cfg))
 	fatal(err)
 	fileRules := profiles.FileRules()
@@ -292,7 +294,7 @@ func main() {
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
-	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
+	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), issuerKeys(giveUp))
 	fatal(err)
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
@@ -374,7 +376,7 @@ func main() {
 	cancelSecret()
 	fatal(err)
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+		PersonSignIns: enr.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors, KeysWaitArm: giveUp}
 	logIntrospectors(cfg)
 	var holdGate *hold.Gate
 	if projectAccess != nil {
@@ -447,7 +449,7 @@ func main() {
 	if !cfg.PolicyConfiguration.SignInOff {
 		page, err = approval.New(approval.Config{
 			SignIn: cfg.SignIn, PublicURL: cfg.PublicURL, MachineLoginURL: cfg.MachineLoginURL,
-			Store: st, Machine: reqMachine, Hold: holdGate,
+			Store: st, Machine: reqMachine, Hold: holdGate, WaitArm: giveUp,
 		})
 		fatal(err)
 	}
@@ -467,7 +469,7 @@ func main() {
 	}
 	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
 	if page != nil {
-		go runClientChecks(ctx, cfg.SignIn, st)
+		go runClientChecks(ctx, cfg.SignIn, giveUp, st)
 	}
 
 	mux := http.NewServeMux()
@@ -478,7 +480,7 @@ func main() {
 	fatal(settingsfields.Merge(settingsFields, identities.SettingsFields))
 	detached := &api.Detached{}
 	natsTokens := natscallout.PlatformTokens{Verifiers: identities.Registry.Callers(identity.UseNATS)}
-	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached,
+	deps := api.Deps{PublicURL: cfg.PublicURL, RereadRate: rereadRate, Detached: detached, Clock: apiClock,
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
@@ -855,10 +857,11 @@ func publicURLPortZero(publicURL string) bool {
 // cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
 var testTimeUnitAllowed = false
 
-// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
-// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
-// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
-// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND,
+// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL and BROKER_TEST_GIVE_UP in every ordinary build, on a
+// development store outside a cluster too, so no deployment and no local stack a person runs takes
+// any of them. main runs it beside refuseAirlockTestSettingsInProduction, before the database opens
+// or a socket binds.
 func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if allowed {
 		return nil
@@ -869,7 +872,33 @@ func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
 	if cfg.ProjectAccessTestFailureTTL != 0 {
 		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
 	}
+	if !cfg.TestGiveUp.IsZero() {
+		return errors.New("BROKER_TEST_GIVE_UP is for tests alone and is refused by this build; take it out")
+	}
 	return nil
+}
+
+// giveUpClock is the wall clock with every bound armed on it ending at a test's give-up
+// (config.Config.TestGiveUp) in place of its production duration. Its WithTimeout is the wait arm
+// (oidc.WaitArm) of the broker's reads of the test's issuers, and the clock is the API server's,
+// which arms its route bounds on it.
+type giveUpClock struct {
+	clock.Clock
+	deadline clock.Deadline
+}
+
+func (c giveUpClock) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return c.deadline.WithTimeout(clock.Real(), ctx, bound)
+}
+
+// testGiveUp is the wait arm and the API server's clock BROKER_TEST_GIVE_UP gives a test's broker,
+// and nil for both where it is unset, as production leaves every one of them.
+func testGiveUp(cfg config.Config) (oidc.WaitArm, clock.Clock) {
+	if cfg.TestGiveUp.IsZero() {
+		return nil, nil
+	}
+	c := giveUpClock{Clock: clock.Real(), deadline: cfg.TestGiveUp}
+	return c.WithTimeout, c
 }
 
 // brokerSweep is BROKER_SWEEP_SECONDS in the broker's time unit (config.Config.TimeUnit), the one
@@ -905,16 +934,16 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 }
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// the fourteen BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, the test
+// give-up's one, project access's one, the proxy chain's three and the judge's one, unless the
+// store is a development store and so this is a local run, as the port-0 refusal above does and
+// for the same reason: each points the broker at a stand-in, lets it dial an address no production
+// proxy may dial, shortens a grant, time unit or failure cache below what production gives it,
+// moves a bound or its clock, or turns off a check the proxy or the judge is made of. One reaching
+// a real deployment must fail loudly at boot rather than quietly serve a broker that is not the one
+// the operator configured. The refusal names the variable it found, since an operator reads which
+// of its settings it has to take out. Extracted from main so a test can drive it directly instead
+// of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -939,6 +968,7 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
 		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_TEST_GIVE_UP", !cfg.TestGiveUp.IsZero()},
 		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
@@ -1704,17 +1734,21 @@ func serviceNames(cfg config.Config) []string {
 	return cfg.PolicyConfiguration.RegisteredServices
 }
 
-// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
-// source a token's own key is resolved against, both for the verifier that answers whether a
-// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
-// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
-// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
-// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
-// names itself, in the background, so none of them refuses the boot.
-func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
-	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
-	defer cancel()
-	return oidc.NewKeys(discovery, issuer)
+// issuerKeys is the boot's read of an issuer's published signing keys, for Google's and GitHub's
+// issuers: the source a token's own key is resolved against, both for the verifier that answers
+// whether a token verifies and for the RFC 8693 exchange, which needs the key itself. Each read
+// takes the same boot deadline discovery does: an issuer that accepts the connection and never
+// answers refuses the boot rather than hanging it with no health endpoint serving. No key is
+// fetched there; the first token read reads the set, under arm where a test gave one
+// (oidc.WithWaitArm) and under the key set's own bound where arm is nil, as in production. The
+// Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER names itself, in the background, so
+// none of them refuses the boot.
+func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
+	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
+		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
+		defer cancel()
+		return oidc.NewKeys(discovery, issuer, oidc.WithWaitArm(arm))
+	}
 }
 
 // typeMinters is the broker's minter for each type. Its arguments are the production minters in
@@ -1882,11 +1916,12 @@ type clientCheckLog struct {
 }
 
 // runClientChecks checks the sign-in client at once and every clientCheckInterval after, until
-// ctx ends, holding what the passes logged.
-func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Store) {
+// ctx ends, holding what the passes logged. Each pass reads the provider under arm, nil in
+// production.
+func runClientChecks(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store) {
 	var logged clientCheckLog
 	for {
-		checkSignInClient(ctx, signIn, st, &logged)
+		checkSignInClient(ctx, signIn, arm, st, &logged)
 		select {
 		case <-ctx.Done():
 			return
@@ -1897,7 +1932,8 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 
 // checkSignInClient takes one pass of the client check and writes what it found, with the time,
 // into the row GET /signin/status answers. A test drives this rather than waiting an hour for
-// the loop above to take its second pass.
+// the loop above to take its second pass. Its discovery and its code request wait on arm where a
+// test gives one (oidc.WithWaitArm), and on oidc.TokenTimeout where arm is nil.
 //
 // Neither half can stop the broker. A provider that cannot be asked is the answer
 // issuer_unreachable and a line in the log, not a boot that fails: people sign in through a
@@ -1910,8 +1946,8 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 // last, and clientCheckReadyMessage when it finds ready after one that was not; the write logs
 // clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
 // when it succeeds after one that failed.
-func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.Store, logged *clientCheckLog) {
-	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
+func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.WaitArm, st *store.Store, logged *clientCheckLog) {
+	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret, oidc.WithWaitArm(arm))
 	if ctx.Err() != nil {
 		return
 	}

@@ -71,6 +71,7 @@ go_library(
         "//packages/envoy/internal/cipher/wake",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
@@ -99,6 +100,14 @@ go_binary(
     name = "cipherd_test_time_unit",
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
+)
+
+# keep
+go_binary(
+    name = "cipherd_test_time_unit_in_cluster",
+    embed = [":cipherd_lib"],
+    gotags = ["cipher_test_time_unit"],
+    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
 )
 
 # keep
@@ -143,13 +152,24 @@ _CIPHERD_BINARIES = [
         "command": "broker",
     },
     {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                "cipher_test_time_unit",
-            ],
-            "path": "$(rlocationpath :cipherd_test_time_unit)",
-        }],
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "cipher_test_time_unit",
+                    "-ldflags",
+                    "-X github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster=on",
+                ],
+                "path": "$(rlocationpath :cipherd_test_time_unit_in_cluster)",
+            },
+        ],
         "command": "cipherd-test-time-unit",
     },
 ]
@@ -258,6 +278,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":cipherd",  # keep
         ":cipherd_test_time_unit",  # keep
+        ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
         "//packages/envoy/cmd/cipher",  # keep
@@ -321,6 +342,7 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/githubtest",

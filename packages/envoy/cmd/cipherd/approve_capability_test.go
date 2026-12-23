@@ -114,7 +114,8 @@ func TestTheBootServesTheApproveCapabilityOfItsDPoPBlock(t *testing.T) {
 		"BROKER_PROXY_PRIVATE_UPSTREAM="+destination,
 		"BROKER_AIRLOCK_TEST_DIAL_ALLOW="+strings.TrimPrefix(dispatch.URL, "http://"),
 	)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	requireHealthy(t, broker.Addr)
 
 	parsed, err := policy.ParseProfiles([]byte(profiles))
@@ -239,7 +240,8 @@ func TestABrokerWithoutTheApproveBlockRefusesThePlaceholder(t *testing.T) {
 	github.PublishKey(t, "github-key")
 	cluster.PublishKey(t, "cluster-key")
 	googleKey := google.PublishKey(t, "google-key")
-	broker := startBroker(t, brokerOptions{Env: googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds)})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds), giveUp)})
 	requireHealthy(t, broker.Addr)
 	broker.AwaitRecord(t, approveLine, map[string]any{"state": "off"})
 	live := newLiveBroker(broker.Addr, proofKey(t))

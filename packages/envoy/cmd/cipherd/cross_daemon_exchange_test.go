@@ -43,7 +43,8 @@ func TestAPodAnotherDaemonRegisteredCannotTradeForASessionThisDaemonsPodHolds(t 
 	env := append(exchangeEnv(t, databaseURL, cluster, github, longAccessSeconds),
 		"BROKER_SERVICE_LOGINS="+registrarService+"="+registrarAccount+" legion-daemon-b="+secondRegistrarAccount,
 		"BROKER_POD_REGISTRARS="+registrarAccount+"="+podAccount+" "+secondRegistrarAccount+"="+podAccount)
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.Await(t, "token exchange")
 	live := newLiveBroker(broker.Addr, proofKey(t))
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)

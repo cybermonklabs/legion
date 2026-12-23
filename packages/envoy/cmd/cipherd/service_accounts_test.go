@@ -46,7 +46,9 @@ func TestOneServicesTwoAccountsEachGetItsSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	process := startBroker(t, brokerOptions{Env: []string{
+	binary, giveUp := brokerGivingUp(t)
+	process := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		giveUp,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

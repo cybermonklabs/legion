@@ -43,7 +43,8 @@ func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
 	databaseURL := storetest.URL(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "cluster-key"), b.PublishKey(t, "cluster-key"), c.PublishKey(t, "cluster-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, databaseURL, bothIssuers(a, b),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, databaseURL, bothIssuers(a, b), giveUp,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA+"=a,b "+namedService+"="+namedDaemonB+"=a,b",
 		"BROKER_API_ACCOUNTS=dispatch="+namedCaller+"=a,b",
 		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
@@ -158,12 +159,13 @@ func TestTheBrokerTrustsEachNamedIssuer(t *testing.T) {
 // so the 503 is the unread issuer's.
 func TestTheBrokerBootsWithAnIssuerItCannotRead(t *testing.T) {
 	t.Parallel()
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
 	settings := []string{
 		"BROKER_SERVICE_LOGINS=" + namedService + "=" + namedDaemonA + "=a,b " + namedService + "=" + namedDaemonB + "=a,b",
 		"BROKER_API_ACCOUNTS=dispatch=" + namedCaller + "=a,b",
+		giveUp,
 	}
 
 	t.Run("the control boots with B up and its first token of B passes the token login", func(t *testing.T) {
@@ -265,7 +267,8 @@ func TestAKeySetTheBrokerCannotReadIsAnswered503(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
 	b.FailKeys(http.StatusServiceUnavailable)
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b), giveUp,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA+"=a,b "+namedService+"="+namedDaemonB+"=a,b",
 	)})
 	client := namedClient{t: t, base: "http://" + broker.Addr}
@@ -349,7 +352,8 @@ func TestARegistrationTokenIsCheckedByTheIssuerItNames(t *testing.T) {
 	aKey, bKey, cKey, dKey, eKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key"), d.PublishKey(t, "d-key"), e.PublishKey(t, "e-key")
 	c.FailDiscovery(http.StatusServiceUnavailable)
 	d.FailKeys(http.StatusServiceUnavailable)
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b)+",c="+c.URL()+",d="+d.URL(),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b)+",c="+c.URL()+",d="+d.URL(), giveUp,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA+"=a",
 		"BROKER_POD_REGISTRARS="+namedDaemonA+"="+namedWorker,
 		"BROKER_POD_REGISTRATION_AUDIENCE="+namedRegistrationAudience,
@@ -437,7 +441,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 		readEntries       = readEntry + " " + readEntryOfB
 		exchangeIssuer    = "BROKER_EXCHANGE_K8S_ISSUER"
 	)
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
 	threeIssuers := bothIssuers(a, b) + ",c=" + c.URL()
@@ -511,7 +515,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 
 	t.Run("with the setting naming A and B", func(t *testing.T) {
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), threeIssuers,
-			audience, exchangeIssuer+"=a,b", accounts, readEntries, "BROKER_API_ACCOUNTS=dispatch="+namedCaller)})
+			audience, exchangeIssuer+"=a,b", accounts, readEntries, "BROKER_API_ACCOUNTS=dispatch="+namedCaller, giveUp)})
 		broker.Await(t, "token exchange")
 		callerToken := accountToken(t, a, aKey, namedCaller)
 		for _, row := range []struct {
@@ -561,7 +565,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 		b.FailDiscovery(http.StatusServiceUnavailable)
 		t.Cleanup(func() { b.FailDiscovery(0) })
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), threeIssuers,
-			audience, exchangeIssuer+"=a,b", accounts)})
+			audience, exchangeIssuer+"=a,b", accounts, giveUp)})
 		broker.Await(t, "token exchange")
 		t.Run("the broker boots and answers /healthz 200", func(t *testing.T) { requireHealthy(t, broker.Addr) })
 		t.Run("the exchange takes a token of A", func(t *testing.T) {
@@ -583,7 +587,7 @@ func TestTheExchangeTakesTheIssuersItNames(t *testing.T) {
 	} {
 		t.Run("with one issuer "+one.name+" and no BROKER_EXCHANGE_K8S_ISSUER, the exchange takes its token for an entry that names no issuer", func(t *testing.T) {
 			broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), one.issuers,
-				audience, "BROKER_EXCHANGE_ACCOUNTS="+namingNone+"=ACME=ada@example.com="+sessionOfNone)})
+				audience, "BROKER_EXCHANGE_ACCOUNTS="+namingNone+"=ACME=ada@example.com="+sessionOfNone, giveUp)})
 			broker.Await(t, "token exchange")
 			status, body, _ := trade(t, broker.Addr, a, aKey, namingNone, sessionOfNone)
 			taken(t, status, body)
@@ -608,13 +612,13 @@ func TestAnAccountIsAcceptedFromTheIssuersItsEntryNames(t *testing.T) {
 		stranger         = "system:serviceaccount:example-ns:example-stranger"
 	)
 	databaseURL := storetest.URL(t)
-	binary := buildBroker(t)
+	binary, giveUp := brokerGivingUp(t)
 	a, b := oidctest.New(t), oidctest.New(t)
 	aKey, bKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key")
 	env := func(names string) []string {
 		return namedIssuersEnv(t, databaseURL, bothIssuers(a, b),
 			"BROKER_API_ACCOUNTS=dispatch="+callerNamingNone+" dispatch="+callerNamingBoth+"=a,b",
-			"BROKER_SERVICE_LOGINS="+namedService+"="+loginNamingNone+" "+namedService+"="+loginNamingBoth+names)
+			"BROKER_SERVICE_LOGINS="+namedService+"="+loginNamingNone+" "+namedService+"="+loginNamingBoth+names, giveUp)
 	}
 	broker := startBroker(t, brokerOptions{Binary: binary, Env: env("=a,b")})
 	client := namedClient{t: t, base: "http://" + broker.Addr}
@@ -713,7 +717,8 @@ func TestAPairedAccountsPodTakesNoNameWithATokenOfAnIssuerItsEntryDoesNotName(t 
 	databaseURL := storetest.URL(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, databaseURL, bothIssuers(a, b),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, databaseURL, bothIssuers(a, b), giveUp,
 		"BROKER_SERVICES="+namedService+"="+oldAccount+" "+namedService+"="+movedAccount,
 		"BROKER_SERVICE_LOGINS="+namedService+"="+namedDaemonA,
 		"BROKER_EXCHANGE_K8S_AUDIENCE="+exchangeAudience,
@@ -815,7 +820,8 @@ func TestAPersonsPodLogsInThroughTheIssuersItsLoginNames(t *testing.T) {
 		rows: []memory.Secret{requesterRow(secret, person, policy.TierAgent, "ada-agent-token-value", nil)},
 	}
 	store.write(t)
-	broker := startBroker(t, brokerOptions{Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b)+",c="+c.URL(),
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: namedIssuersEnv(t, storetest.URL(t), bothIssuers(a, b)+",c="+c.URL(), giveUp,
 		"BROKER_SERVICE_LOGINS="+service+"="+account+"=a",
 		"BROKER_POD_OPERATORS="+person+"="+account,
 		"BROKER_MEMORY_SECRETS_FILE="+store.path,

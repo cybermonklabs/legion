@@ -68,9 +68,9 @@ func TestAPendingRequestFollowsItsSessionToTheNewBroker(t *testing.T) {
 	googleKey := google.PublishKey(t, "google-key")
 	ciphertest.SignIn(cluster, cluster.PublishKey(t, "signin-key"))
 
+	binary, giveUp := brokerGivingUp(t)
 	env := append(googleExchangeEnv(t, databaseURL, cluster, github, google, longAccessSeconds),
-		"BROKER_SIGNIN_ISSUER="+cluster.URL())
-	binary := buildBroker(t)
+		"BROKER_SIGNIN_ISSUER="+cluster.URL(), giveUp)
 	start := func() *brokerProcess {
 		broker := startBroker(t, brokerOptions{Binary: binary, Env: env})
 		requireHealthy(t, broker.Addr)

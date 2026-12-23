@@ -41,7 +41,7 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 	rig := newEdgeRig(t)
 	nats := natsCalloutEnv(t, "edge-listener/edge-a/PRIV="+edgeListenerAccount+" listener/host-a/*="+listenerAccount)
 	apiAccounts := []string{"BROKER_API_ACCOUNTS=listener=" + listenerAccount}
-	live := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(nats, apiAccounts, rig.repositories)}).Addr)
+	live := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(nats, apiAccounts, rig.repositories)}).Addr)
 	edge := accountToken(t, rig.cluster, rig.key, edgeListenerAccount)
 	listener := accountToken(t, rig.cluster, rig.key, listenerAccount)
 
@@ -60,7 +60,7 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 	generation := int64(0)
 	for name, settings := range map[string][]string{"no Dispatch at all": nil, "BROKER_PROJECT_ACCESS_URL alone": rig.access} {
 		generation++
-		unwired := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(nats, apiAccounts, settings, []string{emptyProfilesAt(t, generation)})}).Addr)
+		unwired := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(nats, apiAccounts, settings, []string{emptyProfilesAt(t, generation)})}).Addr)
 		status, answer = unwired.callAs(t, http.MethodGet, "/v1/project-repositories?project=PRIV", edge, "", "")
 		if status != http.StatusServiceUnavailable || answer["code"] != "REPOSITORIES_UNKNOWN" {
 			t.Fatalf("a broker with %s and no BROKER_PROJECT_REPOSITORIES_URL answered the edge listener %d %v, want 503 REPOSITORIES_UNKNOWN", name, status, answer)
@@ -75,7 +75,7 @@ func TestTheBrokerBinaryRelaysAnEdgeListenersRepositories(t *testing.T) {
 func TestTheBrokerBinaryAnswersAnEdgeListenerWithNoAuthService(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
-	broker := startBroker(t, brokerOptions{Env: rig.env(rig.repositories, []string{"BROKER_NATS_SERVICES=edge-listener/edge-a/PRIV=" + edgeListenerAccount})})
+	broker := startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(rig.repositories, []string{"BROKER_NATS_SERVICES=edge-listener/edge-a/PRIV=" + edgeListenerAccount})})
 	record := broker.AwaitRecord(t, "NATS auth service", nil)
 	if record["state"] != "off" || record["edge_listeners"] != float64(1) {
 		t.Fatalf("the boot recorded the NATS auth service as %v, want state off with 1 edge listener", record)
@@ -98,7 +98,7 @@ func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	rig := newEdgeRig(t)
-	live := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(rig.repositories, []string{
+	live := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(rig.repositories, []string{
 		"BROKER_NATS_SERVICES=edge-listener/edge-g/PRIV=google:" + edgeGoogleAccount,
 		"BROKER_GOOGLE_OIDC_ISSUER=" + google.URL(), "BROKER_GOOGLE_OIDC_AUDIENCE=" + machineAudience,
 	})}).Addr)
@@ -125,7 +125,7 @@ func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T)
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
 	rig := newEdgeRig(t)
-	live := newPlainBroker(startBroker(t, brokerOptions{Env: rig.env(rig.repositories, []string{
+	live := newPlainBroker(startBroker(t, brokerOptions{Binary: rig.binary, Env: rig.env(rig.repositories, []string{
 		"BROKER_K8S_OIDC_AUDIENCE=" + podAudienceList,
 		"BROKER_NATS_SERVICES=edge-listener/edge-g/PRIV=google:" + edgeGoogleAccount + " edge-listener/edge-a/PRIV=" + edgeListenerAccount,
 		"BROKER_GOOGLE_OIDC_ISSUER=" + google.URL(), "BROKER_GOOGLE_OIDC_AUDIENCE=" + machineAudience,
@@ -164,11 +164,13 @@ func edgeIdentityToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key,
 
 // edgeRig is what the brokers of these tests read: a stand-in of Dispatch's access routes where
 // PRIV's issues resolve to acme/pub and acme/two, and the cluster issuer whose tokens they take,
-// with its signing key.
+// with its signing key. binary and giveUp are the broker every one of them starts and its
+// BROKER_TEST_GIVE_UP line (brokerGivingUp).
 type edgeRig struct {
-	dispatch *projectaccesstest.Server
-	cluster  *oidctest.Issuer
-	key      *oidctest.Key
+	dispatch       *projectaccesstest.Server
+	cluster        *oidctest.Issuer
+	key            *oidctest.Key
+	binary, giveUp string
 	// base is a broker's settings but its BROKER_NATS_* and Dispatch ones; repositories is
 	// BROKER_PROJECT_REPOSITORIES_URL and BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and access
 	// BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE, each naming dispatch and a
@@ -186,6 +188,7 @@ func newEdgeRig(t *testing.T) edgeRig {
 		cluster: cluster,
 		key:     cluster.PublishKey(t, "signing-key"),
 	}
+	rig.binary, rig.giveUp = brokerGivingUp(t)
 	dir := t.TempDir()
 	tokenFile := filepath.Join(dir, "dispatch-access-token")
 	memorySecretsFile := filepath.Join(dir, "memory-secrets.json")
@@ -202,6 +205,7 @@ func newEdgeRig(t *testing.T) edgeRig {
 		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
 		"BROKER_K8S_OIDC_ISSUER=" + cluster.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
+		rig.giveUp,
 	}
 	rig.repositories = []string{"BROKER_PROJECT_REPOSITORIES_URL=" + rig.dispatch.URL, "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE=" + tokenFile}
 	rig.access = []string{"BROKER_PROJECT_ACCESS_URL=" + rig.dispatch.URL, "BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile}

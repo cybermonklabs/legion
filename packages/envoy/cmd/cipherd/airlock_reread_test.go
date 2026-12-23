@@ -156,7 +156,9 @@ func startAirlockRereadWith(t *testing.T, extras airlockRereadExtras, hosts []st
 		resolve[i] = host + "=" + rereadBoundAddress
 	}
 	certFile, keyFile := airlockCAFiles(t)
-	broker := startBroker(t, brokerOptions{Env: append([]string{
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append([]string{
+		giveUp,
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",

@@ -115,6 +115,10 @@ type Config struct {
 	// restrictedDecider); nil is the wall clock, as cmd/cipherd leaves it. A test hands it a
 	// clocktest.Fake it moves past that wait, or to that bound rather than waiting the bound out.
 	Clock clock.Clock
+	// WaitArm replaces the bounds of the sign-in's reads of the provider, its discovery document,
+	// its key set and its code exchange, with a test's give-up (oidc.WithWaitArm). Production never
+	// sets it, and nil keeps those bounds.
+	WaitArm oidc.WaitArm
 }
 
 // Page is the approval page and its sign-in, whose methods are the broker's routes for them.
@@ -144,7 +148,7 @@ func New(cfg Config) (*Page, error) {
 	if cfg.Store == nil || cfg.Machine == nil {
 		return nil, errors.New("approval: the page needs the store and the request machine")
 	}
-	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain)
+	signIn := oidc.NewCodeFlow(cfg.SignIn.Issuer, cfg.SignIn.ClientID, cfg.SignIn.ClientSecret, cfg.SignIn.Domain, oidc.WithWaitArm(cfg.WaitArm))
 	if cfg.Clock != nil {
 		signIn.SpaceFailuresOn(cfg.Clock)
 	}

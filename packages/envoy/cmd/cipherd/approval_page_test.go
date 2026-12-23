@@ -43,9 +43,13 @@ const (
 // standing in for both the cluster's ServiceAccount token issuer (BROKER_K8S_OIDC_ISSUER) and the
 // person's sign-in provider (BROKER_SIGNIN_ISSUER, its code flow armed for the broker's own
 // client), the memory secrets file holding ada's human-tier secret, and the accounts the binary
-// lists: the service whose token login enrolls the pods, and Dispatch's server.
+// lists: the service whose token login enrolls the pods, and Dispatch's server. start starts the
+// broker brokerGivingUp answers, served with its giveUp line; binary, the ordinary build, runs the
+// starts that must be refused and the broker's subcommands.
 type approvalFixture struct {
 	binary     string
+	served     string
+	giveUp     string
 	issuer     *oidctest.Issuer
 	podKey     *oidctest.Key
 	signInKey  *oidctest.Key
@@ -74,6 +78,7 @@ func newApprovalFixture(t *testing.T) approvalFixture {
 		signInKey: issuer.PublishKey(t, "signin-key"),
 		secrets:   filepath.Join(t.TempDir(), "memory-secrets.json"),
 	}
+	f.served, f.giveUp = brokerGivingUp(t)
 	ciphertest.SignIn(issuer, f.signInKey)
 	content := `{"secrets": [
 		{"name": "` + testSecretsPrefix + `ada-deploy-key", "tags": {"owner": "` + ada + `", "tier": "human"}, "value": "` + approvalSecretValue + `"}
@@ -113,10 +118,10 @@ func (f approvalFixture) signInEnv() []string {
 	}
 }
 
-// start starts the binary with env on top of the base configuration on databaseURL.
+// start starts the give-up broker with env on top of the base configuration on databaseURL.
 func (f approvalFixture) start(t *testing.T, databaseURL, publicURL string, env ...string) *brokerProcess {
 	t.Helper()
-	return startBroker(t, brokerOptions{Binary: f.binary, Env: append(f.baseEnv(databaseURL, publicURL), env...)})
+	return startBroker(t, brokerOptions{Binary: f.served, Env: append(append(f.baseEnv(databaseURL, publicURL), f.giveUp), env...)})
 }
 
 // pods is a podclient.Pods on base, the one way every broker here is asked for a secret.

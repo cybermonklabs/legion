@@ -234,7 +234,8 @@ func TestAListenerOnAVMIntrospectsWithItsGoogleIdentity(t *testing.T) {
 	for _, setting := range []string{"BROKER_VM_SERVICES", "BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES", "BROKER_VM_EXCHANGE_ACCOUNTS"} {
 		env = append(env, setting+"=")
 	}
-	broker := startBroker(t, brokerOptions{Env: env})
+	binary, giveUp := brokerGivingUp(t)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.Await(t, "token exchange")
 	live := newPlainBroker(broker.Addr)
 
