@@ -304,7 +304,7 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 	if err != nil || len(buildRuns) != 1 || builtErr != nil || forgedErr != nil {
 		t.Fatalf("install = %q, %v, after %d build runs (the build's pair read: %v; the forgery after the run: %v); want the install to land over the forged pair", told, err, len(buildRuns), builtErr, forgedErr)
 	}
-	manifest, check := sha256sumLineDigest(t, dir, ManifestFiles), filepath.Join(dir, checkName)
+	manifest, check := sha256sumLineDigest(t, dir, ManifestFiles(tag)), filepath.Join(dir, checkName)
 
 	t.Run("the pair told and landed is the build's, not the forged one", func(t *testing.T) {
 		if told == tag+":"+forgedDigest {
@@ -365,7 +365,7 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	program := bytecodeProgram("deployment", 0)
 	body := bytecodeServed(t, python, program, filepath.Join(t.TempDir(), "builds"))
 	members := membersOf(t, body)
-	manifest, err := Manifest(func(name string) ([]byte, error) {
+	manifest, err := Manifest(tag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, fs.ErrNotExist
@@ -418,7 +418,7 @@ func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
 	if launcher, err := os.ReadFile(filepath.Join(dir, checkName)); err != nil || string(launcher) != swapped {
 		t.Fatalf("the install's %s is not the swapped launcher (%v), so the refusal below proves nothing", checkName, err)
 	}
-	landed := sha256sumLineDigest(t, dir, ManifestFiles)
+	landed := sha256sumLineDigest(t, dir, ManifestFiles(tag))
 	if landed == manifest {
 		t.Fatalf("the install with the swapped launcher has the served check's manifest digest %s", manifest)
 	}

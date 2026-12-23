@@ -215,7 +215,7 @@ func bytecodeInstall(t *testing.T, python, program string) (dir, bytecode, manif
 	if err != nil {
 		t.Fatalf("install of the stand-in check: %v", err)
 	}
-	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles), builds, build
+	return dir, bytecode, sha256sumLineDigest(t, dir, ManifestFiles(theTag)), builds, build
 }
 
 // bytecodeFile is one entry of a directory as the stand-in lists it.
@@ -383,7 +383,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 				t.Fatalf("the module ran with __cached__ %v, compiled=%v; want %s and nothing compiled", run.Cached, run.Compiled, want)
 			}
 			want := map[string]bytecodeFile{".": {Mode: 0o700, Dir: true}, checkName: {Mode: 0o500}, bytecodeDir: {Mode: 0o700, Dir: true}}
-			for _, name := range append(slices.Clone(ManifestFiles[1:]), pairNames...) {
+			for _, name := range append(ManifestFiles(theTag)[1:], pairNames...) {
 				want[name] = bytecodeFile{Mode: 0o400}
 			}
 			if got := slices.Sorted(maps.Keys(run.Before)); !slices.Equal(got, slices.Sorted(maps.Keys(want))) {
@@ -418,7 +418,7 @@ func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(
 		if len(runs) != 1 || runs[0].Cached != nil || !runs[0].Compiled {
 			t.Fatalf("the check ran %+v, want once, compiled from source with __cached__ None", runs)
 		}
-		want := slices.Sorted(slices.Values(append([]string{"."}, ManifestFiles...)))
+		want := slices.Sorted(slices.Values(append([]string{"."}, ManifestFiles(theTag)...)))
 		if got := slices.Sorted(maps.Keys(runs[0].Before)); !slices.Equal(got, want) {
 			t.Fatalf("the copy held %q, want the four files alone", got)
 		}
