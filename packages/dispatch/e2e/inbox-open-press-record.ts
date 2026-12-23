@@ -368,6 +368,29 @@ export const COMMENT_KINDS: Readonly<Record<PressKind, boolean>> = {
   "unanchored-document-comment": true,
 };
 
+/** Whether a kind's row opens an ask, whose result draws the ask's question, its options and its
+ *  thread from `GET /api/v1/asks/{id}`. */
+export const ASK_KINDS: Readonly<Record<PressKind, boolean>> = {
+  agent: false,
+  "answered-ask": true,
+  approval: true,
+  decision: true,
+  "decision-reply": true,
+  "document-comment": false,
+  "issue-comment": false,
+  "issue-message": false,
+  "open-ask": true,
+  "retired-decision": true,
+  "spec-comment": false,
+  "unanchored-document-comment": false,
+};
+
+/** The ask a row of `kind` opens: the row's ID, less the `reply:` of an answered ask's or a
+ *  decision's Reply row; null for a kind whose row opens no ask. */
+export function askOfRow(kind: PressKind, row: string): string | null {
+  return ASK_KINDS[kind] ? row.replace(/^reply:/, "") : null;
+}
+
 /** The kinds whose history is one thread, each held to a figure of production's longest such
  *  thread in replies: the long issue comment thread and agent conversation, the answered ask's
  *  thread, and the kinds production gave no figure for until one is measured. A comment kind on a
@@ -621,6 +644,37 @@ export interface ResultSnapshot {
    *  identifier, in view and demanded (the shared rules), and was painted in view. Absent from a
    *  record made before the page kept them. */
   readonly ending?: readonly MarkEndEntry[];
+  /** At the page's mark alone (`MARK_HOLDERS_SCRIPT`): every element in view and demanded there
+   *  (the shared rules), painted or not, that carried an Inbox open's identifier of the newest
+   *  generation in the page, wherever it stood, or stood in the result and a holder kind's
+   *  candidate selector names, tagged or not. Absent from a record made before the page kept them. */
+  readonly holders?: readonly HolderAtMark[];
+  /** At the page's mark alone: every post of the result (a thread's turn or an ask's reply) in view
+   *  there. Absent from a record made before the page kept them. */
+  readonly posts?: readonly PostAtMark[];
+}
+
+/** One element the page kept at its mark (`ResultSnapshot.holders`): the part of
+ *  `INBOX_OPEN_HOLDER_KINDS` whose candidate selector names it (null where none does), its tag, all
+ *  its words, uncut; for an element carrying an Inbox open's identifier, whether it held those same
+ *  words when it, or an element around it, last went into the page (null for any other, whose
+ *  paint nothing times); the post it stands in (the turn's or the reply's ID; null outside every
+ *  post); and whether it stands in an ask's question (`[data-ask-question]`). */
+export interface HolderAtMark {
+  readonly part: string | null;
+  readonly tag: string;
+  readonly words: string;
+  readonly whole: boolean | null;
+  readonly post: string | null;
+  readonly question: boolean;
+}
+
+/** A post of the result in view at the page's mark (`ResultSnapshot.posts`): its ID, and how many
+ *  elements in it, in the page, a holder kind other than the byline's names: none where the post
+ *  held its byline alone. */
+export interface PostAtMark {
+  readonly id: string;
+  readonly body: number;
 }
 
 /** One element entry the page kept at its mark: its identifier and paint time (page clock), its
@@ -714,6 +768,110 @@ function installMarkEnd(
 export const MARK_END_SCRIPT = `(${installMarkEnd.toString()})(window, ${JSON.stringify(
   INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }) => ({ part, selector: candidate }))
 )}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()});`;
+
+/** What stands for a post of a result: a thread's turn, or an ask's reply in an Inbox scope. */
+const POST_SELECTOR = "[data-inbox-thread-turn], [data-inbox-ask-reply]";
+
+/**
+ * Installs `window.__markHolders(target)` in `page`, which the recorder calls at each of the
+ * page's marks. From the page's navigation it keeps, for every element carrying an `elementtiming`
+ * as it or an element around it goes into the page, all its words then, as
+ * `inbox-open-completion-page.ts` keeps them. At a mark it gives every element in view and
+ * demanded by the shared rules (`shown`, `demanded`), painted or not, that carries an Inbox open's
+ * identifier of the newest generation in the page, wherever it stands, or stands in the result
+ * `target` names and a holder kind's candidate selector (`holders`) names, tagged or not: with the
+ * part `holders` names it by, all its words, whether it held the same words when it last went into
+ * the page where it carries an Inbox open's identifier, the post it stands in (`post`, a
+ * `POST_SELECTOR`), and whether it stands in an ask's question. It gives as well each post of the
+ * result in view, with how many elements in it a holder kind other than the byline's names. It
+ * reads the page alone. Serialized into the page, so it names nothing outside itself and its
+ * arguments.
+ */
+function installMarkHolders(
+  page: Window & typeof globalThis,
+  holders: readonly { readonly part: string; readonly selector: string }[],
+  shown: (element: Element) => boolean,
+  demanded: (element: Element) => boolean,
+  post: string
+): void {
+  const wordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
+  const inserted = new WeakMap<Element, string>();
+  const take = (records: readonly MutationRecord[]) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof page.Element)) continue;
+        const tagged = node.hasAttribute("elementtiming") ? [node] : [];
+        for (const element of [...tagged, ...node.querySelectorAll("[elementtiming]")]) {
+          inserted.set(element, wordsOf(element));
+        }
+      }
+    }
+  };
+  const observer = new page.MutationObserver(take);
+  observer.observe(page.document, { childList: true, subtree: true });
+  const postOf = (element: Element): string | null => {
+    const around = element.closest(post);
+    return (
+      around?.getAttribute("data-inbox-thread-turn") ??
+      around?.getAttribute("data-inbox-ask-reply") ??
+      null
+    );
+  };
+  const named = holders.map(({ selector }) => selector).join(", ");
+  const body = holders
+    .filter(({ part }) => part !== "byline")
+    .map(({ selector }) => selector)
+    .join(", ");
+  const markHolders = (target: string): Pick<ResultSnapshot, "holders" | "posts"> => {
+    take(observer.takeRecords());
+    const opens = [...page.document.querySelectorAll('[elementtiming^="inbox-open:"]')]
+      .map((element) => ({
+        element,
+        generation: Number(element.getAttribute("elementtiming")?.split(":")[1]),
+      }))
+      .filter(({ generation }) => Number.isFinite(generation));
+    const newest = Math.max(...opens.map(({ generation }) => generation));
+    const found = new Set(
+      opens.filter(({ generation }) => generation === newest).map(({ element }) => element)
+    );
+    const posts = new Set<Element>();
+    for (const result of page.document.querySelectorAll(target)) {
+      if (result.matches(named)) found.add(result);
+      for (const each of result.querySelectorAll(named)) found.add(each);
+      if (result.matches(post)) posts.add(result);
+      for (const each of result.querySelectorAll(post)) posts.add(each);
+    }
+    return {
+      holders: [...found]
+        .filter((element) => shown(element) && demanded(element))
+        .map((element) => {
+          const words = wordsOf(element);
+          return {
+            part: holders.find(({ selector }) => element.matches(selector))?.part ?? null,
+            post: postOf(element),
+            question: element.closest("[data-ask-question]") !== null,
+            tag: element.localName,
+            whole:
+              element.getAttribute("elementtiming")?.startsWith("inbox-open:") === true
+                ? inserted.get(element) === words
+                : null,
+            words: words.trim(),
+          };
+        }),
+      posts: [...posts]
+        .filter((each) => shown(each))
+        .map((each) => ({ body: each.querySelectorAll(body).length, id: postOf(each) ?? "" })),
+    };
+  };
+  Object.assign(page, { __markHolders: markHolders });
+}
+
+/** The source text that installs `window.__markHolders` (`installMarkHolders`) with the candidate's
+ *  holder selectors, the shared in-view and demand rules and what stands for a post, for an init
+ *  script, which runs before the page's own scripts. */
+export const MARK_HOLDERS_SCRIPT = `(${installMarkHolders.toString()})(window, ${JSON.stringify(
+  INBOX_OPEN_HOLDER_KINDS.map(({ candidate, part }) => ({ part, selector: candidate }))
+)}, ${inboxOpenInView.toString()}, ${inboxOpenDemanded.toString()}, ${JSON.stringify(POST_SELECTOR)});`;
 
 /** What the pane showed at the bound, for a press with no measured mark. A record from before the
  *  bound kept its card evidence has neither `card` nor `cardInView`. */
@@ -918,9 +1076,14 @@ export async function drainResponseBodies(reads: (() => Promise<void>)[]): Promi
 
 /** The seed as `seed.json` holds it: beside the seed, the reply IDs of each answered ask's row,
  *  and of each row of a known thread figure (`PressSeed.threads`) that names no members, as
- *  `GET /api/v1/asks/{id}` answered them once the seed was written, oldest first. */
+ *  `GET /api/v1/asks/{id}` answered them once the seed was written, oldest first; and `texts`, the
+ *  words of each block (`blockWords`) of each post of each pressed row's thread, by the post's ID,
+ *  and of each pressed ask's question with each of its options' labels, by the ask's ID, as the
+ *  reader's reads with display trees answered them once the seed was written. A seed recorded
+ *  before it kept its texts has none. */
 export type RecordedSeed = PressSeed & {
   readonly askThreads: Readonly<Record<string, readonly string[]>>;
+  readonly texts: Readonly<Record<string, readonly string[]>>;
 };
 
 // --- the insertion probe -----------------------------------------------------------------------
@@ -1721,6 +1884,86 @@ function treeWords(node: unknown): string {
   }
   const content = field(node, "content");
   return Array.isArray(content) ? content.map(treeWords).join(" ") : "";
+}
+
+/** The node types of a display tree that the page draws each as one holder of words: a paragraph, a
+ *  heading, a code block, a list item, a table's header or body cell, and front matter. */
+const BLOCK_TYPES: Readonly<Record<string, true>> = {
+  code_block: true,
+  frontmatter: true,
+  heading: true,
+  list_item: true,
+  paragraph: true,
+  table_cell: true,
+  table_header: true,
+};
+
+/** The text of a display tree's node as its element's text reads it: its text runs joined as they
+ *  stand, with nothing between them. */
+function runText(node: unknown): string {
+  if (field(node, "type") === "text") {
+    const text = field(node, "text");
+    return typeof text === "string" ? text : "";
+  }
+  const content = field(node, "content");
+  return Array.isArray(content) ? content.map(runText).join("") : "";
+}
+
+/** The words of each block of a display tree (`BLOCK_TYPES`), with spaces collapsed, as
+ *  `MARK_HOLDERS_SCRIPT` reads a holder's words. */
+function blockWords(tree: unknown): string[] {
+  const blocks: string[] = [];
+  const walk = (node: unknown): void => {
+    const type = field(node, "type");
+    if (typeof type === "string" && BLOCK_TYPES[type] === true) {
+      blocks.push(runText(node).replace(/\s+/g, " ").trim());
+    }
+    const content = field(node, "content");
+    if (Array.isArray(content)) for (const child of content) walk(child);
+  };
+  walk(tree);
+  return blocks;
+}
+
+/** The display tree of every post a read's body holds, by the post's ID: each object with a string
+ *  `id` and a `body_tree`, wherever it stands (a thread's root and replies, a list's comments, a
+ *  read of several records' items). It walks into no display tree. */
+function displayTreesOf(body: unknown): Map<string, unknown> {
+  const trees = new Map<string, unknown>();
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const each of value) walk(each);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const id = field(value, "id");
+    const tree = field(value, "body_tree");
+    if (typeof id === "string" && tree !== undefined && tree !== null) trees.set(id, tree);
+    for (const [key, inner] of Object.entries(value)) if (!key.endsWith("_tree")) walk(inner);
+  };
+  walk(body);
+  return trees;
+}
+
+/** `RecordedSeed.texts` of a read with display trees: the words of each block of each post the
+ *  read holds (`displayTreesOf`) by the post's ID, and, for an ask's read (`GET
+ *  /api/v1/asks/{id}`), those of its question's blocks and each option's label by the ask's ID. */
+export function seededTextsOf(body: unknown): [string, string[]][] {
+  const texts = [...displayTreesOf(body)].map(([id, tree]): [string, string[]] => [
+    id,
+    blockWords(tree),
+  ]);
+  const ask = field(body, "ask");
+  const id = field(ask, "id");
+  const question = field(ask, "question_tree");
+  if (typeof id !== "string" || question === undefined || question === null) return texts;
+  const options = field(ask, "options");
+  const labels = (Array.isArray(options) ? options : []).flatMap((option) => {
+    const tree = field(option, "label_tree");
+    const label = tree === undefined || tree === null ? field(option, "label") : runText(tree);
+    return typeof label === "string" ? [label.replace(/\s+/g, " ").trim()] : [];
+  });
+  return [...texts, [id, [...blockWords(question), ...labels]]];
 }
 
 /** The thread an answer of `GET /api/v1/asks/{id}` holds, or null for a body that holds none. */

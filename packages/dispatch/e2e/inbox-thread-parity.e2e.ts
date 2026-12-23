@@ -58,6 +58,7 @@ import {
   orphanAnchor,
   type ParityThread,
   type SeedKind,
+  seedDecisionPair,
   seedDecisionState,
   seedThreadParity,
   threadDocument,
@@ -87,6 +88,7 @@ import {
   readAskMenu,
   readDecisionMenu,
   replyBlocks,
+  type StageHooks,
   showReplyBox,
   threadSelector,
   updateDelay,
@@ -315,6 +317,119 @@ for (const state of DECISION_STATES) {
     }
   });
 }
+
+/**
+ * Holds, from the page's first load, each read of the decision `thread`'s readiness sent after
+ * `arm`, until its press has drawn its block, in the document the pane already draws, as the
+ * selected result: the block is found before the readiness answers and draws its own card, as
+ * when the editor still drawn from another decision's open finds it first. `arm` also starts a
+ * watch of the pane's early stage, which `earlyDrawn` reads.
+ */
+async function holdReadinessUntilBlock(
+  page: Page,
+  thread: ParityThread,
+  artifactId: string
+): Promise<{ arm: () => Promise<void>; earlyDrawn: () => Promise<boolean>; hooks: StageHooks }> {
+  const gate = Promise.withResolvers<void>();
+  let armed = false;
+  let seen = 0;
+  const path = `/api/v2/artifacts/${artifactId}/blocks/${thread.block}/readiness`;
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (!armed || route.request().method() !== "GET") return route.fallback();
+      seen += 1;
+      await gate.promise;
+      return route.fallback();
+    }
+  );
+  return {
+    arm: async () => {
+      armed = true;
+      await page.evaluate(() => {
+        const host = window as Window & { __parityEarly?: boolean };
+        host.__parityEarly = false;
+        const look = () => {
+          if (document.querySelector("[data-inbox-pane-early]") !== null) host.__parityEarly = true;
+        };
+        look();
+        new MutationObserver(look).observe(document, {
+          attributeFilter: ["data-inbox-pane-early"],
+          attributes: true,
+          childList: true,
+          subtree: true,
+        });
+      });
+    },
+    earlyDrawn: () =>
+      page.evaluate(() => (window as Window & { __parityEarly?: boolean }).__parityEarly === true),
+    hooks: {
+      beforeMark: async () => {
+        await expect
+          .poll(() => seen, { message: "the press reads its decision's readiness" })
+          .toBeGreaterThan(0);
+        await expect(
+          inboxPane(page).locator(
+            `[data-document-drawn="true"] [data-dispatch-ask-block="${thread.block}"][data-inbox-decision="${thread.id}"]`
+          ),
+          "with its readiness held, the drawn document holds the pressed decision's block as the result"
+        ).toHaveCount(1);
+        await nextFrames(page);
+        gate.resolve();
+      },
+    },
+  };
+}
+
+// SLOW(>=2s): an issue with two decisions is seeded, the first is opened until placed, and a candidate's press of the second holds its readiness until the drawn document holds its block.
+test("decision: a second decision pressed in the document the pane already draws, its block found before its readiness answers, shows the base's completed decision, its header, question, footer and menu at its mark and once placed", async ({
+  page,
+}, info) => {
+  const {
+    decoy,
+    document,
+    seed,
+    threads: [first, second],
+  } = await seedDecisionPair();
+  const key = "decision/pair/second";
+  const records: StagedParityRecord[] = [];
+  try {
+    await holdReadMarks(page);
+    await enableOpenMarks(page);
+    // Only a candidate reads the readiness an early form waits on; the base draws the block the
+    // drawn document holds, which is the expected result of both captures.
+    const held =
+      PARITY_BUILD === "candidate"
+        ? await holdReadinessUntilBlock(page, second, document)
+        : undefined;
+    // The page opens at the decoy, so neither decision is drawn before its press.
+    await page.goto(`/?assignee=everyone&item=${encodeURIComponent(decoy.row)}`);
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", decoy.row);
+    for (const thread of [first, second])
+      await expect(inboxList(page).locator(`[data-inbox-row="${thread.row}"]`)).toHaveCount(1);
+    records.push(
+      ...setupRecords(key, await openThreadStages(page, seed, first), "decision/pair/first")
+    );
+    expectNoCandidateFailures(records);
+    await held?.arm();
+    records.push(
+      ...pressRecords(key, await openThreadStages(page, seed, second, undefined, held?.hooks))
+    );
+    expectNoCandidateFailures(records);
+    if (held !== undefined)
+      expect(
+        await held.earlyDrawn(),
+        "cannot decide: the pressed decision drew an early stage, so its block did not draw first"
+      ).toBe(false);
+    const menu = await readDecisionMenu(
+      page,
+      inboxPane(page).locator(`[data-dispatch-ask-block="${second.block}"]`)
+    );
+    records.push({ key: `${key}/menu`, evidence: { items: menu } });
+  } finally {
+    await writeParity(info, records);
+  }
+});
 
 /** Answers each GET of `path` with `status` from the page's first load, as a server failing that
  *  read would. */
