@@ -408,7 +408,7 @@ go_test_part(
 # Job test-x86_64: the comparison Job's preparation, jobs/compare-replay.sh --prepare-only and
 # jobs/prepare-diagnostics.sh, with stand-ins for the stack, psql and storage (no stack).
 # keep
-harness_test(
+tool_harness_test(
     name = "compare_prepare_test",
     src = "jobs/compare-prepare.test.sh",
     data = [
@@ -421,6 +421,7 @@ harness_test(
     ],
     deadline = 600,
     tags = ["x86_64"],
+    tools = ["tar"],
 )
 
 # keep
