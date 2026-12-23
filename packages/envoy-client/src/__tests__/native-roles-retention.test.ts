@@ -1761,6 +1761,9 @@ function receiptLog(standIn: RoleStandIn) {
       // The restore: a new identity and the stream back to tail 30, which holds copy 30 again; the
       // role service's position goes back to that tail, and a new copy 31 follows it.
       const tail = c30.sequence;
+      // Counted before the restore: the session can learn of the new identity, and report it, from
+      // an answer of its own that crosses the restore, before copy 31's frame.
+      const shownBefore = run.log.length;
       const identity = await cluster.replaceMailboxes();
       standIn.streamReplaced();
       // Fillers move the restored stream's sequence alone, up to just below copy 30's.
@@ -1773,7 +1776,6 @@ function receiptLog(standIn: RoleStandIn) {
       const c31 = await roleCopy(standIn, "31");
       expect([c31.sequence, c31.predecessor]).toEqual([tail + 1n, tail]);
       expect(c31.sequence).toBeLessThan(c35.sequence);
-      const shownBefore = run.log.length;
       await standIn.sendFrame(c31.sequence);
       await until(
         "the receipts of the restored 30 and of 31 completed",

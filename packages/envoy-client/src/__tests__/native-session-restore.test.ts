@@ -465,25 +465,39 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
       };
       const copy = await storeCopy(cluster, harness, REPLAY, { label: "handled" });
       await begin(REPLAY, host);
-      const before = await positionPast(REPLAY, copy.seq);
+      await positionPast(REPLAY, copy.seq);
       const replayed = await copyHeaders(cluster, REPLAY, { label: "replayed" });
-      const frame = catchupFrame(replayed.headers, BigInt(copy.seq + 1_000), BigInt(copy.seq), {
+      const replaySeq = copy.seq + 1_000;
+      const frame = catchupFrame(replayed.headers, BigInt(replaySeq), BigInt(copy.seq), {
         mailbox: sessionMailboxSubject(REPLAY.sid, REPLAY.ctx),
         identity: await cluster.mailboxStreamId(),
         requestId: randomId128(),
       });
-      harness.publish(
-        sessionLiveSubject(REPLAY.sid, REPLAY.ctx),
-        copyEnvelope(agentSubject("INFRA", REPLAY.sid), "replayed"),
-        { headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]) }
-      );
-      await until("the replay handled", () => seen.length === 2);
-      expect(seen[1]).toMatchObject({ replay: true, publicationDigest: replayed.digest });
-      // A later copy's position names it, and nothing moved for the replay in between.
-      const later = await storeCopy(cluster, harness, REPLAY, { label: "later" });
-      const after = await positionAt(REPLAY, later.seq);
-      expect(after.repeats).toBe(before.repeats);
-      expect(shown(stand, REPLAY.sid)).toEqual([copy.digest, replayed.digest, later.digest]);
+      const watch = await watchPosition(harness, REPLAY);
+      try {
+        harness.publish(
+          sessionLiveSubject(REPLAY.sid, REPLAY.ctx),
+          copyEnvelope(agentSubject("INFRA", REPLAY.sid), "replayed"),
+          { headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]) }
+        );
+        // The service can send a copy again (after an `unavailable` answer, say), so the row looks
+        // for the replay among the host's calls rather than counting them.
+        const replay = await until("the replay handled", () => seen.find((each) => each.replay));
+        expect(replay).toMatchObject({ publicationDigest: replayed.digest });
+        const later = await storeCopy(cluster, harness, REPLAY, { label: "later" });
+        await until("the later copy's write", () =>
+          watch.writes.find((write) => write.mailbox_seq === later.seq)
+        );
+        // Nothing moved for the replay: no write names its frame's sequence.
+        expect(
+          watch.writes.filter(
+            (write) => write.mailbox_seq === replaySeq || write.read_seq === replaySeq
+          )
+        ).toEqual([]);
+        expect(shown(stand, REPLAY.sid)).toEqual([copy.digest, replayed.digest, later.digest]);
+      } finally {
+        watch.stop();
+      }
     });
 
     test("the session exposes the admission profile and version its token answer decodes to, a pair other than the default, as data", async () => {

@@ -312,7 +312,9 @@ export interface NativeCluster {
   /**
    * Deletes ENVOY_NOTIFICATIONS and creates it again under a new identity, as a restore does: every
    * registration record is gone. With a catch-up service, the stream's durable is made again and
-   * the head source attached again. It returns the new identity once the new stream serves.
+   * the next epoch's head source attached, from the context records' first sequence, as a restore
+   * attaches it (`catchuptest.AttachHeadSource`). It returns the new identity once the new stream
+   * serves.
    */
   replaceNotifications(): Promise<string>;
   /**
@@ -770,6 +772,9 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   let seedRoute: RefusedPort | undefined;
   let containerRun = false;
   let admin: NatsConnection | undefined;
+  /** The epoch of the head source ENVOY_NOTIFICATIONS has now: the plan's first at the start, and
+   *  the next at each restore. */
+  let headEpoch = 1;
   let started = false;
   let stopped = false;
 
@@ -1139,16 +1144,38 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     await jetstream(connection).publish(plan.fanout_key, JSON.stringify(plan.fanout));
   }
 
-  /** Makes the plan's head source consumer where it is not yet made, and gives the target stream
-   *  its source in place of any it had, as `catchuptest.AttachHeadSource` does. */
-  async function attachHeadSource(plan: CatchupPlan, deadline: number): Promise<void> {
+  /**
+   * Makes epoch `epoch`'s head source consumer, from sequence `start` where given, unless it is
+   * made already, and gives the target stream its source in place of any it had, as
+   * `catchuptest.AttachHeadSource` does. The plan names its first epoch's consumer and deliver
+   * subject; another epoch's take its number in their place (`catchuptest.HeadSourceConsumer`,
+   * `HeadSourceDeliver`). An epoch's consumer has delivered every head before it, so a restored
+   * stream bound to it again would get them back only once nats-server retries that source.
+   */
+  async function attachHeadSource(
+    plan: CatchupPlan,
+    deadline: number,
+    epoch = 1,
+    start?: number
+  ): Promise<void> {
     const jsm = await manager(remaining(deadline));
     const { stream, consumer, target, source } = plan.head_source;
-    await created(`${stream}'s head source consumer`, deadline, () =>
-      jsm.consumers.add(stream, consumer)
+    const ofEpoch = (planned: string | undefined) => (planned ?? "").replace(/\d+$/, String(epoch));
+    const durable = ofEpoch(consumer.durable_name);
+    const deliver = ofEpoch(consumer.deliver_subject);
+    await created(`${stream}'s head source consumer ${durable}`, deadline, () =>
+      jsm.consumers.add(stream, {
+        ...consumer,
+        durable_name: durable,
+        deliver_subject: deliver,
+        ...(start === undefined ? {} : { opt_start_seq: start }),
+      })
     );
     const info = await jsm.streams.info(target);
-    await jsm.streams.update(target, { ...info.config, sources: [source] });
+    await jsm.streams.update(target, {
+      ...info.config,
+      sources: [{ ...source, consumer: { name: durable, deliver_subject: deliver } }],
+    });
   }
 
   /** Waits until `stream`'s info names a leader and each of its other replicas current. */
@@ -1417,7 +1444,8 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
             () => jsm.consumers.add(NOTIFICATIONS_STREAM, consumer)
           );
         }
-        await attachHeadSource(plan, deadline);
+        headEpoch += 1;
+        await attachHeadSource(plan, deadline, headEpoch, 1);
       }
       return identity;
     },
