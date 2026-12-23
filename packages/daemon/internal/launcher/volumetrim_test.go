@@ -185,6 +185,11 @@ func coverUnder(t *testing.T, root string) RoleCover {
 	t.Helper()
 	var cover RoleCover
 	for _, named := range roleCoverFlags {
+		// An optional directory, vwsd's admin directory, is a virtual-mode pod's alone: a case of
+		// one names it itself.
+		if named.optional {
+			continue
+		}
 		dir := filepath.Join(root, named.flag)
 		*named.at(&cover) = dir
 		mkdirFixture(t, dir)

@@ -164,10 +164,11 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 }
 
 // workspaceWork runs the read in the issue workspace, within the request's budget and the
-// container's context: Config.Workspace where a test names one, and otherwise the launcher's own
-// working directory, which the pod sets to the issue's workspace. An issue pod's launcher, which
-// runs a roles directory and starts each role in namespaces of its own, makes it in the read's own
-// namespace (workspaceReadInNamespace), over the cover a role's namespace is built over, so no
+// container's context: Config.Workspace where the pod or a test names one, and otherwise the
+// launcher's own working directory, which the pod sets to the issue's workspace. An issue pod's
+// launcher, which runs a roles directory and starts each role in namespaces of its own, makes it in
+// the read's own namespace (workspaceReadInNamespace), over the cover a role's namespace is built
+// over, so no
 // program jj or git runs sees what no role may; what the request asks for, the all-head read of a
 // disk a pause holds unused and the merged heads the read leaves out included, crosses to that
 // process on its command line (workspaceReadLaunch, WorkspaceRead), and an answer that does not
@@ -185,7 +186,7 @@ func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceW
 	}
 	budget := time.Duration(request.TimeoutMs) * time.Millisecond
 	if m.cfg.RolesDir != "" {
-		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, roleCoverFor(m.cfg.RolesDir), dir, request.Issue, budget, request.AllHeads, request.MergedHeads)
+		return workspaceReadInNamespace(ctx, m.guard, m.cfg.MicroVM, m.cfg.cover(), dir, request.Issue, budget, request.AllHeads, request.MergedHeads)
 	}
 	home, err := os.MkdirTemp("", "legion-workspace-read-")
 	if err != nil {
@@ -400,12 +401,18 @@ func WorkspaceRead(cover RoleCover, microVM bool, dir, issue string, budget time
 // mergedHeads, the final heads of the issue's merged pull requests, and their ancestors. The read's
 // own namespace starts each command in the role's own unprivileged user namespace
 // (nestedReadStarter, in WorkspaceRead); a single-role launcher through its pid guard.
+//
+// A virtual workspace that workspace-init's fallback linked to a checkout is guarded as that
+// checkout (fallbackCheckout), since the guards refuse every link in the layout, but jj still runs
+// on dir itself: the shim makes each task's working copy beside the workspace its role was told
+// (workspace.TaskDir of LEGION_WORKSPACE), so the record finds them beside dir, not beside the
+// checkout.
 func readWith(ctx context.Context, start procgroup.Starter, dir, issue, home string, budget time.Duration, allHeads bool, mergedHeads []string) (string, bool, []string, error) {
 	jj, err := exec.LookPath("jj")
 	if err != nil {
 		return "", false, nil, fmt.Errorf("launcher: jj is not on PATH (%s); no jj to read the workspace with", os.Getenv("PATH"))
 	}
-	if err := guardRead(dir); err != nil {
+	if err := guardRead(fallbackCheckout(dir)); err != nil {
 		return "", false, nil, err
 	}
 	if err := os.WriteFile(filepath.Join(home, readUserConfig), nil, 0o600); err != nil {
