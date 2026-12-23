@@ -1,6 +1,10 @@
 load("//bazel/bun:defs.bzl", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
+_SEND_SRC = "src/send-arguments.ts"
+
+_SEND_BIN = "bin/envoy-send.ts"
+
 _PACKAGE = glob(
     [
         ".claude-plugin/**",
@@ -14,7 +18,7 @@ _PACKAGE = glob(
         "src/**",
         "tsconfig.json",
     ],
-    exclude = ["**/*.test.ts"],
+    exclude = ["**/*.test.ts", _SEND_SRC],
 )
 
 _BUILD_SOURCES = _PACKAGE + [
@@ -40,7 +44,7 @@ _RUNTIME = glob(
         "hooks/**",
         "src/**",
     ],
-    exclude = ["**/*.test.ts"],
+    exclude = ["**/*.test.ts", _SEND_BIN, _SEND_SRC],
 ) + [
     "package.json",
     "tsconfig.json",
@@ -113,6 +117,7 @@ bun_script_test(
     name = "typecheck",
     size = "small",
     data = _TEST_DATA + _BUILD_SOURCES + glob(["**/*.test.ts"]) + [
+        _SEND_SRC,
         "//packages/contracts:api_documents",
     ],
     tags = ["resources:memory:1200"],
@@ -183,7 +188,7 @@ bun_test(
         ["**/*.test.ts"],
         exclude = _SPECIAL_TESTS + _CODEX_TESTS + _CHANNEL_TESTS,
     ),
-    data = _TEST_DATA + _BUILD_SOURCES,
+    data = _TEST_DATA + glob(["skills/dispatch-first/**"]) + [_SEND_BIN, _SEND_SRC],
     script = "test:main",
     tags = ["cpu:4"],
     tmpdir_left_empty = True,
@@ -345,6 +350,7 @@ bun_script_test(
         "AGENTS.md",
         "ARCHITECTURE.md",
         "README.md",
+        _SEND_SRC,
         "scripts/check-packed-skills.sh",
         "scripts/pack-skills.sh",
         "tests/pack-check.sh",
@@ -409,10 +415,7 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
-        "//packages/envoy-client:srcs",
-        "//packages/pi-shared:srcs",
-    ],
+    srcs = _RUNTIME,
     visibility = [
         "//packages/envoy-client:__pkg__",
         "//packages/pi-envoy:__pkg__",
@@ -421,13 +424,9 @@ filegroup(
 
 filegroup(
     name = "callout_plugin",
-    srcs = [
-        ":channel_server",
+    srcs = _BUILD_SOURCES + [
         "//:.agents/plugins/marketplace.json",
         "//:bun_install_inputs",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/envoy-client:dispatch_cli",
-        "//scripts:third-party-notices.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
