@@ -18,6 +18,7 @@ go_library(
         "design_news_told.go",
         "fact_gate.go",
         "fleet_alerts.go",
+        "flow_holds.go",
         "gateway_class.go",
         "idle.go",
         "inflight.go",

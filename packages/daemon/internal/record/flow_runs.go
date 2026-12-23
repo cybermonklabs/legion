@@ -91,7 +91,7 @@ func (s *Postgres) EndFlowRun(ctx context.Context, tx pgx.Tx, issue Issue, at ti
 		return fmt.Errorf("end flow run of %s: %w", issue.Key, err)
 	}
 	if tag.RowsAffected() != 0 {
-		noteRecordWrite(ctx)
+		noteFlowOpportunity(ctx)
 	}
 	if err := s.SetFlowRestartOwed(ctx, tx, issue.Key, false); err != nil {
 		return err
@@ -107,7 +107,7 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 		return fmt.Errorf("end flow runs of tree %s: %w", root.Tree, err)
 	}
 	if tag.RowsAffected() != 0 {
-		noteRecordWrite(ctx)
+		noteFlowOpportunity(ctx)
 	}
 	cleared, err := tx.Exec(ctx, `update issues set flow_restart_owed=false where project=$1 and tree=$2 and flow_restart_owed`, root.Project, root.Tree)
 	if err != nil {
@@ -178,6 +178,6 @@ func (s *Postgres) DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issu
 	if tag.RowsAffected() == 0 {
 		return false, nil
 	}
-	noteRecordWrite(ctx)
+	noteFlowOpportunity(ctx)
 	return true, nil
 }

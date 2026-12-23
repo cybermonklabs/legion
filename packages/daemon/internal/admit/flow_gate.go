@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type flowConfig struct {
@@ -35,6 +37,10 @@ type flowPassGate struct {
 func (a *Admission) readFlowGate(ctx context.Context, tx pgx.Tx, at time.Time) (*flowPassGate, error) {
 	if len(a.flow.targets) == 0 {
 		return nil, nil
+	}
+	holds, err := store.FlowHoldsTx(ctx, tx, a.project)
+	if err != nil || !holds {
+		return nil, err
 	}
 	var reasons map[string][]string
 	if a.flow.reasons != nil {
@@ -134,4 +140,32 @@ func (a *Admission) FlowPendingIssues() []string {
 		keys = append(keys, key)
 	}
 	return keys
+}
+
+func (a *operation) changeFlowHolds(ctx context.Context, tx pgx.Tx, change intake.FlowHoldsChanged) ([]string, *intake.Refusal, error) {
+	if err := store.RecordFlowHoldsTx(ctx, tx, a.project, change.Holds, change.By, change.Reason, change.At); err != nil {
+		return nil, nil, err
+	}
+	_, released, err := a.promote(ctx, tx)
+	return released, nil, err
+}
+
+// PromoteFlowWrites completes an exclusive repository-follow transaction, which does not have
+// an intake handler chain. It pays one pass for the whole batch if any correction moved a run.
+func (a *Admission) PromoteFlowWrites(ctx context.Context, tx pgx.Tx) error {
+	if !record.TakeFlowOpportunity(ctx) {
+		return nil
+	}
+	ctx = a.OpenFact(ctx)
+	ctx = context.WithValue(ctx, factReadsKey{}, new(int))
+	op := operation{Admission: a, fact: factRun{name: "repository follow", began: a.now()}}
+	_, released, err := op.promoteWritten(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := op.endPass(ctx, tx, released, false, true); err != nil {
+		return err
+	}
+	op.endFact(ctx)
+	return a.SettleFact(ctx, tx)
 }

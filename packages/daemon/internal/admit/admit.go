@@ -428,6 +428,13 @@ func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if record.TakeFlowOpportunity(ctx) && op.fact.pass == nil && refusal == nil {
+		_, more, err := op.promoteWritten(ctx, tx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		released = append(released, more...)
+	}
 	block := op.last != nil
 	switch fact.(type) {
 	case intake.ControllerTick, intake.LingerDeadline:
@@ -704,6 +711,9 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		_, returned, err := a.promoteWritten(ctx, tx)
 		return returned, nil, err
+	}
+	if changed, ok := fact.(intake.FlowHoldsChanged); ok {
+		return a.changeFlowHolds(ctx, tx, changed)
 	}
 	if changed, ok := fact.(intake.P0BoundChanged); ok {
 		// The bound is written before the pass, in the fact's own transaction, so this very pass

@@ -321,14 +321,24 @@ func (s *Postgres) CorrectIssueRepository(ctx context.Context, tx pgx.Tx, key, r
 	if !strings.EqualFold(repo, githubRepo) {
 		return false, fmt.Errorf("correct the repository of %s: GitHub's spelling %s names another repository than %s", key, githubRepo, repo)
 	}
-	tag, err := tx.Exec(ctx, `update issues set repo = $2, default_branch = $3, github_repo = $4,
+	var openRun bool
+	err := tx.QueryRow(ctx, `update issues set repo = $2, default_branch = $3, github_repo = $4,
 		repo_before = repo, repo_corrected_at = $5, repo_change_pending = '', repo_change_reason = ''
-		where key = $1 and repo <> $2 and repo <> ''`, key, repo, defaultBranch, githubRepo, at)
+		where key = $1 and repo <> $2 and repo <> ''
+		returning exists (select 1 from flow_runs r where r.project=issues.project and r.issue=$1 and r.ended_at is null)`,
+		key, repo, defaultBranch, githubRepo, at).Scan(&openRun)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("correct the repository of %s: %w", key, err)
 	}
-	noteRowsWritten(ctx, tag)
-	return tag.RowsAffected() == 1, nil
+	if openRun {
+		noteFlowOpportunity(ctx)
+	} else {
+		noteRecordWrite(ctx)
+	}
+	return true, nil
 }
 
 func (s *Postgres) NoteIssueRepositoryChange(ctx context.Context, tx pgx.Tx, key string, change *RepositoryChange) error {

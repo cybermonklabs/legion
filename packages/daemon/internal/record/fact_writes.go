@@ -17,7 +17,8 @@ type issueWrites struct {
 	seen  map[string]bool
 	// records is whether a write matched a row of a record admission reads that IssuesWritten
 	// does not name (RecordsWritten).
-	records bool
+	records         bool
+	flowOpportunity bool
 }
 
 // WithIssueWrites answers ctx in which the store keeps each issue a write touches — its record
@@ -71,6 +72,22 @@ func noteRecordWrite(ctx context.Context) {
 	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
 		writes.records = true
 	}
+}
+
+func noteFlowOpportunity(ctx context.Context) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		writes.records, writes.flowOpportunity = true, true
+	}
+}
+
+// TakeFlowOpportunity reports whether this transaction wrote an end, delivery or correction
+// that needs an admission pass. A second reader of the same writes must not repeat the pass.
+func TakeFlowOpportunity(ctx context.Context) bool {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok && writes.flowOpportunity {
+		writes.flowOpportunity = false
+		return true
+	}
+	return false
 }
 
 // noteRowsWritten is noteRecordWrite for a statement that matched rows (PostgreSQL's count of the

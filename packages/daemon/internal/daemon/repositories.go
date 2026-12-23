@@ -3421,6 +3421,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
 	if err := store.TransactScoped(writing, w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+		ctx = record.WithIssueWrites(ctx)
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)
@@ -3434,6 +3435,9 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 			if err := w.engine.ApplyRepositoryChange(ctx, tx, *stored, issue); err != nil {
 				return fmt.Errorf("have %s follow the repository Dispatch resolves it to: %w", issue.Key, err)
 			}
+		}
+		if w.admission != nil {
+			return w.admission.PromoteFlowWrites(ctx, tx)
 		}
 		return nil
 	}); err != nil {
