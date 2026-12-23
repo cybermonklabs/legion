@@ -489,11 +489,13 @@ func TestARacingReRegistrationOfARetiredListedContextKeepsEveryEntry(t *testing.
 }
 
 // Sixty registrations on twenty replicas stay below the stream's batch limit (case 33, ninth run):
-// sixty registrations of different sessions across twenty replicas are held at their commits until
-// all have reached them and then sent at once, with every commit held at its replica's pinned
-// connection once sent, so each batch a replica opens stays open. No replica opens more than two
-// batches, none is refused for the stream's limit of open batches, so no replica sends a batch again
-// for it, and every registration commits once the commits are released.
+// sixty registrations of different sessions across twenty replicas each store their topic's text
+// and index keys in a batch of its own, which commits, then are held at their commits until all
+// have reached them and sent at once, with every commit batch held at its replica's pinned
+// connection once sent (its last message, the head, withheld), so each commit batch a replica opens
+// stays open. No replica opens more than two batches, none is refused for the stream's limit of open
+// batches, so no replica sends a batch again for it, and every registration commits once the
+// commits are released.
 func TestSixtyRegistrationsOnTwentyClientsStayBelowTheBatchLimit(t *testing.T) {
 	const replicas, registrations = 20, 60
 	var sessions []string
@@ -511,7 +513,6 @@ func TestSixtyRegistrationsOnTwentyClientsStayBelowTheBatchLimit(t *testing.T) {
 		p := r.start(name, i%3, replicaConfig{logger: slog.New(slog.NewJSONHandler(lines, nil)), hooks: catchup.Hooks{RecordWriting: gate.hook(name)}})
 		all = append(all, p)
 		logs = append(logs, lines)
-		holds = append(holds, p.pinned.Withhold("", "Nats-Batch-Commit"))
 	}
 	release := func() {
 		for _, held := range holds {
@@ -527,6 +528,13 @@ func TestSixtyRegistrationsOnTwentyClientsStayBelowTheBatchLimit(t *testing.T) {
 		contexts = append(contexts, c)
 		requests = append(requests, acknowledged(t, c, alphaTopic))
 		subjects = append(subjects, c.contextSubject())
+	}
+	// A registration's text batch ends before its commit batch opens; only the commit batch, whose
+	// last message is the head, is held.
+	for _, p := range all {
+		for _, c := range contexts {
+			holds = append(holds, p.pinned.Withhold(catchuptest.HeadKey(t, c.sid, c.ctx), "Nats-Batch-Commit"))
+		}
 	}
 	gate.arm(subjects)
 	var answers []<-chan asked[registrationReply]
