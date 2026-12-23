@@ -1119,6 +1119,7 @@
       "api.writeIssueAttempt",
       "api.writeIssueStep",
       "api.writeMarksIn",
+      "api.writeNewIssueSettings",
       "api.writeNodeStateAs",
       "api.writePointer",
       "api.writeRisk",

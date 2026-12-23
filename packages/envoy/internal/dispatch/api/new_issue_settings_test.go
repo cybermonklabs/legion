@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // A deployment that configured neither setting answers both empty, so the bar files an issue
@@ -336,5 +337,56 @@ func TestNewIssueSettingsTypeErrorsNameTheMember(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// newIssueSettingsApplication names the pool of the server whose new-issue settings write a test
+// holds the settings row against.
+const newIssueSettingsApplication = "new-issue-settings"
+
+// heldNewIssueSettings is another person's write of the deployment's new-issue settings, not yet
+// committed: its transaction holds the one row.
+var heldNewIssueSettings = storetest.InvocationRows(`update new_issue_settings set label = 'held' where singleton`)
+
+// A PUT and a DELETE of the new-issue settings, beside another person's write of the settings row
+// held uncommitted for 6 s, wait for the row outside their transactions: the write is a try
+// (store.TryWrite) whose refusal rolls it back, and the row is waited for in rolled-back tries
+// (store.Pool.RunHolding). From before the wait until the write commits every transaction of the
+// server's ends within 5 s, no transaction that waited is the one that wrote, that one began after
+// the holder let go, and the write lands.
+func TestTheNewIssueSettingsWritesWaitForAHeldRowOutsideTheirTransactions(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	const path = "/api/v2/settings/new-issue"
+	for _, tc := range []struct {
+		method string
+		body   any
+		status int
+		// stored is the label the settings row holds after the write, "" for no row.
+		stored string
+	}{
+		{method: http.MethodPut, body: map[string]any{"label": "written", "session": ""}, status: http.StatusOK, stored: "written"},
+		{method: http.MethodDelete, status: http.StatusNoContent},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			database := storetest.Open(t)
+			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.InvocationStore(t, database, newIssueSettingsApplication)})
+			if seeded := dispatchRequest(t, handler, http.MethodPut, path, map[string]any{"label": "seeded", "session": ""}, "alice"); seeded.Code != http.StatusOK {
+				t.Fatalf("seed the settings: %d %s", seeded.Code, seeded.Body.String())
+			}
+			storetest.RecordInvocationWrites(t, database, "new_issue_settings")
+			response, invocation := storetest.WitnessInvocation(t, database, newIssueSettingsApplication, heldNewIssueSettings,
+				func(context.Context) *httptest.ResponseRecorder {
+					return dispatchRequest(t, handler, tc.method, path, tc.body, "alice")
+				})
+			if response.Code != tc.status {
+				t.Fatalf("%s beside the held row: %d %s", tc.method, response.Code, response.Body.String())
+			}
+			invocation.RequireMovedWait(t)
+			var stored string
+			if err := database.Pool.QueryRow(t.Context(), `select coalesce((select label from new_issue_settings where singleton), '')`).Scan(&stored); err != nil || stored != tc.stored {
+				t.Errorf("after the %s the settings row holds the label %q, %v; want %q", tc.method, stored, err, tc.stored)
+			}
+		})
 	}
 }

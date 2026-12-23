@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -166,23 +168,12 @@ func (s *server) putNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	_, err = tx.Exec(r.Context(), `
+	if err := s.writeNewIssueSettings(r.Context(), `
 		insert into new_issue_settings (singleton, label, session, updated_by)
 		values (true, $1, $2, $3)
 		on conflict (singleton) do update set label = excluded.label, session = excluded.session,
 			updated_by = excluded.updated_by, updated_at = now()
-	`, set.Label, set.Session, by)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	`, set.Label, set.Session, by); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -193,19 +184,24 @@ func (s *server) deleteNewIssueSettings(w http.ResponseWriter, r *http.Request) 
 	if _, ok := s.requireActor(w, r, v2Body[actorInput](r).Actor); !ok {
 		return
 	}
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if _, err := tx.Exec(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
+	if err := s.writeNewIssueSettings(r.Context(), `delete from new_issue_settings where singleton`); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// writeNewIssueSettings runs statement, a write of the deployment's one new_issue_settings row, as
+// a try in a transaction of its own (store.TryWrite): another person's write of the row not yet
+// committed is waited for outside the transaction, in tries that roll back, and the write then
+// runs again.
+func (s *server) writeNewIssueSettings(ctx context.Context, statement string, args ...any) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	return pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		_, err := store.TryWrite(ctx, tx, statement, args...)
+		return err
+	})
 }

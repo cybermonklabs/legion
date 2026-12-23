@@ -178,6 +178,9 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 		why: "POST /api/v1/projects and POST /api/v2/projects: one insert of the project, which waits only for another create of the same key, itself these few statements; " +
 			"the project's row of project_rank_orders, a try (store.TryWrite, lock_timeout 1 ms), so the delivery-rank cutover's lock of the table rolls it back and is waited for in rolled-back tries of that insert alone (store.Pool.RunHolding); " +
 			"and one project.created; no statement_timeout"}},
+	"internal/dispatch/api.(*server).writeNewIssueSettings": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "PUT and DELETE of /api/v1/settings/new-issue and /api/v2/settings/new-issue: one upsert or delete of the deployment's one new_issue_settings row, a try (store.TryWrite, lock_timeout 1 ms); " +
+			"another person's write of the row is waited for in rolled-back tries outside it (store.Pool.RunHolding); no statement_timeout"}},
 	"internal/dispatch/access.TieSession": {way: "Pool.BeginHolding", bound: transactionBound{text: "none",
 		why: "the person's SessionOwnerLock is held shared before BEGIN (sessionOwnerSharedKey), waited for in tries outside it while a change that takes a project from that person holds it exclusive (accessrule.RecordReachedProjects), and taken at once inside; " +
 			"then one insert of the session's session_owners row, which no unique index makes wait for another insert, and its announcement on events.SessionAccessChannel; no statement_timeout"}},
