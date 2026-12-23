@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -1278,6 +1280,11 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 		t.Parallel()
 		rig, blind, _ := newPrivateOutageRig(t)
 		token := rig.namedToken(privIntruder, "INFRA")
+		rig.deps.checkCounters = newProductionCheckCounters(rig.met)
+		rig.deps.consumers.checkCounters = rig.deps.checkCounters
+		requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe",
+			consumerRegistration(privIntruder, "epoch-1", releaseKeptTopic)), http.StatusOK, "the registration before the outage")
+		awaitPulled(t, rig.consumers, []string{privIntruder})
 		// A claim whose lane topic is on no row of the session, as a grant through another
 		// listener whose row write was lost leaves it: granted to a stand-in, then written again
 		// naming the session.
@@ -1300,9 +1307,32 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			t.Fatalf("UNKNOWN: the leader holds %+v for %s and %s's record names %v, not a claim of %s at epoch %d that no row names, so the row tests nothing",
 				before, role, privIntruder, epochRecordTopics(t, rig.deps.registry, privIntruder), privIntruder, granted.HolderEpoch())
 		}
+		interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		known, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		interestBefore, err := interests.Get(privIntruder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		knownBefore, err := known.Get(privIntruder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		consumerBefore, err := rig.consumers.Info(testwait.Context(t), privIntruder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fullBefore, unchangedBefore := registrationsOn(t, rig.met)
+		wire := watchCauseWire(t, rig.url, "$JS.API.>", "$KV.>")
+		from := wire.syncRig(t, rig.sessionConsumerRig)
 		blind()
 		var body map[string]any
-		if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1")), &body); err != nil {
+		if err := json.Unmarshal([]byte(consumerRegistration(privIntruder, "epoch-1", epochRouteJoined)), &body); err != nil {
 			t.Fatal(err)
 		}
 		body["client_instance_id"] = holdingProcess
@@ -1316,6 +1346,41 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 
 		requirePrivateListOutage(t, answer, "the registration stating an older epoch for "+role)
 		stood(t, rig, role, before, false)
+		to := wire.syncRig(t, rig.sessionConsumerRig)
+		for _, record := range []struct {
+			name   string
+			bucket natsgo.KeyValue
+			before natsgo.KeyValueEntry
+		}{
+			{"interest", interests, interestBefore},
+			{"known-session", known, knownBefore},
+		} {
+			after, err := record.bucket.Get(privIntruder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Revision() != record.before.Revision() || string(after.Value()) != string(record.before.Value()) {
+				t.Errorf("the start-outage 503 changed the %s record from revision %d to %d; want no normal registration or admission write",
+					record.name, record.before.Revision(), after.Revision())
+			}
+			if writes := wire.count(testnats.KVSubject(record.bucket.Bucket(), privIntruder), from, to); writes != 0 {
+				t.Errorf("the start-outage 503 sent %d %s writes; want none before the refusal", writes, record.name)
+			}
+		}
+		for _, subject := range wire.log[from:to] {
+			if strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.") {
+				t.Errorf("the start-outage 503 sent consumer create or update %s; want no consumer write", subject)
+			}
+		}
+		consumerAfter, err := rig.consumers.Info(testwait.Context(t), privIntruder)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) || err == nil && !reflect.DeepEqual(consumerAfter.Config, consumerBefore.Config) {
+			t.Errorf("the start-outage 503 changed the session consumer; want its original configuration: %v", err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if full, unchanged := registrationsOn(t, rig.met); full != fullBefore || unchanged != unchangedBefore {
+			t.Errorf("the start-outage 503 counted registrations full +%d, unchanged +%d; want neither normal path nor admission", full-fullBefore, unchanged-unchangedBefore)
+		}
 	})
 	t.Run("E1 whose list turns unreadable between the statement and the renewal", func(t *testing.T) {
 		t.Parallel()
@@ -1464,19 +1529,27 @@ func runPrivateStatedEpochWhileTheListIsUnreadable(t *testing.T) {
 			stood(t, rig, role, before, true)
 		})
 	}
-	t.Run("mixed: E2 stating an older epoch for the unnamed project's role and the claim's epoch for INFRA's", func(t *testing.T) {
-		t.Parallel()
-		rig, blind, _ := newPrivateOutageRig(t)
-		token := rig.namedToken(privIntruder, "INFRA")
-		pub, infra := seed(t, rig, role), seed(t, rig, infraRole)
-		blind()
+	for _, order := range []struct {
+		name  string
+		roles []string
+	}{
+		{"unnamed project first", []string{role, infraRole}},
+		{"own project first", []string{infraRole, role}},
+	} {
+		t.Run("mixed: E2 stating an older epoch for the unnamed project's role and the claim's epoch for INFRA's/"+order.name, func(t *testing.T) {
+			t.Parallel()
+			rig, blind, _ := newPrivateOutageRig(t)
+			token := rig.namedToken(privIntruder, "INFRA")
+			pub, infra := seed(t, rig, role), seed(t, rig, infraRole)
+			blind()
 
-		answer := unsubscribe(t, rig, token, holdingProcess, lanes(false, role, infraRole), map[string]any{role: pub.HolderEpoch() - 1, infraRole: infra.HolderEpoch()})
+			answer := unsubscribe(t, rig, token, holdingProcess, lanes(false, order.roles...), map[string]any{role: pub.HolderEpoch() - 1, infraRole: infra.HolderEpoch()})
 
-		requirePrivateListOutage(t, answer, "E2 stating an older epoch for "+role+" and the claim's for "+infraRole)
-		stood(t, rig, role, pub, true)
-		stood(t, rig, infraRole, infra, true)
-	})
+			requirePrivateListOutage(t, answer, "E2 stating an older epoch for "+role+" and the claim's for "+infraRole)
+			stood(t, rig, role, pub, true)
+			stood(t, rig, infraRole, infra, true)
+		})
+	}
 	t.Run("positive: during the outage a role of no project or of the token's own project stated older is refused superseded", func(t *testing.T) {
 		t.Parallel()
 		rig, blind, _ := newPrivateOutageRig(t)

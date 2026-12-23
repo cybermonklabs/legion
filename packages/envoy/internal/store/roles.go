@@ -1051,6 +1051,17 @@ func (s HolderStatement) of(roleKey string) roleEpochStatement {
 	return roleEpochStatement{epoch: epoch, named: epoch != 0, shown: s.shown}
 }
 
+func (s HolderStatement) namedRoles() []string {
+	var roles []string
+	for role := range s.epochs {
+		if s.of(role).named {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	return roles
+}
+
 // roleEpochStatement is the holder epoch one effect weighs the claim of the one role it acts on
 // against (HolderStatement.of). named is whether it states one at all: an effect that states none
 // decides on a direct read of the claim and is never refused as superseded. shown travels with

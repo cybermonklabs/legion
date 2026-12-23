@@ -16,6 +16,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -365,4 +368,49 @@ func TestTheDeregistrationSweepFreesOnlyTheClaimsTheDeregisteringProcessHolds(t 
 	assertRoleHolder(t, reg, held, "")
 	assertRoleHolder(t, reg, unnamed, session)
 	assertInterestMissing(t, reg, session)
+}
+
+func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
+	t.Parallel()
+	const holder, hidden, before, after = "ses_scan_statement", "PRIV.lead", "AAA.lead", "ZZZ.lead"
+	unread := errors.New("the private-project list cannot be read")
+	for _, occupied := range []bool{false, true} {
+		name := "free"
+		if occupied {
+			name = "held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg, raw := unreadableRoleBucketRegistry(t, holder, []string{before, after})
+			if occupied {
+				putRenewedRoleClaim(t, raw, hidden, "ses_hidden_holder", roleClaimInstance, reg.now())
+			}
+			last := storedRoleClaim(t, reg, after)
+			hiddenBefore, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asked []string
+			_, err = reg.Remove(t.Context(), holder, nil, RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{hidden: 1, "AAB.zero": 0}, nil),
+				Rule: func(role string) (bool, error) {
+					asked = append(asked, role)
+					return false, unread
+				},
+			}, nil)
+			if !errors.Is(err, unread) || !slices.Equal(asked, []string{hidden}) {
+				t.Errorf("the fallback answered %v and judged %v, want the unread rule once for %s", err, asked, hidden)
+			}
+			assertClaimFreed(t, reg, before)
+			if stood := storedRoleClaim(t, reg, after); !reflect.DeepEqual(stood, last) {
+				t.Errorf("the claim after the hidden key is %+v, want unchanged %+v", stood, last)
+			}
+			hiddenAfter, err := reg.RoleClaim(t.Context(), hidden)
+			if err != nil || !reflect.DeepEqual(hiddenAfter, hiddenBefore) {
+				t.Errorf("the hidden claim is %+v with %v, want unchanged %+v", hiddenAfter, err, hiddenBefore)
+			}
+			assertInterestTopicsForSession(t, reg, holder, "notifications.chat")
+		})
+	}
 }

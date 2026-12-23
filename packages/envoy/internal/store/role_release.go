@@ -112,7 +112,7 @@ func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, erro
 	holds, err := a.Rule(role)
 	switch {
 	case err != nil:
-		return roleEpochStatement{}, fmt.Errorf("weigh the holder epoch stated for role %s: %w", role, err)
+		return roleEpochStatement{}, fmt.Errorf("weigh the holder epoch stated for role %s: %w", DiagnosticName(role), err)
 	case !holds:
 		return roleEpochStatement{}, nil
 	}
@@ -125,6 +125,8 @@ func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, erro
 // subscription wildcard reaches, which names no one role to free. A deregistration names no topic
 // and does not come here: the roles it releases are those its interest record and the role claim
 // view name together (releaseAllRoleClaims).
+// Repeated spellings of one claim use its first result, because a later rule judgement could
+// otherwise release a claim this request already refused as superseded.
 //
 // It answers the lane topics it left standing: the ones whose claim still names sessionID and
 // which this release did not free. Those are the topics Registry.Remove keeps in the session's
@@ -146,23 +148,29 @@ func (a RoleReleaseAuthority) statementOf(role string) (roleEpochStatement, erro
 // and only it may say so.
 func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
 	var kept, superseded []string
+	results := make(map[string]bool)
 	for _, topic := range topics {
 		role, ok := roleOfTopic(topic)
 		if !ok {
 			continue
 		}
-		stands, err := r.releaseRoleClaim(ctx, sessionID, role, release)
-		if errors.Is(err, errRoleEffectSuperseded) {
-			superseded = append(superseded, role)
-		} else if err != nil {
-			return nil, nil, err
+		stands, weighed := results[role]
+		if !weighed {
+			var err error
+			stands, err = r.releaseRoleClaim(ctx, sessionID, role, release)
+			if errors.Is(err, errRoleEffectSuperseded) {
+				superseded = append(superseded, role)
+			} else if err != nil {
+				return nil, nil, err
+			}
+			results[role] = stands
 		}
 		if stands {
 			kept = append(kept, topic)
 		}
 	}
 	slices.Sort(superseded)
-	return kept, slices.Compact(superseded), nil
+	return kept, superseded, nil
 }
 
 // releaseRoleClaim reads role's claim and, when release authorises freeing it from sessionID
@@ -554,6 +562,9 @@ func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, t
 // reaper with a line of its own - is that role's answer, so the scan neither releases nor counts
 // it.
 //
+// A missing private claim must reach the rule at the same point as an occupied one: deferring
+// absent keys could reveal occupancy through the request's status or its earlier releases.
+//
 // Every claim comes from that one scan, which carries each record's value and revision, so the
 // sweep sends nothing per key but the deletes it owes. A claim stored under a key NATS refuses
 // (bus.KeyValue.RefusesRead, the refusal a read of it would answer before sending) has a holder
@@ -631,9 +642,28 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
 	var superseded []string
-	for _, scanned := range claims {
-		role := scanned.Role
+	named := release.Stated.namedRoles()
+	for scannedIndex, namedIndex := 0, 0; scannedIndex < len(claims) || namedIndex < len(named); {
+		var role string
+		var scanned *scannedRoleClaim
+		if scannedIndex < len(claims) && (namedIndex == len(named) || claims[scannedIndex].Role <= named[namedIndex]) {
+			scanned = &claims[scannedIndex]
+			role = scanned.Role
+			scannedIndex++
+		} else {
+			role = named[namedIndex]
+		}
+		if namedIndex < len(named) && named[namedIndex] == role {
+			namedIndex++
+		}
 		if slices.Contains(weighed, role) {
+			continue
+		}
+		stated, err := release.statementOf(role)
+		if err != nil {
+			return nil, err
+		}
+		if scanned == nil {
 			continue
 		}
 		if err := r.roles().RefusesRead(role); err != nil {
@@ -647,10 +677,6 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		// A role weighed under a stated epoch is decided on the leader's record and not on the
 		// scan's copy, which can still hold a delete marker or a former holder's claim; every
 		// other role on the record the scan delivered.
-		stated, err := release.statementOf(role)
-		if err != nil {
-			return nil, err
-		}
 		claim := scanned.Claim
 		if stated.named {
 			if claim, err = r.RoleClaimFromLeader(ctx, role); err != nil {

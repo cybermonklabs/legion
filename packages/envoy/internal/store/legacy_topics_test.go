@@ -281,7 +281,8 @@ func TestAnInterestInEitherFormMatchesAPublishInEitherForm(t *testing.T) {
 // An unsubscribe of either form of a topic removes both from the record: the two forms are one
 // interest, and leaving the other would keep the session's consumer filtered on it. An agent's
 // name and a role's lane under a project are the rows a reading that takes the new form's
-// wildcard (notifications.agent.*.s1) as a literal key leaves behind.
+// wildcard (notifications.agent.*.s1) as a literal key leaves behind. Role lanes of different
+// claim keys (PUB.lead, PRIV.lead and bare lead) are different interests.
 func TestRemovingATopicRemovesEveryFormOfIt(t *testing.T) {
 	t.Parallel()
 	const kept = "notifications.github.o.r.>"
@@ -291,8 +292,8 @@ func TestRemovingATopicRemovesEveryFormOfIt(t *testing.T) {
 		{"an agent by its old name", "notifications.agent._.ses_a", "notifications.agent.ses_a"},
 		{"an agent under a project by its old name", "notifications.agent.PRIV.ses_a", "notifications.agent.ses_a"},
 		{"an agent by its new name", "notifications.agent.ses_a", "notifications.agent._.ses_a"},
-		{"a role by its old name", "notifications.role.PRIV.lead-reviewer", "notifications.role.lead-reviewer"},
-		{"a role by its new name", "notifications.role.lead-reviewer", "notifications.role._.lead-reviewer"},
+		{"a role by its old name", "notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"},
+		{"a role by its new name", "notifications.role.legion-infra-x-implementer", "notifications.role.INFRA.legion-infra-x-implementer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -307,6 +308,13 @@ func TestRemovingATopicRemovesEveryFormOfIt(t *testing.T) {
 	item := Interest{Topics: []string{"notifications.agent._.ses_other", "notifications.role.PRIV.other-role", kept}}
 	if got := Remove(item, []string{"notifications.agent.ses_a", "notifications.role.lead-reviewer"}).Topics; !slices.Equal(got, item.Topics) {
 		t.Fatalf("removing one session's and one role's topics left %q, want every topic of another session and another role", got)
+	}
+	for _, removed := range []string{"notifications.role.PUB.lead", "notifications.role.PRIV.lead", "notifications.role.lead"} {
+		item := Interest{Topics: []string{"notifications.role.PUB.lead", "notifications.role.PRIV.lead", "notifications.role.lead"}}
+		got := Remove(item, []string{removed}).Topics
+		if len(got) != 2 || slices.Contains(got, removed) {
+			t.Errorf("removing %s left %v, want only the other two claim keys", removed, got)
+		}
 	}
 }
 

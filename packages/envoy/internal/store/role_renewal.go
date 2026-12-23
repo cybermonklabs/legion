@@ -707,9 +707,23 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error) {
 	roles, _ := r.weighedRoles(sessionID, topics)
 	for _, role := range roles {
 		r.renewalFailures.record(r.now(), renewalFailureKey{role: role, sessionID: sessionID},
-			fmt.Errorf("renew role %s's claim held by %s: the registration failed before its renewal: %w", role, sessionID, cause))
+			registrationRenewalFailure{role: role, sessionID: sessionID, cause: cause})
 	}
 }
+
+// The cause can hold request-sized text shared by every role's failure record.
+type registrationRenewalFailure struct {
+	role      string
+	sessionID string
+	cause     error
+}
+
+func (failure registrationRenewalFailure) Error() string {
+	return fmt.Sprintf("renew role %s's claim held by %s: the registration failed before its renewal: %v",
+		failure.role, failure.sessionID, failure.cause)
+}
+
+func (failure registrationRenewalFailure) Unwrap() error { return failure.cause }
 
 // RenewalFailedWithin answers the failure this registry recorded of a renewal of role's claim for
 // sessionID, when it was recorded less than window ago on the registry's clock, and false when no

@@ -681,6 +681,7 @@ go_test(
         "role_epoch_fence_test.go",
         "role_epoch_frames_test.go",
         "role_epoch_helpers_test.go",
+        "role_epoch_outage_test.go",
         "role_epoch_raise_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",

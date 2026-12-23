@@ -5322,7 +5322,7 @@ func statedEpochs(stated map[string]uint64, rule store.RoleRule) (store.HolderEp
 	}
 	for key := range epochs {
 		if _, err := rule(key); err != nil {
-			return nil, nil, fmt.Errorf("weigh the holder epoch stated for role %s: %w", names[key], err)
+			return nil, nil, fmt.Errorf("weigh the holder epoch stated for role %s: %w", store.DiagnosticName(key), err)
 		}
 	}
 	return epochs, names, nil
@@ -5368,7 +5368,7 @@ func holderShown(r *http.Request, d *listenerDeps, sessionID string) store.Holde
 // private rule's read of the list can fail where a renewal asks it (requestRoleRule), so the cause
 // is errPrivateProjectsUnknown, which answerRepositoryOutage logs with those roles.
 func unjudgedRoles(unjudged []string) error {
-	return fmt.Errorf("weigh the holder epochs stated for roles %s: %w", strings.Join(unjudged, ", "), errPrivateProjectsUnknown)
+	return fmt.Errorf("weigh the holder epochs stated for roles %s: %w", store.DiagnosticNames(unjudged), errPrivateProjectsUnknown)
 }
 
 // roleEffectRefusals is the role_refusals of an answer whose effects the store refused on the

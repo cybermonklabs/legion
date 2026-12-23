@@ -2397,3 +2397,19 @@ func TestAReleaseWhoseRuleCannotBeReadLeavesAStatedRoleStanding(t *testing.T) {
 		}
 	})
 }
+
+func TestAReleaseBoundsTheStatedRoleInAnUnreadRuleDiagnostic(t *testing.T) {
+	t.Parallel()
+	role := "PRIV." + strings.Repeat("lead", 1024)
+	cause := errors.New("the private-project list cannot be read")
+	_, err := (RoleReleaseAuthority{
+		Stated: NewHolderStatement(HolderEpochs{role: 1}, nil),
+		Rule:   func(string) (bool, error) { return false, cause },
+	}).statementOf(role)
+	if !errors.Is(err, cause) {
+		t.Fatalf("the diagnostic lost its rule's cause: %v", err)
+	}
+	if text := err.Error(); len(text) > 256 || !strings.Contains(text, "PRIV.") {
+		t.Errorf("the role diagnostic has %d bytes and text %q, want bounded context identifying the role's project", len(text), text)
+	}
+}

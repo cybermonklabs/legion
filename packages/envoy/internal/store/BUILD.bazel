@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "store",
     srcs = [
+        "diagnostic_names.go",
         "interest.go",
         "interest_cache.go",
         "interest_chunks.go",

@@ -7,6 +7,7 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -177,4 +178,133 @@ func TestASecondProcessThatTookALapsedClaimKeepsItThroughTheFirstsRelease(t *tes
 	}
 	assertRoleHolder(t, reg, role, session)
 	assertInterestTopicsForSession(t, reg, session, releaseKeptTopic, roleTopic)
+}
+
+func TestAReleaseJudgesEachClaimKeyOnceAcrossRepeatedTopics(t *testing.T) {
+	t.Parallel()
+	const holder = "ses_repeated_release"
+	for _, form := range []struct {
+		name   string
+		role   string
+		topics []string
+	}{
+		{"duplicate", "PUB.lead", []string{"notifications.role.PUB.lead", "notifications.role.PUB.lead"}},
+		{"alias", "legion-infra-x-implementer", []string{"notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"}},
+	} {
+		for _, handBack := range []bool{false, true} {
+			name := form.name + "/named"
+			if handBack {
+				name = form.name + "/hand-back"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				reg := releasableRoleClaim(t, form.role, holder, roleClaimInstance)
+				if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, form.topics); err != nil {
+					t.Fatal(err)
+				}
+				for _, topic := range form.topics {
+					if key, ok := roleOfTopic(topic); !ok || key != form.role {
+						t.Fatalf("topic %s names %s, %v, want %s", topic, key, ok, form.role)
+					}
+				}
+				before := storedRoleClaim(t, reg, form.role)
+				calls := 0
+				release := RoleReleaseAuthority{
+					Stated: NewHolderStatement(HolderEpochs{form.role: before.HolderEpoch() - 1}, nil),
+					Rule: func(role string) (bool, error) {
+						if role != form.role {
+							t.Errorf("the rule was asked about %s, want %s", role, form.role)
+						}
+						calls++
+						return calls == 1, nil
+					},
+				}
+				if !handBack {
+					release.ClientInstanceID = roleClaimInstance
+				}
+				removal, err := reg.Remove(t.Context(), holder, form.topics, release, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if calls != 1 || !slices.Equal(removal.Superseded, []string{form.role}) {
+					t.Errorf("the release judged %s %d times and refused %v, want once and [%s]", form.role, calls, removal.Superseded, form.role)
+				}
+				after, err := reg.RoleClaim(t.Context(), form.role)
+				if err != nil || !reflect.DeepEqual(after, before) {
+					t.Errorf("the superseded claim is %+v with %v, want unchanged %+v", after, err, before)
+				}
+				wantTopics := slices.Compact(slices.Sorted(slices.Values(append([]string{releaseKeptTopic}, form.topics...))))
+				assertInterestTopicsForSession(t, reg, holder, wantTopics...)
+				assertRemovedTopics(t, removal.Removed)
+			})
+		}
+	}
+}
+
+func TestRemovingOneProjectsRoleLaneKeepsAnotherProjectsSupersededLane(t *testing.T) {
+	t.Parallel()
+	const holder, public, private = "ses_project_lanes", "PUB.lead", "PRIV.lead"
+	reg := releasableRoleClaim(t, public, holder, roleClaimInstance)
+	claimRoleAs(t, reg, holder, "example-host", private, roleClaimInstance)
+	before := storedRoleClaim(t, reg, public)
+	publicLane, privateLane := contracts.RoleTopicPrefix+public, contracts.RoleTopicPrefix+private
+	removal, err := reg.Remove(t.Context(), holder, []string{publicLane, privateLane}, RoleReleaseAuthority{
+		ClientInstanceID: roleClaimInstance,
+		Stated:           NewHolderStatement(HolderEpochs{public: before.HolderEpoch() - 1}, nil),
+		Rule:             func(string) (bool, error) { return true, nil },
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(removal.Superseded, []string{public}) {
+		t.Errorf("the release refused %v, want [%s]", removal.Superseded, public)
+	}
+	if after := storedRoleClaim(t, reg, public); !reflect.DeepEqual(after, before) {
+		t.Errorf("the public claim is %+v, want unchanged %+v", after, before)
+	}
+	assertClaimFreed(t, reg, private)
+	assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic, publicLane)
+	assertRemovedTopics(t, removal.Removed, privateLane)
+}
+
+func TestRemovingOneRoleAliasRemovesOrKeepsBothForms(t *testing.T) {
+	t.Parallel()
+	const holder, role = "ses_alias_lane", "legion-infra-x-implementer"
+	topics := []string{"notifications.role.INFRA.legion-infra-x-implementer", "notifications.role.legion-infra-x-implementer"}
+	for _, superseded := range []bool{false, true} {
+		name := "released"
+		if superseded {
+			name = "superseded"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
+			if _, err := reg.Upsert(Interest{SessionID: holder, MachineID: "example-host"}, topics); err != nil {
+				t.Fatal(err)
+			}
+			before := storedRoleClaim(t, reg, role)
+			epoch := before.HolderEpoch()
+			if superseded {
+				epoch--
+			}
+			removal, err := reg.Remove(t.Context(), holder, topics[:1], RoleReleaseAuthority{
+				ClientInstanceID: roleClaimInstance,
+				Stated:           NewHolderStatement(HolderEpochs{role: epoch}, nil),
+			}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if superseded {
+				if after := storedRoleClaim(t, reg, role); !reflect.DeepEqual(after, before) {
+					t.Errorf("the superseded alias claim is %+v, want unchanged %+v", after, before)
+				}
+				assertInterestTopicsForSession(t, reg, holder, append([]string{releaseKeptTopic}, topics...)...)
+				assertRemovedTopics(t, removal.Removed)
+				return
+			}
+			assertClaimFreed(t, reg, role)
+			assertInterestTopicsForSession(t, reg, holder, releaseKeptTopic)
+			assertRemovedTopics(t, removal.Removed, topics...)
+		})
+	}
 }

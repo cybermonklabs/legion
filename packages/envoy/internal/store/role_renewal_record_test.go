@@ -461,6 +461,16 @@ func TestARenewalThatLandsClearsItsFailureRecord(t *testing.T) {
 	assertNoRenewalFailure(t, rig.reg, unclaimed, holder)
 }
 
+type countedRenewalCause struct {
+	text  string
+	calls int
+}
+
+func (cause *countedRenewalCause) Error() string {
+	cause.calls++
+	return cause.text
+}
+
 // The failure record is keyed by role and holder session: a registration whose store work failed
 // records a failure for the roles the copy names for its session and the role topics of its
 // cached interest row, reading neither bucket, and for no other session or role. An entry as old
@@ -478,7 +488,7 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 	)
 	ctx := context.Background()
 	alive := func(string) bool { return true }
-	cause := errors.New("the interest bucket did not answer the registration's read")
+	cause := &countedRenewalCause{text: "the interest bucket did not answer: " + strings.Repeat("padding", 300)}
 	rig := newRepairRig(t, nil)
 	claimRoleAs(t, rig.reg, holder, "m1", both, roleClaimInstance)
 	claimRoleAs(t, rig.reg, holder, "m1", lostRole, roleClaimInstance)
@@ -494,11 +504,17 @@ func TestARenewalFailureRecordIsKeyedByHolderAndPrunedPastTheLiveWindow(t *testi
 
 	recorded := rig.clock.Now()
 	rig.reg.RecordRenewalFailures(holder, cause)
+	if cause.calls != 0 {
+		t.Errorf("recording failures formatted the shared cause %d times, want none", cause.calls)
+	}
 	if got := interests.reads() + roles.reads(); got != 0 {
 		t.Fatalf("recording the registration's failures read the buckets %d times, want none", got)
 	}
 	for _, role := range []string{both, lostRole, copyRole} {
-		requireRenewalFailure(t, rig.reg, role, holder, recorded, cause)
+		failure := requireRenewalFailure(t, rig.reg, role, holder, recorded, cause)
+		if text := failure.Err.Error(); !strings.Contains(text, holder) || !strings.Contains(text, cause.text) {
+			t.Errorf("the failure lost its holder or shared cause: %q", text)
+		}
 	}
 	assertNoRenewalFailure(t, rig.reg, both, other)
 	assertNoRenewalFailure(t, rig.reg, otherRole, holder)
