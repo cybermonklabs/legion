@@ -30,13 +30,13 @@ type splicer struct {
 	// a kept block whose place as the document's first changed (carry). It is nil otherwise, and
 	// where the splice cannot keep it exact.
 	partial *partialRecords
-	// census is the new layout's carry census where the old layout's records are not measured and
-	// it holds one (renderer.blocks), and oldCensus the old layout's: a kept block keeps its unit
-	// (carry), and each rendered block takes the one read off the writing the splice makes
-	// (measure). censused says the splice keeps one.
-	census, oldCensus []blockCarryUnit
-	censused          bool
-	markers           listMarkers
+	// census is the new layout's carry census, which shares the old layout's while the splice may
+	// (sharedBlockRecords), where the old layout's records are not measured and it holds one
+	// (renderer.blocks): a kept block keeps its unit (carry), and each rendered block takes the
+	// one read off the writing the splice makes (measure). censused says the splice keeps one.
+	census   sharedBlockRecords[blockCarryUnit]
+	censused bool
+	markers  listMarkers
 	// touched is the blocks the change changed or inserted, in document order, and at is how
 	// many of them the splice has taken.
 	touched []touchedBlock
@@ -350,6 +350,7 @@ func (s *splicer) charge(index int) int {
 func (s *splicer) rerender(old int) bool {
 	s.stored.unshare(old)
 	s.carryUnits.unshare(old)
+	s.census.unshare(old)
 	index := len(s.next.ends)
 	node, err := s.read(index)
 	if err != nil || node == nil {
@@ -482,7 +483,8 @@ func (s *splicer) measure(written, source *Node, start int) string {
 		}
 		if s.censused {
 			if unit := carryUnitOf(index, written, source, s.r, own); unit != nil {
-				s.census = append(s.census, blockCarryUnit{block: int32(index), unit: unit})
+				s.census.unshare(index)
+				*s.census.next = append(*s.census.next, blockCarryUnit{block: int32(index), unit: unit})
 			}
 		}
 		return own
@@ -517,10 +519,8 @@ func (s *splicer) carry(old int, markdown string) {
 	} else if s.partial != nil && (old == 0) != (index == 0) {
 		s.carryFirstTotals(old, int(index), markdown)
 	}
-	if s.censused {
-		if unit := censusUnit(s.oldCensus, old); unit != nil {
-			s.census = append(s.census, blockCarryUnit{block: index, unit: unit})
-		}
+	if taken := s.census.take(old); len(taken) > 0 {
+		*s.census.next = append(*s.census.next, blockCarryUnit{block: index, unit: taken[0].unit})
 	}
 	if !s.keptLabels {
 		for s.atLabels < len(s.l.labels) && s.l.labels[s.atLabels].block < int32(old) {

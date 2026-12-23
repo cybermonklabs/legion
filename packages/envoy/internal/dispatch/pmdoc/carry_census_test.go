@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"reflect"
 	"testing"
+	"unsafe"
 )
 
 // The carry census a render records (renderer.blocks) holds the carry units MeasureBlocks
@@ -80,6 +81,51 @@ func TestACarryCensusAnswersAsTheMeasuredLayout(t *testing.T) {
 	t.Logf("shapes %d, units recorded %d, streams compared %d, splices keeping the census %d", shapes, units, streams, spliced)
 	if shapes == 0 || units == 0 || streams == 0 || spliced == 0 {
 		t.Fatalf("the corpus gave %d shapes, %d units, %d streams and %d splices: the test compares nothing", shapes, units, streams, spliced)
+	}
+}
+
+// A splice that moves no block index and renders no block holding a carry unit hands the new
+// layout the old layout's census itself, as it hands it the old measured records
+// (sharedBlockRecords), rather than a copy of every unit; a splice that moves an index files the
+// units again under their new indexes. Either census is the one a render of the new document
+// records.
+func TestASpliceSharesTheCensusWhileNoBlockIndexMoves(t *testing.T) {
+	t.Parallel()
+	tree := parsedTree(t, "First paragraph.\n\n:::ask{#q1}\nWhich day?\n\n- Monday: Start.\n- Friday: Wait.\n:::\n\nLast paragraph.\n")
+	markdown, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.census == nil || len(*layout.census) != 1 {
+		t.Fatalf("the render's census is %v, want the ask's unit alone", layout.census)
+	}
+	replaced := parsedTree(t, "Last paragraph, changed.\n").Children[0]
+	inserted := parsedTree(t, "Inserted paragraph.\n").Children[0]
+	for _, row := range []struct {
+		name   string
+		blocks []*Node
+		runs   []BlockRun
+		shares bool
+	}{
+		{"the last paragraph changed", []*Node{tree.Children[0], tree.Children[1], replaced}, []BlockRun{{Edit: BlockKept, Blocks: 2}, {Edit: BlockChanged, Blocks: 1}}, true},
+		{"a paragraph inserted first", []*Node{inserted, tree.Children[0], tree.Children[1], tree.Children[2]}, []BlockRun{{Edit: BlockInserted, Blocks: 1}, {Edit: BlockKept, Blocks: 3}}, false},
+	} {
+		next := document(row.blocks...)
+		_, _, spliced, ok, cause, _ := layout.AgentSplice(markdown, offsets, row.runs, func(index int) (*Node, error) { return next.Children[index], nil })
+		if !ok {
+			t.Fatalf("%s: the splice declined (%s)", row.name, cause)
+		}
+		_, _, fresh, err := RenderWithLayout(next)
+		if err != nil {
+			t.Fatalf("%s: render: %v", row.name, err)
+		}
+		if spliced.census == nil || !reflect.DeepEqual(*spliced.census, *fresh.census) {
+			t.Errorf("%s: the splice's census differs from a render's of the new document", row.name)
+			continue
+		}
+		if shares := unsafe.SliceData(*spliced.census) == unsafe.SliceData(*layout.census); shares != row.shares {
+			t.Errorf("%s: the splice's census shares the old layout's: %t, want %t", row.name, shares, row.shares)
+		}
 	}
 }
 

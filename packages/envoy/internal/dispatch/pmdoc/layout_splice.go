@@ -435,10 +435,12 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		pending:     -1,
 		partial:     partial,
 	}
+	var census *[]blockCarryUnit
 	if oldRecords == nil && l.census != nil {
 		// The new layout keeps a carry census as the old one held (renderWithLayout).
-		s.censused, s.oldCensus = true, *l.census
-		s.census = make([]blockCarryUnit, 0, len(s.oldCensus))
+		census, s.censused = new([]blockCarryUnit), true
+		s.census = sharedBlockRecords[blockCarryUnit]{old: *l.census, next: census, block: func(r blockCarryUnit) int32 { return r.block }}
+		s.census.keep(runs, keepIndexes)
 	}
 	if records != nil {
 		s.stored = sharedBlockRecords[blockStored]{old: oldRecords.stored, next: &records.stored, block: func(r blockStored) int32 { return r.block }}
@@ -533,8 +535,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.records = &layoutRecords{}
 		next.partial = s.partial
 		if s.censused {
-			census := s.census
-			next.census = &census
+			s.census.finish()
+			next.census = census
 		}
 	}
 	if summed {
