@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, symlinkSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ROUTES } from "../src/route-data";
@@ -42,11 +42,17 @@ for (const name of readdirSync(dist)) {
 for (const name of readdirSync(join(dist, "assets"))) {
   if (`assets/${name}` !== file) symlinkSync(join(dist, "assets", name), join(overlay, "assets", name));
 }
-const original = Bun.file(join(dist, file));
-const before = original.size;
+const original = join(dist, file);
+const grown = join(overlay, file);
+const before = statSync(original).size;
 const padding = `\n/* route-cap-red ${"x".repeat(50_000)} */\n`;
-const added = await Bun.write(join(overlay, file), new Blob([original, padding]));
-if (added !== before + Buffer.byteLength(padding)) throw new Error("red proof did not grow output");
+copyFileSync(original, grown);
+chmodSync(grown, 0o600);
+appendFileSync(grown, padding);
+const added = statSync(grown).size;
+if (added !== before + Buffer.byteLength(padding) || statSync(original).size !== before) {
+  throw new Error(`red proof asset sizes: original=${before} overlay=${added}`);
+}
 console.log(
   `red proof route=${route.id} asset=${file} owners=${owners.map(([id]) => id)} before=${before} after=${added} delta=${added - before} overlay=${overlay}`
 );
