@@ -8,8 +8,8 @@ open Engine.V6 TimedFleet RuleRunner
 private def key : EscalationKey := ⟨0, 0⟩
 private def todo : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
 private def active : Issue := { todo with row := todo.row.edit .in_progress false }
-private def verdict : EligibilityVerdict := { issue := 0, eligibility := ⟨active.row.basis, true⟩,
-  source := .other, ordinal := 1 }
+private def verdict : EligibilityVerdict :=
+  { issue := 0, eligibility := ⟨active.row.basis, true⟩, source := .other, ordinal := 1 }
 private def directEvent : TimedFleet.Event := .base (.admission .external)
 private def mutant : Rules := { admission := .startsWithoutReservation }
 private def attempt : Attempt := ⟨key, .architect, .pending⟩
@@ -73,8 +73,10 @@ private theorem publish (merge : OpaqueMerge.State) :
     simp
   have step : TimedFleet.Step s.fleet .dispatch verdict.event t :=
     .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 active true rfl) trivial trivial) trivial trivial
-  exact .eligibility _ _ authorized (.native step) rfl (.inl ⟨id, rfl⟩) (by intro _ impossible; cases impossible)
-    (noAuthoring (s := s.fleet) (t := t) (.inr rfl) (fun _ x found => ⟨x, found, rfl, rfl⟩))
+  exact RuleRunner.Step.eligibility (rules := Original) _ _ authorized (.native step) rfl
+    (.inl ⟨id, rfl⟩) (by intro _ impossible; cases impossible)
+    (noAuthoring (d := s.native.drain) (s := s.fleet) (t := t) (.inr rfl)
+      (fun _ x found => ⟨x, found, rfl, rfl⟩))
 
 private def stagedEarly (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := offered merge
@@ -94,7 +96,7 @@ private theorem unreservedIntent (merge : OpaqueMerge.State) :
     rintro ⟨_, _, impossible, _⟩
     cases impossible
   have stage : AdmissionControls.MoveWith mutant.admission s.fleet .daemon (.start key 8) (stagedEarly merge).fleet :=
-    .startsWithoutReservation _ key 8 active rfl rfl rfl rfl (Or.inl rfl) (fun _ impossible => by cases impossible)
+    .startsWithoutReservation _ key 8 active rfl rfl rfl (Or.inl rfl) (fun _ impossible => by cases impossible)
       ⟨0, rfl⟩ rfl noWait (Nat.le_refl 0) noLive rfl rfl
   exact .admission _ stage (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl⟩
@@ -149,10 +151,21 @@ private theorem unreservedSend (merge : OpaqueMerge.State) :
         have exact : (⟨8, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
         subst effect
         exact ⟨rfl, rfl, active, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
-      · have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+      · change (match (NativeDrain.world s.fleet).daemon.attempts 8,
+            (s.native.drain.rows i).effects (.start, 8) with
+          | some a, some intent => if a.key.issue = i ∧ t.sent 8 = some () then
+              some { intent with kind := .executionGrant } else none
+          | _, _ => none) = some effect at captured
+        have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
+        rw [prior] at captured
         cases row : (s.native.drain.rows i).effects (.start, 8) with
-        | none => simp [NativeDrain.captureQueue, prior, row] at captured
-        | some effect => simp [NativeDrain.captureQueue, prior, row, attempt, key, Ne.symm atIssue] at captured
+        | none => rw [row] at captured; cases captured
+        | some intent =>
+          rw [row] at captured
+          change (if 0 = i ∧ t.sent 8 = some () then some { intent with kind := .executionGrant }
+            else none) = some effect at captured
+          rw [ite_eq_right (fun h => atIssue h.1.symm)] at captured
+          cases captured
     · simp [NativeDrain.captureQueue, same] at captured
   · rintro i ⟨kind, id⟩ recorded
     cases kind <;> try cases recorded
@@ -163,9 +176,13 @@ private theorem unreservedSend (merge : OpaqueMerge.State) :
     subst id
     have atIssue : i = 0 := by
       have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
-      have outbox : (NativeDrain.world t).daemon.runtimeOutbox 8 = some key := rfl
-      have sent : t.sent 8 = some () := rfl
-      simpa [NativeDrain.captureCommit, prior, outbox, sent, attempt, key, eq_comm] using recorded
+      change (decide (8 = 8 ∧ t.sent 8 = some ()) &&
+        ((NativeDrain.world s.fleet).daemon.attempts 8).any
+          (fun a => decide (a.key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 8 = some a.key))) =
+        true at recorded
+      rw [prior] at recorded
+      change decide (0 = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 8 = some key) = true at recorded
+      exact (of_decide_eq_true recorded).1.symm
     subst i
     refine ⟨?_, fun _ => rfl⟩
     intro effect captured
@@ -208,10 +225,15 @@ private theorem unreservedReady (merge : OpaqueMerge.State) :
       · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
     subst id
     have atIssue : i = 0 := by
-      have result : t.results 8 = some (.running s.fleet.now) := rfl
       have prior : (NativeDrain.world s.fleet).daemon.attempts 8 = some attempt := rfl
-      have running : (NativeDrain.world t).daemon.attempts 8 = some { attempt with phase := .running } := rfl
-      simpa [NativeDrain.captureCommit, result, prior, running, attempt, key, eq_comm] using recorded
+      change (decide (8 = 8 ∧ t.results 8 = some (.running s.fleet.now)) &&
+        ((NativeDrain.world s.fleet).daemon.attempts 8).any
+          (fun a => decide (a.key.issue = i ∧
+            (NativeDrain.world t).daemon.attempts 8 = some { a with phase := .running }))) = true at recorded
+      rw [prior] at recorded
+      change decide (0 = i ∧ (NativeDrain.world t).daemon.attempts 8 =
+        some { attempt with phase := .running }) = true at recorded
+      exact (of_decide_eq_true recorded).1.symm
     subst i
     refine ⟨?_, fun _ => rfl⟩
     intro effect captured

@@ -107,6 +107,29 @@ theorem originalCapacity (r : Runner Original) (boot : Boots r) :
       rw [valid.2.1.1]
       exact bounded
 
+/-- An original grant answer checks the exact basis, status, managed label,
+and latest published eligibility at the same Dispatch edge. -/
+theorem committedGrantChecksCurrentBasis {s : Admission.State} {res : Admission.Reservation} {g : V3.Grant}
+    (committed : (s.answer res).1 = .committed g) :
+    ∃ x, s.world.dispatch.issues res.key.issue = some x ∧ x.row.basis = res.basis ∧
+      x.row.status = .todo ∧ x.row.managed = true ∧ s.eligibility res.key.issue = some ⟨x.row.basis, true⟩ := by
+  cases found : s.world.dispatch.issues res.key.issue with
+  | none => simp [Admission.State.answer, found] at committed
+  | some x =>
+    by_cases verdict : s.eligibility res.key.issue = some ⟨x.row.basis, true⟩
+    · simp only [Admission.State.answer, found, verdict, ite_true] at committed
+      cases grant : V3.grantAdmission x.row res.basis true with
+      | none => simp [grant] at committed
+      | some val =>
+        have guard : x.row.basis = res.basis ∧ x.row.status = .todo ∧ x.row.managed = true ∧ true = true := by
+          unfold V3.grantAdmission at grant
+          split at grant
+          · assumption
+          · cases grant
+        exact ⟨x, rfl, guard.1, guard.2.1, guard.2.2.1, verdict⟩
+    · simp [Admission.State.answer, found, verdict] at committed
+
+#print axioms committedGrantChecksCurrentBasis
 #print axioms originalCapacity
 
 end Engine.V7.Contracts.Proofs.R12a2

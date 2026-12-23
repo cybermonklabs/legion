@@ -88,13 +88,21 @@ private theorem sendOriginal (merge : OpaqueMerge.State) :
         have exact : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
         subst effect
         exact ⟨rfl, rfl, issue, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
-      · cases row : (s.native.drain.rows i).effects (.start, 3) with
-        | none =>
-          have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
-          simp [NativeDrain.captureQueue, prior, row] at captured
-        | some effect =>
-          have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
-          simp [NativeDrain.captureQueue, prior, row, pending, key, Ne.symm atIssue] at captured
+      · change (match (NativeDrain.world s.fleet).daemon.attempts 3,
+            (s.native.drain.rows i).effects (.start, 3) with
+          | some a, some intent => if a.key.issue = i ∧ t.sent 3 = some () then
+              some { intent with kind := .executionGrant } else none
+          | _, _ => none) = some effect at captured
+        have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
+        rw [prior] at captured
+        cases row : (s.native.drain.rows i).effects (.start, 3) with
+        | none => rw [row] at captured; cases captured
+        | some intent =>
+          rw [row] at captured
+          change (if 0 = i ∧ t.sent 3 = some () then some { intent with kind := .executionGrant }
+            else none) = some effect at captured
+          rw [ite_eq_right (fun h => atIssue h.1.symm)] at captured
+          cases captured
     · simp [NativeDrain.captureQueue, same] at captured
   · rintro i ⟨kind, id⟩ recorded
     cases kind <;> try cases recorded
@@ -105,9 +113,13 @@ private theorem sendOriginal (merge : OpaqueMerge.State) :
     subst id
     have atIssue : i = 0 := by
       have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
-      have outbox : (NativeDrain.world t).daemon.runtimeOutbox 3 = some key := rfl
-      have sent : t.sent 3 = some () := rfl
-      simpa [NativeDrain.captureCommit, prior, outbox, sent, pending, key, eq_comm] using recorded
+      change (decide (3 = 3 ∧ t.sent 3 = some ()) &&
+        ((NativeDrain.world s.fleet).daemon.attempts 3).any
+          (fun a => decide (a.key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some a.key))) =
+        true at recorded
+      rw [prior] at recorded
+      change decide (0 = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some key) = true at recorded
+      exact (of_decide_eq_true recorded).1.symm
     subst i
     refine ⟨?_, fun _ => rfl⟩
     intro effect captured
@@ -130,10 +142,10 @@ theorem configuredUndrainedReleaseFork (merge : OpaqueMerge.State) :
   refine ⟨finishing merge, reopened merge, sent merge, repaused merge, ?_, finishFirst merge, rfl, rfl,
     ⟨rfl, rfl, rfl, rfl⟩, ⟨issue, rfl, rfl, Or.inl rfl⟩, sendOriginal merge, rfl,
     beginSecond merge, rfl, ⟨rfl, rfl, rfl, rfl⟩⟩
-  have reaches := RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next (RuleRunner.Path.next
-    (RuleRunner.Path.next RuleRunner.Path.initial (grantLaunchStep merge 0 (by decide)))
-    (grantLaunchStep merge 1 (by decide))) (grantLaunchStep merge 2 (by decide)))
-    (grantLaunchStep merge 3 (by decide))) (grantLaunchStep merge 4 (by decide)))
+  have reaches : RuleRunner.Path Original (grantLaunchState merge 0) (starting merge) :=
+    .next (.next (.next (.next (.next .initial (grantLaunchStep merge 0 (by decide)))
+      (grantLaunchStep merge 1 (by decide))) (grantLaunchStep merge 2 (by decide)))
+      (grantLaunchStep merge 3 (by decide))) (grantLaunchStep merge 4 (by decide))
   exact .next (.next (.next reaches (beginFirst merge)) (.queueRelease _ 1 2 actor rfl (by decide) rfl))
     (.releaseEndInput _ 1)
 
