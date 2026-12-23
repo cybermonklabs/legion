@@ -484,6 +484,7 @@ COPY packages/cipher-client/package.json packages/cipher-client/package.json
 COPY packages/envoy-client/package.json packages/envoy-client/package.json
 COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
+COPY packages/pi-legion/compound-engineering-*.tgz packages/pi-legion/superpowers-*.tgz packages/pi-legion/
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
@@ -598,9 +599,11 @@ ARG PI_LEGION_VERSION
 RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
     && jq --arg v "$PI_LEGION_VERSION" --argjson c "$contract" '(if $v != "" then .version = $v else . end) | .legion.daemonApiVersion = $c | .omp.extensions = ["dist/legion.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
-    && rm -f ./*.tgz && bun pm pack \
+    && packed="$(mktemp -d)" \
+    && bun pm pack --destination "$packed" \
     && mkdir -p /out/pi-legion \
-    && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
+    && tar xzf "$packed"/*.tgz -C /out/pi-legion --strip-components=1 \
+    && rm -r -- "$packed"
 
 # claude-envoy is built from this checkout's source rather than installed from npm: the image
 # runs the tree it was built from, as it does for the rest of the repository. Nothing here packs

@@ -10,7 +10,7 @@
 # run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
 # event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
 # list alone, refusing an empty list on every event and a public-only run; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the six compound-engineering files in
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; the two compound-engineering files in
 # Pi Legion's tree, copied from the installed package, passing only as audited, while a changed
 # byte, a copy elsewhere, another match, a term, another rule and a path are refused; a
 # pull request's text through check-pr-text.sh, list-only (PR_TEXT_LIST_ONLY=yes) too, a
@@ -395,12 +395,8 @@ noun=$company_proper
 caps=${company_proper^^}
 
 echo "case: the packed Pi Legion plugin's audited compound-engineering files pass only as listed"
-# check-private-names.sh lets the listed matches of the proper-noun rule pass in six files of the
-# compound-engineering package that the Pi Legion plugin bundles, only while each file's whole
-# bytes are the audited ones. Each file is copied from the install bun.lock pins (the target runs
-# with the Bun runner's node_modules) and held to its audited SHA-256 before a case uses it. The
-# action lays the pi-legion tarball's whole package/ tree out at packages/pi-legion below a
-# directory of its own and scans that path from there, as run_tree does.
+# Use the two audited files in the filtered archive that bun.lock pins. Place them at their
+# paths in the packed Pi Legion plugin, relative to the root the release guard scans.
 repo_dir=$(cd "$script_dir/../.." && pwd)
 audited_installed=
 for candidate in "$repo_dir/packages/pi-legion/node_modules/compound-engineering" \
@@ -414,24 +410,17 @@ if [ -z "$audited_installed" ]; then
   echo "  FAIL: no compound-engineering package is installed for packages/pi-legion; run bun install first" >&2
   exit 1
 fi
-audited_files=(docs/guides/ce-babysit-pr.md skills/ce-babysit-pr/scripts/pr-snapshot
+audited_files=(
+  skills/ce-babysit-pr/scripts/pr-snapshot
   skills/ce-doc-review/references/personas/product-lens-reviewer.md
-  tests/ce-babysit-pr-contract.test.ts tests/skill-eval-cell/catalog.ts tests/skill-eval-cell/hosts.ts)
+)
 declare -A audited_sha256=(
-  [docs/guides/ce-babysit-pr.md]=7417cab9fab235a624ff5aef6eeca73bc71f6f32c9047fe7e08e59a010df12cd
   [skills/ce-babysit-pr/scripts/pr-snapshot]=d792430505be14dd0a515c3a1e8400fb5a33ddcea11be24fc8b1d49a9bf04abb
   [skills/ce-doc-review/references/personas/product-lens-reviewer.md]=ca0348a7e35c0ba563c1fc202fd937346c27bdf065e7111d7b7b2c11cd4bde13
-  [tests/ce-babysit-pr-contract.test.ts]=e6f2dd4332975166a0c3e92bd2b5565519f0fd95bbd4a9dccef714afff481772
-  [tests/skill-eval-cell/catalog.ts]=bcee99661a0f8a0681711844f56c33b6e657e89115cb9d3aae9ed6d5a6b56874
-  [tests/skill-eval-cell/hosts.ts]=9ddbd929cef8c1e9219b3884ba0c9dca723764ee5866175c264dd1de0c32343f
 )
 declare -A audited_lines=(
-  [docs/guides/ce-babysit-pr.md]="159"
   [skills/ce-babysit-pr/scripts/pr-snapshot]="105 109"
   [skills/ce-doc-review/references/personas/product-lens-reviewer.md]="53"
-  [tests/ce-babysit-pr-contract.test.ts]="82 93 102 171 195 199"
-  [tests/skill-eval-cell/catalog.ts]="483 485"
-  [tests/skill-eval-cell/hosts.ts]="41 133"
 )
 legion_tree="$work/term-pi-legion-tree"
 legion_package="$legion_tree/packages/pi-legion"
@@ -439,19 +428,23 @@ audited_root="$legion_package/node_modules/compound-engineering"
 audited_saved="$work/audited-files"
 mismatched=()
 for file in "${audited_files[@]}"; do
+  if [ ! -f "$audited_installed/$file" ]; then
+    echo "  FAIL: the installed compound-engineering package lacks audited file $file" >&2
+    exit 1
+  fi
   mkdir -p "$audited_saved/$(dirname "$file")" "$audited_root/$(dirname "$file")"
   # The install's files may be read-only; each case writes its copies.
   cp "$audited_installed/$file" "$audited_saved/$file"
   chmod u+w "$audited_saved/$file"
   [ "$(sha256_of "$audited_saved/$file")" = "${audited_sha256[$file]}" ] || mismatched+=("$file")
 done
-check "the six files copied from the installed package hold their audited SHA-256" \
+check "both files copied from the installed package hold their audited SHA-256" \
   "$(is "${mismatched[*]}" "")"
 if [ ${#mismatched[@]} -gt 0 ]; then
-  echo "  FAIL: the installed compound-engineering package is not the one bun.lock pins: ${mismatched[*]}" >&2
+  echo "  FAIL: installed compound-engineering files differ from the audit: ${mismatched[*]}" >&2
   exit 1
 fi
-# restore_audited: the six files back as audited, and the package's own file clean.
+# restore_audited: put the fixture files back as audited and clear the package's own file.
 restore_audited() {
   local file
   for file in "${audited_files[@]}"; do cp "$audited_saved/$file" "$audited_root/$file"; done
@@ -460,25 +453,11 @@ restore_audited() {
 mkdir -p "$legion_package/dist"
 printf '{}\n' > "$legion_package/package.json"
 restore_audited
-run_tree "$legion_tree" packages/pi-legion
-check "the six unchanged files pass on a merge group" "$(is "$status" 0)"
 noun_rule="(^|[^[:alnum:]])($noun|$caps)([^[:alnum:]]|\$)"
 expected=$(printf '%s\n' \
-  "docs/guides/ce-babysit-pr.md:159: $noun " \
   "skills/ce-babysit-pr/scripts/pr-snapshot:105: $noun " \
   "skills/ce-babysit-pr/scripts/pr-snapshot:109: $noun " \
-  "skills/ce-doc-review/references/personas/product-lens-reviewer.md:53:*$noun*" \
-  "tests/ce-babysit-pr-contract.test.ts:82: ${caps}_" \
-  "tests/ce-babysit-pr-contract.test.ts:93:_${caps}_" \
-  "tests/ce-babysit-pr-contract.test.ts:102:_${caps}_" \
-  "tests/ce-babysit-pr-contract.test.ts:171:.${caps}_" \
-  "tests/ce-babysit-pr-contract.test.ts:195:_${caps}_" \
-  "tests/ce-babysit-pr-contract.test.ts:199:_${caps}_" \
-  "tests/skill-eval-cell/catalog.ts:483:\`$caps:" \
-  "tests/skill-eval-cell/catalog.ts:483:\`$caps:" \
-  "tests/skill-eval-cell/catalog.ts:485: $caps:" \
-  "tests/skill-eval-cell/hosts.ts:41:_${caps}_" \
-  "tests/skill-eval-cell/hosts.ts:133:_${caps}_")
+  "skills/ce-doc-review/references/personas/product-lens-reviewer.md:53:*$noun*")
 found=$(
   for file in "${audited_files[@]}"; do
     grep -n -o -E -e "$noun_rule" -- "$audited_root/$file" | while IFS= read -r match; do
@@ -486,37 +465,39 @@ found=$(
     done || true
   done
 )
-check "the six files hold the inventory's 15 matches on 14 lines, in grep's order" \
+check "the two files hold the inventory's three exact matches, in grep's order" \
   "$(is "$found" "$expected")"
-check "two of them are on line 483 of catalog.ts, so both must pass" \
-  "$(is "$(grep -c -F 'tests/skill-eval-cell/catalog.ts:483:' <<< "$found")" 2)"
 
-cp -R "$audited_root" "$legion_package/node_modules/compound-engineering-copy"
-run_tree "$legion_tree" packages/pi-legion
-check "a copy of the six files below another package's path fails" "$(is "$status" 1)"
-check "with one finding for each of the 14 listed lines" \
-  "$(contains "$out" '^check-private-names: 14 finding(s)')"
-named=true
-for file in "${audited_files[@]}"; do
-  read -r -a listed <<< "${audited_lines[$file]}"
-  for line in "${listed[@]}"; do
-    [ "$(contains "$out" "compound-engineering-copy/$file:$line: names the company\$")" = true ] || named=false
+for dependency in compound-engineering-copy superpowers; do
+  copied_root="$legion_package/node_modules/$dependency"
+  cp -R "$audited_root" "$copied_root"
+  run_tree "$legion_tree" packages/pi-legion
+  check "a byte-identical copy under $dependency fails" "$(is "$status" 1)"
+  check "with one finding for each of the three listed lines" \
+    "$(contains "$out" '^check-private-names: 3 finding(s)')"
+  named=true
+  for file in "${audited_files[@]}"; do
+    read -r -a listed <<< "${audited_lines[$file]}"
+    for line in "${listed[@]}"; do
+      [ "$(contains "$out" "node_modules/$dependency/$file:$line: names the company\$")" = true ] || named=false
+    done
   done
+  check "each copied line is named under the company's label" "$named"
+  check "neither file at its audited path is named" \
+    "$(is "$(contains "$out" 'compound-engineering/[^:]*:[0-9]*: names')" false)"
+  mv "$copied_root" "$work/audited-$dependency"
 done
-check "each of those lines named under the company's label" "$named"
-check "and no line of the six at their audited path" \
-  "$(is "$(contains "$out" 'compound-engineering/[^:]*:[0-9]*: names')" false)"
-rm -rf "$legion_package/node_modules/compound-engineering-copy"
-mkdir -p "$legion_package/node_modules/superpowers/docs/guides"
-cp "$audited_saved/docs/guides/ce-babysit-pr.md" "$legion_package/node_modules/superpowers/docs/guides/"
-run_tree "$legion_tree" packages/pi-legion
-check "the first file below another dependency's directory fails" "$(is "$status" 1)"
-check "named at its listed line there" \
-  "$(contains "$out" 'node_modules/superpowers/docs/guides/ce-babysit-pr\.md:159: names the company')"
-rm -rf "$legion_package/node_modules/superpowers"
 
 for file in "${audited_files[@]}"; do
   read -r -a listed <<< "${audited_lines[$file]}"
+  renamed="$file-renamed"
+  mv "$audited_root/$file" "$audited_root/$renamed"
+  run_tree "$legion_tree" packages/pi-legion
+  check "$file with the same bytes under a new name fails" "$(is "$status" 1)"
+  check "names its first listed line at the new path" \
+    "$(contains "$out" "compound-engineering/$renamed:${listed[0]}: names the company\$")"
+  mv "$audited_root/$renamed" "$audited_root/$file"
+
   printf '\n' >> "$audited_root/$file"
   run_tree "$legion_tree" packages/pi-legion
   check "$file with one more byte at its end fails" "$(is "$status" 1)"
@@ -525,20 +506,24 @@ for file in "${audited_files[@]}"; do
   check "named at its first listed line under the company's label" \
     "$(contains "$out" "compound-engineering/$file:${listed[0]}: names the company\$")"
   restore_audited
+  line=${listed[0]}
+  { printf '\n'; cat "$audited_saved/$file"; } > "$audited_root/$file"
+  run_tree "$legion_tree" packages/pi-legion
+  check "$file with a line put before its listed findings fails" "$(is "$status" 1)"
+  check "names the first finding on the line it moved to" \
+    "$(contains "$out" "compound-engineering/$file:$((line + 1)): names the company\$")"
+  restore_audited
+
+  sed -i "${line}s/\$/ $noun again./" "$audited_root/$file"
+  check "the mutation puts two matches on $file:$line" \
+    "$(is "$(sed -n "${line}p" "$audited_root/$file" | grep -o -E -- "$noun_rule" | wc -l)" 2)"
+  run_tree "$legion_tree" packages/pi-legion
+  check "another match on $file:$line fails" "$(is "$status" 1)"
+  check "names that line" "$(contains "$out" "compound-engineering/$file:$line: names the company\$")"
+  restore_audited
 done
-contract=tests/ce-babysit-pr-contract.test.ts
-guide=docs/guides/ce-babysit-pr.md
-{ printf '\n'; cat "$audited_saved/$contract"; } > "$audited_root/$contract"
 run_tree "$legion_tree" packages/pi-legion
-check "a line put before the listed findings fails" "$(is "$status" 1)"
-check "names the first of them on the line it moved to" \
-  "$(contains "$out" "compound-engineering/tests/ce-babysit-pr-contract\.test\.ts:83: names the company\$")"
-restore_audited
-sed -i "159s/\$/ $noun again./" "$audited_root/$guide"
-run_tree "$legion_tree" packages/pi-legion
-check "another match on a listed line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" "compound-engineering/docs/guides/ce-babysit-pr\.md:159: names the company\$")"
-restore_audited
+check "both unchanged files pass on a merge group" "$(is "$status" 0)"
 
 for file in "${audited_files[@]}"; do
   read -r -a listed <<< "${audited_lines[$file]}"
@@ -562,7 +547,7 @@ done
 
 printf 'Ask %s-%s.\n' "$company" "$labs" > "$legion_package/dist/index.js"
 run_tree "$legion_tree" packages/pi-legion
-check "the company's full name in another file of the package fails beside the six unchanged files" \
+check "the company's full name in another file of the package fails beside both unchanged files" \
   "$(is "$status" 1)"
 check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
 check "under the company's label" "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names the company$')"
@@ -579,11 +564,15 @@ check "as the one finding" "$(contains "$out" '^check-private-names: 1 finding(s
 check "under the host rule's label" \
   "$(contains "$out" 'packages/pi-legion/dist/index\.js:1: names a private internal host$')"
 restore_audited
-sed -i "159s/\$/ $company.$labs/" "$audited_root/$guide"
-run_tree "$legion_tree" packages/pi-legion
-check "the company's full name on a listed line fails" "$(is "$status" 1)"
-check "names that line" "$(contains "$out" "compound-engineering/docs/guides/ce-babysit-pr\.md:159: names the company\$")"
-restore_audited
+for file in "${audited_files[@]}"; do
+  read -r -a listed <<< "${audited_lines[$file]}"
+  line=${listed[0]}
+  sed -i "${line}s/\$/ $company.$labs/" "$audited_root/$file"
+  run_tree "$legion_tree" packages/pi-legion
+  check "the company's full name on $file:$line fails" "$(is "$status" 1)"
+  check "names that line" "$(contains "$out" "compound-engineering/$file:$line: names the company\$")"
+  restore_audited
+done
 
 mkdir -p "$audited_root/docs/$noun"
 printf 'Nothing private here.\n' > "$audited_root/docs/$noun/notes.md"

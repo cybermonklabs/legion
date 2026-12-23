@@ -24,6 +24,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   It answers only for a claimed role session or the claimed controller, so a `task` subagent cannot use it.
 
 - A Legion session's skills are its row of `packages/pi-shared/src/role-skills.json`, with no profile selection, and pi-shared's model-invocation policy applied.
+  A custom role of the issue's plan takes the row of Legion's role of its step's type, which the daemon tells it in `LEGION_ROLE_TYPE`.
 
 - The controller works no checkout, so the daemon sends its default repository's skills with its registration, and the entry serves them beside its row.
 
@@ -42,7 +43,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
 
 ## Build and deploy
 
-`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the pinned community skill packages whole.
+`scripts/pi-plugin-prepack.sh`, shared with pi-envoy, bundles the entry into `dist/legion.js` with pi-shared, contracts and envoy-client inlined, and stages the Legion skills the role rows name; the tarball also carries the community skill packages, each from the tarball committed beside `package.json` (`README.md`, "The community packages").
 The release workflow (`.github/workflows/release.yaml`) publishes it to npm and tags `pi-legion-v<version>`, on a version line of its own, and a `legion` release goes out only once both plugins it links are on npm.
 The daemon's profile and the operator's controller machine install both plugins, and the worker image carries both (`README.md`, "Installing both into the daemon's profile").
 

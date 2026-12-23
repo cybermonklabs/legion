@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The controller's prompt says what reaches it: Envoy delivers it daemon wakes, escalations, persons' requests, agents' requests to it and the events of the topics it subscribed to, such as a push to a lock branch, and its plugin drops none of them.
+  Alerts go to the alert channel, not to the controller.
+time: 2026-12-16T05:41:23Z
+custom:
+    Issue: INFRA-6331

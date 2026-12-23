@@ -8,12 +8,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The notice of a pod no path can read goes to two recipients, each in a row of its own: the
-// owning architect as a Notice and the project's controller as a ControllerNotice of the same kind.
-// So the kind is on the architect's own list, the controller notice table classes it a wake, and
-// each row decodes back as the payload the daemon wrote. A kind on the controller's table alone
-// would refuse the architect's row, and one on neither would refuse both.
-func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndTheControllers(t *testing.T) {
+// The notice of a pod no path can read goes to the owning architect, as a Notice. A controller copy
+// of the same kind, a ControllerNotice that an earlier release queued beside it, still decodes and
+// is delivered, so the controller notice table still classes the kind a wake. Each row decodes back
+// as the payload it was written from. A kind on the controller's table alone would refuse the
+// architect's row, and one off it would refuse the queued controller copy at every attempt.
+func TestTheWorkspaceNoReaderNoticeIsTheArchitectsAndAQueuedControllerCopyStillDecodes(t *testing.T) {
 	if !validNoticeKind(WorkspaceNoReaderNotice) {
 		t.Fatalf("the %s kind is not on the architect's list, so the architect's row is refused", WorkspaceNoReaderNotice)
 	}

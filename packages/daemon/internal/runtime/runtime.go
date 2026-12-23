@@ -1629,6 +1629,10 @@ func (s SpawnSpec) RoleProfile() string {
 	return LegacyRoleProfile
 }
 
+// RoleTypeVariable is the type of a custom plan role's step (plan.Type).
+// pi-legion uses it to select that type's built-in skill list or the Legion-only fallback.
+const RoleTypeVariable = "LEGION_ROLE_TYPE"
+
 // Variant is one arm of one declared experiment a launch runs in (SpawnSpec.Variants): the
 // experiment's name and the arm's, as the draw recorded them (config.Experiment.Name,
 // config.Variant.Name), the Oh My Pi settings overlays the arm names (config.Variant.ConfigFiles)

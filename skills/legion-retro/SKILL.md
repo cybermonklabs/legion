@@ -25,7 +25,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - A pass must stand at the last step's head for each `before_merge` check whose `dispatch results` lists this PR (`#<n>` in the issue's repo, else `<owner>/<repo>#<n>`; once merged, maybe only `--json` `compared_with`). Never use `--at`.
    - A check with `ci_check` takes its pass from CI's result. A fail, and a run that concluded `skipped`, `neutral` or `cancelled`, are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
-2. **Start the goal check where your task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the PR body and the diff. Read its answer with `wait` in step 5.
+2. **Start the goal check where your task has no acceptance step.** Give `task(agent="goal-red-team")` the goal, each requirement of the agreed spec, the plan, the PR body and the diff.
 3. **Answer the bot threads.** Where your task has no reviewer step, list the PR's unresolved threads that a bot opened. A thread that needs a fix is a defect for step 6: leave it open. On each other thread, reply `Declined: <reason>` and resolve it with `gh api graphql -f owner=<owner>` (`resolveReviewThread`), since an opaque node id does not select Legion's credential owner. In your comment (step 7), name each declined thread by node id with its reason. Name there also each run of step 1 that has not concluded, with the time you read it: it may open more threads.
 4. **List the learnings.** Write what this issue taught that no skill says yet. It can be a constraint that the spec did not state, or a choice between two working options. It can also be an approach that failed, or reusable code.
    - Keep a point only if it changes what a later agent does.
@@ -42,7 +42,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    For a defect about a check, give the check's block id.
    An answer of `recorded`, `same` or `joined` records the defect for the issue's next change; the report starts no change and moves no phase.
    Never call `request_backward_move`, and do not wait for an architect's answer.
-7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send them there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
+7. **Record the learnings** as one comment on the issue. Where the deployment's instructions name another destination for learnings, send them there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Runs still going` and `## Smaller findings` where steps 3 and 6 name any:
 
    ```md
    ## Retro learnings
@@ -56,7 +56,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    Replaces: <a wrong instruction and its path>, or nothing.
    ```
 
-8. **Update the body.** Change only the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head. Leave every other line as it is.
+8. **Update the body.** Change only the path lines, where the repository requires body lines derived from the pull request's changed paths. Its pull request template, contributing guide, agent guide and body-reading workflow say so. List the paths changed at the last step's head.
 
    Without such lines, skip this step. Save the body in a directory that you make with `mktemp -d`. Stop unless the read is not empty. Write the body back through GitHub's API. Use `gh api --help` for the write. A body edit changes no commit, so no result or approval moves.
 9. **Complete** with the `legion` tool's `handoff_complete`, with a summary of two sentences for the architect. Rate the plan that the issue ran, its steps and the roles that worked them. Give `plan_rating` from 1 (the plan cost the work) to 5 (the plan fit the work). Give `plan_reason`, one sentence that cites the step records. Send neither where your tool takes neither field. The daemon refuses a missing, single, off-scale, blank, over-2,000-character or unsupported rating. A refusal records nothing: fix it, and complete again.
@@ -67,6 +67,6 @@ When a step fails, because a read fails or Dispatch or GitHub refuses a write, d
 
 ## Before you complete
 
-- `jj -R "$LEGION_WORKSPACE" diff --from <head> --to @ --name-only` must succeed and list no paths.
+- `jj -R "<copy>" diff --from <head> --to @ --name-only` must succeed and list no paths. `<copy>` is the directory that your task's `Working copy:` line names, as "In an issue's pod" says, and `$LEGION_WORKSPACE` where it names none.
 - Each defect is reported, and the pull request's head is still the head that you found.
 - The comment is posted, or your summary says that it had nothing to record.

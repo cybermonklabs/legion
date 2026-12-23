@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -188,12 +189,10 @@ func (s *server) operatorProjectResume(w http.ResponseWriter, r *http.Request) {
 	s.resumeProject(w, r, answerUnparsed, store.PauseActor{Kind: store.PauseByOperator})
 }
 
-// controllerActor redeems grantID and answers who acts through it: the controller, naming the
-// session that minted the grant, or the operator, whose bearer minted it (credential.Grant's
-// Session and Operator). It refuses a request that names no grant MISSING_FIELD, and a grant that
-// is not a controller grant CONTROLLER_REQUIRED with refusal as the sentence. The pause, the
-// resume and the give-up routes all take their caller from it, so a later rule of what a
-// controller grant must be is written once and holds at each of them.
+// controllerActor redeems grantID and answers who acts through it (controllerGrantActor). It
+// refuses a request that names no grant MISSING_FIELD, and a grant that is not a controller grant
+// CONTROLLER_REQUIRED with refusal as the sentence. The pause, the resume, the P0 bound and the
+// give-up routes all take their caller from it.
 func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID, refusal string) (store.PauseActor, bool) {
 	if !s.requireFailureFields(w, r, field{"grantId", grantID}) {
 		return store.PauseActor{}, false
@@ -206,10 +205,18 @@ func (s *server) controllerActor(w http.ResponseWriter, r *http.Request, grantID
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", refusal)
 		return store.PauseActor{}, false
 	}
+	return controllerGrantActor(grant), true
+}
+
+// controllerGrantActor is who acts through grant, a controller grant: the controller, naming the
+// session that minted the grant, or the operator, whose bearer minted it (credential.Grant's
+// Session and Operator). controllerActor and the pod routes (podActorOf) take a controller caller
+// from it, so a later rule of what a controller grant names is written once and holds at each.
+func controllerGrantActor(grant credential.Grant) store.PauseActor {
 	if grant.Operator {
-		return store.PauseActor{Kind: store.PauseByOperator}, true
+		return store.PauseActor{Kind: store.PauseByOperator}
 	}
-	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}, true
+	return store.PauseActor{Kind: store.PauseByController, Session: grant.Session}
 }
 
 // pauseProject pauses the project for reason, by `by`, through the pause service, which refuses a

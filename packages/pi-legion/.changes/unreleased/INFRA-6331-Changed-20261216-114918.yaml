@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `skill://legion-retro`'s completion check uses the branch and the directory of the task's `Working copy:` line, so a task on its own branch reads its own branch.
+time: 2026-12-16T11:49:18Z
+custom:
+    Issue: INFRA-6331

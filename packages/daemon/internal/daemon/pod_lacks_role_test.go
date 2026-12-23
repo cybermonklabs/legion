@@ -459,19 +459,29 @@ func (r *lacksRoleRig) wantStartWaits(row int64) {
 	}
 }
 
-// podWaitNotices is each pod-wait-held notice queued for the controller of the rig's issue.
-func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
+// podWaitNotices is each pod-wait-held notice queued for the rig's issue's architect, whichever
+// path told it: an update round's keep, the start's fence or the idle release. It holds the daemon
+// to queuing no controller notice of the kind: the project's controller is no relay of a wait.
+func (r *lacksRoleRig) podWaitNotices() []record.Notice {
 	r.t.Helper()
+	var controller int
+	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3`,
+		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice)).Scan(&controller); err != nil {
+		r.t.Fatalf("count the controller's pod-wait-held notices of %s: %v", r.issue, err)
+	}
+	if controller != 0 {
+		r.t.Fatalf("the daemon queued %d controller notices of kind pod-wait-held for %s, want none: the issue's architect is told", controller, r.issue)
+	}
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox where kind = $1 and issue = $2 and payload->>'kind' = $3 order by id`,
-		string(record.OutboxKindControllerNotice), r.issue, string(record.PodWaitHeldNotice))
+		string(record.OutboxKindNotice), r.issue, string(record.PodWaitHeldNotice))
 	if err != nil {
-		r.t.Fatalf("read the controller's notices of %s: %v", r.issue, err)
+		r.t.Fatalf("read the pod-wait-held notices of %s: %v", r.issue, err)
 	}
 	defer rows.Close()
-	var notices []record.ControllerNotice
+	var notices []record.Notice
 	for rows.Next() {
 		var payload []byte
-		var notice record.ControllerNotice
+		var notice record.Notice
 		if err := rows.Scan(&payload); err != nil {
 			r.t.Fatal(err)
 		}
@@ -486,13 +496,13 @@ func (r *lacksRoleRig) podWaitNotices() []record.ControllerNotice {
 	return notices
 }
 
-// wantToldOnce holds the controller's notices of the rig's issue to one pod-wait-held notice, of
+// wantToldOnce holds the architect's notices of the rig's issue to one pod-wait-held notice, of
 // the checker, naming the checker, the issue and the pod.
 func (r *lacksRoleRig) wantToldOnce(what string) {
 	r.t.Helper()
 	notices := r.podWaitNotices()
 	if len(notices) != 1 {
-		r.t.Fatalf("%s: the controller was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
+		r.t.Fatalf("%s: the architect was told %d pod-wait-held notices (%+v), want one", what, len(notices), notices)
 	}
 	if notices[0].Role != checkerRole {
 		r.t.Errorf("%s: the notice is of %q, want the checker", what, notices[0].Role)
@@ -504,23 +514,24 @@ func (r *lacksRoleRig) wantToldOnce(what string) {
 	}
 }
 
-// awaitTold waits, for lacksRoleBound of sweeps, for the controller to be told of the checker's
+// awaitTold waits, for lacksRoleBound of sweeps, for the architect to be told of the checker's
 // wait on the rig's pod, which no round ends while what holds the round back stands, and
 // otherwise fails the test with where the checker's and the implementer's claims stand (standing).
 func (r *lacksRoleRig) awaitTold(what string) {
 	r.t.Helper()
 	if !testwait.Holds(lacksRoleBound, 100*time.Millisecond, func() bool { return len(r.podWaitNotices()) > 0 }) {
 		_, gone := r.pods.podOf(r.issue)
-		r.t.Fatalf("%s: %s of sweeps told the controller nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
+		r.t.Fatalf("%s: %s of sweeps told the architect nothing of the checker's wait on %s, and the wait did not end (pod taken: %t); %s; %s",
 			what, lacksRoleBound, r.pod, gone, r.standing(r.checker()), r.standing(r.implementer()))
 	}
 }
 
-// wantToldNothing holds the controller to no pod-wait-held notice of the rig's issue.
+// wantToldNothing holds the architect, and the controller, to no pod-wait-held notice of the rig's
+// issue.
 func (r *lacksRoleRig) wantToldNothing(what string) {
 	r.t.Helper()
 	if notices := r.podWaitNotices(); len(notices) != 0 {
-		r.t.Fatalf("%s: the controller was told %+v, want nothing: a round ends the wait", what, notices)
+		r.t.Fatalf("%s: the architect was told %+v, want nothing: a round ends the wait", what, notices)
 	}
 }
 
@@ -613,7 +624,7 @@ func (r *lacksRoleRig) wantNoChargedLaunch() {
 // Across a pause and its end: the pause stops the implementer, which holds a task its agent never
 // took, so the pause owes it a launch in the pod, and the checker's start is queued while the
 // pause stands. After the resume the hold of the pod stands until the implementer is ready, the
-// checker's start waits on the pod, and the controller is told once that the checker waits, naming
+// checker's start waits on the pod, and the issue's architect is told once that the checker waits, naming
 // the pod. Once the implementer is ready, the hold ends, the round opens and replaces the pod, and
 // the checker starts in a pod that runs it.
 //

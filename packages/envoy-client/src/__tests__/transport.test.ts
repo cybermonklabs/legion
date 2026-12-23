@@ -329,6 +329,49 @@ describe("EnvoyClient", () => {
     });
   });
 
+  test("a subscription names the topics it follows only for a role, and no key when the caller names none", async () => {
+    const interest = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender"],
+    };
+    const answer = () => jsonResponse({ ...interest, delivery: CONSUMER });
+    const recorded = recordFetch([answer(), answer(), answer(), answer()]);
+    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const app = "notifications.github.acme.app";
+    const register = (topics: readonly string[], roleTopics?: readonly string[]) =>
+      client.subscribe({
+        sessionID: "ses_sender",
+        directory: "/work",
+        topics: ["notifications.agent.ses_sender", ...topics],
+        port: 0,
+        title: "",
+        driving: false,
+        selfSubscribed: true,
+        delivery: DELIVERY_REQUEST,
+        plugin: PLUGIN,
+        ...(roleTopics === undefined ? {} : { roleTopics }),
+      });
+
+    await register([alerts, `${app}.>`], [alerts, `${app}.>`]);
+    await register([app, alerts, `${app}.>`], [alerts, `${app}.>`]);
+    await register([alerts], []);
+    await register([alerts]);
+
+    const bodies = (await Promise.all(
+      recorded.requests.map((request) => request.json())
+    )) as Record<string, unknown>[];
+    expect(bodies.map((body) => body.role_topics)).toEqual([
+      [alerts, app, `${app}.>`],
+      [alerts, `${app}.>`],
+      [],
+      undefined,
+    ]);
+    expect(Object.hasOwn(bodies[3] ?? {}, "role_topics")).toBe(false);
+  });
+
   test("fails a registration whose answer names no consumer, with the listener's reason", async () => {
     const interest = {
       session_id: "ses_sender",

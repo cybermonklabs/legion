@@ -576,7 +576,9 @@ func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
 // An implementer's completion with no open pull request on its branch is refused before anything
 // is applied: the implementer's phase row and the pull request record stay as they were, so the
 // same completion, once the pull request is open, is applied and moves the issue to its task's
-// next step (testing, in the default steps this issue walks).
+// next step (testing, in the default steps this issue walks). With no pull request recorded either,
+// the refusal ends with the empty commit that gives a branch with no commit ahead of its base a
+// pull request (noCommitAheadRemedy), the case of a root whose code all lands through its children.
 func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
@@ -589,7 +591,13 @@ func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
 		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
 	}
 
-	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	message := refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	const opening = "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again."
+	remedy, ok := strings.CutPrefix(message, opening)
+	if !ok || !strings.Contains(remedy, `jj -R "$LEGION_WORKSPACE" new @- -m 'LEGION-208:`) ||
+		!strings.Contains(remedy, `then `+"`"+`jj -R "$LEGION_WORKSPACE" new`+"`") {
+		t.Fatalf("the refusal does not add the empty-commit remedy for the issue's working copy: %q", message)
+	}
 	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
 		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
 	}
@@ -782,7 +790,8 @@ func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) 
 
 // A recorded pull request closed without merging is no open one: with none open on GitHub the
 // completion is refused naming it, since its close told the architect, which decides the issue's
-// phase, and nothing is recorded.
+// phase, and nothing is recorded. The pull request was opened, so its branch has a commit ahead of
+// its base, and the refusal names no empty commit (noCommitAheadRemedy).
 func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.pullState = "closed" })

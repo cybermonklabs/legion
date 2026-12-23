@@ -32,7 +32,7 @@ const (
 	ArchitectReadmittedLabel = "ran at an earlier generation"
 	// ArchitectDecompositionLabel is the sentence that asks for a decomposition. Only a tree
 	// nobody has architected is asked for one, so this label stands in that shape alone.
-	ArchitectDecompositionLabel = "every child of your decomposition filed"
+	ArchitectDecompositionLabel = "the work divided into tasks or necessary independent children"
 )
 
 // ArchitectStart is everything the first task of a root architect is derived from, which is the
@@ -483,15 +483,16 @@ func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 // stands at admitted only while its first phase waits, so the task says what the daemon waits
 // for before it starts that phase: an admission slot, which a root released for the wait holds
 // none of, and the open children under it and the issues it is blocked by, which the waiting line
-// reads (blockers.waitsOf). It then says what the architect does about that wait in this turn:
-// each open child not released yet waits for its plan and its release, which the architect gives
-// (internal/prompts/roles/architect-root.md), so the task tells it not to wait for that phase.
+// reads (blockers.waitsOf). It then says what the architect does about that wait: each open
+// child not released yet waits for its plan and its release, which the architect gives once that
+// child's work is ready (internal/prompts/roles/architect.md), so the task tells it not to wait
+// for that phase.
 func writeGateOpen(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch and take the tree up from where it stands. "+
 		"The daemon starts its first phase itself once it holds an admission slot and nothing holds that phase back. "+
 		"An open child under it holds that phase back, and so does an issue it is blocked by. "+
-		"Each open child under it that is not released yet waits for its plan and its release, which you give in this turn, "+
+		"Each open child under it that is not released yet waits for its plan and its release, which you give once its work is ready, "+
 		"as your role says, so do not wait for that phase.",
 		start.Root.Key, ArchitectGateOpenLabel, gateStanding(start.Gate))
 }

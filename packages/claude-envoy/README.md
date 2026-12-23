@@ -868,7 +868,7 @@ prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
 `@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
 `ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
 otherwise take to refuse it to the role.
-Each role loads its own row.
+Each built-in role loads its own row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 

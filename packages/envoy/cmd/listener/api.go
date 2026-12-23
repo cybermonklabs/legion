@@ -4257,6 +4257,10 @@ type registeredSession struct {
 	// topics of the stored row the session may not follow there, which the row and the filter
 	// no longer hold and the answer's warnings name. It is empty on every other listener.
 	dropped []string
+	// controllerRuns is what withholdControllerRuns decided for that plan: the default-branch run
+	// topics it withheld from a session holding a Legion controller role, which the answer's
+	// warnings name, or the ones it kept because the session's roles could not be read.
+	controllerRuns controllerRunsHeld
 	// epochChanged says the entry this registration replaced recorded no consumer delivery at
 	// the same epoch: the plugin connected anew, so the relay restarts the session's consumer
 	// before it relays again (sessionRelay.registered). It is read under the session's lock,
@@ -4450,12 +4454,14 @@ func (d *listenerDeps) registerSession(
 			}
 			return registeredSession{}, nil, err
 		}
+		plan, runs := withholdControllerRuns(d.registry, body.SessionID, plan, body.RoleTopics)
 		// The topics the session's consumer filter leaves out as no topic it can follow are kept
 		// out of the row this pass filters on and writes, an earlier build's row's own included.
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
 		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken)
 		registered.dropped = dropped
+		registered.controllerRuns = runs
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
 			if refusal.unanswered != nil {
@@ -4785,7 +4791,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		//
 		// The roles are the last plan's, which decided the row that was stored. A topic of the
 		// stored row that the edge's hold dropped from that plan (edgeTopicHold.holdPlan) is named
-		// last: it is gone from the row and from the consumer's filter.
+		// last: it is gone from the row and from the consumer's filter. So is a default-branch run
+		// topic that plan withheld from a session holding a Legion controller role
+		// (withholdControllerRuns), whether the body or the stored row named it; its WARN line is
+		// not the one below but logControllerRuns', once per session, since a plugin sends the
+		// topic again at each heartbeat.
 		uncaptured := registered.uncaptured
 		if !registered.unchanged {
 			uncaptured = d.consumers.uncapturedTopics(ctx, requested)
@@ -4797,7 +4807,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
-			if slices.Contains(plan.LeftOut, topic) {
+			if slices.Contains(plan.LeftOut, topic) || slices.Contains(registered.controllerRuns.withheld(), topic) {
 				continue
 			}
 			if _, named := uncaptured[topic]; named {
@@ -4811,6 +4821,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			logger.Warn("listener subscribe warned about private, uncaptured or edge-dropped topics of the registration",
 				slog.String("session_id", body.SessionID), slog.Any("warnings", warnings))
 		}
+		for _, topic := range registered.controllerRuns.withheld() {
+			warnings = append(warnings, controllerRunWarning(topic, body.SessionID, registered.controllerRuns.role))
+		}
+		logControllerRuns(logger, body.SessionID, registered.controllerRuns)
 		for _, left := range registered.leftOut {
 			warnings = append(warnings, left.warning(body.SessionID))
 		}
@@ -5119,11 +5133,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// heartbeat, and one that fails refuses the registration as the write it precedes would.
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		// Every requested topic is planned: the merge drops a private-subject topic from the plan
-		// (store.MergedTopics), each pass keeps out of its plan the topics the session's consumer
-		// filter leaves out as no topic it can follow (planWithoutLeftOut), which the answer names
-		// below, and nothing else is left out, a topic no stream subject captures included
-		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
-		// stored).
+		// (store.MergedTopics), the edge's hold drops a topic of a project the edge does not serve
+		// (edgeTopicHold.holdPlan), the controller hold withholds a default-branch run topic from a
+		// session that holds a Legion controller role (withholdControllerRuns), and each pass keeps
+		// out of its plan the topics the session's consumer filter leaves out as no topic it can
+		// follow (planWithoutLeftOut). The answer names each of those. Nothing else is left out, a
+		// topic no stream subject captures included (uncapturedTopics, below, which names such a
+		// topic in a warning once the registration is stored).
 		projects := registeringProjects(r)
 		// The broker mark is part of the credential the entry records (session.SessionEntry's
 		// BrokerToken), so a heartbeat that presents another kind of token with the same projects

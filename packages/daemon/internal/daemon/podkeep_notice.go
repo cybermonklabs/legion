@@ -1,6 +1,6 @@
 package daemon
 
-// podkeep_notice.go holds the words of the controller's pod-wait-held notice of a round something
+// podkeep_notice.go holds the words of the architect's pod-wait-held notice of a round something
 // holds back: how the notice opens (podWaitLead), what it says the pod was made without or before
 // (podMadeList), and what it says of each holder, a decline on record (podWaitDeclinedRoundWords,
 // declinedHold), the hold of a pause that has ended (podWaitPauseHeldWords) and the project's
@@ -17,14 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// podWaitDeclinedRoundWords is what the controller is told of waiters, the waits on pod of issue,
-// while the decline on record holds back the update round the walk opens once the decline ends
-// (tellWaitHeld): who waits and why (podWaitLead), what the read of the workspace found, or that
-// the last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. A claim of
-// the issue records a process in the pod or waits on it, so the walk owns the pod, and the
-// project's controller can ask for that round now (requestPodUpdate). The words of a start's own
-// wait where no claim records the pod are the outbox's (podWaitDeclinedWords). The controller agent
-// reads it in its session and people read it in its history, so it follows ASD-STE100.
+// podWaitDeclinedRoundWords is what the issue's architect is told of waiters, the waits on pod of
+// issue, while the decline on record holds back the update round the walk opens once the decline
+// ends (tellWaitHeld): who waits and why (podWaitLead), what the read of the workspace found, or
+// that the last read failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. A
+// claim of the issue records a process in the pod or waits on it, so the walk owns the pod. The
+// words of a start's own wait where no claim records the pod are the outbox's
+// (podWaitDeclinedWords). The architect reads it in its session and people read it in its
+// history, so it follows ASD-STE100.
 func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold workflow.IdleHold) string {
 	lead := podWaitLead(issue, pod, waiters)
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
@@ -35,7 +35,7 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 			lead, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Tell a role of %s in this pod to push that work.", issue, issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
@@ -43,7 +43,7 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 	return fmt.Sprintf("%s %s "+
 		"The daemon keeps the pod and opens no update round of it while that read stands. %s "+
 		"Then the daemon opens the update round of the pod. The round asks each role to push, and replaces the pod only if its read finds no such work. "+
-		"You can also ask for an update round of the pod now. You are told this once.",
+		"You are told this once.",
 		lead, found, ends)
 }
 
@@ -156,28 +156,31 @@ func podMadeList(waiters []podWaiter) string {
 	return strings.Join(made, ", and ")
 }
 
-// podWaitPauseHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and why
-// (podWaitLead), what holds the round back, and what ends the hold. The controller agent reads it
-// in its session and people read it in its history, so it follows ASD-STE100.
+// podWaitPauseHeldWords is what the issue's architect is told of waiters, the waits on pod of
+// issue, while the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and
+// why (podWaitLead), what holds the round back, and what ends the hold: a role of the pod that
+// becomes ready, which the architect resumes itself where none runs (resume_agent). The architect
+// reads it in its session and people read it in its history, so it follows ASD-STE100.
 func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
 		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
+		"The hold ends when a role that the pod has becomes ready in the pod, or when the pod is deleted. "+
+		"If no role of %s runs in the pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role. "+
 		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
 		"You are told this once.",
-		podWaitLead(issue, pod, waiters))
+		podWaitLead(issue, pod, waiters), issue, issue)
 }
 
-// podWaitLimitHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// limit, set to number, holds back the update round of the pod (tellLimitHeldWait): who waits and
-// why (podWaitLead), what holds the round back, and what ends the wait. The controller agent reads
-// it in its session and people read it in its history, so it follows ASD-STE100.
+// podWaitLimitHeldWords is what the issue's architect is told of waiters, the waits on pod of
+// issue, while limit, set to number, holds back the update round of the pod (tellLimitHeldWait):
+// who waits and why (podWaitLead), what holds the round back, and what ends the wait, which the
+// daemon does by itself. The architect reads it in its session and people read it in its history,
+// so it follows ASD-STE100.
 func podWaitLimitHeldWords(issue, pod string, waiters []podWaiter, limit podUpdateLimit, number int) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+
 		"The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
+		"Do nothing for this hold. You are told this once.",
 		podWaitLead(issue, pod, waiters), limit, number)
 }

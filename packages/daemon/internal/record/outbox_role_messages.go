@@ -152,7 +152,7 @@ func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 //     the role the merge forward was asked of may be merging in the workspace the roles share,
 //     and puts what it found on the Dispatch issue.
 func (p PhaseEnded) Message(issue string) string {
-	work := fmt.Sprintf("Commit and push what you have to the issue's branch, and do no more work on %s.", p.From)
+	work := fmt.Sprintf("Commit and push what you have to your task's branch, and do no more work on %s.", p.From)
 	if dropped := p.MergeForward; dropped != nil {
 		if p.Role == dropped.Role {
 			work += " " + dropped.told(issue)

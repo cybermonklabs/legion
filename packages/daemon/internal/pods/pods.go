@@ -156,11 +156,10 @@ type IdleClaim struct {
 	// send started, zero for a claim holding no delivery. A session's report counts only when it
 	// was read at or after it (claim.ReadSessionWork).
 	LastTurnAt time.Time
-	// LastTurnStart is the newest turn the claim's agent started, as the daemon recorded it when
-	// the turn's start moved the claim to working (claims.last_turn_start, supervise.Claim's
-	// LastTurnStart), and zero for a claim that recorded none. A turn is what can change the
-	// workspace, so a turn that started after the idle release declined the pod ends that decline
-	// (IdleDecline.Stands).
+	// LastTurnStart is the newest turn the claim's agent started, as the daemon recorded it
+	// (claims.last_turn_start, supervise.Claim's LastTurnStart), and zero for a claim that
+	// recorded none. A turn can change the workspace, so a turn that started after the idle
+	// release declined the pod ends that decline (IdleDecline.Stands).
 	LastTurnStart time.Time
 	// ActivityAt, ActivityBackground, ActivityKinds and ActivityNextReminderAt are the last
 	// activity report of the process the claim runs now (POST /legion/v1/claims/activity): when
@@ -877,18 +876,26 @@ type ReleaseConfirmation struct {
 }
 
 // Holds is whether the confirmation lets an act over pod go on with claims as they stand now: it
-// is a confirmation of that very pod, and no claim was started (a start row above StartedRow) or
-// started a turn (a turn start after TurnStart) since the person gave it. A start or a turn can
-// change the workspace, so a person who confirmed before it did not see what it left. It is the
-// one predicate of a confirmation's fence, read by the idle rules (IdleDecline.Confirmed) and by
-// the store at an act's decision (store.Store.PodReleaseConfirmationNow). Beside it, a decline on
-// record that names work refuses every confirmation, since a person's word never deletes work a
-// read found, and the act's own fences still apply.
+// is a confirmation of that very pod, no claim with a process is in a turn, and no claim was
+// started (a start row above StartedRow) or started a turn (a turn start after TurnStart) since
+// the person gave it. A start or a turn can change the workspace, so a person who confirmed
+// before it did not see what it left. The idle rules (IdleDecline.Confirmed) and the store at
+// an act's decision (store.Store.PodReleaseConfirmationNow) both use this predicate. A decline on
+// record that names work still refuses every confirmation, and the act's own fences still apply.
 func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 	if c.ID == 0 || c.PodUID == "" || c.PodUID != pod {
 		return false
 	}
 	for _, held := range claims {
+		if held.HasProcess {
+			switch held.State {
+			case supervise.StateReady, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed, supervise.StateRetired:
+				// These states are not in a turn, even if a locator is still recorded.
+			default:
+				// Match the store's claimInTurn, including a launch not yet known to be idle.
+				return false
+			}
+		}
 		if held.LastStartRow > c.StartedRow || held.LastTurnStart.After(c.TurnStart) {
 			return false
 		}
@@ -914,12 +921,9 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
 //
-// ControllerTold is whether the row is the project's controller's, which told the controller of
-// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
-// one the runtime could not name (store's recordDecline, which queues the controller's
-// update-stalled notice in the transaction that writes such a row). Every other decline told the
-// controller nothing, the silent keep of a read of every head (internal/daemon's
-// silentKeptDecline), which told nobody, among them.
+// LaunchWaitTold is whether the recorded update-stalled notice told of the decline's pod,
+// or of a pod the runtime could not name. A silent keep can change the read without sending
+// another notice.
 type IdleDecline struct {
 	At             time.Time
 	CheckedAt      time.Time
@@ -927,7 +931,7 @@ type IdleDecline struct {
 	StartedRow     int64
 	PodUID         string
 	Work           bool
-	ControllerTold bool
+	LaunchWaitTold bool
 	Confirmation   ReleaseConfirmation
 }
 
@@ -1017,11 +1021,11 @@ func (d IdleDecline) RetryDue(now time.Time) bool {
 // Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
 // no work an earlier read of the pod found (Work), and a person's confirmation that its workspace
 // may go holds over the pod the view stands on: the confirmation is of the pod the decline's read
-// named, which is the pod the runtime holds now, and no claim of the issue was started or started a
-// turn since it was given (ReleaseConfirmation.Holds). A decline that names work is held for that
-// work (HoldsUnpushedWork) whatever a person said, and the store refuses a confirmation of it
-// (store.Store.ConfirmPodRelease). A view whose pod the runtime could not name confirms nothing: an
-// act over a pod it cannot name may delete another pod's disk.
+// named, which is the pod the runtime holds now. No claim with a process is in a turn, and no
+// claim of the issue was started or started a turn since it was given (ReleaseConfirmation.Holds).
+// A decline that names work is held for that work (HoldsUnpushedWork) whatever a person said,
+// and the store refuses a confirmation of it (store.Store.ConfirmPodRelease). A view whose pod
+// the runtime could not name confirms nothing: an act over it may delete another pod's disk.
 func (d IdleDecline) Confirmed(v IdleView) bool {
 	return d.Reason == DeclineWorkspaceNoReader && !d.Work && d.PodUID != "" && v.PodUID == d.PodUID &&
 		d.Confirmation.Holds(d.PodUID, v.Claims)

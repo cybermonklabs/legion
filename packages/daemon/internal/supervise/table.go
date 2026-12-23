@@ -507,9 +507,9 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-1. Push every commit that you want to keep to this issue's branch.
+1. Push every commit that you want to keep to the branch of the working copy that holds it.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
+3. Put code and scripts on your task's branch. Attach every other file that you want to keep to this issue in Dispatch. Put text that someone must find by search in a Markdown document, because search reads no other file. Put a file larger than 25 MiB in the storage that the deployment names, because Dispatch keeps no file of that size. Then link it from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 
@@ -718,18 +718,18 @@ func SuspendSessionNotHeld(token claim.Token, reason string) RequestSuspend {
 	return RequestSuspend{Claim: token, Reason: reason, By: SuspendedByOperator, sessionNotHeld: true}
 }
 
-// RequestResume starts a suspended agent again in the session its claim records. By is who asks,
-// and every resume names it (askedBy): SuspendedByOperator for the operator, through its own
-// resume and its fresh session (api's resumeEvent, freshSession), whose resume lifts every
-// suspension, whoever placed it; and SuspendedByController for the project's controller, through
-// its own `legion` tool (api's resumeAgent), whose resume lifts every suspension but the
-// operator's own and is refused that one (Claim.HeldAgainst: ErrOperatorHolds), since the
-// controller does not undo a decision of the operator's. The wake pacing reads it too: the
-// operator's resume is one a person waits on and is let through unpaced, and the controller's
-// takes its turn in it (exemptWake).
+// RequestResume starts a suspended agent again in the session its claim records. By keeps the
+// operator's request unpaced and all requests from the agent door paced (exemptWake). The
+// controller lifts its own holds but not the operator's; the operator lifts every hold.
+// Architect is the owning architect authenticated by the agent door, if any. Its resume lifts
+// only a daemon-placed suspension. The machine judges that restriction before the table because
+// a suspension held for a turn can stand over a claim that is not yet suspended.
 type RequestResume struct {
-	Claim claim.Token
-	By    SuspendSource
+	Claim     claim.Token
+	By        SuspendSource
+	Architect claim.Token
+	// AdmissionContext binds the architect's authorization check to the claim admission write.
+	AdmissionContext func(context.Context) context.Context
 }
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
@@ -2993,16 +2993,15 @@ func (m *Machine) staleStep(s StreamToolStep) bool {
 	return !connected || s.ConnSequence < conn.Sequence()
 }
 
-// turnStartedWhileBusy is a turn starting in a claim that is already working. A claim working a
-// turn is in the turn it is already in and nothing moves, except in three claims. Where this
-// daemon read that turn's start itself (Machine.turnStartRead), a new start that names no delivery
-// still writes the turn lines (logRunInOpenTurn), since the agent began a new run whose earlier
-// one's end never reached the daemon; a start that names one is the shim's replay of the running
-// turn's start, answering a send of its task again (shimwire's Dedupe), and is no new run. A claim
-// a restart restored in a turn writes none for the first start it reads, which may be the start of
-// the turn an earlier daemon recorded; that start is the one this daemon read, so a later one
-// writes them. Under a compaction this daemon took while a turn ran, a new run that names no
-// delivery closes the earlier one's line the same way before its own start line.
+// turnStartedWhileBusy is a turn starting in a claim that is already working. Where this daemon
+// read the open turn's start itself (Machine.turnStartRead), a new start that names no delivery is
+// a new run whose earlier run's end never reached the daemon. It writes the turn lines
+// (logRunInOpenTurn) and advances the turn fence without confirming a delivery. A start that
+// names a delivery is the shim's replay of the running turn's start, answering a send of its
+// task again (shimwire's Dedupe), and is no new run. A claim a restart restored in a turn makes
+// no write for the first start it reads, which may be the start an earlier daemon recorded;
+// a later untagged start then records a new run. Under a compaction this daemon took while a turn
+// ran, a new untagged start closes the earlier one's line the same way before its own start line.
 //
 // One is a claim recorded working from the agent's word (busyTurn, recordAgentTurn): the start is
 // the start of the turn the record stands for, the first frame of it this daemon reads. It is
@@ -3062,6 +3061,9 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
 		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
 			m.logRunInOpenTurn()
+			m.clearTurnUndo()
+			m.claim.LastTurnStart = m.deps.Clock.Now()
+			return m.persist(ctx)
 		}
 		m.turnStartRead = true
 		return nil
@@ -3083,12 +3085,11 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 // whose start this daemon read last, with no agent_end read between them: Oh My Pi went on from
 // that turn with no end on its RPC stream (a background job's wake, a queued follow-up), or the
 // end's frame never reached the daemon. The agent runs one turn at a time, so the earlier turn is
-// over. The claim stays in its turn and nothing of it moves: the agent has been working throughout,
-// and that turn's date (Claim.LastTurnStart), its step record and whatever it confirmed stand.
-// Only the log follows the agent: the earlier turn's end line, naming what its start line named
-// and marked as an end the daemon did not read (endRead false), then this start's line. The new
-// run confirmed no task, so neither its start line nor its end line names a delivery
-// (Machine.turnsDelivery). Without these lines a turn the agent began while the daemon held
+// over. The claim stays working and keeps its step record and confirmed delivery. The log writes
+// the earlier turn's end line, naming what its start line named and marked as an end the daemon
+// did not read (endRead false), then this start's line. The new run confirmed no task, so neither
+// its start line nor its end line names a delivery (Machine.turnsDelivery).
+// Without these lines a turn the agent began while the daemon held
 // another open wrote no line at all, and a reader counting starts against ends read one turn as
 // long as several.
 func (m *Machine) logRunInOpenTurn() {
@@ -4102,11 +4103,11 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 	return finishReady(m, ctx)
 }
 
-// resume starts a suspended agent again in the session its claim records: the operator's whoever
-// suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
+// resume starts a suspended agent again in the session its claim records. Machine.handle has
+// already refused an architect's request where a suspension it cannot lift stands.
 func resume(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestResume).By
+	request := ev.(RequestResume)
+	by := request.By
 	if err := askedBy(m, "resume", by); err != nil {
 		return err
 	}
@@ -4116,7 +4117,13 @@ func resume(m *Machine, ctx context.Context, ev Event) error {
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
 	}
-	return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
+	if request.Architect == "" {
+		return m.revive(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil)
+	}
+	if request.AdmissionContext == nil {
+		return errors.New("supervise: an architect's resume needs an ownership check at admission")
+	}
+	return m.reviveAtAdmission(ctx, "resume", exemptWake(ev), true, nil, StartWork{}, "", nil, request.AdmissionContext)
 }
 
 // resumeRefusal is a RefusedError when a suspended claim's recorded session is one it does not

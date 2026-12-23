@@ -53,6 +53,27 @@ test("each kind of session takes its role's row, and a session that is no role t
   for (const pkg of COMMUNITY_PACKAGES) expect(plain.skills[pkg]).toEqual([]);
 });
 
+// A custom role takes the row of its plan step's type (LEGION_ROLE_TYPE).
+test("a custom role takes its plan step type's row, or Legion's generic step skills alone", () => {
+  const worker = { kind: "phase-worker", role: "prober", tree: "ACME-1", issue: "ACME-2" } as const;
+  for (const [type, row] of [
+    ["planning", "planner"],
+    ["implementation", "implementer"],
+    ["testing", "tester"],
+    ["review", "reviewer"],
+  ] as const) {
+    const selected = sessionSkills({ ...worker, type });
+    expect(selected).toEqual({ key: row, skills: roleSkills(row) });
+    expect(selected.skills.superpowers).not.toContain("brainstorming");
+  }
+  for (const type of [undefined, "design", "security", "constructor"]) {
+    const selected = sessionSkills(type === undefined ? worker : { ...worker, type });
+    expect(selected.key).toBe("generic-step");
+    expect(selected.skills.legion).toEqual(roleSkills("implementer").legion);
+    for (const pkg of COMMUNITY_PACKAGES) expect(selected.skills[pkg]).toEqual([]);
+  }
+});
+
 test("a role's skill collection always contains its rebuilt row and is reused", () => {
   const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "roles"));
   const kind = { kind: "phase-worker", role: "tester", tree: "ACME-1", issue: "ACME-1" } as const;

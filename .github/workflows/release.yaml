@@ -495,19 +495,21 @@ jobs:
 
       - name: Pack extension
         if: steps.version.outputs.skip != 'true'
-        run: rm -f ./*.tgz && bun pm pack
+        run: |
+          mkdir "$RUNNER_TEMP/pi-legion-tarball"
+          bun pm pack --destination "$RUNNER_TEMP/pi-legion-tarball"
         working-directory: packages/pi-legion
 
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
-        run: .github/scripts/release-check-packed-repository.sh packages/pi-legion
+        run: .github/scripts/release-check-packed-repository.sh "$RUNNER_TEMP/pi-legion-tarball"
 
       # The tarball, exactly as packed, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
           name: pi-legion-tarball
-          path: packages/pi-legion/*.tgz
+          path: ${{ runner.temp }}/pi-legion-tarball/*.tgz
           if-no-files-found: error
 
       - name: Check this job holds no credential (tripwire)

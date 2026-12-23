@@ -124,7 +124,7 @@ and every check that nothing arrives watches a window, from the act it is about 
 
 What part one stands in for lies outside the approval path:
 the broker is a native `nats-server`;
-GitHub is a REST stand-in of the driver's own, `versionNewsGitHub` (each repository with default branch `main`, as the package's `repositoriesGitHub` answers it; the ref of `main`, which each launch of a role reads before its repository role file; the pull request of each member seeded in `testing` or `reviewing` open at its head, a full commit ID, on a base tip of its own, which the launch of a reviewer reads its base from; every other request answered 404);
+GitHub is a REST stand-in of the driver's own, `versionNewsGitHub` (each repository with default branch `main`, as the package's `repositoriesGitHub` answers it; the ref of `main`, which each launch of a role reads before its repository role file; the pull request of each member seeded in `testing` or `reviewing` open at its head, a full commit ID, on a base tip of its own, which the launch of a reviewer reads its base from; every other request answered 404, the read of that role file among them, so no repository has a role file);
 the Apps' tokens are placeholders; Envoy's listener is the package's `noticeListener`;
 and no agent runs: each claim is launched by the package's fake runtime, which provisions its own workspace.
 

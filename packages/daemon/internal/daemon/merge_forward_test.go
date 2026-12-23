@@ -230,16 +230,21 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	t.Run("a queued review is told to the reviewer", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		runner, sup, pool, _ := mergeForwardRunner(t, publisher, landed)
-		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
+		token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleReviewer)
 		review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "sha-1", Landed: "sha-2",
 			Base: "main", Phase: phase.Testing, PullRequest: 86}
 		reviewer := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleReviewer))
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", review, time.Now().Add(-time.Minute)))
 
 		drainAt(t, runner, 0, "the row's attempt")
+		machine, ok := sup.Machine(token)
+		if !ok {
+			t.Fatal("the reviewer has no claim")
+		}
+		want := review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) + machine.Claim().ReviewContract(false)
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != review.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, true) {
-			t.Fatalf("delivered %+v, want the review once to %s", delivered, reviewer)
+		if len(delivered) != 1 || delivered[0].topic != reviewer || delivered[0].message != want {
+			t.Fatalf("delivered %+v, want the review once to %s, ending with the reviewer's contract", delivered, reviewer)
 		}
 		if left := outboxRows(t, pool); left != 0 {
 			t.Fatalf("outbox rows left = %d, want the delivered row finished", left)
@@ -247,7 +252,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 	})
 
 	// The merger's landed in merging is delivered once to the merger's own role topic, as the
-	// message composes it.
+	// message composes it, followed by the merger's rules before a merge (supervise.MergingTask).
 	t.Run("a landed to the merger in merging reaches the merger", func(t *testing.T) {
 		publisher := &holderPublisher{}
 		asked := *landed
@@ -263,7 +268,7 @@ func TestAMergeForwardMessageWaitsForItsRoleAndEndsWithItsAsk(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
+		if want := supervise.MergingTask(told.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208", false); len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want {
 			t.Fatalf("delivered %+v, want the landed once to %s", delivered, merger)
 		}
 	})
@@ -321,6 +326,8 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					sup.deps.RoleCommits = roleCommits(deployment, planRole)
 					token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", tc.role)
 					enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute)))
+					id := noticeRowID(t, pool)
+					key := rowKey(t, pool, id)
 					drainAt(t, runner, 0, "the role's merge-forward message")
 					_, delivered := publisher.snapshot()
 					if len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(token) {
@@ -328,6 +335,9 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 					}
 					if want := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, tc.reviews); delivered[0].message != want {
 						t.Fatalf("%s's %s message differs from MessageOf with reviews=%t", tc.role, step, tc.reviews)
+					}
+					if delivered[0].key != key {
+						t.Fatalf("%s's %s message was sent under %q, want its unchanged notice key %q", tc.role, step, delivered[0].key, key)
 					}
 					if other := payload.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, !tc.reviews); delivered[0].message == other {
 						t.Fatalf("%s's %s message equals MessageOf with reviews=%t", tc.role, step, !tc.reviews)
@@ -342,7 +352,8 @@ func TestMergeForwardMessagesUseTheReviewPolicyOfTheirRole(t *testing.T) {
 }
 
 // In merging the merge forward is the merger's (cybermonklabs/legion#4979): its ask is published
-// on the merger's own topic under the row's key. Once the issue has moved back out of merging, a
+// on the merger's own topic under the row's key, followed by the merger's rules before a merge
+// (supervise.MergingTask). Once the issue has moved back out of merging, a
 // message to the merger still queued ends with nothing published: the phase the issue moved to
 // works the workspace now.
 func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
@@ -363,13 +374,34 @@ func TestAMergeForwardAskInMergingGoesToTheMerger(t *testing.T) {
 
 		drainAt(t, runner, 0, "the row's attempt")
 		_, delivered := publisher.snapshot()
-		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) ||
-			delivered[0].key != key || delivered[0].keep {
-			t.Fatalf("delivered %+v, want the ask once to %s under its row's key", delivered, merger)
+		want := supervise.MergingTask(toMerger.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false), "LEGION-208", false)
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != want ||
+			delivered[0].key != heldKey(key, want) || delivered[0].keep {
+			t.Fatalf("delivered %+v, want the ask once to %s under its row's key for its text", delivered, merger)
 		}
 		if lines := loggedLines(t, logs.String(), mergeForwardDelivered); len(lines) != 1 || lines[0]["step"] != string(record.MergeForwardAsk) ||
 			lines[0]["role"] != string(claim.RoleMerger) || lines[0]["head"] != "sha-1" {
 			t.Fatalf("the row logged %v, want one delivery of the ask of sha-1 to the merger", lines)
+		}
+	})
+
+	// The hold tells the merger not to merge or enqueue while another role's merge forward runs, so
+	// it is published as the message composes it, with no rules before a merge after it.
+	t.Run("the merger's hold is told to the merger with no rules before a merge", func(t *testing.T) {
+		heldBy := &record.MergeForward{Head: "sha-1", Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
+			Why: record.ConflictCheckNotGreen, AskedAt: time.Now()}
+		hold := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold, Head: "sha-1", Base: "main",
+			Phase: phase.Merging, PullRequest: 86, Why: record.ConflictCheckNotGreen}
+		publisher := &holderPublisher{}
+		runner, sup, pool, logs := mergeForwardRunnerAt(t, publisher, phase.Merging, "retro", record.PullRequestOpen, heldBy)
+		launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleMerger)
+		merger := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleMerger))
+		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", hold, time.Now().Add(-time.Minute)))
+
+		drainAt(t, runner, 0, "the row's attempt")
+		_, delivered := publisher.snapshot()
+		if len(delivered) != 1 || delivered[0].topic != merger || delivered[0].message != hold.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
+			t.Fatalf("delivered %+v, want the hold once to %s as it composes, with nothing after it (log: %s)", delivered, merger, logs.String())
 		}
 	})
 

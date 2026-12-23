@@ -634,8 +634,15 @@ export function legionToolDescription(host: {
     "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
+    "Before completing as a planner, put your `plan_task` blocks in `plan.md` under the owner's task block. Keep that block unchanged. " +
+    "Set each block's `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, using the id in your Task: line, or `default`. " +
+    "If your task is `default` and that block is missing, first write `:::plan_task{#default}` with the start task's text and no `steps`. " +
+    "Do not set `steps`, `owner` or `merges` on your subordinate blocks. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against. ` +
+    "For a tester completing testing, use the head you tested and recorded results at, or the cleanup head where you recorded your carries. Do not use a newer head you did not assess. " +
+    "In that report give `implementerProof` with `verdict` (`verified` or `rejected`) and `how`: reject proof with a gap its author could close. " +
+    "Give `failures` as entries with `check` and `evidence`; for a finding about no check, name the requirement or test in `check`. Give their count as `failed`. " +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +

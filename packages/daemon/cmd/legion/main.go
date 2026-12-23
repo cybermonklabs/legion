@@ -659,8 +659,9 @@ func newStopCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // stopLegion is `legion stop`: it stops the daemon registered for configPath's project.
 func stopLegion(configPath string, stdout, stderr io.Writer) int {
-	// Stop only needs the project. Print refusals as `legion start` does, with URL userinfo cut.
-	cfg, err := config.LoadForLookup(configPath, nil)
+	// The file names the team and nothing else here, so its App key commands do not run. A refusal
+	// is printed as `legion start`'s is (printRefusal), with URL userinfo cut from it.
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		printRefusal(stderr, "legion stop", err)
 		return 1
@@ -1906,7 +1907,7 @@ func stateAddress(configPath string, port int) (string, *config.Config, error) {
 	if configPath == "" {
 		configPath = defaultConfigPath
 	}
-	cfg, err := config.LoadForLookup(configPath, nil)
+	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		return "", nil, err
 	}

@@ -167,11 +167,16 @@ func relaunched(t *testing.T, machine *supervise.Machine) error {
 
 // askToldOnce fails the test unless ask's role was told ask once in all, the outbox holds no
 // merge-forward row of LEGION-208 any more, and the record's ask keeps launch as the one it was
-// told to.
+// told to. An ask to the merger in merging ends with its rules before a merge, as deliverHeld
+// sends it (supervise.MergingTask).
 func askToldOnce(t *testing.T, pool *store.Pool, publisher *holderPublisher, ask record.MergeForwardMessage, launch uint64) {
 	t.Helper()
+	want := ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false)
+	if ask.Role == claim.RoleMerger && ask.Phase == phase.Merging {
+		want = supervise.MergingTask(want, "LEGION-208", false)
+	}
 	_, delivered := publisher.snapshot()
-	if len(delivered) != 1 || delivered[0].message != ask.MessageOf("LEGION-208", record.PullRequest{Repo: "acme/widgets"}, false) {
+	if len(delivered) != 1 || delivered[0].message != want {
 		t.Errorf("the %s was told %d messages (%+v), want the ask once, at its launch %d", ask.Role, len(delivered), delivered, launch)
 	}
 	if rows := outboxRowsOfKind(t, pool, "LEGION-208", record.OutboxKindMergeForward); rows != 0 {
@@ -558,7 +563,7 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 	retriedIntoAFreshSession(t, runner, machine)
 	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", removal, time.Now().Add(-time.Minute)))
 	drainAt(t, runner, 0, "the removal's attempt while launch 2 comes up")
-	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", removal.Message("LEGION-208", "acme/widgets")); told != 1 {
+	if told := freshSessionTold(t, runner, publisher, machine, "ses-fresh-merger", supervise.MergingTask(removal.Message("LEGION-208", "acme/widgets"), "LEGION-208", false)); told != 1 {
 		_, delivered := publisher.snapshot()
 		t.Errorf("the fresh session of the merger's launch 2 was told the removal %d times (every delivery: %+v), want once", told, delivered)
 	}

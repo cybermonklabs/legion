@@ -317,8 +317,8 @@ func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.Pod
 	}
 	observed := out.records.Observations
 	if len(observed) != 1 || observed[0].PodUID != pod || observed[0].Operation != act || len(observed[0].Evidence) == 0 ||
-		observed[0].Architect.OutboxID == 0 || observed[0].Controller.OutboxID == 0 {
-		t.Fatalf("the records of reads that found no reader are %+v, want one of pod %s by %s, with its evidence and both notices", observed, pod, act)
+		observed[0].Architect.OutboxID == 0 || observed[0].Controller != (store.NoReaderDelivery{}) {
+		t.Fatalf("the records of reads that found no reader are %+v, want one of pod %s by %s, with its evidence, the architect's notice and no controller row", observed, pod, act)
 	}
 }
 

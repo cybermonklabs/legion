@@ -212,12 +212,13 @@ The Slack app manifest is `packages/envoy/internal/intake/receiver/legion-app-ma
 
 ## Auto-deployer
 
-`scripts/autodeploy.sh` reads the manifest digest and the `org.opencontainers.image.revision`
-annotation from the same image index behind `latest`. It leaves the service unchanged if the
-digest is missing or invalid, or the revision does not match one of the last 30 commits on `main`.
+`scripts/autodeploy.sh` polls `main` and reads the manifest digest and the
+`org.opencontainers.image.revision` annotation from the same image index behind `latest`.
+If the digest is missing or invalid, or the revision does not match one of the last 30 commits
+on `main`, the deployer logs why and leaves the running service unchanged.
 `release-envoy-listener.yaml` moves `latest` only for commits whose tree a passing CI run tested.
-The deployer creates a `pg_dump`, then pulls and starts `dispatch` by that digest, not by resolving
-the commit tag. It retains the ten newest pre-deploy dumps. Its
+The deployer creates a `pg_dump`, then pulls and starts only `dispatch` by that digest, not by
+resolving the commit tag. It retains the ten newest pre-deploy dumps. Its
 defaults target the devbox; set `REPO`, `COMPOSE_PROJECT`, or `BACKUPS` to run
 against another checkout, Compose project, or dump directory.
 It skips a deployment when fetching fails or origin's `main` bookmark is missing or conflicted.

@@ -207,7 +207,8 @@ type Notice struct {
 	Decision DecisionKind `json:"decision,omitempty"`
 	Root     string       `json:"root,omitempty"`
 	// Update is an update-stalled notice's account of the round that is not finishing, and is
-	// absent from every other kind. Only an UpdateStalledNotice carries one.
+	// absent from every other kind. Only an UpdateStalledNotice carries one: the architect's, and a
+	// controller's copy that an earlier release queued.
 	Update *UpdateStalled `json:"update,omitempty"`
 	// Pause is a project-paused or project-resumed notice's account of the act, and is absent
 	// from every other kind. Only those two kinds carry one.

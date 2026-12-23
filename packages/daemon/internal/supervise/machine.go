@@ -1706,6 +1706,12 @@ type Deps struct {
 	// or a role of type review the issue's plan defines. nil asks nothing and
 	// holds nothing back.
 	ReviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// CommentReviews is the project's `review_on_github: comment` (config's
+	// Project.CommentReviews): the reviewer submits each review as a `COMMENT` and its completion's
+	// verdict decides its round, so the round rules each prompt of the reviewer carries say so
+	// (reviewround.Contract), and the merger's rules before a merge ask for no review a base merge
+	// asked for (MergingTask).
+	CommentReviews bool
 	// FirstMessageKeepEnds is when the keep of the first message that gave c its claim ends, the
 	// zero time where c's newest start (Claim.LastStartRow) is no first-message start of the run
 	// c's issue stands in that is still queued (internal/daemon's workflowRuntime.firstMessageKeepEnds):
@@ -2195,8 +2201,18 @@ var ErrHeldByController = wait.New("the suspension holds until the controller or
 // take it over, and the stop would end the agent under it, which a retry then relaunches. Each
 // overrides a decision the operator made and only the operator undoes, so each is refused, and
 // nothing of the claim changes. The refusal is no wait: nothing the daemon does ends it, and the
-// controller asks the operator instead.
+// controller asks the operator instead. The operator's suspension also refuses an architect's resume.
 var ErrOperatorHolds = errors.New("the operator's suspension holds the agent, and only the operator's resume lifts it")
+
+// ArchitectResumeHoldError names a suspension, other than the operator's, that the architect
+// cannot lift. The API names the placer in its refusal.
+type ArchitectResumeHoldError struct {
+	By SuspendSource
+}
+
+func (e *ArchitectResumeHoldError) Error() string {
+	return fmt.Sprintf("the architect's resume does not lift a suspension by %q", e.By)
+}
 
 // ErrNoSuchDelivery is the store's refusal of a write fenced on a delivery's id — a retirement
 // (Store.RetireDelivery) or the mark of a prompt's clean result (Store.MarkDeliveryRan) — where
@@ -3531,6 +3547,13 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
 		return err
 	}
+	// Refuse before settlement or the table: a suspension held for a turn must
+	// answer as a hold, not merely as a claim in a turn.
+	if request, ok := ev.(RequestResume); ok && request.Architect != "" {
+		if err := m.architectResumeHold(); err != nil {
+			return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
+		}
+	}
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
 	m.repair(ctx)
@@ -4398,6 +4421,30 @@ func (m *Machine) current() Claim {
 	}
 	c.RegisteredPods = m.registeredPods.clone()
 	return c
+}
+
+// architectResumeHold reads both forms of suspension under mu, without copying the claim.
+func (m *Machine) architectResumeHold() error {
+	if m.held != nil {
+		if err := architectResumeHoldBy(m.held.By); err != nil {
+			return err
+		}
+	}
+	if m.claim.State == StateSuspended {
+		return architectResumeHoldBy(m.claim.SuspendedBy)
+	}
+	return nil
+}
+
+func architectResumeHoldBy(by SuspendSource) error {
+	switch by {
+	case SuspendedByDaemon, SuspendedByExit, SuspendedByReleased:
+		return nil
+	case SuspendedByOperator:
+		return ErrOperatorHolds
+	default:
+		return &ArchitectResumeHoldError{By: by}
+	}
 }
 
 // StoredClaim is c in the form a claim write hands the store. A pending delivery has a table of
@@ -6498,6 +6545,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	}
 	spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: commits}
 	if plan.ReviewWorker(m.claim.Role, commits) {
+		m.launchedAtAnotherHead(spec.ReviewHead)
 		m.claim.ReviewLaunchHead, m.claim.ReviewLaunchGeneration = spec.ReviewHead, m.claim.Generation
 		// A launch that gave the reviewer a head other than the one a relaunch was raised for read
 		// a record that had moved on from that head, and says nothing of it: the refusal of a second

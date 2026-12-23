@@ -219,10 +219,8 @@ func TestRigLaunch(t *testing.T) {
 			publishes[0].Message != want.Message || publishes[0].Key != want.Key {
 			t.Fatalf("the listener received %+v, want %+v, kept, opted out of the hand-off, with the run's Envoy bearer", publishes, want)
 		}
-		// As outbox.controllerNotice publishes it: no source session, since a controller reads a
-		// message that names one as that session's message and never reads it back as the daemon's
-		// (pi-envoy's controllerInbound), and the notice marked with the daemon's origin, its class
-		// and its key, which the controller reads back by.
+		// As outbox.controllerNotice publishes it: no source session, as the daemon's own notices
+		// name none, and the notice marked with the daemon's origin, its class and its key.
 		if publishes[0].SourceSession != "" {
 			t.Errorf("the listener's publish names source session %q, want none, as the daemon's does", publishes[0].SourceSession)
 		}
@@ -496,17 +494,15 @@ func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 //     it, and a controller's as outbox.controllerNotice publishes it, marked (markedNotice).
 //     Neither names a source session, as the daemon's publish names none (notify.HTTPPublisher):
 //     the owner's card then names the sender `agent` and offers no reply hint, as the daemon's
-//     does, and a controller reads a daemon's notice back by its key only when the notice names no
-//     source session (pi-envoy's controllerInbound). The default publish asks the listener to keep
-//     the notice (keep: true), because the launch comes before the session holds its role: the
-//     listener keeps a role publish that names no source session (rig.sh's start_listener,
-//     ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1) and hands it to the role's next holder with a
-//     kept_at, where the daemon publishes only to a session that already holds the role
-//     (deliverNotice, controllerNotice) and its card carries none. So a launch told to skip the
-//     publish (RIG_TEXTS_SKIP_PUBLISH=1, rigSkipPublishVar) composes and records the notice but
-//     sends nothing, leaving the rig to publish it once the session holds its role, as an
-//     owner-cases run does (rig.sh's owner_cases_session), so the owner's card reaches it live with
-//     no kept_at, as a head daemon's catch-up does.
+//     does. The default publish asks the listener to keep the notice (keep: true), because the
+//     launch comes before the session holds its role: the listener keeps a role publish that names
+//     no source session (rig.sh's start_listener, ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1) and
+//     hands it to the role's next holder with a kept_at, where the daemon publishes only to a
+//     session that already holds the role (deliverNotice, controllerNotice) and its card carries
+//     none. So a launch told to skip the publish (RIG_TEXTS_SKIP_PUBLISH=1, rigSkipPublishVar)
+//     composes and records the notice but sends nothing, leaving the rig to publish it once the
+//     session holds its role, as an owner-cases run does (rig.sh's owner_cases_session), so the
+//     owner's card reaches it live with no kept_at, as a head daemon's catch-up does.
 func rigLaunch(t *testing.T, req rigLaunchRequest) rigLaunchAnswer {
 	t.Helper()
 	return rigLaunchComposing(t, req, os.Getenv(rigSkipPublishVar) == "1")

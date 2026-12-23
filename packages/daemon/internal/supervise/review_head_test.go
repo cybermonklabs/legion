@@ -362,6 +362,56 @@ func TestAMessageHeldForAReviewerHoldsOnlyAtTheHeadItsProcessWasLaunchedAt(t *te
 	}
 }
 
+// A reviewer holding no task whose process is started again at a head the record moved to is told
+// that head when it comes back: its let-go is recorded though its last turn reported nothing
+// running (leftReviewHead), and the relaunch's record ends with the contract naming the new head
+// (Delivery.message). That holds for the relaunch a message held for the reviewer raises
+// (ReviewHeadHolds) and for a death after the head moved. A death at the head the process was
+// launched at records nothing, and the process it starts is sent nothing.
+func TestAReviewerStartedAgainAtAMovedHeadWithNoTaskIsToldItsHead(t *testing.T) {
+	const launched, merged = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	died := endDied(runtime.Observation{Kind: runtime.Gone})
+	for _, tc := range []struct {
+		name  string
+		moved bool
+		end   func(h *harness)
+		cause string
+	}{
+		{name: "the relaunch for a held message", moved: true, cause: endReviewHead, end: func(h *harness) {
+			if holds, err := h.m.ReviewHeadHolds(h.ctx); err != nil || holds {
+				h.t.Fatalf("ReviewHeadHolds once the head moved = %t, %v; want it not to hold", holds, err)
+			}
+			h.m.Wait()
+		}},
+		{name: "a death after the head moved", moved: true, cause: died, end: func(h *harness) { h.observe(runtime.Gone) }},
+		{name: "a death at the launch's head", cause: died, end: func(h *harness) { h.observe(runtime.Gone) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, recorded := newReviewerHarness(t, launched)
+			h.reach(StateIdle)
+			h.reportActivity()
+			h.wantPrompts(1)
+			if tc.moved {
+				recorded.set(merged)
+				h.specs.setReviewHead(merged)
+			}
+			tc.end(h)
+			h.wantCalls("Resume", 1)
+			h.relaunched()
+			h.m.Wait()
+			if !tc.moved {
+				h.wantPrompts(1)
+				return
+			}
+			said := h.wantPrompts(2)[1].Message
+			want := reviewround.Contract(merged, false) + "\n\n" + reviewround.LaunchHeadLabel + ": " + merged + "."
+			if !strings.Contains(said, tc.cause) || !strings.HasSuffix(said, want) {
+				t.Fatalf("the relaunched reviewer was sent %q, want why it was started again and then %q", said, want)
+			}
+		})
+	}
+}
+
 // A merger's or an architect's request reaches a reviewer's session through Envoy, not through a
 // send of the daemon's, so it starts a turn in the process the reviewer has, launched for its
 // recorded head. Once the record holds another head, the end of that turn starts the process

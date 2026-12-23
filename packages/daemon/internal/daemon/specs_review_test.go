@@ -189,7 +189,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 // them and their Git, while its launch keeps all the plan gives it: the plan's model, the plan's
 // prompt, which carries a marker of the test's own into the composed prompt, and the mark of a
 // role of the plan (runtime.SpawnSpec.PlanRole). A role that reviews nothing reads no commits and
-// is told none.
+// is told none. Each launch is told the plan's role type (runtime.RoleTypeVariable).
 func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 	t.Parallel()
 	const head = "0123456789abcdef0123456789abcdef01234567"
@@ -241,6 +241,9 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 						t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
 					}
 				}
+			}
+			if got, told := spec.Env[runtime.RoleTypeVariable]; !told || got != string(tc.planned) {
+				t.Errorf("the critic is told %s=%q (told %t), want its type %q", runtime.RoleTypeVariable, got, told, tc.planned)
 			}
 			requirePlanCriticLaunch(t, "the plan's critic", spec, marker)
 		})

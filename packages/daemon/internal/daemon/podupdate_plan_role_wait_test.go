@@ -304,11 +304,11 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 // walk cannot read whether the plan defines the checker, that start is dated nowhere, so the walk
 // reads no decline against the waits and decides nothing: no round opens and nobody is told. Once
 // the read answers, the sweep decides on the decline as usual: no round opens, and the walk tells
-// the controller once of the waits the decline holds back (tellWaitHeld). The checker's claim
+// the issue's architect once of the waits the decline holds back (tellWaitHeld). The checker's claim
 // records the pod, so the walk owns it (walkOwnsPod): a try of the start at its fence, in the
 // implementer's slot and with the idle release on, reads the plan, waits on the pod and tells
 // nothing of the wait (outbox's podlessWaitNotice), though the decline holds the pod against that
-// release, so the controller is still told once.
+// release, so the architect is still told once.
 //
 // The fault it guards: a failed read leaves the start out of the waits the decline is read
 // against, so the claim's later wait reads as the oldest, the decline as read before every wait,
@@ -329,7 +329,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.sweepsSettled(2)
 	rig.noRoundOver("while the plan cannot be read", claim.RoleImplementer)
 	if notices := rig.podWaitHeldReasons(); len(notices) != 0 {
-		t.Fatalf("the sweeps that could not read the plan told the controller %q, want nothing", notices)
+		t.Fatalf("the sweeps that could not read the plan told the architect %q, want nothing", notices)
 	}
 
 	rig.s.planRole = read
@@ -346,7 +346,7 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
 }
 
-// podWaitHeldReasons is the reason of each pod-wait-held controller notice the rig's sweeps wrote,
+// podWaitHeldReasons is the reason of each pod-wait-held notice to the architect the rig's sweeps wrote,
 // oldest first.
 func (r *podUpdateRig) podWaitHeldReasons() []string {
 	r.t.Helper()

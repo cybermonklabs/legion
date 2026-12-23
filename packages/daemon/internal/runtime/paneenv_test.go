@@ -41,6 +41,9 @@ func TestPaneVariableRefusalNamesWhyAndNeverTheValue(t *testing.T) {
 		// `legion jj`; an operator's value on every pane would forge another role's author.
 		{"LEGION_ROLE_IDENTITIES", `{"implementer":{"name":"x","email":"x@example.invalid"}}`, "every launch sets it (the identities of the issue's roles, which the push step reads)"},
 		{"LEGION_ROLE_PROFILE", "legacy", "every launch sets it (the role catalog the agent runs)"},
+		// A custom plan role is told the type of its step, which picks its skills. An operator's
+		// value on every pane would change the skills that role loads.
+		{"LEGION_ROLE_TYPE", "testing", "the launch of a custom plan role sets it (the type of its step, which picks its skills)"},
 		// Claude Code's background tasks are the operator's to set, as its other variables are: the
 		// runtime sets nothing that turns them off, so no value of the operator's is overridden.
 		{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "0", ""},

@@ -145,7 +145,8 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
+gate and asks you nothing. The architect above it reviews the child's spec until it approves a
+version, then only a version that changes its requirements, verification or scope, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
@@ -691,8 +692,8 @@ A handoff's body is `head`, the commit the phase ended at, and, where the role h
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
 pod or an order of work it must keep. The tester's body also keeps `implementerProof`, `failures`
 and `failed`. A worker sends its handoff once, when it completes its phase. What other records
-hold stays out of it: the diff, the pull request body, each check's result, the GitHub review,
-and `plan.md` with its plan checks and its departures from the spec.
+hold stays out of it: the diff, the pull request body, each check's result, the GitHub review, and
+`plan.md` with its plan checks and its departures from the spec.
 
 A completion that ends a phase with a handoff carries its report, one JSON object of at most
 262,144 bytes. The daemon refuses one with no report (`HANDOFF_REPORT_REQUIRED`), one whose
@@ -937,18 +938,13 @@ branch sets `PR_BODY`, and one that wants the title alone sets `BLANK`.
 
 The merger never turns auto-merge on, and the daemon submits no merge and changes no merge setting
 of any pull request. The repository's own required reviews and checks decide when it lands; Legion
-bypasses none of them and waits for a review only a person can give. The one check the merger reads
-before it merges or enqueues is Dispatch's merge window, `merge-window`: the newest run of the App
-the base's rules require for it, or of any App while the rules name no App for it. Only a success,
-or no run at the head, lets the merge go on. A success whose title starts
-`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
-repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
-holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
-`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
-other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
-waits; the window's success reaches it as a CI settlement. A pull request already in the merge
-queue stays there. On
-an issue whose plan has no reviewer step and a base that requires an approving review, the merger
+bypasses none of them and waits for a review only a person can give.
+When the base requires Dispatch's merge-window check, `merge-window`, the merger reads the newest run from the App the base names for it.
+If the base names no App, it reads the newest run from any App.
+The merger waits when the read fails or the required check has not passed; an advisory verdict or cap adds no gate.
+A success titled `Could not judge, holds nothing:` is a pass, not a hold.
+A pull request already in the merge queue stays there.
+On an issue whose plan has no reviewer step and a base that requires an approving review, the merger
 also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
@@ -1007,10 +1003,11 @@ A design change that makes the head stale still sends it back under the design g
 
 The merger takes no entry out of the merge queue, as the rule below says, and never moves an entry to change its place in the queue: an entry taken out and entered again goes to the back, and a push to a queued head starts its checks again.
 The merger re-runs no merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry, can pass only a group the queue still holds.
-Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base or sends the issue back.
+Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base, sends the issue back, or waits for the merger's own fix of a check that also fails on the base.
 For a removal because checks failed, it reads the log of the job that failed on the merge group's commit, and the same check on the base.
 A failure of the change itself sends the issue back.
 A failure the base's newer code causes takes a merge of the base that adapts the change, since a merge whose tree is git's own merge of the head and the base's tip gives the tree that already failed.
+A check that fails on the base too is the merger's to fix in a separate pull request against the base, under that pull request's own review and checks, never in the issue's approved change, and linked on no issue; once that fix merges, the merger enters the head again.
 Outside the queue, a job that failed outside the repository keeps its one more run.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the pull request's merge state, which GitHub computes once the entry is no longer queued.

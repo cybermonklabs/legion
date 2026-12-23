@@ -282,25 +282,39 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
-// The prompt a launch of a role starts with includes its addressing, and a tree's root architect
-// is told the design gate steps after its addressing. The addressing names the repository and
-// default branch of the rig's world (rig-world.json), so a worker that reads its repository there
-// reads the one the gh stand-in serves the pull request of.
+// Addressing names the repository and default branch. Only architects see the available plan
+// roles, models and production check. Only a root architect sees the design gate.
 test.skipIf(skip)(
-  "addresses the launched roles and gives the design gate only to the root architect",
+  "gives architects the plan roles, models and production check, with the design gate only at the root",
   () => {
+    const roles = String.raw`Legion's built-in step roles and their types: planner \(planning\), implementer \(implementation\), tester \(testing\), reviewer \(review\), acceptance \(review\); and a file \.legion/roles/<role>\.md of the issue's repository defines a role of its own\.`;
+    const models = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
     const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
     expect(root).toMatch(
-      /\n\nLegion addressing: your role topic is [^\n]* Design gate steps: [^\n]+\.$/
+      new RegExp(
+        String.raw`\n\nLegion addressing: your role topic is [^\n]* ${roles} ${models} Design gate steps: [^\n]+\. Production check: tester\.$`
+      )
     );
 
     const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
     const childAddressing = child.slice(child.lastIndexOf("\n\nLegion addressing: "));
+    expect(childAddressing).toMatch(
+      new RegExp(String.raw`${roles} ${models} Production check: tester\.$`)
+    );
     expect(childAddressing).not.toContain("Design gate steps: ");
 
     const reviewer = composeRolePrompt(DAEMON_MODULE, "reviewer", false);
-    for (const prompt of [child, reviewer]) {
-      expect(prompt).toMatch(/\n\nLegion addressing: your role topic is [^\n]*\.$/);
+    expect(reviewer).toMatch(
+      /\n\nLegion addressing: your role topic is `[^`]*-reviewer`;[^\n]*\.$/
+    );
+    const reviewerAddressing = reviewer.slice(reviewer.lastIndexOf("\n\nLegion addressing: "));
+    for (const text of [
+      "Legion's built-in step roles",
+      "This deployment lists no model",
+      "Design gate steps: ",
+      "Production check: ",
+    ]) {
+      expect(reviewerAddressing).not.toContain(text);
     }
     const repository = `Your issue's repository is ${RIG_WORLD.repository} (default branch ${RIG_WORLD.defaultBranch}); `;
     for (const prompt of [root, child, reviewer]) expect(prompt).toContain(repository);

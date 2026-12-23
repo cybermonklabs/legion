@@ -6357,6 +6357,7 @@ describe("envoy OMP extension", () => {
           driving: false,
           self_subscribed: true,
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          role_topics: [],
           capabilities: ["aside", "steer"],
           delivery: { consumer: true, epoch: expect.any(String) },
           host: machineID(),
@@ -9209,6 +9210,73 @@ describe("envoy OMP extension", () => {
 
     await claimEnvoyRole("ses_role_bound", "legion-reviewer", context);
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
+  });
+
+  test("a registration names as role_topics exactly the topics the session follows only for its role", async () => {
+    const role = "legion-controller";
+    const session = "ses_role_topics";
+    const watched = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "nightly.yaml",
+      "completed",
+      "schedule"
+    );
+    const own = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "release.yml",
+      "completed",
+      "push"
+    );
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const registrations: { topics: string[]; roleTopics: unknown }[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === "/v1/roles/set") {
+        return response({
+          session_id: session,
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${role}`],
+        });
+      }
+      if (url.pathname === "/v1/interests/subscribe") {
+        registrations.push({
+          topics: Array.isArray(body?.topics) ? body.topics : [],
+          roleTopics: body?.role_topics,
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-named");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext(session);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await claimEnvoyRole(session, role, context);
+      await subscribeLegionNotice(session, watched, context, role);
+      const subscribe = fixture.tools.find((candidate) => candidate.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+
+      await subscribe.execute("", { topics: [own] });
+      const named = registrations.at(-1);
+      expect(named?.topics).toEqual(expect.arrayContaining([watched, own, alerts]));
+      expect(new Set(named?.roleTopics as string[] | undefined)).toEqual(
+        new Set([alerts, watched])
+      );
+
+      await subscribe.execute("", { topics: [alerts] });
+      expect(registrations.at(-1)?.roleTopics).toEqual([watched]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
   });
 
   test("a subject both the session's own and the held role's stays followed while either wants it", async () => {
@@ -15638,6 +15706,7 @@ describe("envoy OMP extension", () => {
         driving: false,
         self_subscribed: true,
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        role_topics: [],
         capabilities: ["aside", "steer"],
         delivery: { consumer: true, epoch: expect.any(String) },
         host: machineID(),

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The controller's prompt no longer says it runs no deployment maintenance job: it runs a maintenance job or posts a report only where the project's own instructions give it one.
+time: 2026-12-16T06:34:18Z
+custom:
+    Issue: INFRA-6331

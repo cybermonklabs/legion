@@ -27,9 +27,9 @@ A successful construction is usable only when it removes the corresponding rule 
 
 ### Retained drop inputs
 
-Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-Every target of `forward-accept-return.txt` keeps those bytes in this checkout too, so that manifest builds here.
+Every cut of `forward-accept-return.txt` uses bytes that occur once in its target in this checkout, so that manifest builds here.
+`forward-accept-tool-move.txt` holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
+The whole-file role prompts word the architect's acceptance-return rules and the sign-off help's acceptance procedure otherwise than `f7705423a455c87742034d80b5b62f0f02a56b96` did, so the goal-return, shortfall, owner-rule and tool-signoff cuts hold this checkout's bytes; the parent's return for missing evidence is gone from the architect's text, and so is its cut.
 A target file that the label's commit does not hold makes `rig.sh label-tree` refuse the tree, naming the file.
 Each input contains the exact bytes to remove once from the manifest's target.
 Inline cuts preserve their boundary spaces.
@@ -40,9 +40,8 @@ The label directory records the manifest, its checksum, the label commit and `di
 | Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
 | --- | --- | --- |
 | `forward-accept-return.txt` | `forward-accept-goal-return.txt` | The architect role's return of work that the goal check found unmet. |
-| | `forward-accept-shortfall.txt` | The architect role's rule that a shortfall goes back to the work or to the person; it keeps "A recorded agreement removes no requirement." |
-| | `forward-accept-last-round.txt` | The parent's return to testing, reviewing or implementing for missing evidence or an old base: steps 2 and 3 of the parent acceptance procedure. |
-| | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice. |
+| | `forward-accept-shortfall.txt` | The architect role's rule that a shortfall goes back to the work or to the person. |
+| | `forward-accept-owner-rule.txt` | The architect role's acceptance-return choice: return work for an unmet requirement. |
 | | `forward-accept-news-prompt.txt` | Return work in accepting after design news, naming the version and change. |
 | | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
 | | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |

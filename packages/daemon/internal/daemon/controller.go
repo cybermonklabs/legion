@@ -25,7 +25,7 @@ import (
 // right before the controller role's Envoy claim and the live Envoy subscription a wake could
 // arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
 // each time that controller reports ready, after its claims.
-const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
+const ControllerStartMessage = "Legion controller start: read the issue board and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.

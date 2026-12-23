@@ -2861,7 +2861,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
-			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+			want: "setting pod_update_notice_hours changes nothing: the issue's architect is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+		},
+		{
+			key: "role_prompt_files", line: "role_prompt_files: {planner: planner.md}", class: warned,
+			want: "setting role_prompt_files changes nothing: the daemon reads no value from it and no file it names; remove role_prompt_files from legion.yaml, and give a role your own text in its repository's .legion/roles/<role>.md, whose front matter's mode, overlay or replace, says how the file applies to Legion's text",
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

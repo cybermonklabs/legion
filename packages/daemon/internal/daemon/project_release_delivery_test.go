@@ -414,8 +414,8 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, ask)
 	id := noticeRowID(t, rig.pool)
-	// Read while the row stands: its key names its created_at too (record.OutboxPublishKey).
-	key := publishKey(t, rig.pool, id)
+	// Read the row's key before delivery ends the row.
+	keyOf := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
 	rig.start(t, machine, stored)
@@ -428,8 +428,9 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.holdBy(func() string { return machine.View().Claim.Session })
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
+	message := ask.MessageOf("LEGION-208", pull, false)
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
-		delivered[0].key != key || delivered[0].message != ask.MessageOf("LEGION-208", pull, false) {
+		delivered[0].key != keyOf(message) || delivered[0].message != message {
 		t.Fatalf("once the claim holds its role: %d publish attempts delivered %+v, want the ask published once to %s under its row's key, unkept",
 			attempts, delivered, topic)
 	}

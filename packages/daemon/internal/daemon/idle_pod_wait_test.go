@@ -36,12 +36,22 @@ func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named cla
 	}
 }
 
-// podWaitHeldNotices are the reasons of the pod-wait-held controller notices queued for issue.
+// podWaitHeldNotices are the reasons of the pod-wait-held notices queued for issue's architect. It
+// holds the idle release to queuing no controller notice of the kind: the project's controller is
+// no relay of a wait.
 func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 	t.Helper()
+	var controller int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		r.issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice)).Scan(&controller); err != nil {
+		t.Fatal(err)
+	}
+	if controller != 0 {
+		t.Fatalf("the idle release queued %d controller notices of kind pod-wait-held, want none: the issue's architect is told", controller)
+	}
 	rows, err := r.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
 		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		r.issue.Key, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
+		r.issue.Key, string(record.OutboxKindNotice), string(record.PodWaitHeldNotice))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,9 +72,10 @@ func podWaitHeldNotices(t *testing.T, r *idleRig) []string {
 
 // A suspension the operator or the controller holds over a pod a role's start waits for is a
 // wait nothing ends until the one who suspended the claim acts: the idle release of a pod no
-// claim holds (releaseUnownedPod) keeps the pod for the suspension. The controller is told once
-// for each streak of that hold, with what holds the pod and who suspended the claim, and told
-// again only when a later streak begins.
+// claim holds (releaseUnownedPod) keeps the pod for the suspension. The issue's architect is told
+// once for each streak of that hold, with what holds the pod, who suspended the claim and how the
+// architect has it lifted, and told again only when a later streak begins. The project's
+// controller is told nothing.
 func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,7 +90,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the first pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer " + string(rig.token) + " (suspended)."} {
+		for _, want := range []string{"checker", rig.issue.Key, "The operator suspended implementer " + string(rig.token) + " (suspended).", "ask a person"} {
 			if !strings.Contains(notices[0], want) {
 				t.Errorf("the notice's reason %q does not name %q", notices[0], want)
 			}
@@ -115,8 +126,11 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the pass queued %d pod-wait-held notices, want one", len(notices))
 		}
-		if !strings.Contains(notices[0], "The controller suspended implementer "+string(rig.token)+" (suspended).") || strings.Contains(notices[0], "The operator suspended") {
-			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer and no operator", notices[0])
+		if !strings.Contains(notices[0], "The controller suspended implementer "+string(rig.token)+" (suspended).") || strings.Contains(notices[0], "The operator suspended") ||
+			!strings.Contains(notices[0], "The controller's suspension stands against your resume.") ||
+			!strings.Contains(notices[0], "ask the controller with the `legion` tool's `escalate`, naming issue "+rig.issue.Key) ||
+			strings.Contains(notices[0], "Ask the controller to resume") {
+			t.Errorf("the notice's reason %q, want the controller's suspension of the implementer and escalation to the controller, not the operator or the architect's own resume", notices[0])
 		}
 	})
 	t.Run("no start waits", func(t *testing.T) {

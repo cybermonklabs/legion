@@ -437,6 +437,14 @@ func (r *outbox) claimState(token claim.Token) supervise.ClaimState {
 	return r.supervisedClaim(token).State
 }
 
+// commentReviews is the project's `review_on_github: comment` as the machines this daemon
+// supervises are given it (supervise.Deps.CommentReviews), which the reviewer's round rules and
+// the merger's rules before a merge in a held message follow as its tasks' do (deliverHeld); false
+// for an outbox that supervises nothing, a test's.
+func (r *outbox) commentReviews() bool {
+	return r.supervisor != nil && r.supervisor.deps.CommentReviews
+}
+
 // holdsItsRole is holdsRole for token's claim: the outbox's runs for the owner walk
 // (record.OwningArchitect).
 func (r *outbox) holdsItsRole(token claim.Token) bool {

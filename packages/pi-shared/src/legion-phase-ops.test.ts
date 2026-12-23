@@ -699,9 +699,22 @@ test("handoff_complete reads the issue's phase, works out the commit for it, the
 // The one call: the report the agent gives is posted as `report`, beside the head it names as
 // `commit`, and the daemon writes the handoff record itself. The pane reads no record and writes
 // none: the daemon is the one host the call reaches.
-test("handoff_complete posts the report it is given, with the head it names as the commit, and reaches nothing but the daemon", async () => {
+test("handoff_complete tells a tester the report fields and sends the report at its tested head", async () => {
   const head = "b".repeat(40);
-  const report = JSON.stringify({ head, note: "The tests cover the empty case." });
+  const fields = {
+    head,
+    implementerProof: { verdict: "rejected", how: "The implementer's log omitted the empty case." },
+    failures: [],
+    failed: 0,
+  };
+  const report = JSON.stringify({ ...fields, note: "The tests cover the empty case." });
+  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
+  expect(
+    namesMissing(
+      description,
+      Object.keys(fields).map((field) => `\`${field}\``)
+    )
+  ).toEqual([]);
   const tester: ClaimCapability = {
     ...implementer,
     role: "tester",

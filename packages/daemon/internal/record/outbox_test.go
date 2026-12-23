@@ -129,6 +129,13 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "image ghcr.io/cybermonklabs/legion-worker:v1, now ghcr.io/cybermonklabs/legion-worker:v2",
 			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}},
 		}},
+		// The architect's update-stalled and pod-wait-held notices, which the daemon's update rounds
+		// queue for the issue's architect.
+		Notice{Kind: UpdateStalledNotice, Role: claim.RoleArchitect, Reason: "the round has waited 4h0m0s", Update: &UpdateStalled{
+			Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "image ghcr.io/cybermonklabs/legion-worker:v1, now ghcr.io/cybermonklabs/legion-worker:v2",
+			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "failed"}},
+		}},
+		Notice{Kind: PodWaitHeldNotice, Role: claim.RoleImplementer, Reason: "implementer of LEGION-208 waits for the update round of its pod"},
 		ControllerNotice{Kind: AgentQuestionNotice, Role: claim.RoleTester, Reason: "not_answered", Question: &AgentQuestion{
 			ID: "q-1", Issue: "LEGION-208", Session: "ses_tester", Asker: "user:person", Ref: "dispatch://LEGION-208/message/m-1", Text: "Is PR 7 green?",
 		}},
@@ -837,8 +844,11 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a decision on a slot-free wake", payload: ControllerNotice{Kind: SlotFreeNotice, Decision: DecisionAskAnswered}, reason: "only a parked-decision does"},
 		{name: "an actor on a tick", payload: ControllerNotice{Kind: TickNotice, Actor: "user:a"}, reason: "only a parked-decision does"},
 		{name: "a root on a held notice to the controller", payload: ControllerNotice{Kind: "held", Root: "LEGION-1"}, reason: "only a parked-decision does"},
-		{name: "an update-stalled notice for an architect", payload: Notice{Kind: UpdateStalledNotice}, reason: "unknown notice kind"},
-		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "only the controller's update-stalled notice does"},
+		{name: "an architect's update-stalled notice carrying no update round", payload: Notice{Kind: UpdateStalledNotice}, reason: "carries an update round only when it is one"},
+		{name: "an architect's update-stalled notice with no claims", payload: Notice{Kind: UpdateStalledNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "requires its round and the claims it waits on"},
+		{name: "an architect's notice carrying an update round", payload: Notice{Kind: "held", Update: &UpdateStalled{Round: "pod:9d3f0c7a"}}, reason: "carries an update round only when it is one"},
+		{name: "an architect's pod-wait-held notice carrying an update round", payload: Notice{Kind: PodWaitHeldNotice, Update: &UpdateStalled{Round: "pod:9d3f0c7a",
+			Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-tester", State: "working"}}}}, reason: "carries an update round only when it is one"},
 		{name: "a failure record on a phase-finished notice", payload: Notice{Kind: "phase-finished", Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
 		{name: "a failure record on a tick", payload: ControllerNotice{Kind: TickNotice, Failure: &NoticeFailure{Cause: "died"}}, reason: "only a held or a worker-died notice does"},
 		{name: "a failure record on a held notice to the controller naming no cause", payload: ControllerNotice{Kind: "held", Failure: &NoticeFailure{Detail: "the pod did not start"}}, reason: "names the cause it failed under"},
@@ -2029,6 +2039,12 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 			Reason: "The daemon replaced the pod of LEGION-209 (pod pod-uid). The read of the workspace before the replacement found one commit that no branch or tag on origin holds."},
 		{Kind: WorkspaceNoReaderNotice, Role: claim.RoleArchitect,
 			Reason: "The daemon keeps the pod of LEGION-209 (pod pod-uid). No path of the pod can read its workspace, so the idle release cannot show that it holds no work. The daemon does not read this pod again on a timer."},
+		{Kind: UpdateStalledNotice, Role: claim.RoleArchitect,
+			Reason: "The bound of the update round is past. An operator suspended implementer (suspended). Only the operator can resume it.",
+			Update: &UpdateStalled{Round: "pod:9d3f0c7a", Pod: "9d3f0c7a", Reasons: "the exchange identity changed",
+				Waiting: []UpdateWaiting{{Claim: "legion-LEGION-208-implementer", Role: claim.RoleImplementer, State: "suspended"}}}},
+		{Kind: PodWaitHeldNotice, Role: claim.RoleImplementer,
+			Reason: "implementer of LEGION-208 cannot start. The pod pod-uid of LEGION-208 was made before the issue's plan named implementer."},
 		{Kind: HookPromptUndeliveredNotice, Role: claim.RoleArchitect,
 			Reason: "Legion hook back-to-implementing's prompt to the implementer of LEGION-208 was not delivered, because the implementer's claim is failed."},
 		{Kind: BranchRefusedNotice, Role: claim.RoleArchitect,
@@ -2379,7 +2395,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: tested},
 			want: "LEGION-208: the daemon ended your testing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of testing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on testing." +
+				" Commit and push what you have to your task's branch, and do no more work on testing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + tested + "."},
@@ -2387,7 +2403,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented},
 			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
+				" Commit and push what you have to your task's branch, and do no more work on implementing." +
 				" The daemon gives the issue its next task once its children are finished." +
 				" Nothing of yours is stopped: your turn, your jobs, your process and your session run on." +
 				" Reason: " + implemented + "."},
@@ -2395,7 +2411,7 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 			ended: PhaseEnded{Role: claim.RoleImplementer, From: phase.Implementing, To: phase.AwaitingChildren, Reason: implemented, MergeForward: dropped},
 			want: "LEGION-208: the daemon ended your implementing phase, and the issue is in awaiting_children now: it waits on its open Dispatch children, and no task of yours follows." +
 				" A completion of implementing is refused (HANDOFF_NOT_CURRENT_PHASE)." +
-				" Commit and push what you have to the issue's branch, and do no more work on implementing." +
+				" Commit and push what you have to your task's branch, and do no more work on implementing." +
 				" The daemon dropped the merge forward of main onto head c0de that it asked of you for LEGION-208: if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none." +
 				" The daemon does not ask for that merge forward again: in a later task of the issue, merge main forward only once GitHub reads its pull request CONFLICTING." +
 				" The daemon gives the issue its next task once its children are finished." +

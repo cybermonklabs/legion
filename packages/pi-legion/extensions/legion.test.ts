@@ -248,6 +248,7 @@ const environmentKeys = [
   "LEGION_PROJECT",
   "LEGION_ROLE",
   "LEGION_ROLE_PROFILE",
+  "LEGION_ROLE_TYPE",
   "LEGION_ISSUE",
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
@@ -10614,6 +10615,17 @@ describe("the skills of the session's row", () => {
     const found = entries(await discovered("ses_architect_skills"));
     expect(found).toEqual(Object.values(roleSkills("architect")).flat().sort());
     expect(found).toContain("brainstorming");
+  });
+
+  test("a role of a plan of type testing discovers the tester's row, and no brainstorming", async () => {
+    process.env.LEGION_ROLE = "prober";
+    process.env.LEGION_ROLE_TYPE = "testing";
+    process.env.LEGION_TREE = "OMP-1";
+    process.env.LEGION_ISSUE = "OMP-2";
+    const found = entries(await discovered("ses_prober_skills"));
+    expect(found).toEqual(Object.values(roleSkills("tester")).flat().sort());
+    expect(found).toContain("systematic-debugging");
+    expect(found).not.toContain("brainstorming");
   });
 
   test("a person's own session discovers Legion's own skills and no community skill", async () => {

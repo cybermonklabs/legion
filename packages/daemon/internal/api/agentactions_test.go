@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -89,6 +90,22 @@ func controllerSuspendedImplementer(t *testing.T, h *harness) claim.Token {
 	return token
 }
 
+// daemonSuspendedImplementer is readyImplementer suspended by the daemon's release of its idle pod
+// (supervise.SuspendedByReleased): a suspension the daemon placed, which the architect that owns
+// the issue lifts.
+func daemonSuspendedImplementer(t *testing.T, h *harness) claim.Token {
+	t.Helper()
+	token := readyImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, Reason: "the daemon released the idle pod", By: supervise.SuspendedByReleased}); err != nil {
+		t.Fatalf("the daemon's suspend of %s: %v", token, err)
+	}
+	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByReleased {
+		t.Fatalf("the worker is %s suspended by %q, want it suspended by the daemon's release", got.State, got.SuspendedBy)
+	}
+	return token
+}
+
 // workingImplementer is readyImplementer in a turn: the claim stored working whose process the
 // fake runtime answers for as running.
 func workingImplementer(t *testing.T, h *harness) claim.Token {
@@ -106,8 +123,9 @@ func workingImplementer(t *testing.T, h *harness) claim.Token {
 
 // Each of the four goes through the door fresh_session and compact share: a grant that is not
 // the controller's is refused, the role `controller` names no claim, and a claim the daemon does
-// not supervise is answered 404 (a role of an issue's plan with no supervised claim, `checker`,
-// among them).
+// not supervise is answered 404 (a custom role name with no supervised claim, `checker`, among
+// them). A phase worker's grant is refused CONTROLLER_REQUIRED, but at the resume, which an
+// architect's grant opens too, CONTROLLER_OR_ARCHITECT_REQUIRED, as at the pod routes.
 //
 // The 404 is also the whole of the refusal of another project's claim. The door builds the token
 // from the daemon's own project (claim.NewToken(s.project, …)), so a request can name an issue
@@ -130,9 +148,13 @@ func TestTheControllersAgentActionsNeedAControllerGrantAClaimRoleAndAClaimOfItsP
 			decodeInto(t, minted, &worker)
 			before := h.stored(token)
 
+			workerRefusal := "CONTROLLER_REQUIRED"
+			if op.name == "resume" {
+				workerRefusal = "CONTROLLER_OR_ARCHITECT_REQUIRED"
+			}
 			refused(t, h.request(http.MethodPost, op.route,
 				ClaimRequest{GrantID: worker.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil),
-				http.StatusForbidden, "CONTROLLER_REQUIRED")
+				http.StatusForbidden, workerRefusal)
 
 			refusedSaying(t, askAgentAction(t, h, op.route, "LEGION-209", claim.RoleController),
 				http.StatusBadRequest, "INVALID_ROLE",
@@ -479,17 +501,18 @@ func askAsArchitect(t *testing.T, h *harness, architect liveClaim, route, issue 
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: architect.grant(t), Issue: issue, Role: string(role)}, nil)
 }
 
-// An architect's grant opens none of the six agent actions — stop, retry, suspend, resume_agent,
-// compact and fresh_session — not even on an agent of an issue it owns: each refuses it 403
-// CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
+// An architect's grant opens none of the five agent actions other than the resume — stop, retry,
+// suspend, compact and fresh_session — not even on an agent of an issue it owns: each refuses it
+// 403 CONTROLLER_REQUIRED, in the words its door gives every grant that is not the controller's,
 // before the claim is looked up, and nothing of the claim changes and nothing reaches the
 // runtime. Each row starts from an agent its action would change if the architect were served:
-// the stop, the suspension, the compaction and the fresh session from a ready worker, the retry
-// from one the operator stopped, and the resume from one the controller suspended.
+// the stop, the suspension, the compaction and the fresh session from a ready worker, and the
+// retry from one the operator stopped. The resume is the architect's for an issue it owns
+// (TestTheArchitectThatOwnsAnIssueResumesItsAgent).
 //
-// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns,
-// as it did at 5205ab53: each row is then served, and the claim changes.
-func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
+// The negative control is agentDoor taking an architect's grant for an agent of an issue it owns
+// at every action, as it did at 5205ab53: each row is then served, and the claim changes.
+func TestAnArchitectsGrantIsRefusedAtEveryAgentDoorButTheResume(t *testing.T) {
 	stopped := func(t *testing.T, h *harness) claim.Token {
 		t.Helper()
 		token := readyImplementer(t, h)
@@ -504,14 +527,16 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 		"stop":          readyImplementer,
 		"retry":         stopped,
 		"suspend":       readyImplementer,
-		"resume":        controllerSuspendedImplementer,
 		"compact":       readyImplementer,
 		"fresh_session": readyImplementer,
 	}
-	if len(agents) != len(agentDoorActions) {
-		t.Fatalf("the test names an agent for %d actions, want one for each of the door's %d", len(agents), len(agentDoorActions))
+	if len(agents) != len(agentDoorActions)-1 {
+		t.Fatalf("the test names an agent for %d actions, want one for each of the door's %d but the resume", len(agents), len(agentDoorActions))
 	}
 	for _, op := range agentDoorActions {
+		if op.name == "resume" {
+			continue
+		}
 		agent, named := agents[op.name]
 		if !named {
 			t.Fatalf("the test names no agent for the action %s", op.name)
@@ -539,4 +564,265 @@ func TestAnArchitectsGrantIsRefusedAtEveryAgentDoor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// resumeRoute is the route of the resume, the one agent action an architect's grant opens.
+const resumeRoute = "/legion/v1/agents/resume"
+
+// The architect that owns an issue resumes a suspended agent of that issue with its own grant, so
+// no step sends it to the controller for that resume. The owner is the one the pod routes judge
+// (podOwner): here LEGION-208's root architect, since LEGION-209 has no architect of its own. The
+// resume lifts a suspension the daemon placed, here an idle pod's release, and starts the agent
+// again in the session its claim records, answered 202 once that start is under way. An architect
+// of another tree is refused 403 ISSUE_NOT_OWNED, naming the owner, and an issue the daemon records
+// nothing of 404 ISSUE_NOT_FOUND, each before the claim is looked up, so nothing of the claim
+// changes and nothing reaches the runtime.
+//
+// The negative control is agentDoor refusing every architect's grant, as it did before: the
+// owner's resume is then refused 403 CONTROLLER_REQUIRED. An agent door that takes any architect's
+// grant with no owner check starts the agent at the foreign architect's resume.
+func TestTheArchitectThatOwnsAnIssueResumesItsAgent(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := treeArchitect(t, h)
+	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+	token := daemonSuspendedImplementer(t, h)
+	before := h.stored(token)
+	calls := len(h.runtime.Calls())
+
+	if text := refused(t, askAsArchitect(t, h, foreign, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(root.token)) {
+		t.Errorf("the refusal of the foreign architect's resume says %q, want it to name the owner %s", text, root.token)
+	}
+	refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-404", claim.RoleImplementer),
+		http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if got := len(h.runtime.Calls()); got != calls {
+		t.Fatalf("a refused resume reached the runtime: %v", h.runtime.Methods()[calls:])
+	}
+
+	wantAgentActionAnswer(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the architect's resume made %d resumes of the session, want 1", len(resumes))
+	}
+}
+
+// The architect's resume lifts only a suspension the daemon placed on its issue's agents. A
+// suspension the project's controller placed stands against it: the resume is refused 409
+// SUSPENDED_BY_CONTROLLER, in a sentence that names the controller as the placer and as who
+// resumes the agent, nothing of the claim changes, and nothing reaches the runtime. The control in
+// the same test: an agent the daemon's idle release suspended is resumed by the same architect,
+// 202 launching.
+//
+// Dropping the architect's authority from the event would let it lift the controller's hold.
+func TestTheArchitectsResumeLiftsOnlyASuspensionTheDaemonPlaced(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := treeArchitect(t, h)
+	token := controllerSuspendedImplementer(t, h)
+	before := h.stored(token)
+	calls := len(h.runtime.Calls())
+
+	text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusConflict, suspendedByController)
+	if !strings.Contains(text, "a suspension that the project's controller placed") || !strings.Contains(text, "ask the project's controller to resume it") {
+		t.Errorf("the refusal says %q, want it to name the controller as the placer and as who resumes the agent", text)
+	}
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if got := len(h.runtime.Calls()); got != calls {
+		t.Fatalf("the refused resume reached the runtime: %v", h.runtime.Methods()[calls:])
+	}
+
+	// The control, on the same issue in a harness of its own: a suspension the daemon's idle
+	// release placed is lifted by the same architect's resume.
+	lifted := freshSessionHarness(t, &phaseRestarter{})
+	owner := treeArchitect(t, lifted)
+	daemonSuspendedImplementer(t, lifted)
+	wantAgentActionAnswer(t, askAsArchitect(t, lifted, owner, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+}
+
+func TestTheArchitectsResumeRefusesANewerHold(t *testing.T) {
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByController, supervise.SuspendedByOperator} {
+		t.Run(string(by), func(t *testing.T) {
+			decisions := NewRouteDecisions()
+			race := &turnStartingStop{Context: context.Background(), decisions: decisions}
+			h := freshSessionHarnessStopping(t, &phaseRestarter{}, race, decisions)
+			root := treeArchitect(t, h)
+			token := daemonSuspendedImplementer(t, h)
+			m, _ := h.supervisor.Machine(token)
+
+			var stored, current supervise.Claim
+			var calls int
+			race.token = token
+			// startUnderWay checks whether the daemon is stopping after the route builds
+			// the event and before it posts it. Land the new hold between those acts.
+			race.startTurn = func() error {
+				if c := m.View().Claim; c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByReleased {
+					t.Fatalf("before the newer suspension the claim is %s suspended by %q, want the daemon's release", c.State, c.SuspendedBy)
+				}
+				if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: by, Reason: "a newer suspension"}); err != nil {
+					return err
+				}
+				stored, current, calls = h.stored(token), m.Claim(), len(h.runtime.Calls())
+				return nil
+			}
+
+			recorder := askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer)
+			if race.failed != nil {
+				t.Fatalf("placing the newer hold: %v", race.failed)
+			}
+			if stored.State != supervise.StateSuspended || stored.SuspendedBy != by || current.Holder() != by {
+				t.Fatalf("the newer hold did not land before the resume: stored state %s, stored source %q, holder %q; want suspended by %q",
+					stored.State, stored.SuspendedBy, current.Holder(), by)
+			}
+			caller := "the architect " + string(root.token)
+			switch by {
+			case supervise.SuspendedByController:
+				refusedSaying(t, recorder, http.StatusConflict, "SUSPENDED_BY_CONTROLLER",
+					string(token)+" is held by a suspension that the project's controller placed, which the architect's resume does not lift, so a resume by "+
+						caller+" is refused and nothing of the claim changed. The architect lifts only a suspension the daemon placed on its issue's agents; ask the project's controller to resume it")
+			case supervise.SuspendedByOperator:
+				refusedSaying(t, recorder, http.StatusConflict, "SUSPENDED_BY_OPERATOR", operatorHoldRefusal(token, "a resume", caller))
+			}
+			if after := h.stored(token); !reflect.DeepEqual(after, stored) {
+				t.Errorf("the refused resume changed the stored claim:\nbefore %+v\nafter  %+v", stored, after)
+			}
+			if after := m.Claim(); !reflect.DeepEqual(after, current) {
+				t.Errorf("the refused resume changed the machine's claim:\nbefore %+v\nafter  %+v", current, after)
+			}
+			if got := h.runtime.Methods()[calls:]; len(got) != 0 {
+				t.Errorf("the refused resume reached the runtime: %v", got)
+			}
+		})
+	}
+}
+
+func TestTheArchitectsResumeRefusesAnOwnerThatChangedAfterPrecheck(t *testing.T) {
+	decisions := NewRouteDecisions()
+	race := &turnStartingStop{Context: context.Background(), decisions: decisions}
+	h := freshSessionHarnessStopping(t, &phaseRestarter{}, race, decisions)
+	root := treeArchitect(t, h)
+	const issue = "LEGION-209"
+	token := daemonSuspendedImplementer(t, h)
+	m, _ := h.supervisor.Machine(token)
+	race.token = token
+
+	var child liveClaim
+	var stored, current supervise.Claim
+	var calls int
+	race.startTurn = func() error {
+		// The route has already accepted the root's grant. Only the owner changes here:
+		// the child architect becomes live, but the worker's step and daemon hold stay.
+		child = newLiveClaimIn(t, h, "LEGION-208", issue, claim.RoleArchitect)
+		worker := m.View().Claim
+		if worker.State != supervise.StateSuspended || worker.SuspendedBy != supervise.SuspendedByReleased {
+			t.Fatalf("after ownership changed the claim is %s suspended by %q, want the daemon's release", worker.State, worker.SuspendedBy)
+		}
+		stored, current, calls = h.stored(token), m.Claim(), len(h.runtime.Calls())
+		return nil
+	}
+
+	recorder := askAsArchitect(t, h, root, resumeRoute, issue, claim.RoleImplementer)
+	if race.failed != nil || child.token == "" {
+		t.Fatalf("the child did not take ownership between precheck and admission: %v", race.failed)
+	}
+	if text := refused(t, recorder, http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Fatalf("refusal = %q, want it to name the new owner %s", text, child.token)
+	}
+	if after := h.stored(token); !reflect.DeepEqual(after, stored) {
+		t.Fatalf("the refused resume changed the stored claim:\nbefore %+v\nafter  %+v", stored, after)
+	}
+	if after := m.Claim(); !reflect.DeepEqual(after, current) {
+		t.Fatalf("the refused resume changed the machine's claim:\nbefore %+v\nafter  %+v", current, after)
+	}
+	if got := h.runtime.Methods()[calls:]; len(got) != 0 {
+		t.Fatalf("the refused resume reached the runtime: %v", got)
+	}
+
+	wantAgentActionAnswer(t, askAsArchitect(t, h, child, resumeRoute, issue, claim.RoleImplementer),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the current architect's resume made %d resumes of the session, want 1", len(resumes))
+	}
+}
+
+// The operator's own suspension refuses the architect's resume as it refuses the controller's,
+// 409 SUSPENDED_BY_OPERATOR, in a sentence that names the architect that asked and the operator's
+// resume as what lifts it, and nothing of the claim changes.
+func TestTheArchitectsResumeCannotGetPastTheOperatorsSuspension(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	root := treeArchitect(t, h)
+	token := operatorSuspendedImplementer(t, h)
+	before := h.stored(token)
+
+	refusedSaying(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleImplementer),
+		http.StatusConflict, suspendedByOperator, operatorHoldRefusal(token, "a resume", "the architect "+string(root.token)))
+	if after := h.stored(token); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+	}
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the refused resume resumed the session %d times, want none", len(resumes))
+	}
+}
+
+// Who owns a child's agents follows the owner walk the pod routes take (podOwner): while the
+// child's own architect holds its role it owns the child, and the root's architect is refused its
+// resume of the child's architect 403 ISSUE_NOT_OWNED, naming the child's architect. Once the
+// child's architect is suspended it holds its role no longer, and the walk goes up to the root's
+// architect. Where the controller placed that suspension, it stands against the root architect's
+// resume: 409 SUSPENDED_BY_CONTROLLER, naming the controller, and the session is not resumed. Where
+// the daemon placed it, the root's resume is served, and the resumed architect holds its role
+// again, so the root's next resume of it is refused ISSUE_NOT_OWNED once more.
+//
+// The negative controls: an owner check that reads the issue's own architect alone refuses the
+// root's resume of the suspended child's architect ISSUE_NOT_OWNED in both parts, and a resume
+// with no placer check lifts the controller's suspension.
+func TestTheArchitectAboveResumesAChildsArchitectThatDoesNotHoldItsRole(t *testing.T) {
+	tree := func(t *testing.T) (*harness, liveClaim, liveClaim) {
+		t.Helper()
+		h := freshSessionHarness(t, &phaseRestarter{})
+		root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+		seedTree(t, h, "LEGION-208", "LEGION-209")
+		child := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
+		m, _ := h.supervisor.Machine(child.token)
+		if err := m.Handle(h.ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+			t.Fatalf("end the turn of %s: %v", child.token, err)
+		}
+		return h, root, child
+	}
+
+	h, root, child := tree(t)
+	if text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Errorf("the refusal of the root architect's resume of LEGION-209 says %q, want it to name the owner %s", text, child.token)
+	}
+	wantAgentActionAnswer(t, askAgentAction(t, h, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleArchitect),
+		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
+	if text := refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusConflict, suspendedByController); !strings.Contains(text, "a suspension that the project's controller placed") {
+		t.Errorf("the refusal of the root architect's resume of the controller-suspended child says %q, want it to name the controller as the placer", text)
+	}
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 0 {
+		t.Fatalf("the refused resume resumed the child architect's session %d times, want none", len(resumes))
+	}
+
+	h, root, child = tree(t)
+	m, _ := h.supervisor.Machine(child.token)
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: child.token, Reason: "the issue left the workflow", By: supervise.SuspendedByDaemon}); err != nil {
+		t.Fatalf("the daemon's suspend of %s: %v", child.token, err)
+	}
+	wantAgentActionAnswer(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusAccepted, AgentActionResponse{State: "launching"})
+	startEnded(h, child.token)
+	if resumes := h.runtime.CallsOf("Resume"); len(resumes) != 1 {
+		t.Fatalf("the root architect's resume made %d resumes of the child architect's session, want 1", len(resumes))
+	}
+	refused(t, askAsArchitect(t, h, root, resumeRoute, "LEGION-209", claim.RoleArchitect),
+		http.StatusForbidden, "ISSUE_NOT_OWNED")
 }

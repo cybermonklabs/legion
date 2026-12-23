@@ -14,33 +14,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// launchSpecNamesList is the tmux runtime's committed list of the names a launch spec carries,
-// read from this package's directory. internal/runtime/tmux's
-// TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves reads each of its lines as a
-// variable the runtime sets on a pane, a row of the guide's `runtime.tmux` table each. That
-// package cannot run the builders that put the names in a spec, and this one cannot read the
-// runtime's own lists, so the list is the seam between the two tests, as the table's committed
-// copy is between the guide and that test.
+// launchSpecNamesList is the tmux runtime's committed inventory of names the daemon supplies in a
+// launch spec, read from this package's directory.
+// The operator-facing runtime.tmux table is in docs/deployment.md.
 const launchSpecNamesList = "../runtime/tmux/testdata/launch_spec_names.txt"
 
 // The tmux runtime's list of the names a launch spec carries is every name the daemon's builders
 // put in a spec and no other: `env <NAME>` for each name of a spec's Env, and `secret <NAME>` for
 // each secret of its Secrets, which a pane is told behind a `<NAME>_FILE` pointer. The names are
 // read by running the builders with every condition that adds one turned on: SpawnSpec for each
-// of Legion's roles and for the controller
-// (controllerSpawnSpec), with a git identity, with the stall limits in the daemon's environment
+// of Legion's roles, a role the issue's plan defines and the controller (controllerSpawnSpec),
+// with a git identity, with the stall limits in the daemon's environment
 // (stallLimitVariables), and with a reviewer's host launch, its two commits, their preparation and
 // the compiled git it reads with (reviewerEnvironment); a numbered GIT_CONFIG_KEY_<n> or
 // GIT_CONFIG_VALUE_<n> a builder carried would be read as its class. The secrets are the launch
-// secrets (launchSecrets) with each of them configured. So a
-// name a builder starts carrying fails here until the list has its line, and then the tmux
-// runtime's table test until the guide's table has its row; and a name no builder carries any more
-// fails here until its line is out, and then that test until its row is.
+// secrets (launchSecrets) with each of them configured. A builder adding or dropping a name changes
+// this inventory and the runtime.tmux table.
 //
 //nolint:paralleltest // it sets the stall limits in the whole process's environment (t.Setenv).
 func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T) {
@@ -51,6 +46,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)
 	}
+	prober := record.PlanRole{Role: "prober", Type: "testing", Model: "m-plan", Prompt: "# Prober\n\nProbe the change."}
 	every := config.Config{
 		EnvoyTokenFile:       "/run/legion/ENVOY_TOKEN",
 		PrivateNameRulesFile: "/run/legion/private-name-rules",
@@ -65,7 +61,8 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	s := specs{
 		stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners, secrets: secrets,
-		gitBase: every.GitOrigin.Base,
+		planRole: planRoleOn("S1-2", prober),
+		gitBase:  every.GitOrigin.Base,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: repo, DefaultBranch: "main"}, nil
 		},
@@ -81,7 +78,7 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		reviewGit:     "/usr/bin/git",
 	}
 	claims := []supervise.Claim{{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController}}
-	for _, role := range claim.Roles {
+	for _, role := range append(slices.Clone(claim.Roles), claim.Role(prober.Role)) {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {
 			t.Fatal(err)

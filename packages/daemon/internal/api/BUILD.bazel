@@ -127,6 +127,7 @@ go_library(
         "contract_20261220155657_claim-identities.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",
+        "contract_20261221014731_architect-pod-acts.go",
         "contract_20261221072851_gate-blocks-from-dispatch.go",
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261221093521_plan-task-work-kept.go",

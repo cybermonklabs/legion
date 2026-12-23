@@ -20,6 +20,8 @@ Run the tests that the change reaches once, at the end, in your pod or box, to c
 ## Steps
 
 1. **Name what must change.** Write in one sentence the behaviour that a passing run shows: the job, the module, the command or the page.
+   Fix the code that defines the behaviour, not only the reported example.
+   Where that code is outside your writable paths, ask your caller for the scope, and add no workaround in a file that you may write.
 2. **Find the smallest case that shows it.** Take the first row that fits:
 
    | The change touches | The small case |
@@ -31,9 +33,13 @@ Run the tests that the change reaches once, at the end, in your pod or box, to c
    | A page | The page on a running build, with the back end stubbed. |
    | Behaviour that only a full system shows | The smallest part that holds it, such as one service and its database. |
 
+   Name the plausible wrong implementation that the case must reject.
+   Show the case failing on that alternative before you use its pass as proof.
+
 3. **Time it.** Run the small case once and read how long it took. Where it takes longer than a few minutes, find what costs the time. Examples are a cold build of the base, a whole suite or a large fixture. Cut that cost with a narrower target, a cached build or a smaller fixture.
 4. **Iterate on it.** Change, run the small case, read the result, and change again. Run nothing larger while the small case fails.
-5. **Confirm once.** When the small case passes, run on the final head, in your pod or box, the tests that the change reaches, with the commands of the CI jobs that run them, within its limits; heavy work goes on the route that the deployment's instructions give. The pull request's CI run then confirms the required checks, and is the result for each test your machine cannot run that it runs. A test that the repository leaves to the merge group or train, such as a slow one, goes at the final head on the deployment's route where your machine cannot run it; the merge group or train runs it again before the change lands.
+5. **Confirm once.** Before the first review, prove the fix with the small case in the CI job's pinned environment: its image, tool versions and build tags. When the small case passes, run on the final head, in your pod or box, the tests that the change reaches, with the commands of the CI jobs that run them, within its limits; heavy work goes on the route that the deployment's instructions give. The pull request's CI run then confirms the required checks, and is the result for each test your machine cannot run that it runs. A test that the repository leaves to the merge group or train, such as a slow one, goes at the final head on the deployment's route where your machine cannot run it; the merge group or train runs it again before the change lands. Reuse that result instead of demanding the same suite again for review.
+
 6. **Keep every required check.** A small case adds speed. It removes no check, and it never stands in for a required check.
 
 ## When the only proof is slow

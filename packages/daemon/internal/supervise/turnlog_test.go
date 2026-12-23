@@ -205,23 +205,25 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 
 // Oh My Pi can begin a new run with no agent_end on its RPC stream for the run before: it goes on
 // from a run whose end waits on a background job's result, or on a follow-up it queued. The claim
-// then reads a second agent_start while it still holds the first turn open. The claim stays in
-// its turn, and nothing of it moves, but the log closes the first turn, marked as an end the
-// daemon did not read (endRead false), and opens the second (inOpenTurn true), each with the claim
-// and its generation. Without the two lines two runs read in the log as one turn, with no line at
-// the second run's start. The second run's own end closes it as every end does.
+// then reads a second agent_start while it still holds the first turn open. The claim stays
+// working, but its fence advances to the new run. The log closes the first turn, marked as an
+// end the daemon did not read (endRead false), and opens the second (inOpenTurn true), each
+// with the claim and its generation. The second run's own end closes it as every end does.
 func TestAnAgentStartInsideAnOpenTurnClosesTheEarlierTurnInTheLog(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(StreamTurnStart{Claim: testToken})
-	started := h.claim().LastTurnStart
+	started := h.clock.Now().Add(time.Minute)
 	h.advance(time.Minute)
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
 	if got := h.claim().LastTurnStart; !got.Equal(started) {
-		t.Fatalf("the claim's turn is dated %s after a run began inside it, want %s: the log follows the run, the claim does not", got, started)
+		t.Fatalf("the claim's turn is dated %s after a new run began inside it, want the new start %s", got, started)
+	}
+	if got := h.store.load(testToken).LastTurnStart; !got.Equal(started) {
+		t.Fatalf("the stored turn is dated %s after the new run began, want %s before any later write", got, started)
 	}
 	starts, ends := h.records.of(startedLine), h.records.of(endedLine)
 	if len(starts) != 2 || len(ends) != 1 {
@@ -267,18 +269,26 @@ func TestARestoredTurnsFirstStartWritesNoTurnLine(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
 	h.must(StreamTurnStart{Claim: testToken})
+	started := h.store.load(testToken).LastTurnStart
 	h.restart()
 	starts, ends := len(h.records.of(startedLine)), len(h.records.of(endedLine))
+	h.advance(time.Microsecond)
 
 	h.must(StreamTurnStart{Claim: testToken})
 	h.wantState(StateWorking)
 	if s, e := len(h.records.of(startedLine))-starts, len(h.records.of(endedLine))-ends; s != 0 || e != 0 {
 		t.Fatalf("a restored turn's replayed start wrote %d start lines and %d end lines, want none", s, e)
 	}
+	if got := h.store.load(testToken).LastTurnStart; !got.Equal(started) {
+		t.Fatalf("the restored turn's first start changed its stored date to %s, want %s", got, started)
+	}
 
 	h.must(StreamTurnStart{Claim: testToken})
 	if s, e := len(h.records.of(startedLine))-starts, len(h.records.of(endedLine))-ends; s != 1 || e != 1 {
 		t.Fatalf("a later start in the restored turn wrote %d start lines and %d end lines, want 1 and 1", s, e)
+	}
+	if got := h.store.load(testToken).LastTurnStart; !got.Equal(h.clock.Now()) {
+		t.Fatalf("the next start left the stored turn dated %s, want %s", got, h.clock.Now())
 	}
 }
 

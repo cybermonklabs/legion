@@ -12,13 +12,11 @@
 // Load resolves path keys against the file's directory and keeps them as paths:
 // `instructions`, `plan_guidance`, `private_name_rules_file`, `envoy_token_file`,
 // `nats_nkey_seed_file`, `nats_daemon_nkey_seed_file`, `nats_daemon_service_token_file`,
-// `operator_token_file`, `hooks[].prompt_file`, `role_prompt_files` and
-// `runtime.kubernetes.kubeconfig`. It checks that the prompt files in `role_prompt_files` can be
-// read and are not blank, but keeps no words. Boot and `legion config check` (daemon.CheckStart)
-// read the other files too, through ReadSecretPointer, Config.ReadInstructions,
-// Config.ReadPlanGuidance, ReadHookPrompt, the daemon's read of the private-name rule file
-// (internal/daemon's launchSecrets), and the runtime's client.
-// The daemon reads instructions, the owners' plan guidance and role prompt files again at each
+// `operator_token_file`, `hooks[].prompt_file` and `runtime.kubernetes.kubeconfig`. Boot and
+// `legion config check` (daemon.CheckStart) read the files the configuration names, through
+// ReadSecretPointer, Config.ReadInstructions, Config.ReadPlanGuidance, ReadHookPrompt, the
+// daemon's read of the private-name rule file (internal/daemon's launchSecrets), and the
+// runtime's client. The daemon reads instructions and the owners' plan guidance again at each
 // launch, so an edit needs no restart. `answers.conversation_store.dsn_file` and
 // `runtime.tmux.session_dsn_file` are resolved and kept as paths too, and no daemon code reads
 // them yet. `answers.routes_file`, the agents' Oh My Pi model-routes file, is resolved the same
@@ -383,9 +381,6 @@ type Config struct {
 	// (runtime.tmux.pi_config_files, or runtime.kubernetes.pod.env's PI_CONFIG_FILES); a role it
 	// leaves out names those alone. Nil while the file names none.
 	RoleConfigFiles map[claim.Role][]string
-	// RolePromptFiles is `role_prompt_files`: replacements for built-in step role job text.
-	// Paths are resolved against legion.yaml. Nil while the file names none.
-	RolePromptFiles map[claim.Role]RolePromptFile
 	// Models is `models`: the models the file lists, in the file's order; nil while the file names
 	// none. They are the models a role an owner's plan defines may name (ListedModels).
 	Models []string
@@ -537,7 +532,7 @@ var tossedKeys = map[string]string{
 // warnedKeys are the settings that no longer exist and that a file may carry all the same, mapped
 // to why setting one changes nothing and what to do instead. The daemon accepts the key, reads no
 // value from it, and warns: the reviewer's rule for this loader is that a refusal must close a
-// vulnerability, and a count nothing reads closes none, so refusing a boot over it would stop a
+// vulnerability, and a key nothing reads closes none, so refusing a boot over it would stop a
 // deployment for a word in a file. The refusal this key would otherwise carry is the warning's
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
@@ -545,8 +540,9 @@ var warnedKeys = map[string]string{
 	"max_fix_attempts":           "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml (dispatch://INFRA-956 R4)",
 	"review_round_cap":           "nothing counts review rounds any more, and no cap posts, notices or prompts on them: the role prompts carry what a task that keeps coming back needs, and the architect decides when to stop; remove review_round_cap from legion.yaml (INFRA-3570)",
 	"pod_update_retask_hours":    "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
-	"pod_update_notice_hours":    "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"pod_update_notice_hours":    "the issue's architect is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
 	"github_session_rest_budget": "legion gh no longer limits or refuses an agent session's REST calls to api.github.com for their number, since Legion sets no limit on an agent's GitHub calls; its ETag cache still revalidates each eligible read; remove github_session_rest_budget from legion.yaml",
+	"role_prompt_files":          "the daemon reads no value from it and no file it names; remove role_prompt_files from legion.yaml, and give a role your own text in its repository's .legion/roles/<role>.md, whose front matter's mode, overlay or replace, says how the file applies to Legion's text",
 	"controller_only_exchange":   "under dispatch_token_broker, which a daemon with a dispatch_url needs to boot, every session trades for a Dispatch credential of its own, so a setting that gave one to the daemon-launched controller alone has nothing left to do; remove controller_only_exchange from legion.yaml",
 }
 
@@ -647,7 +643,6 @@ type fileConfig struct {
 	WorkerBackends           map[claim.Role]runtime.Backend
 	Answers                  *answersFile
 	RoleConfigFiles          map[claim.Role][]string
-	RolePromptFiles          map[claim.Role]string
 	Models                   []string
 	WorkerStallBackstops     map[claim.Role]time.Duration
 	RepositoryRenames        []ghrepo.Rename
@@ -663,34 +658,20 @@ type fileConfig struct {
 	Warnings []string
 }
 
-type loadPurpose uint8
-
-const (
-	loadRuntime loadPurpose = iota
-	loadValidation
-	loadLookup
-)
-
 // Load reads the daemon's complete runtime configuration, Warnings among it. App private-key
 // commands and secrets resolve only after the YAML's non-secret validation has passed.
 func Load(path string, env func(string) string) (Config, error) {
-	return load(path, env, loadRuntime)
+	return load(path, env, true)
 }
 
 // LoadForValidation checks a configuration without executing its App private-key commands or
 // secrets reads, and answers its Warnings as Load does. It is the Go equivalent of the shipped
 // daemon's `legion config check` path.
 func LoadForValidation(path string, env func(string) string) (Config, error) {
-	return load(path, env, loadValidation)
+	return load(path, env, false)
 }
 
-// LoadForLookup validates the settings and resolves their paths without reading source files
-// or obtaining App credentials. Operator commands use it to find the daemon or its database.
-func LoadForLookup(path string, env func(string) string) (Config, error) {
-	return load(path, env, loadLookup)
-}
-
-func load(path string, env func(string) string, purpose loadPurpose) (Config, error) {
+func load(path string, env func(string) string, resolveAppKeys bool) (Config, error) {
 	if env == nil {
 		env = os.Getenv
 	}
@@ -728,16 +709,7 @@ func load(path string, env func(string) string, purpose loadPurpose) (Config, er
 			return Config{}, fmt.Errorf("resolve the path of %s: %w", path, err)
 		}
 	}
-	if purpose != loadLookup {
-		for _, role := range rolePromptFileRoles {
-			if file, ok := cfg.RolePromptFiles[role]; ok {
-				if _, err := file.Read(role); err != nil {
-					return Config{}, err
-				}
-			}
-		}
-	}
-	if purpose != loadRuntime || file.GitHubApps == nil {
+	if !resolveAppKeys || file.GitHubApps == nil {
 		return cfg, nil
 	}
 	apps, err := ResolveGitHubApps(cfg.GitHubApps)
@@ -1827,11 +1799,6 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if err := checkRoleConfigFiles(cfg); err != nil {
 		return Config{}, err
 	}
-	rolePromptFiles, err := resolveRolePromptFiles(file.RolePromptFiles, configDir)
-	if err != nil {
-		return Config{}, err
-	}
-	cfg.RolePromptFiles = rolePromptFiles
 	cfg.WorkerStallBackstops, cfg.StallLimits = file.WorkerStallBackstops, resolveStallLimits(env)
 	if err := checkStallBackstops(cfg); err != nil {
 		return Config{}, err

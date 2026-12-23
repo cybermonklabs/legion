@@ -359,13 +359,22 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 	}
 }
 
-// outboxPodWaitHeld are the reasons of the pod-wait-held controller notices the runner's pool
-// holds for issue.
+// outboxPodWaitHeld are the reasons of the pod-wait-held notices to issue's architect that the
+// runner's pool holds. It holds the start's fence to queuing no controller notice of the kind: the
+// project's controller is no relay of a wait.
 func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 	t.Helper()
+	var controller int
+	if err := runner.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+		issue, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice)).Scan(&controller); err != nil {
+		t.Fatal(err)
+	}
+	if controller != 0 {
+		t.Fatalf("the start's fence queued %d controller notices of kind pod-wait-held, want none: the issue's architect is told", controller)
+	}
 	rows, err := runner.pool.Query(context.Background(), `select coalesce(payload->>'reason', '') from outbox
 		where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,
-		issue, string(record.OutboxKindControllerNotice), string(record.PodWaitHeldNotice))
+		issue, string(record.OutboxKindNotice), string(record.PodWaitHeldNotice))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,10 +396,11 @@ func outboxPodWaitHeld(t *testing.T, runner *outbox, issue string) []string {
 // Under a deployment with no idle release (idle_minutes: 0), the idle release of a pod no claim
 // holds (releaseUnownedPod) never ends a wait for a pod built before a role, and where no claim
 // records a process in that pod no update round opens over it either: nothing ends the wait until
-// an operator acts, so the controller is told, once for each wait that finds no process in the pod.
+// an operator acts, so the issue's architect is told, once for each wait that finds no process in the pod.
 // Where a claim records a process there, the round the wait opens asks each role to push and
 // replaces the pod once its read of the workspace is clean (TestARoundForAWaitingStartKeepsAPodThatHoldsWorkUntilAClaimTurns),
-// and the controller is told nothing; where the idle release is on, it ends the wait.
+// and the architect is told nothing; where the idle release is on, it ends the wait. The project's
+// controller is told nothing in any case.
 //
 // The mark that the wait was told is the text of the row's last error, read only while the row's
 // own wait stands (its awaits_pod_since). A start of another role written over a told row carries
@@ -585,7 +595,7 @@ func TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce(t *testing.T) {
 // A round open over the issue's pod where no claim records that pod, no process in it and no
 // launch that waits on it (the case podlessRound handles), makes the pod the walk's
 // (walkOwnsPod). So the fence of a start of the checker, a role the pod was built without, tells
-// the controller nothing of its wait under a deployment with no idle release, over two tries, and
+// the issue's architect nothing of its wait under a deployment with no idle release, over two tries, and
 // marks no notice on the row, where with no round open it tells that the start waits until an
 // operator acts (TestAWaitUnderADeploymentWithNoIdleReleaseIsToldOnce). The controls are the
 // walk's ownership without the open round and the fence telling whatever the walk's ownership
@@ -704,12 +714,12 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 				t.Fatalf("the first try queued %d pod-wait-held notices (%q), want one", len(notices), notices)
 			}
 			var role string
-			if err := runner.pool.QueryRow(ctx, `select coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2`,
-				issue.Key, string(record.OutboxKindControllerNotice)).Scan(&role); err != nil || role != "checker" {
-				t.Errorf("the controller notice is of the role %q (%v), want the checker", role, err)
+			if err := runner.pool.QueryRow(ctx, `select coalesce(payload->>'role', '') from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+				issue.Key, string(record.OutboxKindNotice), string(record.PodWaitHeldNotice)).Scan(&role); err != nil || role != "checker" {
+				t.Errorf("the architect's notice is of the role %q (%v), want the checker", role, err)
 			}
 			for _, want := range []string{"checker", issue.Key, "pod-1", "work that no branch or tag on origin holds", "starts or runs a turn",
-				"opens no update round", "legion claims resume"} {
+				"opens no update round", "resume one yourself with the `legion` tool's `resume_agent`. Give it issue " + issue.Key + " and that role"} {
 				if !strings.Contains(notices[0], want) {
 					t.Errorf("the notice %q does not name %q", notices[0], want)
 				}
@@ -728,16 +738,17 @@ func TestAStartThatWaitsBehindAStandingDeclineIsToldOnce(t *testing.T) {
 	}
 }
 
-// refusePodWaitHeld has pool's database refuse every outbox row of a pod-wait-held controller
-// notice, as a store that fails the write does, until the func it answers lifts the refusal. pool
-// must be a database of the test's own (isolatedOutboxPool), since the trigger stays on it.
+// refusePodWaitHeld has pool's database refuse every outbox row of a pod-wait-held notice, to the
+// architect or to the controller, as a store that fails the write does, until the func it answers
+// lifts the refusal. pool must be a database of the test's own (isolatedOutboxPool), since the
+// trigger stays on it.
 func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 	t.Helper()
 	ctx := context.Background()
 	for _, statement := range []string{
 		`create function refuse_pod_wait_held() returns trigger language plpgsql as $$
 		begin
-			if new.kind = '` + string(record.OutboxKindControllerNotice) + `' and (new.payload::jsonb)->>'kind' = '` + string(record.PodWaitHeldNotice) + `' then
+			if new.kind in ('` + string(record.OutboxKindNotice) + `', '` + string(record.OutboxKindControllerNotice) + `') and (new.payload::jsonb)->>'kind' = '` + string(record.PodWaitHeldNotice) + `' then
 				raise exception 'the store refuses the pod-wait-held notice';
 			end if;
 			return new;
@@ -760,7 +771,7 @@ func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 // that fails leaves the wait untold and the row a start that waits for its pod: the try answers
 // the untold wait (runtime.ErrAwaitsPodUpdate, beginning pods.StartWaitsForPodPrefix), so the row's
 // retry keeps the wait dated from that try (record.Store.RetryOutbox's awaits_pod_since), and the
-// next try, once the store takes the notice, tells the controller once with that date unmoved.
+// next try, once the store takes the notice, tells the issue's architect once with that date unmoved.
 // Here the store refuses the pod-wait-held notice under a deployment with no idle release, where no
 // claim records the pod. The control is the fence answering the failure as the try's error, which
 // the retry reads as a failed delivery: it clears the wait, whose date then starts again.
@@ -810,7 +821,7 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	}
 }
 
-// The fence tells the controller of a decline only where the decline holds the pod against the
+// The fence tells the issue's architect of a decline only where the decline holds the pod against the
 // idle release of a pod no claim holds, by that release's own rule (workflow.NoRoleDiskHold) over
 // the facts that release reads: every claim of the issue, the retired among them, and whether the
 // issue's Sandbox keeps a volume the issue's next pod mounts. A read that found work holds the pod

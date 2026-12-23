@@ -159,6 +159,10 @@ func TestCheckPodRefusesWhatCollidesWithLegionsOwn(t *testing.T) {
 			want: envSets(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
 		{name: "a provider key for the launch's role catalog", keys: map[string]string{runtime.RoleProfileVariable: "profile"},
 			want: keyNames(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)")},
+		{name: "the type of a role's step", pod: env(runtime.RoleTypeVariable, "testing"),
+			want: envSets(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
+		{name: "a provider key for the type of a role's step", keys: map[string]string{runtime.RoleTypeVariable: "type"},
+			want: keyNames(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)")},
 		{name: "a variable pointing at a launch secret", pod: env("ENVOY_TOKEN_FILE", "/etc/envoy"), want: envSets("ENVOY_TOKEN_FILE", byEnvoy)},
 		// The daemon names its controller's Slack channels from the project's slack_channels alone: an
 		// operator's value would have the controller hear another project's mentions.

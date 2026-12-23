@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The generated Legion plugins carry this release's changes to Legion's skills and task agents, as `@sjawhar/pi-legion` describes them: plan review reads a later plan version only when it changes a task's steps or scope, a required check that also fails on the base is the merger's to fix in a separate pull request against the base, the deep worker and the fresh reader check the facts of their briefs, and the spec reviewer compares the design with the person's stated intent.
+  The spec-writing, Dispatch and code-quality skills change as `@sjawhar/pi-envoy` describes them.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

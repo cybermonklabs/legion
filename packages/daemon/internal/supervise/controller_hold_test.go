@@ -1,7 +1,9 @@
 package supervise
 
 import (
+	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -110,6 +112,114 @@ func TestTheControllersResumeLiftsEverySuspensionButTheOperators(t *testing.T) {
 		h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
 		h.wantState(StateLaunching)
 	})
+}
+
+func TestTheArchitectsResumeRefusesAHoldForTheCurrentTurn(t *testing.T) {
+	t.Parallel()
+	for _, by := range []SuspendSource{SuspendedByController, SuspendedByOperator} {
+		t.Run(string(by), func(t *testing.T) {
+			h := newHarness(t)
+			h.reach(StateWorking)
+			if err := h.handle(RequestSuspend{Claim: h.token, By: by, Reason: "hold the agent after its turn"}); !errors.Is(err, ErrSuspendHeld) {
+				t.Fatalf("suspend returned %v, want a suspension held for the turn", err)
+			}
+			before := h.claim()
+			if !before.SuspensionHeld || before.Holder() != by {
+				t.Fatalf("the working claim does not hold the suspension by %q: %+v", by, before)
+			}
+			calls := len(h.rt.Calls())
+
+			err := h.handle(RequestResume{Claim: h.token, By: SuspendedByController, Architect: rootToken})
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.State != StateWorking {
+				t.Fatalf("resume returned %v, want a refusal of the working claim", err)
+			}
+			switch by {
+			case SuspendedByController:
+				var hold *ArchitectResumeHoldError
+				if !errors.As(err, &hold) || hold.By != by {
+					t.Fatalf("resume returned %v, want the architect's refusal naming the controller's hold", err)
+				}
+			case SuspendedByOperator:
+				if !errors.Is(err, ErrOperatorHolds) {
+					t.Fatalf("resume returned %v, want ErrOperatorHolds", err)
+				}
+			}
+			if after := h.claim(); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused resume changed the claim:\nbefore %+v\nafter  %+v", before, after)
+			}
+			if got := h.rt.Methods()[calls:]; len(got) != 0 {
+				t.Errorf("the refused resume reached the runtime: %v", got)
+			}
+		})
+	}
+}
+
+type resumeAdmissionProbeKey struct{}
+
+type resumeAdmissionProbe struct{ Store }
+
+func (s resumeAdmissionProbe) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
+	if check, ok := ctx.Value(resumeAdmissionProbeKey{}).(func() error); ok {
+		if err := check(); err != nil {
+			return Claim{}, err
+		}
+	}
+	return s.Store.AdmitClaim(ctx, c)
+}
+
+func TestTheArchitectsResumeRechecksAdmissionAfterTheWriteWindow(t *testing.T) {
+	t.Parallel()
+	for _, permitted := range []bool{false, true} {
+		name := "ownership moved during the window"
+		if permitted {
+			name = "the owner still holds at admission"
+		}
+		t.Run(name, func(t *testing.T) {
+			c := queuedClaim()
+			c.State, c.Generation, c.Session, c.SessionFile, c.SuspendedBy = StateSuspended, 1, session, sessionFile, SuspendedByReleased
+			h, s := refusingHarness(t, c, func(h *harness) {
+				h.deps.Store = resumeAdmissionProbe{h.deps.Store}
+			})
+			s.refuseWhere(func(method string, _ Claim) bool { return method == "AdmitClaim" })
+			if err := h.handle(RequestResume{Claim: h.token, By: SuspendedByController}); !errors.Is(err, s.err) {
+				t.Fatalf("resume that opens the write window answered %v, want the store's refusal", err)
+			}
+			s.refuseWhere(nil)
+			h.advance(testProbe / 2)
+			checks := 0
+			h.must(RequestResume{
+				Claim: h.token, By: SuspendedByController, Architect: rootToken,
+				AdmissionContext: func(ctx context.Context) context.Context {
+					return context.WithValue(ctx, resumeAdmissionProbeKey{}, func() error {
+						checks++
+						if !permitted {
+							return ErrClaimAdmissionRefused
+						}
+						return nil
+					})
+				},
+			})
+			h.wantCalls("Resume", 0)
+			if checks != 0 {
+				t.Fatal("authorization ran before the write window ended")
+			}
+
+			h.advance(testProbe / 2)
+			if checks != 1 {
+				t.Fatalf("deferred admission ran the authorization check %d times, want once", checks)
+			}
+			if permitted {
+				h.wantCalls("Resume", 1)
+				return
+			}
+			h.wantCalls("Resume", 0)
+			h.wantState(StateSuspended)
+			if got := h.store.load(h.token); got.State != StateSuspended || got.SuspendedBy != SuspendedByReleased {
+				t.Fatalf("refused admission changed the stored claim: %+v", got)
+			}
+		})
+	}
 }
 
 // The controller's suspend of an agent the operator holds suspended changes nothing and is refused

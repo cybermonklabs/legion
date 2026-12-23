@@ -300,8 +300,10 @@ export interface LegionDaemonClient {
   readonly suspendAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `resume_agent`: a suspended agent's session is relaunched, the effect
-   * `legion claims resume` runs for an operator, but never over the operator's own suspension
+  /** `resume_agent`, the controller's or the issue's owning architect's (the daemon refuses an
+   * architect that does not own the issue, `ISSUE_NOT_OWNED`): a suspended agent's session is
+   * relaunched, the effect `legion claims resume` runs for an operator, but never over the
+   * operator's own suspension
    * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
    * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
    * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still
@@ -310,7 +312,8 @@ export interface LegionDaemonClient {
   readonly resumeAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `replace_pod`: the daemon opens its update round over the pod `issue` runs
+  /** `replace_pod`, the controller's or the issue's owning architect's (`LegionPodUpdateRequest`
+   * says which grants it takes): the daemon opens its update round over the pod `issue` runs
    * in, as a drift opens one, and over a pod an earlier round kept as well. Each role of the pod is
    * asked to push its work and answer `ready_for_update`, and the round reaches its end once each
    * has answered, no turn runs and each role's report since its last turn names no running
@@ -344,19 +347,19 @@ export interface LegionDaemonClient {
   readonly controllerNotice: (
     input: z.input<typeof LegionControllerNoticeRequest>
   ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
-  /** The controller's `confirm_pod_release` (the workspace-release-confirmation entry): the daemon
-   * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
-   * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
-   * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
-   * not keep for that cause. A recorded pause stop that covers the pod while the workflow or a
-   * retro keeps it live adds a warning, not a refusal. Owed-only stops add no warning; neither
-   * kind lets idle release, an update round or a launch use the confirmation. Only a later
-   * left-pod close may use it once the issue has left the workflow and no retro holds the pod.
-   * To preserve work, follow docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md,
-   * "Carrying unpushed work out of an issue's pod".
-   * Valid repeats return the original record for the same pod and fence with any applicable
-   * warning again. `records` holds the unchanged, validated HTTP body; `warning` holds the complete
-   * response header. A daemon before the operation answers 404 with no code. */
+  /** `confirm_pod_release`, the controller's or the issue's owning architect's: the daemon
+   * records that `confirmedBy` lets the workspace of `issue`'s pod `podUid` go, for `reason`,
+   * with the person's answer at `source`. The daemon refuses a pod that is not the current pod or
+   * that it does not keep because no path can read the workspace.
+   * A recorded pause stop that covers the pod while the workflow or a retro keeps it live adds
+   * a warning, not a refusal. A stop still owed does not warn. Neither kind lets idle release,
+   * an update round or a launch use the confirmation. Only a later left-pod close may use it
+   * once the issue leaves the workflow and no retro holds the pod.
+   * To preserve work, see docs/kubernetes/carrying-unpushed-work-out-of-an-issues-pod.md.
+   * Valid repeats at the same pod and fence include the original record and any applicable
+   * warning. `records` is the validated HTTP body, with the issue's observations, notices and
+   * confirmations. `warning` is the complete response header. A daemon before the operation
+   * answers 404 with no code. */
   readonly podReleaseConfirmation: (
     input: z.input<typeof LegionPodReleaseConfirmationRequest>
   ) => Promise<PodReleaseConfirmationResult>;

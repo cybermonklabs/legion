@@ -35,6 +35,7 @@ import {
   COMMUNITY_PACKAGES,
   everyRowSkills,
   modelInvoked,
+  type RoleSkillRow,
   type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
@@ -55,9 +56,21 @@ function legionOnly(legion: readonly string[]): RoleSkills {
 }
 
 /**
- * Sessions get their role's row: the controller's in either launch form, the architect's for
- * either architect, and each phase worker's own role's. A role an issue's plan defines gets the
- * generic step's Legion skills and no community row. Other sessions get Legion skills only.
+ * A custom role takes the row of the built-in role of its plan step's type, when one exists.
+ */
+const STEP_TYPE_ROWS: Readonly<Record<string, RoleSkillRow>> = {
+  planning: "planner",
+  implementation: "implementer",
+  testing: "tester",
+  review: "reviewer",
+};
+
+/**
+ * The controller, both architects and built-in phase workers use their own role's row.
+ * A custom role, whether defined in the plan or read from a repository file, uses the row
+ * of its pinned step type (`STEP_TYPE_ROWS`).
+ * Without a matching row it gets the generic step's Legion skills and no community skills.
+ * Other sessions get Legion skills only.
  */
 export function sessionSkills(kind: LegionSessionKind): SessionSkills {
   switch (kind.kind) {
@@ -65,10 +78,15 @@ export function sessionSkills(kind: LegionSessionKind): SessionSkills {
       return { key: "controller", skills: roleSkills("controller") };
     case "root-architect":
       return { key: "architect", skills: roleSkills("architect") };
-    case "phase-worker":
+    case "phase-worker": {
       if (isLegionRole(kind.role)) return { key: kind.role, skills: roleSkills(kind.role) };
-      // A role an issue's plan defines has no community row. Match Claude's generic step plugin.
-      return { key: "deployment", skills: legionOnly(roleSkills("implementer").legion) };
+      const typed =
+        kind.type !== undefined && Object.hasOwn(STEP_TYPE_ROWS, kind.type)
+          ? STEP_TYPE_ROWS[kind.type]
+          : undefined;
+      if (typed !== undefined) return { key: typed, skills: roleSkills(typed) };
+      return { key: "generic-step", skills: legionOnly(roleSkills("implementer").legion) };
+    }
     case "not-legion":
       return { key: "session", skills: legionOnly(everyRowSkills().legion) };
   }

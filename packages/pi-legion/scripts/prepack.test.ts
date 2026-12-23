@@ -1,5 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
@@ -27,7 +35,7 @@ describe("the skills this plugin ships and the prepack manifest contract", () =>
     // is absent and `legion.skills` tells the daemon's boot gate where the shipped skills are.
     expect(manifest.omp?.skills).toBeUndefined();
     expect(manifest.legion?.skills).toEqual(["dist/skills"]);
-    // The release workflow rewrites `omp.extensions` (only) to the packed bundle path right
+    // The release workflow rewrites `omp.extensions` to the packed bundle path right
     // before packing; `legion.skills` ships as committed, so it must already be the `dist/` path
     // a packed tarball actually contains, in both source and released manifests.
     expect(manifest.omp?.extensions?.every((entry) => entry.startsWith("extensions/"))).toBe(true);
@@ -96,6 +104,46 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
     expect(listing.stdout.toString().split("\n")).toContain("package/agents/spec-reviewer.md");
     expect(listing.stdout.toString().split("\n")).toContain("package/agents/deep-worker.md");
     expect({ bytes: readFileSync(file, "utf8"), ctime: statSync(file).ctimeMs }).toEqual(before);
+
+    // A checkout-local dependency archive is not available to a consumer. Install the
+    // same tarball outside the workspace with an empty cache and no registry fallback.
+    const consumer = path.join(work, "consumer");
+    mkdirSync(consumer);
+    writeFileSync(
+      path.join(consumer, "package.json"),
+      '{"name":"pi-legion-consumer","private":true}\n'
+    );
+    const install = Bun.spawnSync(
+      [process.execPath, "add", "--offline", "--ignore-scripts", "--linker=hoisted", tarball],
+      {
+        cwd: consumer,
+        env: {
+          ...process.env,
+          HOME: consumer,
+          BUN_INSTALL_CACHE_DIR: path.join(work, "empty-cache"),
+        },
+        stderr: "pipe",
+      }
+    );
+    expect({
+      exit: install.exitCode,
+      stderr: install.exitCode === 0 ? "" : install.stderr.toString(),
+    }).toEqual({ exit: 0, stderr: "" });
+    const installed = path.join(consumer, "node_modules/@sjawhar/pi-legion");
+    for (const skill of [
+      "compound-engineering/skills/ce-doc-review/SKILL.md",
+      "superpowers/skills/brainstorming/SKILL.md",
+    ]) {
+      const file = `node_modules/${skill}`;
+      const archived = Bun.spawnSync(["tar", "xzOf", tarball, `package/${file}`], {
+        stderr: "pipe",
+      });
+      expect({ exit: archived.exitCode, stderr: archived.stderr.toString() }).toEqual({
+        exit: 0,
+        stderr: "",
+      });
+      expect(readFileSync(path.join(installed, file)).equals(archived.stdout)).toBe(true);
+    }
   }, 120_000);
 
   // Catches: a pack from a checkout `bun install --frozen-lockfile` never ran in (a new worktree)

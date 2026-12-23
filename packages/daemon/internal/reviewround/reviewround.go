@@ -1,11 +1,15 @@
 // Package reviewround writes the sentences that end each task of a worker that reviews, and reads
-// them back. The reviewer's task names the commit its agent last reviewed or `none`
+// them back. The built-in reviewer's task names the commit its agent last reviewed or `none`
 // (RoundSentence). A plan-defined review step names its own agent's reviewed commit
-// (CommitSentence), or the commit another agent reviewed on the same task and role
-// (AnotherAgentsSentence). The daemon puts approved-design news before the final sentence
-// so it remains at the end of the task.
+// (CommitSentence) or, if it has none, the commit another agent reviewed on the same task and
+// role (AnotherAgentsSentence). The other agent's commit is context, not the agent's own review
+// range. The daemon can put approved-design news before the final review sentence so it stays
+// at the end of the task.
 //
-// MovedHeadFix tells the architect how to retry a review whose assigned pull request moved.
+// Contract tells the built-in reviewer what decides the round and how to finish it, even when a
+// repository role file replaces the built-in prompt. The daemon adds it to the reviewer's tasks
+// (supervise's Delivery.message) and held messages (deliverHeld). MovedHeadFix tells the architect
+// how to retry a review whose assigned pull request moved.
 package reviewround
 
 import "strings"
@@ -89,6 +93,47 @@ func IsHead(commit string) bool {
 		}
 	}
 	return true
+}
+
+// Contract is the paragraph each prompt of the reviewer carries (supervise's Delivery.message,
+// before a task's round sentence) and each message the daemon holds for it ends with (the daemon's
+// deliverHeld): what decides a round, and how a round it decides ends. Each review goes through the
+// `legion` tool's submit_review, which the daemon posts as the review App at the head it recorded
+// for that pull request and records as the reviewer's (record.SubmittedReview), and one
+// handoff_complete then carries the `review` handoff as its report. head is the head the
+// reviewer's process was launched at (a full commit, or "" where none is known), which the
+// handoff names and which the reviewer judges alone.
+//
+// Only a move of the own pull request's head ends the reviewer's turn undecided: the daemon starts
+// the reviewer again at that head (supervise's reviewHeadHolds), and its first prompt there carries
+// this paragraph for the new head (supervise's leftReviewHead and launchedAtAnotherHead). A role's
+// own text can replace the reviewer's, so the daemon's prompt, not the role's text, carries what
+// the daemon reads.
+//
+// comment is the project's `review_on_github: comment` (config's Project.CommentReviews): its
+// reviewer submits each review as a `COMMENT`, which decides nothing, and its completion's verdict,
+// at the head it names, decides the round (workflow's PullRequest.CommentReviews). The paragraph
+// then says so.
+func Contract(head string, comment bool) string {
+	read := "the head you read"
+	if head != "" {
+		read = "`" + head + "`"
+	}
+	var rules string
+	if comment {
+		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
+			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `comment`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
+			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
+			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ", your verdict, `approve` or `changes`, and `commit` set to " + read + ". "
+	} else {
+		rules = "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+			"In a round you decide, submit each review with the `legion` tool's `submit_review`: `event` `approve` or `request_changes`, `body`, every inline finding in `comments`, and the pull request where it is not your task's own. " +
+			"Legion posts it as the review App at the head it recorded for that pull request, and records that the review is yours. " +
+			"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
+	}
+	return rules +
+		"Where your pull request's head is no longer " + read + ", end the turn with no review and no completion. " +
+		"Where Legion starts your process again at another head, the paragraph it gives you then names that head."
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound

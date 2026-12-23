@@ -41,14 +41,10 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
-# them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. A Bun test reaches them through
-# //:bun_install_key; bun_build, bun_output and the bun_checkout tool hold them directly.
-# bazel/test-inventory.sh holds every Bun test target that installs to the lock inputs of the root
-# manifest.
+# The Envoy image's filtered Bun install reads the lock, manifests, patches, Bun pin and the
+# proof editor's SDK tarball. It selects no workspace that installs Pi Legion's skill archives.
 filegroup(
-    name = "bun_install_inputs",
+    name = "bun_web_install_inputs",
     srcs = [
         ".bun-version",
         "bun.lock",
@@ -70,6 +66,17 @@ filegroup(
         "//packages/test-fixtures:package.json",
         "//patches:tree",
         "//scripts:package.json",
+    ],
+    visibility = ["//packages/envoy:__pkg__"],
+)
+
+# The full workspace install also reads Pi Legion's file dependencies.
+# Bun targets reach these inputs through bun_install_key or hold them directly.
+filegroup(
+    name = "bun_install_inputs",
+    srcs = [
+        ":bun_web_install_inputs",
+        "//packages/pi-legion:community_tarballs",
     ],
     visibility = ["//visibility:public"],
 )

@@ -19,14 +19,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The confirmation routes of an issue pod that no path can read (the workspace-release-confirmation
-// entry): the controller's under a controller grant, and the operator's under the operator's
-// bearer, each over the harness's store, whose runtime names the pod of each issue a test scripts
-// (fake.Runtime.ScriptIssuePod).
+// entry): the controller's or owning architect's under their grant, and the operator's under the
+// operator's bearer. Each uses the harness's store and the pod named by fake.Runtime.ScriptIssuePod.
 
 // podReleaseConfirmationRoute and operatorPodReleaseConfirmationRoute are the two confirmation
 // routes, and podReleaseRecordsRoute the read of an issue's records.
@@ -36,24 +36,27 @@ const (
 	podReleaseRecordsRoute              = "/legion/v1/issues/pod-release-records"
 )
 
-// newPodReleaseHarness is a daemon of the harness's project that records confirmations in the
-// harness's store (Options.PodReleases) and holds them to the pods the harness's fake runtime names
-// (Options.IssuePods), logging to the harness's serverLog.
+// newPodReleaseHarness serves confirmations against the harness's real store and scripted pods.
 func newPodReleaseHarness(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t)
+	h.servePodReleases(h.runtime)
+	return h
+}
+
+// servePodReleases installs the confirmation routes backed by the harness's real store.
+func (h *harness) servePodReleases(issuePods runtime.IssuePodReader) {
 	h.serveWith(Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
-		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: h.runtime,
+		Pool: h.store.Pool(), Record: record.NewStore(), PodReleases: h.store, IssuePods: issuePods,
 	})
-	return h
 }
 
 // declinePod records a decline of issue's pod pod by a left pod's close at at, of reason, as the
 // daemon's workspace check records one: a decline of a pod no path can read carries its observation
-// and the two notices the daemon writes for it, of kind workspace-no-reader.
+// and the architect's notice the daemon writes for it, of kind workspace-no-reader.
 func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Time) {
 	t.Helper()
 	decline := store.IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: reason, PodUID: pod}
@@ -66,14 +69,9 @@ func declinePod(t *testing.T, h *harness, issue, pod, reason string, at time.Tim
 		if err != nil {
 			t.Fatalf("encode the architect's notice: %v", err)
 		}
-		controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: words}, at)
-		if err != nil {
-			t.Fatalf("encode the controller's notice: %v", err)
-		}
 		decline.NoReader = &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}
 	}
 	if _, err := h.store.DeclineLeftPodClose(context.Background(), testProject, issue, decline); err != nil {
 		t.Fatalf("decline the close of %s's pod %s for %s: %v", issue, pod, reason, err)
@@ -148,9 +146,10 @@ func readPreWarningPodReleaseRecords(t *testing.T, response *httptest.ResponseRe
 }
 
 // The controller and the operator each record a person's confirmation of the release of an issue
-// pod that no path can read, and no other caller does. A phase worker's grant and an architect's
-// are refused CONTROLLER_REQUIRED. The controller's request with no person or no reference is
-// refused MISSING_FIELD. Each of these is refused and records nothing: a pod no read found
+// pod that no path can read; the architect that owns the issue does too
+// (TestPodReleaseConfirmationTakesTheGrantOfTheArchitectThatOwnsTheIssue). A phase worker's grant
+// is refused CONTROLLER_OR_ARCHITECT_REQUIRED. The controller's request with no person or no
+// reference is refused MISSING_FIELD. Each of these is refused and records nothing: a pod no read found
 // unreadable; a pod that is not the issue's pod in the runtime now; a request the runtime cannot
 // answer; a pod whose decline on record is a read that found work, or an ordinary failed read; a
 // pod whose read found no reader after those, whose decline keeps the work the earlier read found
@@ -200,8 +199,7 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	refused(t, post(ask(controllerGrant, "pod-a")), http.StatusConflict, podNotNoReader)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, at)
 
-	refused(t, post(ask(worker.GrantID, "pod-a")), http.StatusForbidden, "CONTROLLER_REQUIRED")
-	refused(t, post(ask(architect.grant(t), "pod-a")), http.StatusForbidden, "CONTROLLER_REQUIRED")
+	refused(t, post(ask(worker.GrantID, "pod-a")), http.StatusForbidden, "CONTROLLER_OR_ARCHITECT_REQUIRED")
 	noPerson := ask(controllerGrant, "pod-a")
 	noPerson.ConfirmedBy = " "
 	refused(t, post(noPerson), http.StatusBadRequest, "MISSING_FIELD")
@@ -297,6 +295,213 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 	}
 }
 
+// The architect that owns an issue records a person's confirmation for that issue's pod with its
+// own grant, and the record names the architect and its session as the caller. The owner is the
+// end of the owner walk from the issue, as the daemon's pod notices walk it, so the child's own
+// architect owns the child while it holds its role. The root architect above it, an architect of
+// another tree and a phase worker of the child are refused, each recording nothing: the two
+// architects 403 ISSUE_NOT_OWNED, naming the owner, and the worker 403
+// CONTROLLER_OR_ARCHITECT_REQUIRED. The architect's request with no person or no reference is
+// refused MISSING_FIELD, as the controller's is.
+//
+// The architect can record consent inside its own turn, but not while a worker is also in a turn.
+// Neither the store nor the idle view may use that consent until the architect's turn ends. A new
+// turn then invalidates it even after the new turn ends.
+//
+// The negative control is the route taking any architect's grant with no owner check: the root
+// architect's confirmation is then recorded, where this test wants it refused.
+func TestPodReleaseConfirmationTakesTheGrantOfTheArchitectThatOwnsTheIssue(t *testing.T) {
+	h := newPodReleaseHarness(t)
+	ctx := context.Background()
+	const issue, pod = "LEGION-209", "pod-c"
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	clock := &steppedClock{now: at}
+	h.supervisor.deps.Clock = clock
+	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	seedTree(t, h, "LEGION-208", issue)
+	foreign := newLiveClaim(t, h, "LEGION-999", claim.RoleArchitect)
+	worker := newLiveClaimIn(t, h, "LEGION-208", issue, claim.RoleImplementer)
+	clock.set(at.Add(time.Minute))
+	child := newLiveClaimIn(t, h, "LEGION-208", issue, claim.RoleArchitect)
+	h.runtime.ScriptIssuePod(issue, pod)
+	declinePod(t, h, issue, pod, pods.DeclineWorkspaceNoReader, clock.Now())
+	workingClaim := func(token claim.Token) *supervise.Machine {
+		t.Helper()
+		machine, ok := h.supervisor.Machine(token)
+		if !ok {
+			t.Fatalf("no machine for %s", token)
+		}
+		c := machine.Claim()
+		if c.State != supervise.StateWorking || c.Locator == nil {
+			t.Fatalf("%s is %s with locator %v, want a running process in a turn", token, c.State, c.Locator)
+		}
+		return machine
+	}
+	workerMachine, childMachine := workingClaim(worker.token), workingClaim(child.token)
+	ask := func(grant string) PodReleaseConfirmationRequest {
+		return PodReleaseConfirmationRequest{GrantID: grant, Issue: issue, PodUID: pod,
+			Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/9"}
+	}
+	post := func(body any) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, podReleaseConfirmationRoute, body, nil)
+	}
+
+	if text := refused(t, post(ask(root.grant(t))), http.StatusForbidden, "ISSUE_NOT_OWNED"); !strings.Contains(text, string(child.token)) {
+		t.Errorf("the refusal of the root architect says %q, want it to name the owner %s", text, child.token)
+	}
+	refused(t, post(ask(foreign.grant(t))), http.StatusForbidden, "ISSUE_NOT_OWNED")
+	refused(t, post(ask(worker.grant(t))), http.StatusForbidden, "CONTROLLER_OR_ARCHITECT_REQUIRED")
+	noSource := ask(child.grant(t))
+	noSource.Source = ""
+	refused(t, post(noSource), http.StatusBadRequest, "MISSING_FIELD")
+	refused(t, post(ask(child.grant(t))), http.StatusConflict, podInTurn)
+	if records, err := h.store.WorkspaceReleaseRecords(ctx, testProject, issue); err != nil || len(records.Confirmations) != 0 {
+		t.Fatalf("the confirmations of %s after the refusals = %+v, %v; want none", issue, records.Confirmations, err)
+	}
+	if err := workerMachine.Handle(ctx, supervise.StreamTurnEnd{Claim: worker.token}); err != nil {
+		t.Fatalf("end the worker's turn: %v", err)
+	}
+	workingClaim(child.token)
+
+	view := confirmed(t, post(ask(child.grant(t))))
+	if len(view.Confirmations) != 1 {
+		t.Fatalf("the architect's confirmation answered %+v, want one confirmation", view.Confirmations)
+	}
+	got := view.Confirmations[0]
+	if got.PodUID != pod || got.Caller != (PauseActorView{Kind: "architect", Session: child.session}) ||
+		got.ConfirmedBy != "a person" || got.Source != "dispatch://ACME-1115/ask/9" {
+		t.Fatalf("the architect's confirmation = %+v, want pod-c by the architect's session %s, the person and the reference", got, child.session)
+	}
+	if got.TurnStart == nil || !got.TurnStart.Equal(clock.Now()) || got.UsedAt != nil || got.UsedAct != "" {
+		t.Fatalf("the architect's confirmation = %+v, want the architect's current turn in the fence, unused", got)
+	}
+	if lines := h.serverLog.lines("recorded a person's confirmation", "caller=architect", "caller_session="+child.session, "pod=pod-c"); len(lines) != 1 {
+		t.Errorf("the log lines of the recorded confirmation = %q, want one naming the architect and its session", lines)
+	}
+	checkUse := func(when string, id int64, want bool) {
+		t.Helper()
+		held, holds, err := h.store.PodReleaseConfirmationNow(ctx, testProject, issue, pod)
+		if err != nil || holds != want || (want && held.ID != id) {
+			t.Fatalf("%s: current confirmation = %d, holds %t, error %v; want confirmation %d to hold: %t", when, held.ID, holds, err, id, want)
+		}
+		if _, err := h.store.ReleaseIdleIssue(ctx, testProject, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
+			view.PodUID = pod
+			if !view.Found || view.Declined.Confirmation.ID != id || view.Declined.Confirmed(view) != want {
+				t.Errorf("%s: the idle view found %t, decline %+v; want confirmation %d to hold: %t", when, view.Found, view.Declined, id, want)
+			}
+			return store.IdleReleaseMark{}, nil
+		}, nil); err != nil {
+			t.Fatalf("%s: read the idle view: %v", when, err)
+		}
+		used, err := h.store.UsePodReleaseConfirmation(ctx, testProject, issue, pod, id, store.PodReleaseUpdateRound, clock.Now())
+		if err != nil || used != want {
+			t.Fatalf("%s: use confirmation %d = %t, %v; want %t", when, id, used, err, want)
+		}
+	}
+	checkUse("inside the recording turn", got.ID, false)
+	if records, err := h.store.WorkspaceReleaseRecords(ctx, testProject, issue); err != nil ||
+		len(records.Confirmations) != 1 || !records.Confirmations[0].UsedAt.IsZero() || records.Confirmations[0].UsedAct != "" {
+		t.Fatalf("the confirmation after refused use = %+v, %v; want one unused record", records.Confirmations, err)
+	}
+	// A tagged start is the shim replaying the running turn, not a new run.
+	clock.set(at.Add(2 * time.Minute))
+	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token, DeliveryID: "outbox:" + string(child.token)}); err != nil {
+		t.Fatalf("replay the architect's recording turn: %v", err)
+	}
+	if err := childMachine.Handle(ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+		t.Fatalf("end the architect's recording turn: %v", err)
+	}
+	checkUse("after the recording turn", got.ID, true)
+	clock.set(at.Add(3 * time.Minute))
+	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token}); err != nil {
+		t.Fatalf("start the architect's later turn: %v", err)
+	}
+	checkUse("inside a later turn", got.ID, false)
+	if err := childMachine.Handle(ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+		t.Fatalf("end the architect's later turn: %v", err)
+	}
+	checkUse("after a later turn", got.ID, false)
+
+	// A second untagged start can arrive with no preceding end frame. Once it ends, the
+	// confirmation from the preceding run must still be invalid.
+	clock.set(at.Add(4 * time.Minute))
+	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token}); err != nil {
+		t.Fatalf("start the turn for a new confirmation: %v", err)
+	}
+	next := confirmed(t, post(ask(child.grant(t))))
+	if len(next.Confirmations) != 2 || next.Confirmations[0].ID == got.ID ||
+		next.Confirmations[0].TurnStart == nil || !next.Confirmations[0].TurnStart.Equal(clock.Now()) {
+		t.Fatalf("the second confirmation answered %+v, want a fresh record at the current turn", next.Confirmations)
+	}
+	clock.set(at.Add(5 * time.Minute))
+	if err := childMachine.Handle(ctx, supervise.StreamTurnStart{Claim: child.token}); err != nil {
+		t.Fatalf("start a new run in the open turn: %v", err)
+	}
+	if err := childMachine.Handle(ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+		t.Fatalf("end the new run: %v", err)
+	}
+	checkUse("after a new run whose preceding end was not read", next.Confirmations[0].ID, false)
+}
+
+type podReleaseIssuePodFunc func(issue string) (string, bool)
+
+func (f podReleaseIssuePodFunc) IssuePod(issue string) (string, bool) { return f(issue) }
+
+// A stop that would warn cannot make the former owner's request succeed. The new owner can
+// record the confirmation and receives the warning for the same pod.
+func TestPodReleaseConfirmationRejectsAnArchitectWhoLostOwnershipAfterPrecheck(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	const tree, issue, pod = "LEGION-208", "LEGION-209", "pod-c"
+	root := newLiveClaim(t, h, tree, claim.RoleArchitect)
+	seedTree(t, h, tree, issue)
+	h.runtime.ScriptIssuePod(issue, pod)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	declinePod(t, h, issue, pod, pods.DeclineWorkspaceNoReader, at)
+	stopRoleInPod(t, h, issue, pod, at.Add(time.Minute))
+	var child liveClaim
+	h.servePodReleases(podReleaseIssuePodFunc(func(key string) (string, bool) {
+		// The route reaches the runtime only after the root passed its owner check. Start the
+		// child's own architect here, then end its turn so only ownership can refuse the write.
+		if child.token == "" {
+			child = newLiveClaimIn(t, h, tree, issue, claim.RoleArchitect)
+			machine, ok := h.supervisor.Machine(child.token)
+			if !ok {
+				t.Fatalf("no machine for %s", child.token)
+			}
+			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: child.token}); err != nil {
+				t.Fatalf("end the new owner's turn: %v", err)
+			}
+		}
+		return h.runtime.IssuePod(key)
+	}))
+	post := func(actor liveClaim) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+			GrantID: actor.grant(t), Issue: issue, PodUID: pod, Reason: "The person lets the workspace go.",
+			ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/9",
+		}, nil)
+	}
+	response := post(root)
+	text := refused(t, response, http.StatusForbidden, "ISSUE_NOT_OWNED")
+	if warning := response.Header().Get(PodReleaseWarningHeader); warning != "" {
+		t.Errorf("the former owner's refused request has warning %q, want none", warning)
+	}
+	if child.token == "" || !strings.Contains(text, string(child.token)) {
+		t.Fatalf("the refusal says %q, want it to name the new owner after the precheck, %s", text, child.token)
+	}
+	if records, err := h.store.WorkspaceReleaseRecords(ctx, testProject, issue); err != nil || len(records.Confirmations) != 0 {
+		t.Fatalf("the confirmations after the former owner's request = %+v, %v; want none", records.Confirmations, err)
+	}
+	response = post(child)
+	view := confirmed(t, response)
+	if warning := response.Header().Get(PodReleaseWarningHeader); !strings.Contains(warning, "Idle release, an update round and a launch cannot use this confirmation.") {
+		t.Errorf("the owning architect's warning = %q, want the pause-stop restriction for this pod", warning)
+	}
+	if len(view.Confirmations) != 1 || view.Confirmations[0].Caller != (PauseActorView{Kind: "architect", Session: child.session}) {
+		t.Fatalf("the new owner's request answered %+v, want one confirmation by %s", view.Confirmations, child.session)
+	}
+}
+
 // stopRoleInPod records a pause of the harness's Dispatch project that stopped issue's
 // implementer in pod at at, as the stop transaction writes the row (store.RecordPauseStoppedTx),
 // and ends the pause a minute later, as a resume that found a role of the pod live leaves it.
@@ -387,11 +592,13 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 					}
 				}
 				var original PodReleaseConfirmationView
+				var originalBody string
 				for i, controller := range []bool{controllerFirst, !controllerFirst, controllerFirst} {
 					if i == 1 && stopAfterFirst {
 						stopRoleInPod(t, h, issue, "pod-a", at.Add(time.Minute))
 					}
 					response := post(controller)
+					body := response.Body.String()
 					readPreWarningPodReleaseRecords(t, response)
 					view := confirmed(t, response)
 					if len(view.Confirmations) != 1 {
@@ -399,11 +606,15 @@ func TestPodReleaseConfirmationWarnsForPauseStoppedPodsWithoutChangingTheRecord(
 					}
 					if i == 0 {
 						original = view.Confirmations[0]
+						originalBody = body
 						if original.ID == 0 || original.ConfirmedAt.IsZero() {
 							t.Fatalf("the first record = %+v, want a saved identity and time", original)
 						}
 					} else if !reflect.DeepEqual(view.Confirmations[0], original) {
 						t.Fatalf("request %d answered %+v, want the original record unchanged: %+v", i, view.Confirmations[0], original)
+					}
+					if i == 2 && body != originalBody {
+						t.Fatalf("request %d changed the records body from %s to %s", i, originalBody, body)
 					}
 					warnings := response.Header().Values(PodReleaseWarningHeader)
 					if i == 0 && stopAfterFirst {
@@ -548,8 +759,10 @@ func TestPodReleasePauseStopWarningsDoNotMaskConfirmationRefusals(t *testing.T) 
 // The controller's confirmation answers the body the TypeScript client parses: it is written from
 // what the real route answers for a pod no path can read, read twice, so the observation carries
 // the later read too, and the contract's schema and the plugin's tool read the daemon's own bytes.
-// The ids and the moments the store chooses are pinned, so the golden changes only with the body's
-// shape.
+// The observation is one this release writes, which queues the architect's notice alone, so the
+// body carries no controllerNotice: a record of a row the daemon never queued would name the
+// outbox id 0, which the plugins' schema refuses. The ids and the moments the store chooses are
+// pinned, so the golden changes only with the body's shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
@@ -557,16 +770,67 @@ func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	h.runtime.ScriptIssuePod(issue, "pod-a")
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed)
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed.Add(30*time.Minute))
-	view := confirmed(t, h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
+	recorder := h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
 		GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a",
 		Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",
-	}, nil))
+	}, nil)
+	var served struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &served); err != nil {
+		t.Fatalf("decode the confirmation's answer %s: %v", recorder.Body, err)
+	}
+	if len(served.Observations) != 1 {
+		t.Fatalf("the confirmation answered %s, want one observation", recorder.Body)
+	}
+	if notice, carried := served.Observations[0]["controllerNotice"]; carried {
+		t.Fatalf("the observation carries controllerNotice %s, want none: the daemon queued no controller row for it", notice)
+	}
+	view := confirmed(t, recorder)
 	if len(view.Observations) != 1 || len(view.Confirmations) != 1 {
 		t.Fatalf("the confirmation answered %+v, want one observation and one confirmation", view)
 	}
 	o, c := &view.Observations[0], &view.Confirmations[0]
-	o.ArchitectNotice.OutboxID, o.ControllerNotice.OutboxID = 41, 42
-	o.ArchitectNotice.NextAt, o.ControllerNotice.NextAt = new(observed), new(observed)
+	o.ArchitectNotice.OutboxID, o.ArchitectNotice.NextAt = 41, new(observed)
 	c.ID, c.ConfirmedAt = 3, observed.Add(time.Hour)
 	golden(t, "pod-release-confirmation.json", view)
+}
+
+// An observation's record carries the controller's notice only where the observation names a
+// controller row, which an earlier release queued: an observation this release writes names
+// none, and its record carries no controllerNotice, so no reader is served the outbox id 0. The
+// state's issue, its record and the confirmation's answer each carry this view
+// (PodReleaseRecordsViewOf).
+//
+// The negative control is the controller's notice written for every observation: the new one then
+// carries controllerNotice with outboxId 0.
+func TestAnObservationWithNoControllerRowCarriesNoControllerNotice(t *testing.T) {
+	at := time.Date(2026, 12, 16, 6, 0, 0, 0, time.UTC)
+	view := PodReleaseRecordsViewOf(store.WorkspaceReleaseRecords{Observations: []store.NoReaderObservation{
+		{PodUID: "pod-new", Operation: store.PodReleaseIdleRelease, ObservedAt: at,
+			Architect: store.NoReaderDelivery{OutboxID: 51, Queued: true}},
+		{PodUID: "pod-old", Operation: store.PodReleaseIdleRelease, ObservedAt: at.Add(-time.Hour),
+			Architect:  store.NoReaderDelivery{OutboxID: 41, Outcome: "delivered", DeliveredAt: at},
+			Controller: store.NoReaderDelivery{OutboxID: 42, Outcome: "delivered", DeliveredAt: at}},
+	}})
+	encoded, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var served struct {
+		Observations []map[string]json.RawMessage `json:"observations"`
+	}
+	if err := json.Unmarshal(encoded, &served); err != nil {
+		t.Fatal(err)
+	}
+	if len(served.Observations) != 2 {
+		t.Fatalf("the records %s carry %d observations, want 2", encoded, len(served.Observations))
+	}
+	if notice, carried := served.Observations[0]["controllerNotice"]; carried {
+		t.Errorf("the new observation carries controllerNotice %s, want none", notice)
+	}
+	var old NoReaderNoticeView
+	if err := json.Unmarshal(served.Observations[1]["controllerNotice"], &old); err != nil || old.OutboxID != 42 || old.Outcome != "delivered" {
+		t.Errorf("the earlier release's observation carries controllerNotice %s (%v), want its row 42, delivered", served.Observations[1]["controllerNotice"], err)
+	}
 }

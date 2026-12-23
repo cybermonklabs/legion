@@ -139,7 +139,7 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	for _, want := range []string{
 		"Your issue's repository is acme/tools (default branch release/v7.1);",
 		"The daemon changed your issue's repository from acme/widgets at 2026-11-12T09:30:00Z.",
-		"Your issue's branch and your issue's pull request are on acme/widgets.",
+		"Your task's branch and your issue's pull request are on acme/widgets.",
 		"Your work on this issue is on acme/tools now.",
 	} {
 		if !strings.Contains(addressing, want) {

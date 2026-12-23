@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The result of `dispatch plan-approve` no longer tells the reviewer to run the review again for each later plan version.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

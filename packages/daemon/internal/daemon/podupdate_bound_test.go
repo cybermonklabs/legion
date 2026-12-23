@@ -1512,9 +1512,9 @@ func TestPodUpdateRefusesABusyMemberWhoseTaskArrivedAfterTheRead(t *testing.T) {
 
 // A member's machine that is deciding at each try holds the replacement past its bound. The sweep at
 // the bound waits one sweep for it, as for any busy member, and tells nobody. A sweep interval
-// later, the machine still deciding, the controller is told once that the replacement waits for
-// that machine. Once the machine is free, a later sweep replaces the pod.
-func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t *testing.T) {
+// later, the machine still deciding, the issue's architect is told once that the replacement waits
+// for that machine. Once the machine is free, a later sweep replaces the pod.
+func TestPodUpdateTellsTheArchitectWhenABusyMachineHoldsTheRoundPastItsBound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
@@ -1526,10 +1526,10 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 	release := rig.holdInDecision(claim.RoleImplementer)
 	rig.tick()
 	if refused, made, told := len(rig.notDue()), len(rig.replacements()), len(rig.notices()); refused != 1 || made != 0 || told != 0 {
-		t.Fatalf("at the bound the last word refused %d, the runtime replaced %d and the controller was told %d times, want 1, 0 and 0: the sweep waits one sweep for a busy member", refused, made, told)
+		t.Fatalf("at the bound the last word refused %d, the runtime replaced %d and the architect was told %d times, want 1, 0 and 0: the sweep waits one sweep for a busy member", refused, made, told)
 	}
 
-	// The sweep a sweep interval later tells the controller, and then marks the round told on the
+	// The sweep a sweep interval later tells the architect, and then marks the round told on the
 	// implementer's claim, which waits for the held decision: it runs beside the test until release.
 	rig.clockAt(podUpdateBound.Add(orphanSweepInterval))
 	claims, err := snapshotClaims(rig.ctx, rig.st, rig.sup.project)
@@ -1541,7 +1541,7 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 		defer close(swept)
 		rig.s.reconcilePodUpdates(rig.worker(), claims)
 	}()
-	testwait.Eventually(t, "the sweep a sweep interval past the bound to tell the controller or to end", func() bool {
+	testwait.Eventually(t, "the sweep a sweep interval past the bound to tell the architect or to end", func() bool {
 		select {
 		case <-swept:
 			return true
@@ -1554,7 +1554,7 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 
 	notices := rig.notices()
 	if len(notices) != 1 {
-		t.Fatalf("a sweep interval past the bound, the implementer's machine still deciding, the controller was told %d times, want once", len(notices))
+		t.Fatalf("a sweep interval past the bound, the implementer's machine still deciding, the architect was told %d times, want once", len(notices))
 	}
 	if refused, made := len(rig.notDue()), len(rig.replacements()); refused != 2 || made != 0 {
 		t.Fatalf("the last word refused %d and the runtime replaced %d, want 2 and 0", refused, made)
@@ -1567,6 +1567,6 @@ func TestPodUpdateTellsTheControllerWhenABusyMachineHoldsTheRoundPastItsBound(t 
 
 	rig.awaitReplacement(1, "once the implementer's machine is free")
 	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("after the replacement the controller had been told %d times, want once per round", len(notices))
+		t.Fatalf("after the replacement the architect had been told %d times, want once per round", len(notices))
 	}
 }

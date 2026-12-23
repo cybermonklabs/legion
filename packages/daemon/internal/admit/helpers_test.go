@@ -148,9 +148,9 @@ func newAdmissionDrawing(t *testing.T, project string, cap int, steps []record.D
 // the design gate rows it holds, the run its architect claim last served and the roots that rest
 // on its approval — under the gate steps its own admission runs, and what its tree is owed where a
 // person decided something on it while nobody in the tree could hear them (decided). A test about
-// what admission writes names the task through this helper; which shape each root gets, and the
-// whole text of each shape, are pinned in internal/workflow (TestTheArchitectTaskOfEachShape,
-// TestTheArchitectTaskShapeRule) and the delivery to a launched architect in internal/daemon
+// what admission writes names the task through this helper; which shape each root gets is held in
+// internal/workflow (TestTheArchitectTaskShapeRule, TestTheArchitectTaskLabelsOfEachShape) and
+// the delivery to a launched architect in internal/daemon
 // (TestAFreshAdmissionGivesItsArchitectItsStartTask).
 func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key, decided string) string {
 	t.Helper()

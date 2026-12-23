@@ -84,12 +84,11 @@ func runNothing(context.Context, pgx.Tx) error { return nil }
 // start row's backoff. A tree the operator holds is refused (treelifecycle.ErrAuthorityHeld): the
 // workflow records nothing that acts on such a tree's claims.
 //
-// A tree whose cleanup has started reopens under the project barrier held exclusive, as every
-// other writer of a lifecycle runs (treelock.RequireTrees), so it orders against the cleanup's
-// reservation and confirmation and against a re-admission's open: the lifecycle is read again
-// under the barrier, and treelifecycle.Open decides it, as it decides a re-admission's. The read
-// before, in a transaction of its own, answers the common start, whose tree is still open, without
-// taking the barrier every fact takes.
+// A tree whose cleanup has started reopens under the exclusive project barrier. This orders the
+// reopen against cleanup's reservation and confirmation and a re-admission's open: the lifecycle
+// is read again under the barrier, and treelifecycle.Open decides it, as it decides a re-admission's.
+// The first read, in a transaction of its own, answers the common start whose tree is still open
+// without taking the barrier.
 func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
 	var current treelifecycle.Lifecycle
 	var found bool
@@ -127,16 +126,29 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 	return lifecycle, reopened, nil
 }
 
+type admissionCheckKey struct{}
+
+// WithClaimAdmissionCheck carries a check that AdmitClaim runs under the exclusive project barrier
+// in the same transaction as the claim write.
+func WithClaimAdmissionCheck(ctx context.Context, check func(context.Context, pgx.Tx) error) context.Context {
+	return context.WithValue(ctx, admissionCheckKey{}, check)
+}
+
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
 // transaction under the project barrier held exclusive. A retry reads its issue's current tree
-// under the project barrier. An operator-held lifetime only keeps claims bound to its epoch. The caller receives the epoch it must carry through every later launch;
-// runtime work happens after this transaction commits. The project controller's claim
+// under the project barrier. An operator-held lifetime only keeps claims bound to its epoch.
+// The caller receives the epoch it must carry through every later launch; runtime work happens
+// after this transaction commits. The project controller's claim
 // (`controller: daemon`) belongs to no tree, so it binds no lifecycle and takes no barrier: it is
 // written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
+	check, _ := ctx.Value(admissionCheckKey{}).(func(context.Context, pgx.Tx) error)
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			if check != nil {
+				return fmt.Errorf("%w: a project controller has no owning architect", supervise.ErrClaimAdmissionRefused)
+			}
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
 		})
@@ -161,6 +173,11 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 			epoch, err := treelifecycle.BindWork(ctx, tx, c.Project, c.Tree)
 			if err != nil {
 				return err
+			}
+			if check != nil {
+				if err := check(ctx, tx); err != nil {
+					return fmt.Errorf("%w: %w", supervise.ErrClaimAdmissionRefused, err)
+				}
 			}
 			c.TreeEpoch = epoch
 			return s.putClaim(ctx, tx, c)
@@ -332,8 +349,8 @@ type releasingTree struct{ project, tree string }
 // The release deletes every pod of the tree, so the transaction that confirms it also ends the
 // pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
 // hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
-// The confirmation goes first, since it takes the project barrier, which every writer of a pod hold
-// takes before the issue's lock (LockIssueForPause).
+// The confirmation transaction takes the project barrier before ending the holds, as other pod
+// hold writers take it before the issue's lock (LockIssueForPause).
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
 	running := releasingTree{project: project, tree: tree}
 	if _, taken := s.releasing.LoadOrStore(running, struct{}{}); taken {

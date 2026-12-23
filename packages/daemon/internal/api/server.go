@@ -91,12 +91,14 @@ type Options struct {
 	// record, which says the daemon has not swept yet: a deployment that serves the route with no
 	// sweep behind it says so rather than read as a sweep that held no issue back.
 	PodUpdateRounds func() PodUpdateRounds
-	// RequestPodUpdate opens the update round over one issue's pod on the project's controller's
-	// request (POST /legion/v1/issues/pod-update; the daemon's requestPodUpdate), through the
-	// opening the sweep makes of a drift's round and under the same project limits. It answers the
-	// round, a *PodUpdateRefused for a request it refused, or another error for a read that failed.
-	// Nil refuses every such request: a deployment with no sweep replaces no pod.
-	RequestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	// RequestPodUpdate opens the update round over one issue's pod on the request of the
+	// project's controller, or of the architect that owns the issue (POST
+	// /legion/v1/issues/pod-update; the daemon's requestPodUpdate), through the opening the sweep
+	// makes of a drift's round and under the same project limits. architect is the claim of the
+	// architect that asked, empty where the controller asked. It answers the round, a
+	// *PodUpdateRefused for a request it refused, or another error for a read that failed. Nil
+	// refuses every such request: a deployment with no sweep replaces no pod.
+	RequestPodUpdate func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
 	// BootTokens resolves a registration's boot token.
 	BootTokens *BootTokens
 	// Project and DispatchProject are the two names this one project answers to, and the daemon
@@ -469,7 +471,7 @@ type server struct {
 	// podUpdateRounds is Options.PodUpdateRounds.
 	podUpdateRounds func() PodUpdateRounds
 	// requestPodUpdate is Options.RequestPodUpdate.
-	requestPodUpdate func(ctx context.Context, issue string) (PodUpdateResponse, error)
+	requestPodUpdate func(ctx context.Context, issue string, architect claim.Token) (PodUpdateResponse, error)
 	bootTokens       *BootTokens
 	// project and dispatchProject are Options.Project and Options.DispatchProject.
 	project         string

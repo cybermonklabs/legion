@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -13,9 +17,119 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
+
+func TestAHeldConflictNoticeRetriedAfterUpgradeDoesNotStoreAnotherCopy(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	natsURL := testnats.URL(t)
+	listener := startIdleRigListener(t, natsURL, "held-notice-compatibility")
+	publisher := notify.New(listener.url, "")
+	runner, id, topic := queueConflictNoticeOn(t, publisher)
+	leased := claimedRow(t, runner, id)
+	if leased.LeaseUntil == nil {
+		t.Fatal("the prior daemon's send must leave a leased row to retry")
+	}
+
+	token := mustClaimToken(t, leased.Issue, claim.RoleTester)
+	launch := runner.supervisedClaim(token)
+	session := launch.Session
+	if status, body := listener.call("/v1/interests/subscribe", map[string]any{
+		"session_id": session, "title": "tester", "topics": []string{}, "self_subscribed": true,
+		"capabilities": []string{"prompt_async"}, "delivery": map[string]any{"consumer": true, "epoch": session + "-epoch"},
+	}); status != http.StatusOK {
+		t.Fatalf("register %s: %d %s", session, status, body)
+	}
+	if status, body := listener.call("/v1/roles/set", map[string]any{
+		"role": string(token), "session_id": session,
+	}); status != http.StatusOK {
+		t.Fatalf("claim %s for %s: %d %s", token, session, status, body)
+	}
+
+	stream, err := workflowJetStream(t, natsURL).Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = "Pull request https://github.com/acme/widgets/pull/86 at sha-1 conflicts with main. No merge forward request is open."
+	latest := func() (uint64, listenerwire.Envelope) {
+		t.Helper()
+		stored, err := stream.GetLastMsgForSubject(ctx, idleRigAgentSubjectPrefix+session)
+		if err != nil {
+			t.Fatalf("read the last forward to %s: %v", session, err)
+		}
+		var copy listenerwire.Envelope
+		if err := json.Unmarshal(stored.Data, &copy); err != nil || copy.Topic != topic || copy.PayloadSummary != body {
+			t.Fatalf("last forward to %s: %+v (%v), want %q on %s", session, copy, err, body, topic)
+		}
+		return stored.Sequence, copy
+	}
+	send := func(key string) (uint64, listenerwire.Envelope) {
+		t.Helper()
+		if holder, err := publisher.Publish(ctx, topic, body, body, key); err != nil || holder != session {
+			t.Fatalf("publish under %q reached %q (%v), want %q", key, holder, err, session)
+		}
+		return latest()
+	}
+
+	// Use the prior daemon's wire key and text independently of the current held renderer.
+	// The two sends differ only in key: the first is a control that the listener will store
+	// the same text again under a different key.
+	legacyKey := fmt.Sprintf("legion-outbox:%d:%d", id, leased.CreatedAt.UnixMicro())
+	control, _ := send(legacyKey + ":different-key")
+	first, prior := send(legacyKey)
+	if first <= control {
+		t.Fatalf("different keys stored at sequences %d and %d, want two forwards of the same text", control, first)
+	}
+
+	// The first daemon confirmed its send but did not finish the row. Let its lease expire
+	// on the runner's clock without advancing the listener's clock.
+	runner.now = func() time.Time { return leased.LeaseUntil.Add(time.Second) }
+	var retries []listenerwire.PublishRequest
+	runner.notices = notify.NewWithTransport(listener.url, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish" {
+			body, err := req.GetBody()
+			if err != nil {
+				return nil, err
+			}
+			defer body.Close()
+			var retry listenerwire.PublishRequest
+			if err := json.NewDecoder(body).Decode(&retry); err != nil {
+				return nil, err
+			}
+			retries = append(retries, retry)
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	}))
+	if err := runner.runRow(ctx, leased); err != nil {
+		t.Fatalf("retry held conflict notice: %v", err)
+	}
+	if after, stored := latest(); after != first {
+		t.Fatalf("the retry stored another forward at %d under %q; want only the prior forward at %d under %q",
+			after, stored.DedupeKey, first, prior.DedupeKey)
+	}
+	if len(retries) != 1 || retries[0].Topic != topic || retries[0].DedupeKey != legacyKey || retries[0].Message != body {
+		t.Fatalf("retry requests = %+v, want the prior publish under %q on %s with the same text", retries, legacyKey, topic)
+	}
+	if _, queued := outboxRowOf(t, runner.pool, id); queued {
+		t.Fatal("the retry did not finish the row")
+	}
+	if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, leased.Issue, claim.IssueBranch(leased.Issue))
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.ConflictNotice == nil || !pr.ConflictNotice.Delivered || pr.ConflictNotice.SentLaunch != launch.Generation {
+			return fmt.Errorf("the retry did not credit delivery to launch %d of %s", launch.Generation, token)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestConflictNoticeWaitsForThePhaseOwner(t *testing.T) {
 	t.Parallel()
@@ -110,7 +224,8 @@ func TestUndeliveredConflictNoticeFollowsThePhase(t *testing.T) {
 	publisher.holdBy(func() string { return machine.Claim().Session })
 	drainAt(t, runner, 4*time.Minute, "the reviewer owns the conflicting head")
 	_, delivered := publisher.snapshot()
-	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base})
+	want := record.ConflictNotice(&record.PullRequest{Repo: read.Repo, Number: read.Number, HeadSHA: read.HeadSHA, Base: read.Base}) +
+		machine.Claim().ReviewContract(false)
 	var topics []string
 	for _, message := range delivered {
 		if message.message == want {

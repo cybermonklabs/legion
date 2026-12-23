@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The `legion` tool gives the architect `replace_pod` and `confirm_pod_release` for the pod of an issue that it owns, and `resume_agent` for a suspended agent of that issue, each with the architect's own grant.
+  The architect confirms a release only on a person's `Done` in Dispatch, on an ask that names the exact pod uid.
+time: 2026-12-16T22:49:39Z
+custom:
+    Issue: INFRA-6331

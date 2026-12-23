@@ -91,6 +91,7 @@ func plantFieldChanged(t *testing.T) {
 		"delivery.epoch":     "epoch-2",
 		"dir":                "/work/causes-elsewhere",
 		"title":              "a session whose title changed",
+		"role_topics":        []string{"notifications.team.causes"},
 		"topics":             []string{"notifications.team.causes", "notifications.team.causes-more"},
 	}
 	var fields, whileConsumer []string

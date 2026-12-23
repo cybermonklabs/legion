@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -25,6 +26,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
@@ -481,4 +484,45 @@ func (c *setClock) Now() time.Time { return c.now }
 
 func (c *setClock) Sleep(context.Context, time.Duration) error {
 	panic("setClock: nothing sleeps on a clock set by hand")
+}
+
+// The project's `review_on_github` reaches its merge-queue reader through the supervisor: the
+// outbox reads it from the supervisor's Deps (commentReviews), which openSupervision builds from
+// the project's config (daemon_supervision.go). Under `comment` the merge-queue removal delivers
+// comment-mode round rules (reviewround.Contract) to the reviewer, and under `approve` the
+// approve-mode rules. Under no supervisor, which is a daemon that supervises nothing, the
+// default is false (approve).
+func TestTheProjectsReviewOnGitHubReachesTheMergeQueueRemoval(t *testing.T) {
+	t.Parallel()
+	// Control: the two settings produce different output, so the test below can tell them apart.
+	const launched = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b"
+	if reviewround.Contract(launched, true) == reviewround.Contract(launched, false) {
+		t.Fatal("the round rules are the same under comment and approve, so this test cannot tell them apart")
+	}
+	if supervise.MergingTask("task", "LEGION-1", true) == supervise.MergingTask("task", "LEGION-1", false) {
+		t.Fatal("the merging tasks are the same under comment and approve, so this test cannot tell them apart")
+	}
+	for _, comment := range []bool{false, true} {
+		t.Run(fmt.Sprintf("comment=%t", comment), func(t *testing.T) {
+			t.Parallel()
+			// Build the supervisor's deps as daemon_supervision.go does: the config's
+			// CommentReviews reaches the deps, and the outbox reads it.
+			project := config.Project{CommentReviews: comment}
+			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
+			sup.deps = supervise.Deps{CommentReviews: project.CommentReviews}
+			runner := &outbox{supervisor: sup}
+			if got := runner.commentReviews(); got != comment {
+				t.Errorf("outbox.commentReviews() = %t from config CommentReviews %t, want %t", got, comment, comment)
+			}
+		})
+	}
+	// An outbox whose supervisor is nil, a daemon that supervises nothing, returns
+	// false. This case catches a commentReviews that defaults to true or reads from
+	// another field.
+	t.Run("no supervisor", func(t *testing.T) {
+		t.Parallel()
+		if (&outbox{}).commentReviews() {
+			t.Error("outbox with no supervisor returned true, want false")
+		}
+	})
 }

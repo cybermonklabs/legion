@@ -93,8 +93,7 @@ step_test(
         ":context_tree",
         "//:.dockerignore",
         "//:.omp-pin",
-        # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
-        # workspace manifest the install stage copies.
+        # The lock, patches, Bun pin, workspace manifests and local archives the install reads.
         "//:bun_install_inputs",
         "//:go.work",
         "//:go.work.sum",

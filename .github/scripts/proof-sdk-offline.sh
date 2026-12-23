@@ -5,30 +5,28 @@
 # Two halves, so the test reaches no network and Bazel keys its result on the install's inputs:
 #
 #   proof-sdk-offline.sh fetch <out>
-#     The repository fetch of @proof_sdk_offline_fetch (.github/scripts/proof_sdk_offline.bzl), with
-#     the network, in a copy of the install's inputs (//:bun_install_inputs). It seeds the
-#     community skill packages into a cache of its own and copies only those two GitHub packages
-#     into an empty Bun cache, then runs the cold frozen install behind the fault proxy, which
-#     refuses the proof SDK's old GitHub route and passes the package registry. It writes the
+#     The build action of @proof_sdk_offline_fetch (.github/scripts/proof_sdk_offline.bzl), with
+#     the network, in a copy of the install's inputs (//:bun_install_inputs). It checks that
+#     pi-legion takes its two community skill packages from archives committed beside its
+#     manifest, which those inputs carry (//packages/pi-legion:community_tarballs), then runs the
+#     cold frozen install into an empty Bun cache behind the fault proxy, which refuses the proof
+#     SDK's old GitHub route and passes the package registry. It writes the
 #     cache that install filled to <out>/cache, and the install's exit and the proxy's log to
 #     <out>/proxy.log.
 #     What pins the cache: every registry package is the version and sha512 bun.lock names, which
-#     Bun checks as it downloads; each skill package is the commit its pi-legion tag resolves to
-#     when the repository fetch runs, which no input pins, but Bun keeps it under that commit's name and the
-#     frozen install takes it only where it is the commit bun.lock names. Where a tag has moved
-#     upstream, the install asks GitHub for bun.lock's commit, the proxy refuses it, and that
-#     refusal is the verdict until an input changes.
+#     Bun checks as it downloads. The skill packages come from their committed archives, whose
+#     sha512 bun.lock also names, so the proxy also refuses any request for them on GitHub.
 #     An install that fails while the proxy refused nothing (a registry that did not answer, a
-#     stale lockfile, a failed patch) fails the fetch, so no partial cache is kept. Any refusal is
-#     the verdict, which the test reads, and the fetch then keeps no cache.
+#     stale lockfile, a failed patch) fails the action, so no partial cache is kept. Any refusal is
+#     the verdict, which the test reads, and the action then keeps no cache.
 #
-#   proof-sdk-offline.sh check <archive>
+#   proof-sdk-offline.sh check <fetched>
 #     //.github/scripts:proof_sdk_offline, the test, in the sandbox with no network. It fails on
 #     the fetch's refusals, exit and pass count as the one-step test failed on its own install,
 #     then installs cold (no node_modules) and warm again from a copy of that cache behind the
 #     same proxy: each must finish with no request refused. With no network, a package the cache
-#     does not hold fails the install, so every byte came out of the cache (the registry's packages
-#     and the seeded skills) or the checkout.
+#     does not hold fails the install, so every byte came out of the cache (the registry's
+#     packages) or the checkout (the proof SDK tarball and the two skill archives).
 set -euo pipefail
 
 proxy_script=${CI_FAULT_PROXY:-.github/scripts/ci-fault-proxy.py}
@@ -105,43 +103,24 @@ refusal_error() {
 }
 
 fetch() {
-  local cache out work seed seeded status=0
+  local cache out work status=0
   cache=${1:?usage: proof-sdk-offline.sh fetch <out>}/cache
   out=$1/proxy.log
   work=$(mktemp -d)
   mkdir -p "$cache"
-  seed="$work/seed"
-  mkdir -p "$seed"
-  # The seed manifest: pi-legion's two community skill packages, each a github: dependency.
-  SEED_MANIFEST="$seed/package.json" bun -e '
+  # pi-legion's two community skill packages must be archives committed beside its manifest:
+  # the install takes them from the checkout, and a dependency of another form would need a fetch
+  # that this proof does not make.
+  bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
-    const superpowers = deps.superpowers, compound = deps["compound-engineering"];
-    if (!String(superpowers).startsWith("github:obra/superpowers#")
-      || !String(compound).startsWith("github:EveryInc/compound-engineering-plugin#")) {
-      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering are not the github: dependencies this proof seeds");
-      process.exit(1);
-    }
-    await Bun.write(process.env.SEED_MANIFEST, JSON.stringify({
-      name: "role-skill-cache", private: true,
-      dependencies: { superpowers, "compound-engineering": compound },
-    }));'
-  # The seed resolves its two tags with no lockfile, so it also writes registry manifests (which
-  # change from one fetch to the next) and the registry dependencies at their newest versions,
-  # neither of which bun.lock pins. So it installs into a cache of its own, and the GitHub packages
-  # alone (Bun's @GH@<owner>-<repo>-<commit>@@@1 directories) go into the cache the frozen install
-  # fills, which takes every other package at bun.lock's version and sha512.
-  BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
-  seeded=0
-  for dir in "$work/seed-cache"/@GH@*@@@1; do
-    [ -d "$dir" ] || continue
-    cp -R "$dir" "$cache/"
-    seeded=$((seeded + 1))
-  done
-  if [ "$seeded" != 2 ]; then
-    echo "::error::the seed left $seeded GitHub package directories (@GH@*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
-    ls -la "$work/seed-cache" >&2
-    exit 1
-  fi
+    for (const name of ["superpowers", "compound-engineering"]) {
+      const spec = String(deps[name]);
+      const archive = /^file:\.\/([^/]+\.tgz)$/.exec(spec)?.[1];
+      if (archive === undefined || !(await Bun.file(`packages/pi-legion/${archive}`).exists())) {
+        console.error(`::error file=packages/pi-legion/package.json::${name} is ${spec}, not an archive committed beside the pi-legion manifest, which this proof installs from`);
+        process.exit(1);
+      }
+    }'
   export BUN_INSTALL_CACHE_DIR=$cache
 
   start_proxy "$work"
@@ -172,13 +151,11 @@ fetch() {
 }
 
 check() {
-  local archive=${1:?usage: proof-sdk-offline.sh check <archive>} fetched fetch_log work status
-  [[ "$archive" = /* ]] || archive="$TEST_SRCDIR/$archive"
-  work="$TEST_TMPDIR/proof-sdk-offline"
-  fetched="$work/fetched"
-  mkdir -p "$fetched"
-  tar -xf "$archive" -C "$fetched"
-  fetch_log=$fetched/proxy.log
+  local dir=${1:?usage: proof-sdk-offline.sh check <fetched>} fetched fetch_log work status
+  # The fetch's output, a runfiles path ($(rlocationpath) in the target's args).
+  [[ "$dir" = /* ]] || dir="$TEST_SRCDIR/$dir"
+  fetched=$dir/cache
+  fetch_log=$dir/proxy.log
   echo "The cold install of the fetch, behind the proxy with the network:"
   tally "$fetch_log"
   if [ "$refused" != 0 ]; then
@@ -196,7 +173,12 @@ check() {
 
   # This script runs in a copy of its runfiles' main tree (bazel/sh/harness.sh): the install's
   # inputs as the checkout holds them, with no node_modules, which the installs write here.
-  export BUN_INSTALL_CACHE_DIR="$fetched/cache"
+  work="$TEST_TMPDIR/proof-sdk-offline"
+  mkdir -p "$work/cache"
+  export BUN_INSTALL_CACHE_DIR="$work/cache"
+  # Bun refuses a read-only cache and skips each link of a cache it copies a package from, and the
+  # action's outputs are read-only links in the runfiles: a copy of real files, writable.
+  cp -RL "$fetched/." "$BUN_INSTALL_CACHE_DIR/"
   chmod -R u+w "$BUN_INSTALL_CACHE_DIR"
   start_proxy "$work"
   : > "$log"
@@ -221,5 +203,5 @@ check() {
 case ${1:-} in
   fetch) shift; fetch "$@" ;;
   check) shift; check "$@" ;;
-  *) echo "usage: proof-sdk-offline.sh fetch <out> | check <archive>" >&2; exit 2 ;;
+  *) echo "usage: proof-sdk-offline.sh fetch <out> | check <fetched>" >&2; exit 2 ;;
 esac

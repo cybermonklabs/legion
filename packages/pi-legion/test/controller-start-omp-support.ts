@@ -61,7 +61,7 @@ const { setup } = ompNatsGuard();
  * packages/daemon/internal/daemon/controller.go, copied literally.
  */
 const START_MESSAGE =
-  "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
+  "Legion controller start: read the issue board and the live state, as step 1 of your role's Workflow says. Then end the turn.";
 
 /** The start message inside JSON (a request body, a transcript line), its quotes escaped. */
 const START_MESSAGE_JSON = JSON.stringify(START_MESSAGE).slice(1, -1);

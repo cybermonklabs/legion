@@ -37,7 +37,7 @@
 //
 //   - its prompt holds runtime.ComposePrompt of the role parts, backend part, repository role
 //     file, addressing and deployment instructions, byte for byte;
-//   - replace mode keeps only Working with Legion, overlay mode matches plain files, and an
+//   - replace mode keeps only the parts the role shares, overlay mode matches plain files, and an
 //     absent repository file adds no text;
 //   - its listed skills of Legion's and the community packages are its whole role row under Oh My
 //     Pi, and the visible skills of its generated plugins under Claude Code, and other sources
@@ -204,6 +204,7 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 		booted = append(booted, leg)
 		leg.drive()
 	}
+	r.checkRepositoryLayerIsolation(legs["rebuilt-no-role-files"].claim("sub-architect"), legs["rebuilt-overlay"].claim("sub-architect"))
 	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
 		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
 	})
@@ -366,7 +367,6 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
 			t.Fatalf("%s is unset; scripts/e2e/lib/live-daemon-proof.sh starts the run's nats-server and names it", liveNATSURLEnv)
 		}
-		testbuild.ProvisionFixtureBuckets(t, r.natsURL)
 	} else {
 		r.natsURL = r.startNATS()
 	}
@@ -444,7 +444,6 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
-	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	return "nats://" + address
 }
 
@@ -464,9 +463,21 @@ func roleProfileDialable(address string, within time.Duration) bool {
 // startListener runs the Envoy listener this checkout builds (LEGION_E2E_LISTENER_BIN), the one
 // every launch registers with and the switch's message travels through, on a port held for it and
 // handed over as its descriptor (ENVOY_LISTEN_FD), as testenvoy.Start does, bound where the
-// launches reach it, with the run's bearer.
+// launches reach it, with the run's bearer. The run's NATS is given the buckets a listener copies
+// first, since the listener creates none.
 func (r *roleProfileRun) startListener() {
 	t := r.t
+	provision := r.natsURL
+	if !r.tmux {
+		// fixturebuckets provisions only a server on loopback, while the pods dial host; startNATS's
+		// server listens on every interface, so loopback reaches it.
+		_, port, err := net.SplitHostPort(strings.TrimPrefix(r.natsURL, "nats://"))
+		if err != nil {
+			t.Fatalf("read the port of the run's NATS %s: %v", r.natsURL, err)
+		}
+		provision = "nats://" + net.JoinHostPort("127.0.0.1", port)
+	}
+	testbuild.ProvisionFixtureBuckets(t, provision)
 	bin := roleProfileEnv(t, roleProfileListenerEnv)
 	held, port := heldPort(t, r.bind)
 	socket, err := held.File()
@@ -927,9 +938,6 @@ func (l *roleProfileLeg) drive() {
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
 	if l.spec.copy != roleProfileCopyNoFiles {
 		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
-	}
-	if l.spec.copy == roleProfileCopyLegion {
-		r.check(name+"-each-role-takes-its-repository-guidance-from-its-legion-file", l.checkLegionGuidance)
 	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
@@ -2018,7 +2026,7 @@ func (l *roleProfileLeg) composed(paths []string) string {
 }
 
 // checkPrompts holds each first request's system prompt to the composition of its role under the
-// leg's profile (cut to its Working with Legion section where its file says `mode: replace`,
+// leg's profile (the parts its role shares in its place where its file says `mode: replace`,
 // launchPaths), its backend's part, its repository role file, its addressing and the deployment's
 // instructions, as runtime.ComposePrompt joins them, and finds no composition of the other profile
 // in it.
@@ -2866,13 +2874,14 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 		// Oh My Pi's controller holds it as its template's post-render pass leaves it.
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
-		// A rebuilt controller whose repository's file says `mode: replace` holds the composition's
-		// title and its Working with Legion section alone (workingWithLegionOf).
-		cut, err := workingWithLegionOf(text)
+		// A rebuilt controller whose repository's file says `mode: replace` holds the parts the
+		// controller shares alone (replacedText), as runtime.ComposePrompt ends them.
+		kept, err := replacedText(roleProfileComposer(t), claim.RoleController)
 		if err != nil {
-			t.Fatalf("the controller's composition: %v", err)
+			t.Fatalf("the controller's shared parts: %v", err)
 		}
-		e.controllerTexts = append(e.controllerTexts, cut, ompPromptForm(cut))
+		kept = strings.TrimRight(kept, "\n")
+		e.controllerTexts = append(e.controllerTexts, kept, ompPromptForm(kept))
 	}
 	return e
 }

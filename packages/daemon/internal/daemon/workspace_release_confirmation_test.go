@@ -769,13 +769,16 @@ func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
 		for _, notice := range rig.notices() {
 			if notice.Kind == record.UpdateStalledNotice {
-				t.Fatalf("the controller was queued %+v, want no update-stalled notice: the pair of a pod no path can read takes its place", notice)
+				t.Fatalf("the sweep queued %+v, want no update-stalled notice: the no-reader notice takes its place", notice)
 			}
+		}
+		if notices := rig.architectNotices(record.WorkspaceNoReaderNotice); len(notices) != 1 {
+			t.Fatalf("the sweep queued %+v to the architect, want one no-reader notice", notices)
 		}
 		rig.tick()
 		rig.tick()
 		if got := reads(); got != 1 {
-			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: the controller was told, and no timer reads it again", got)
+			t.Fatalf("the held pod's disk was read %d times after two more sweeps, want once: no timer reads it again", got)
 		}
 		confirmed := confirmRelease(t, rig.st, podUpdateIssue, podUpdatePod)
 		rig.awaitReplacement(1, "by the person's confirmation of the held pod")
@@ -919,7 +922,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 //   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
 //     person confirms; the implementer's turn stands for the next round's ask reaching its session;
 //     that round keeps the pod, replaces nothing, leaves the confirmation unused, and writes no
-//     second record of the read, so no second pair of notices;
+//     second record of the read, so no second notice;
 //   - the_idle_release_takes_the_pod_by_a_fresh_confirmation: the decline that round's keep writes
 //     (recordPodKept's noReaderDecline, act update_round) stands on the idle release's pod; a
 //     confirmation given before the implementer's last turn keeps the pod at the release's check,
@@ -941,8 +944,8 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		}
 		out = readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 		wantNoReaderKept(t, out, podUpdatePod, store.PodReleaseUpdateRound)
-		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 2 {
-			t.Fatalf("workspace-no-reader rows = %d, want the first pair alone", queued)
+		if queued := noReaderRows(t, rig.pool, podUpdateIssue); queued != 1 {
+			t.Fatalf("workspace-no-reader rows = %d, want the first notice alone", queued)
 		}
 		wantUnused(t, rig.st, podUpdateIssue, stale.ID)
 	})

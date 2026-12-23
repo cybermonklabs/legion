@@ -110,7 +110,9 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // providers volume mounts the session database's URL under, ompsessions.DSNFileName), the worker
 // image (ImageEnv), every launch's spec (the role App's git identity, the table of every role's
 // identity, runtime.RoleIdentitiesVariable, which a workflow role's launch alone carries, the role
-// catalog, runtime.RoleProfileVariable, the git base URL, runtime.GitBaseURLVariable, which a launch
+// catalog, runtime.RoleProfileVariable, the type of the step of a custom plan role,
+// runtime.RoleTypeVariable, which that launch alone carries, the git base URL,
+// runtime.GitBaseURLVariable, which a launch
 // of a daemon with git_base_url alone carries, and each launch secret's `<NAME>_FILE` pointer),
 // the pod baseline, the names this
 // runtime composes for each role out of the operator's own value (roleOperatorEnv builds each
@@ -189,6 +191,7 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	}
 	add(runtime.RoleIdentitiesVariable, "every launch sets (the identities of the issue's roles, which the push step reads)", false)
 	add(runtime.RoleProfileVariable, "every launch sets (the role catalog the agent runs)", false)
+	add(runtime.RoleTypeVariable, "the launch of a custom plan role sets (the type of its step, which picks its skills)", false)
 	add(runtime.GitBaseURLVariable, "every launch sets where legion.yaml names git_base_url (the git origin's base URL, which a role's leak guard and a pod reviewer's role-init read)", false)
 	add(workspace.GitOriginCAFileVariable, "every launch sets where legion.yaml names git_ca_file (the file holding the git origin's CA bundle)", false)
 	for _, name := range launchSecrets {

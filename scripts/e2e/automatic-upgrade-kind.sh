@@ -51,6 +51,7 @@ work=$(mktemp -d "/tmp/legion-e2e-automatic-upgrade.$$.XXXXXXXX")
 pg=$cluster-pg
 new_tag=legion-e2e-upgrade:$cluster
 driver=
+keeper=
 check=setup
 started=$SECONDS
 check_started=$SECONDS
@@ -62,6 +63,7 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
   local status=$?
+  [ -z "$keeper" ] || kill "$keeper" 2>/dev/null || true
   docker rm -f -v "$pg" ${driver:+"$driver"} >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
   kind_sandbox_teardown "$(run_status "$status")" "$evidence"
@@ -163,6 +165,23 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
+# The kubelet and volume provisioner remove these logs when the pod goes away.
+copy_pod_logs() {
+  local out=$1/pods
+  mkdir -p "$out/containers" "$out/volumes"
+  docker exec "$kind_node" sh -c 'cd /var/log/pods && find . -path "./legion_*" -type f -name "*.log" -print0 | tar --null -T - -cf -' 2>/dev/null |
+    tar -xf - -C "$out/containers" 2>/dev/null || true
+  docker exec "$kind_node" sh -c 'cd /var/local-path-provisioner && find . -path "./*_legion_*/scratch/state/*" -type f -name "*.log" -print0 | tar --null -T - -cf -' 2>/dev/null |
+    tar -xf - -C "$out/volumes" 2>/dev/null || true
+}
+
+keep_pod_logs() {
+  while :; do
+    copy_pod_logs "$1"
+    sleep 5
+  done
+}
+
 run_driver() {
   local name=$1 control='' out status host
   [ "$name" = positive ] || control=$name
@@ -177,6 +196,8 @@ run_driver() {
   host=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$driver")
   [ -n "$host" ] || fail "docker names no address of $driver on the kind network"
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
+  keep_pod_logs "$out" &
+  keeper=$!
   set +e
   docker exec -e LEGION_E2E_HOST="$host" -e LEGION_E2E_UPGRADE_CONTROL="$control" \
     -e LEGION_E2E_DAEMON_LOG="$out/daemon.log" \
@@ -190,6 +211,10 @@ run_driver() {
     tee "$out/proof.log"
   status=${PIPESTATUS[0]}
   set -e
+  kill "$keeper" 2>/dev/null || true
+  wait "$keeper" 2>/dev/null || true
+  keeper=
+  copy_pod_logs "$out"
   docker rm -f -v "$driver" >/dev/null 2>&1 || true
   driver=
   if [ -z "$control" ]; then

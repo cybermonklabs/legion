@@ -4944,6 +4944,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           plugin: { name: packageName, version: packageVersion },
           delivery,
           ...(place === undefined ? {} : { place }),
+          // The topics it carries that the session follows only for its held role, read with
+          // them: the listener keeps a workflow run's default-branch subject from a Legion
+          // controller only where this list names it, so one the session subscribed to itself
+          // reaches it.
+          roleTopics: topics.filter(registrationState.isRoleBound),
         }),
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);

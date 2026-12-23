@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Plan review reads a later plan version only when it changes a task's steps or scope, and reads only its change since the last version that a reader passed; a blocker that the planner disputes with evidence goes to the issue's architect.
+  The deep worker fixes the code that defines a behaviour and checks each reader of a contract that it changes, the fresh reader checks the facts of its brief, and the spec reviewer also compares the design with the person's stated intent.
+  `legion-stalled-work` stops the rounds at the third test fail or request for changes and advises the new plan at the root cause, and `legion-fast-feedback` a small case that fails on the plausible wrong implementation.
+  The `stop_task` help says that a task stopped at a step keeps that step's admission slot, and that a pause is the controller's move to backlog.
+  The controller's re-read says that Dispatch issues are its durable work list.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

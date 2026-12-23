@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The spec-writing skill asks a person to approve again for a new or changed requirement or check, a stronger check as well as a weaker one, and says that any other version after approval still needs a Legion design gate's re-approval, so it is made only when it cannot wait; a person's later request that changes what an issue delivers is a changed requirement of its spec.
+  `using-dispatch` keeps later decisions in a plan task's thread, and gives each blocker of a status answer its cause.
+  `thermonuclear-code-quality` holds approval only for a structural, correctness or security defect.
+time: 2026-12-13T01:53:47Z
+custom:
+  Issue: pr9118

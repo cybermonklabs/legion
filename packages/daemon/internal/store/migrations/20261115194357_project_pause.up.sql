@@ -10,8 +10,7 @@
 -- make every other row impossible: a controller with no session, an operator with one, a reason
 -- that is only white space, an end without who ended it, or who ended it without an end. The
 -- partial unique index allows one open pause per project, so a second pause is refused by the
--- database as well as by the pause's own transaction (store's Pause, which takes
--- treelifecycle.Serialize first).
+-- database as well as by the pause's own transaction, which takes the exclusive project barrier.
 --
 -- project_pause_stops holds one row for each role a pause asks to stop: the pause, its project,
 -- the claim, its issue and role, when the pause asked, and when and how the stop ended. A stop

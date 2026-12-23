@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Migration `20261216061847_pod_notices_to_architect` lets an observation of a pod no path can read name no controller row, and lets the issue's architect record the confirmation of its own issue's pod release with its session.
+  A rollback runs the way back in the migration's header with every daemon of the database stopped.
+  The way back makes each unsent architect's `update-stalled` and `pod-wait-held` notice a controller notice of the same kind, so the controller of the release before is told of each of those holds once.
+  It gives each observation with no controller row a positive id that no outbox row has, so the release before serves an `outboxId` that the plugins accept, and it records each architect's confirmation as the controller's.
+time: 2026-12-16T22:35:38Z
+custom:
+    Issue: INFRA-6331

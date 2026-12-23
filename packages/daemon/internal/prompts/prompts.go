@@ -18,13 +18,9 @@ import (
 )
 
 // roleParts are the role prompt parts, Markdown files under roles/. No line is in two parts: a
-// role's text is the parts its composition joins, in order. The parts under roles/core/ are also
-// fetched by path, from the default branch, by sjawhar/dotfiles' `sdd` skill, which joins them with
-// roles/mechanics/interactive.md for a subagent of an interactive coordinator. So they hold no
-// daemon mechanics, and they keep their paths. The daemon never composes roles/mechanics/, so it
-// embeds none of it.
+// role's text is the parts its composition joins, in order.
 //
-//go:embed roles/*.md roles/core/*.md
+//go:embed roles/*.md
 var roleParts embed.FS
 
 // partsDir is the directory of roleParts, and the name of the snapshot directory New writes.
@@ -33,7 +29,7 @@ const partsDir = "roles"
 // The parts more than one composition joins.
 const (
 	// commonPart is every role's.
-	commonPart = "core/common.md"
+	commonPart = "common.md"
 	// podPart is every role's that works in an issue: every role but the controller.
 	podPart = "pod.md"
 	// architectPart is both architects', and the sub-owner's after its task's role.
@@ -51,13 +47,10 @@ type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local prompt snapshots: assembled, each composition's whole text, and
-// legion, the Working with Legion section alone of each composition whose launch reads its
-// repository's role file (WorkingWithLegion, ControllerWorkingWithLegion).
+// Composer keeps the state-local prompt snapshots under dir: each part (Part), and each
+// composition's text, its parts joined whole, at the path its parts name (composedPath).
 type Composer struct {
-	dir       string
-	assembled map[rolePromptKey]string
-	legion    map[rolePromptKey]string
+	dir string
 }
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
@@ -217,6 +210,63 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
+// assemblePrompts writes the text of every composition a Composer method gives, its parts joined
+// whole (joinParts), at the path that method returns for those parts (composedPath). Each method
+// builds its parts with the functions this one calls, so every path a method returns names a file
+// written here.
+func (c *Composer) assemblePrompts(source map[string][]byte) error {
+	every := [][]string{replacedParts()}
+	for _, role := range ComposedRoles() {
+		every = append(every, composeParts(role, false))
+		if role == claim.RoleArchitect {
+			every = append(every, composeParts(role, true))
+		}
+	}
+	for _, role := range subOwnerRoles {
+		every = append(every, subOwnerParts(role))
+	}
+	for _, headless := range []bool{false, true} {
+		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+	}
+	for _, parts := range every {
+		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Composer) composedPath(parts []string) string {
+	return filepath.Join(c.dir, "composed", composedName(parts))
+}
+
+func (c *Composer) composed(parts []string) Parts {
+	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
+}
+
+// joinParts is the text of a composition: each of its parts' files whole, in the order of parts,
+// with one newline between two of them. Every part ends with one newline, so two parts meet at one
+// blank line. No heading of a part is read.
+func joinParts(parts []string, source map[string][]byte) []byte {
+	texts := make([][]byte, len(parts))
+	for i, part := range parts {
+		texts[i] = source[part]
+	}
+	return bytes.Join(texts, []byte("\n"))
+}
+
+func composedName(parts []string) string {
+	var name strings.Builder
+	for i, part := range parts {
+		if i > 0 {
+			name.WriteByte('+')
+		}
+		name.WriteString(strings.TrimSuffix(part, ".md"))
+	}
+	name.WriteString(".md")
+	return name.String()
+}
+
 // ControllerPromptPaths returns the assembled file for the selected controller launch.
 // The daemon supervises a headless pod or tmux pane. An operator starts an interactive
 // controller in their terminal with `legion controller start`.
@@ -224,26 +274,32 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return c.prompt(claim.RoleController, controllerVariant(headless)).RolePromptPaths, nil
+	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
-// ControllerWorkingWithLegion is ControllerPromptPaths' text cut to its `Working with Legion`
-// section, under its title: what the controller keeps of Legion's role text where its repository's
-// role file says `mode: replace` (RepositoryRole).
-func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) {
+// ControllerReplacedPromptPaths is ControllerPromptPaths for a controller whose repository's role
+// file says `mode: replace` (RepositoryRole): the file takes the place of the controller's own
+// part, and the launch keeps the common part and the part that says how it runs.
+func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return []string{c.legion[rolePromptKey{claim.RoleController, controllerVariant(headless)}]}, nil
+	return c.composed(controllerReplacedParts(headless)).RolePromptPaths, nil
 }
 
-// controllerVariant is the controller's composition for its launch: the daemon's headless one, or
-// the operator's in a terminal.
-func controllerVariant(headless bool) roleVariant {
+func controllerParts(headless bool) []string {
+	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerReplacedParts(headless bool) []string {
+	return []string{commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerLaunchPart(headless bool) string {
 	if headless {
-		return headlessController
+		return "controller-headless.md"
 	}
-	return terminalController
+	return "controller-interactive.md"
 }
 
 // Part returns a snapshot path for an extra backend instruction file.
@@ -269,20 +325,14 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
-// issueParts adds pod guidance and shared guidance to an issue role's sections.
+// issueParts are the parts every role in an issue joins after its own: pod guidance, then shared
+// guidance. They hold the role's task rules, its handoff and its `legion` operations, so they are
+// what a launch keeps of Legion's text where its repository's role file replaces the role's own
+// parts (ComposeReplaced).
 var issueParts = []string{podPart, commonPart}
 
-// coreRoles are the roles whose own part has a craft part, `core/<role>.md`, that an interactive
-// coordinator's subagent also composes, before the part that holds their work with Legion.
-var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
-
-// ownPart is the composition of a phase worker: `core/<role>.md` for a role of coreRoles, then its
-// own part, `<role>.md`.
 func ownPart(role claim.Role) func(bool) []string {
 	own := string(role) + ".md"
-	if slices.Contains(coreRoles, role) {
-		return func(bool) []string { return []string{"core/" + own, own} }
-	}
 	return func(bool) []string { return []string{own} }
 }
 
@@ -301,29 +351,32 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.prompt(role, composedVariant(role, isRoot)), nil
+	return c.composed(composeParts(role, isRoot)), nil
 }
 
-// WorkingWithLegion is Compose's text cut to its `Working with Legion` section, under its title:
-// what a launch keeps of Legion's role text where its repository's role file says `mode: replace`
-// (RepositoryRole), the part that tells the role its task, its handoff and its `legion` operations.
-func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
+// ComposeReplaced is Compose for a launch whose repository's role file says `mode: replace`
+// (RepositoryRole): the file takes the place of the role's own parts, an architect's both, and the
+// launch keeps the parts of every role in an issue (issueParts), which tell the role its task, its
+// handoff and its `legion` operations.
+func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil
+	return c.composed(replacedParts()), nil
 }
 
-// composedVariant is the composition Compose takes for role: the root architect's for an architect
-// on its tree's root, and the role's own otherwise.
-func composedVariant(role claim.Role, isRoot bool) roleVariant {
-	if role == claim.RoleArchitect && isRoot {
-		return rootArchitect
-	}
-	return workerRole
+func composeParts(role claim.Role, isRoot bool) []string {
+	return slices.Concat(compositions[role](isRoot), issueParts)
+}
+
+// replacedParts is the parts ComposeReplaced joins and assemblePrompts writes. It stays a function
+// of its own because its one return line is what role-profile-tmux.sh's
+// replace-drops-the-shared-parts control rewrites (scripts/e2e/lib/role-profile-controls.sh).
+func replacedParts() []string {
+	return issueParts
 }
 
 // subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
@@ -346,7 +399,7 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
-	return c.prompt(role, subOwnerRole), nil
+	return c.composed(subOwnerParts(role)), nil
 }
 
 func subOwnerParts(role claim.Role) []string {
@@ -357,26 +410,9 @@ func subOwnerParts(role claim.Role) []string {
 	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
 }
 
-func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
-	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
-}
-
 // ComposeStep puts the prompt of a role the issue's plan defines between the shared pod and common
 // guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
-	return c.composeStep(promptFile)
-}
-
-// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its Legion-specific
-// part. The role is one of the four steps that `role_prompt_files` allows.
-func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
-	return c.composeStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
-}
-
-func (c *Composer) composeStep(promptFile string, own ...string) Parts {
-	paths := make([]string, 0, 3+len(own))
-	paths = append(paths, c.Part(podPart), promptFile)
-	paths = append(paths, own...)
-	return Parts{RolePromptPaths: append(paths, c.Part(commonPart))}
+	return Parts{RolePromptPaths: []string{c.Part(podPart), promptFile, c.Part(commonPart)}}
 }

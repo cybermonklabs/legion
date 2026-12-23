@@ -12,11 +12,11 @@ import (
 
 // A copy of the architect's notice of a pod no path can read takes the record back to no outcome
 // while it waits (ReopenNoReaderNoticeTx): a delivery the publish wrote, and its moment, are
-// cleared on the architect's end of the record alone. The controller's end keeps its delivery,
-// and so does a reopen that names the controller's row, which is never queued again. A row no
-// observation names answers false and changes nothing, and a row that is no row is refused. A
-// reopen that clears the controller's end, or that leaves the architect's delivery or its moment,
-// fails here.
+// cleared on the architect's end of the record alone. The controller's end of a record that an
+// earlier release wrote with a controller's copy keeps its delivery, and so does a reopen that
+// names the controller's row, which is never queued again. A row no observation names answers
+// false and changes nothing, and a row that is no row is refused. A reopen that clears the
+// controller's end, or that leaves the architect's delivery or its moment, fails here.
 func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -24,8 +24,9 @@ func TestAReopenClearsTheArchitectsEndOfTheRecordAlone(t *testing.T) {
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
-		t.Fatalf("the read of pod-a = %t, %v; want its notices queued", told, err)
+		t.Fatalf("the read of pod-a = %t, %v; want its notice queued", told, err)
 	}
+	earlierControllerCopy(t, st, "pod-a")
 	ids := releaseRecordsOf(t, st).Observations[0]
 	reopen := func(row int64) (bool, error) {
 		var reopened bool

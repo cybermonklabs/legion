@@ -64,13 +64,13 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			named := strings.Contains(tc.payload, `"roundNamed":true`)
-			want := tc.task
-			if !named {
-				want = tc.task + reviewround.RoundSentence("")
+			begins, sentence := tc.task, reviewround.RoundSentence("")
+			if named {
+				begins, sentence, _ = reviewround.Split(tc.task)
 			}
 			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
-			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q: its last sentence is the daemon's", prompt, want)
+			if _, last, ok := reviewround.Split(prompt); !ok || last != sentence || !strings.HasPrefix(prompt, begins) {
+				t.Fatalf("the reviewer's agent is sent %q, want it to begin %q and end with %q: its last sentence is the daemon's", prompt, begins, sentence)
 			}
 			if stored.Task != tc.task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",

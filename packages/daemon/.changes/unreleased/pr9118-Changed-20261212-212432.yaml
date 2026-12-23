@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The role texts no longer restate daemon rules that the legion tool's description, a task's text or
+  a refusal's own fix already carries: the plan, implement and test handoff-then-complete lines,
+  retro findings through report_defect, the controller's retry and wakes-waiting count, the
+  architect's plan_task, register_plan, sign_off, request_backward_move and escalate lines, and the
+  child architect's notes on status moves. The rule to declare a wait, with `declare_wait`,
+  now stands once, in roles/pod.md, instead of in each role. A repository role file with
+  mode: replace therefore drops no rule that only these lines carried.
+time: 2026-12-12T21:24:32Z
+custom:
+  Issue: pr9118

@@ -45,6 +45,13 @@ import (
 //     running ended (Outlived), which that verdict left told by no delivery and holding no fact of
 //     the death (reportedProcess), so the next process is told nothing of the end, exactly as it
 //     would be had the false death never been; or one an earlier daemon stored without the types.
+//   - A reviewer whose next process reads another head than the one its last contract named: the
+//     relaunch after a turn its process ran at a head the record had left (endReviewTurn), the
+//     let-go of a reviewer holding no task from a head the record has left (leftReviewHead), and
+//     the launch of a reviewer holding no task at another head than the process before it, which
+//     records that process's end at the launch (launchedAtAnotherHead, endReviewHeadAway). Each
+//     record is untold, and the prompt that tells it ends with the contract naming the new head
+//     (Delivery.message).
 //
 // Every other let-go that ended nothing worth telling leaves the record as it stood, and the next
 // process is told nothing of that end.
@@ -360,6 +367,11 @@ const (
 	endStopped     = "its claim was stopped"
 	endReviewHead  = "the head it reviews moved, and it was started again at the recorded head"
 	endReviewTurn  = "its last turn ran while the pull request stood at a head other than the one it reads, and it was started again at the recorded head"
+	// endReviewHeadAway is the cause a reviewer's launch records for the process before it where
+	// the head moved while no process ran (launchedAtAnotherHead): the let-go that ended that
+	// process recorded nothing, and it can have been a release, a stop or a death, so the cause
+	// names none of them.
+	endReviewHeadAway = "it ended, and the head it reviews moved before it was started again at the recorded head"
 )
 
 // endDied is a death's cause. Where the runtime read a cause the daemon tells in plain words it is
@@ -496,8 +508,10 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // behind that record's sentence (Delivery.message). So does a reviewer's relaunch after a turn its
 // process ran at a head the record had left (endReviewTurn): that turn may have been a request the
 // process could not read, and the record's sentence is what prompts the next process to do it at
-// the recorded head (queueRelaunch). A record still untold is replaced as the union of the two
-// (joined).
+// the recorded head (queueRelaunch). So does the let-go of a reviewer holding no task from a head
+// the record has left (leftReviewHead): its next process reads another head and is handed no task,
+// so the record is what carries the contract naming that head to it. A record still untold is
+// replaced by its union with the new one (joined).
 //
 // A claim stored working is in a turn, except where it is working for nothing that runs
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
@@ -537,7 +551,7 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // task the agent never confirmed, of a claim in no turn, is in no turn the death cut off, and
 // without this the record would be skipped. A claim holding no task is left to the rule above:
 // its death is not charged, and a record kept for it would wake a parked agent with a delivery of
-// its own (queueRelaunch).
+// its own (queueRelaunch), which only a reviewer whose head the record has left is woken with.
 //
 // fromOutside is whether the end is one from outside the pod, which the record carries from its
 // making (EndedWork.FromOutside): true where endedFromOutside records it (recordDisplaced), and
@@ -594,7 +608,7 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	// it stored.
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
 	kept := cause == endReviewTurn || (ended.Death != "" && HoldsTask(m.claim.Pending))
-	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
+	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) && !m.leftReviewHead(ctx, cause) {
 		return mayHaveLostBackground
 	}
 	ended.At = m.deps.Clock.Now()

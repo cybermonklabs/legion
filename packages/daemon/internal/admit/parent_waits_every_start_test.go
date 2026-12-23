@@ -317,7 +317,7 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 const (
 	// pwCommitAndPush is what the plain form and the implementer's form tell the worker of the
 	// phase that ended (%s).
-	pwCommitAndPush = "Commit and push what you have to the issue's branch, and do no more work on %s."
+	pwCommitAndPush = "Commit and push what you have to your task's branch, and do no more work on %s."
 	// pwWriteNothing is what a worker other than the implementer is told in place of
 	// pwCommitAndPush when the move dropped a merge forward asked of the implementer that had not
 	// landed; %s is the phase that ended.

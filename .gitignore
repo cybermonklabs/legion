@@ -98,6 +98,10 @@ packages/dispatch/.tsbuild/
 !packages/envoy/infra/internal/natschart/nats-*.tgz
 !packages/envoy/loadtest/cluster/nats-*.tgz
 !packages/proof-editor/proof-sdk-*.tgz
+# The community skill packages pi-legion bundles and claude-envoy builds from, each packed from the
+# commit its name holds so no install fetches them (packages/pi-legion/README.md, "The community packages").
+!packages/pi-legion/superpowers-*.tgz
+!packages/pi-legion/compound-engineering-*.tgz
 
 .yarn-integrity
 

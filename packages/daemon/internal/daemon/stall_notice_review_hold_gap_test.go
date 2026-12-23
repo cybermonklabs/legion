@@ -93,9 +93,11 @@ func TestStallProducerSameReviewerLaunchReplaysDeliveredHold(t *testing.T) {
 	}
 	machine.Wait()
 	attempts, delivered := publisher.snapshot()
+	contract := machine.Claim().ReviewContract(false)
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != notify.RoleTopicPrefix+string(reviewer) ||
-		delivered[0].holder != before.Session || delivered[0].key != keyOfHold || !strings.Contains(delivered[0].message, "sha-1") {
-		t.Fatalf("first hold: %d attempts with deliveries %+v; want one head-bound delivery to reviewer launch %d session %s", attempts, delivered, before.Generation, before.Session)
+		delivered[0].holder != before.Session || !strings.Contains(delivered[0].message, "sha-1") ||
+		!strings.HasSuffix(delivered[0].message, contract) || delivered[0].key != heldKey(keyOfHold, delivered[0].message) {
+		t.Fatalf("first hold: %d attempts with deliveries %+v; want one head-bound delivery to reviewer launch %d session %s, ending with its review contract, under its row's key for its text", attempts, delivered, before.Generation, before.Session)
 	}
 	rows(wantAsk)
 

@@ -589,19 +589,20 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 	if !marked {
 		w.log.Debug("unowned release: the pod is kept", "issue", issue, "hold", decision.Hold.String())
 		// A suspension the operator or the controller holds keeps a pod a role's start waits for,
-		// a wait nothing ends until the one who suspended the claim acts: the controller is told
-		// once for each streak of the hold, at the pass that opens it (HeldFor names no streak of
-		// it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
-		// notice and the streak it is told once for are written together or not at all. The hold
-		// is one a deployment reads and the pod is quiet, so that record is the one recordKeptPod
-		// would write.
+		// a wait nothing ends until the one who suspended the claim acts: the issue's architect is
+		// told once for each streak of the hold, at the pass that opens it (HeldFor names no streak
+		// of it yet), in the transaction that records that pass's hold (recordHoldAndTell), so the
+		// notice and the streak it is told once for are written together or not at all. The
+		// architect asks the one who holds the claim to resume or stop it; the project's
+		// controller is no relay of the wait. The hold is one a deployment reads and the pod is
+		// quiet, so that record is the one recordKeptPod would write.
 		if decision.Hold == workflow.IdleHoldUnownedSuspensionHolds && quiet && len(waiting) > 0 &&
 			heldFor != workflow.IdleHoldUnownedSuspensionHolds.String() {
 			waiters := unownedPodWaiters(w.idleRuntime, issue, podUID, waiting)
-			notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
+			notice := record.Notice{Kind: record.PodWaitHeldNotice, Role: waiters[0].role,
 				Reason: podWaitHeldWords(issue, waiters, byOperator, byController, w.idlePeriod)}
 			if err := w.recordHoldAndTell(ctx, issue, decision.Hold, notice, now); err != nil {
-				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the controller of it; the next pass tries both again",
+				w.log.Warn("unowned release: could not record a pod a held suspension keeps and tell the issue's architect of it; the next pass tries both again",
 					"issue", issue, "hold", decision.Hold.String(), "error", err)
 			}
 			return decision.Hold, false
@@ -616,14 +617,15 @@ func (w *workflowRuntime) releaseUnownedPod(ctx context.Context, issue string) (
 
 // recordHoldAndTell records hold, the hold a pass of the release of a pod no claim owns read on
 // issue's pod past the idle period, as recordIdleHold records it with no detail
-// (store.RecordPodHoldTx), and queues notice, which tells the controller of the streak that record
-// opens, in one transaction on the idle store's pool: both are written or neither. A notice queued
+// (store.RecordPodHoldTx), and queues notice, the issue's architect's notice of the streak that
+// record opens (routed by the owner walk, noticeArchitect), in one transaction on the idle store's
+// pool: both are written or neither. A notice queued
 // apart from its streak is told again at the next pass where the record failed, and never where
 // the notice failed and the record did not, since that pass reads the streak as told
 // (pods.IdleView.HeldFor). A notice of another project's issue is queued by no daemon of this one
 // (claim.KeyOfProject, as enqueueOutbox has it), and its hold is still recorded. Each row's lane is
 // woken once the transaction commits (projectRecords, pg.OnCommit).
-func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.ControllerNotice, now time.Time) error {
+func (w *workflowRuntime) recordHoldAndTell(ctx context.Context, issue string, hold workflow.IdleHold, notice record.Notice, now time.Time) error {
 	row, err := record.NewOutboxRow(issue, notice, time.Now().UTC())
 	if err != nil {
 		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue, err)
@@ -672,23 +674,26 @@ func unownedPodWaiters(rt any, issue, pod string, waiting []pods.PodWaitingStart
 	return waiters
 }
 
-// podWaitHeldWords is what the controller is told of waiters, the waits whose start waits for
-// the pod of issue that a held suspension of its claims keeps, for the controller agent in plain
-// words: their roles, each once (waiterRoles), and what the pod was made without or before
-// (podMadeList). It names each claim by who suspended it: the operator (byOperator) or the
-// controller (byController).
+// podWaitHeldWords is what the issue's architect is told of waiters, the waits whose start waits
+// for the pod of issue that a held suspension of its claims keeps, in plain words: their roles,
+// each once (waiterRoles), and what the pod was made without or before (podMadeList). It names
+// who suspended the claims and how to ask the person or controller who can lift the hold.
 func podWaitHeldWords(issue string, waiters []podWaiter, byOperator, byController []string, idle time.Duration) string {
 	roles := runtime.JoinRoles(waiterRoles(waiters))
 	held := ""
 	if len(byOperator) > 0 {
-		held += fmt.Sprintf("The operator suspended %s. ", strings.Join(byOperator, ", "))
+		held += fmt.Sprintf("The operator suspended %s. Only an operator can resume or stop that claim. "+
+			"To have it resumed or stopped, ask a person. %s ", strings.Join(byOperator, ", "), askOnRootIssue)
 	}
 	if len(byController) > 0 {
-		held += fmt.Sprintf("The controller suspended %s. ", strings.Join(byController, ", "))
+		held += fmt.Sprintf("The controller suspended %s. The controller's suspension stands against your resume. "+
+			"To have it resumed or stopped, ask the controller with the `legion` tool's `escalate`, naming issue %s and the role of that claim. "+
+			"Name issue %s in the reason. ",
+			strings.Join(byController, ", "), issue, issue)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod of %s was made %s, and no role runs in it. "+
 		"The daemon removes such a pod when it has had no activity for %d minutes, but not while the operator or the controller holds a claim of it. "+
-		"%sResume or stop that claim. Then the daemon replaces or removes the pod, and %s start in a new pod.",
+		"%sWhen that claim is resumed or stopped, the daemon replaces or removes the pod, and %s start in a new pod.",
 		roles, issue, issue, podMadeList(waiters), int(idle.Minutes()), held, roles)
 }
 

@@ -50,7 +50,7 @@ func TestTheGitOriginsBundleIsAbsoluteWhenTheFileIsNamedByARelativePath(t *testi
 				want = filepath.Join(wd, want)
 			}
 			for loader, load := range map[string]func(string, func(string) string) (Config, error){
-				"Load": Load, "LoadForValidation": LoadForValidation, "LoadForLookup": LoadForLookup,
+				"Load": Load, "LoadForValidation": LoadForValidation,
 			} {
 				cfg, err := load(named, noEnv)
 				if err != nil {

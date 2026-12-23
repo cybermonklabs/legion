@@ -447,8 +447,8 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 func TestPromptAgentsAreSorted(t *testing.T) {
 	t.Parallel()
 	names := promptrefs.New()
-	names.Text("roles/core/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
-	names.Text("roles/core/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
+	names.Text("roles/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
+	names.Text("roles/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
 	if got, want := promptAgents(names), []string{"deep-worker", "oracle", "plan-gap-analyst"}; !slices.Equal(got, want) {
 		t.Errorf("promptAgents = %v, want %v", got, want)
 	}

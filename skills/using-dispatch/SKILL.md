@@ -26,7 +26,7 @@ Each needed answer, approval or action from a person has an open ask.
 Cite the answer on the ask that settled the question, the person's or their proxy's, not someone else's account of it.
 Ask again only when the facts that decided the answer change.
 
-- Do not delay a fix just because an issue already exists. Fix it in any repository your credentials reach.
+- Do not delay a fix just because an issue already exists or waits for admission. Fix it where your credentials, the person's approval and security boundaries permit.
 
 - Tell agents already changing the same files what you intend to change.
 
@@ -36,7 +36,7 @@ Ask again only when the facts that decided the answer change.
 | --- | --- |
 | Issue | One deliverable, its goal and current state. Reuse it rather than creating a second work list. |
 | Document | The spec and other text a person needs to understand or decide the work. Keep the current design here. |
-| Plan task | Accepted work on the issue, its applicable skills and guides, and later decisions that change that task. |
+| Plan task | Accepted work on the issue, its applicable skills and guides. Keep later decisions in its thread. |
 | Comment | A finding, evidence summary or discussion tied to the issue or a document's relevant block. |
 | Message | An answer to a person or information they need now. Link recorded decisions instead of making messages their only record. |
 | Ask | A question, approval or act needed from a person. Read `skill://asking-well` before sending it. |
@@ -50,7 +50,8 @@ A phase handoff does not change the issue's plan.
 Attach architectural work to its components with `--components-json`.
 Attach the root issue before splitting the work.
 Follow the issue's workflow for claims and status changes.
-Answer a status question with progress toward the goal, work left and blockers.
+Treat a person's later request that changes the deliverable as a change to its spec. Create a separate issue only for work the person must see or decide on its own.
+Answer a status question with progress toward the goal, work left and each blocker's cause, not an unsolicited replan. If you repeat a line from your last update, say its cause or what changed.
 Keep results on the issue that owns the work.
 Use `dispatch result` for the requested check, not for completed prerequisites.
 Record a pass only after the named check finishes and passes at the revision you tested.

@@ -720,6 +720,16 @@ type SubscribeRequest struct {
 	// and the empty list, so the field is written whatever it holds and the listener reads the
 	// value the client had.
 	Topics []string `json:"topics"`
+	// RoleTopics are the topics of Topics the session follows only because of a role it holds, as
+	// its client names them: a notice subject a plugin opened for the role, a topic the deployment
+	// names for it. The listener keeps a workflow run's default-branch subject from a session that
+	// holds a Legion controller role only where this list names it (the listener's
+	// withholdControllerRuns). Absent and empty decode to different values, as Topics do: nil is a
+	// client that names none, as one that predates the field, and the listener then keeps every
+	// default-branch subject from such a session; an empty list says the session follows none of
+	// its topics for a role. The field is written whatever it holds, so a nil list is null, which
+	// decodes to nil.
+	RoleTopics []string `json:"role_topics"`
 	// Port is the session's own HTTP serving port, which the listener parses only to refuse a
 	// registration that names one above 0: it delivers nothing to a port, and a session receives
 	// from its own consumer and nothing else.

@@ -16,10 +16,9 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
 // open after its work point. A controller notice tells the project's controller that a step's
 // start was refused because the deployment no longer lists its model. An alert notice names an
-// obligation still open at its alert point
-// (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
-// route, keyed by its row so the alert sink posts it once, and never the controller
-// (ObligationAlert writes it beside the issue's message).
+// obligation still open at its alert point (R7): a ControllerNotice row of the alert class,
+// which the outbox delivers once per row to the deployment's alert route, not to the controller.
+// ObligationAlert writes it beside the issue's message.
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
@@ -74,16 +73,18 @@ func (n ControllerNotice) validateObligation() error {
 // names the issue whose slot admission released while no waiting issue took it. A todo notice
 // names an issue not handed to Legion that changed in `todo` while a slot stood free. On either
 // of the two the controller runs its prioritization pass and its deployment's intake. A tick is
-// the daemon's periodic wake, whose issue is the project key. An update-stalled notice names an
-// issue whose update round has passed its bound (`pod_update_grace_minutes` after it opened)
-// while something still holds it: a holding suspension of a role the round asks, a pod
-// replacement the runtime refused (ReplacePod, or ReplaceIssuePod for a pod with no role process
-// in it), no claim recording a process in the round's pod (or in any pod), claims recording two
-// pods, or a pod the runtime cannot read. No process in the round's pod holds the round past its
-// bound only where a suspension that holds (an operator's or the controller's) holds a role of
-// it, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement
-// by issue is refused or not offered (runtime.IssuePodReplacer): otherwise the daemon replaces
-// that pod by issue at the bound. It is told once per round (the daemon's reconcilePodUpdates).
+// the daemon's periodic wake, whose issue is the project key. An update-stalled controller notice
+// is a row an earlier release queued, which still decodes and is delivered: the daemon tells the
+// issue's architect of such a round instead (validNoticeKinds). That notice names an issue whose
+// update round has passed its bound (`pod_update_grace_minutes` after it opened) while something
+// still holds it: a holding suspension of a role the round asks, a pod replacement the runtime
+// refused (ReplacePod, or ReplaceIssuePod for a pod with no role process in it), no claim recording
+// a process in the round's pod (or in any pod), claims recording two pods, or a pod the runtime
+// cannot read. No process in the round's pod holds the round past its bound only where a
+// suspension that holds (an operator's or the controller's) holds a role of it, where the runtime
+// cannot say which pod the issue's Sandbox holds, or where the replacement by issue is refused or
+// not offered (runtime.IssuePodReplacer): otherwise the daemon replaces that pod by issue at the
+// bound. It is told once per round (the daemon's reconcilePodUpdates).
 // An agent-question notice names a question to a stopped agent that the daemon's answer loop
 // passed on, with its account (Notice.Question), the agent's role and why (Reason), once per
 // question.
@@ -131,18 +132,18 @@ func (n ControllerNotice) validateObligation() error {
 // architect is the role that would be, and each arm is a reading that it did not take, cannot be
 // reached, or has not moved.
 //
-// A pod-wait-held notice names an issue whose pod was built before the issue's plan named a role
-// that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
-// refused for the pod's update round — where something holds back what would end that wait: the
-// idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim
-// of it (the daemon's releaseUnownedPod, told once per streak of that hold); no claim records the
-// pod, no update round is open over it and no pause's hold keeps it, so no round can open, and the
-// deployment's idle release is off or a decline of the pod stands (told once per wait by the
-// start's fence); the hold of a pause that has ended keeps the pod; or a claim records the pod and
-// a decline of it or a limit of the project on its update rounds holds that round back (the last
-// two told by the daemon's walk, once per holder). Its Role is the first waiting role, and its
-// Reason what the controller is told, in words built from structured fields alone. It tells nobody
-// to delete the pod: the pod's disk can hold work a role did not push.
+// A pod-wait-held controller notice is a row an earlier release queued, which still decodes and is
+// delivered. The daemon now queues an architect's notice of the same kind (validNoticeKinds).
+// It names the start or claim that waits on the issue's pod. The pod may lack the agent's slot,
+// have been built before the issue's plan named the role, or lack the review commits it needs.
+// The idle rule keeps the pod if an operator's or controller's suspension holds its claim
+// (releaseUnownedPod, told once per streak of that hold). Where no claim records the pod, no
+// round is open and no pause's hold keeps it, a start's fence tells once per wait if idle
+// release is off or a decline stands. The daemon's walk tells once per holder if an ended
+// pause keeps the pod, or if a claim records it but a decline or the project's limit on open
+// rounds holds the round back. Role is the first waiting role; Reason says what holds the wait
+// and who can lift that hold. It does not ask anyone to delete the pod: its disk can hold work
+// a role did not push.
 //
 // A memory-guard-kill notice names one of the controller's own programs that the memory guard of
 // the controller's pod ended with SIGKILL because the pod was near its memory limit. Its issue is
@@ -396,10 +397,11 @@ const VolumeNearFullNotice NoticeKind = "volume-near-full"
 // delete a disk only after a read shows it clean. It names the state of each claim of the issue
 // and what the read found, and it is sent once for each pod kept so (store's recordDecline). It is
 // the architect's because no live role of the issue is there to push the work, and the architect
-// is who can bring one back. Where the owning architect will not hold its role again, the notice
-// reaches the project's controller instead, as a ControllerNotice of the same kind and words
-// (internal/daemon's tellControllerOfKeptPod), since the pod counts as told once its notice is
-// queued. No earlier release decodes it, so a rollback deletes its unsent rows, the controller's
+// is who can bring one back. Where the owning architect will not hold its role again, the daemon
+// writes the notice's words on the issue's Dispatch issue instead (internal/daemon's
+// writeUnheardPodNotice), since the pod counts as told once its notice is queued. A controller's
+// copy of the same kind and words that an earlier release queued still decodes and is delivered.
+// No earlier release decodes the kind, so a rollback deletes its unsent rows, the controller's
 // among them, first (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // An update round over a drift the pod's roles can keep working under that reads work in the pod's
@@ -415,8 +417,8 @@ const WorkspaceKeptNotice NoticeKind = "workspace-kept"
 // replacement found such work or could not be made. It names each commit and the working-copy
 // change, or that no read could be made and why, and it is sent once for each replacement. It is
 // the architect's because the work is gone with the pod and the architect is who can have it made
-// again. Where the owning architect will not hold its role again, it reaches the project's
-// controller instead, as WorkspaceKeptNotice does. No earlier release decodes it, so a rollback
+// again. Where the owning architect will not hold its role again, the daemon writes its words on
+// the issue, as for WorkspaceKeptNotice. No earlier release decodes it, so a rollback
 // deletes its unsent rows with the workspace-kept ones (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the
 // release that keeps no saved workspace").
 const WorkspaceTakenNotice NoticeKind = "workspace-taken"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -401,14 +402,16 @@ func closeProductionLookTree(t *testing.T, r *builderRig, key string) {
 	}
 }
 
-func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) {
+func wantOneHeldNotice(t *testing.T, r *builderRig, check record.ProductionCheck) string {
 	t.Helper()
 	var notices int
-	if err := r.pool.QueryRow(r.ctx, `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
+	var reason string
+	if err := r.pool.QueryRow(r.ctx, `select count(*), coalesce(max(payload->>'reason'), '') from outbox where issue = $1 and kind = 'controller_notice'
 		and payload->>'kind' = 'production-check-held' and payload->>'role' = $2`,
-		check.Issue, string(check.Role)).Scan(&notices); err != nil || notices != 1 {
+		check.Issue, string(check.Role)).Scan(&notices, &reason); err != nil || notices != 1 {
 		t.Fatalf("the held check queued %d held notices for %s (%v); want one", notices, check.Role, err)
 	}
+	return reason
 }
 
 func TestASavedProductionLookResumesOnlyOnItsReportingRole(t *testing.T) {
@@ -612,7 +615,15 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 		t.Fatalf("the check on the deficient pod is open=%t, look open=%t, wake=%v; want it held until its bound",
 			got.Open(), got.LookOpen, got.WakeAt)
 	}
-	wantOneHeldNotice(t, r, check)
+	reason := wantOneHeldNotice(t, r, check)
+	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		if strings.Contains(reason, "Follow the steps of that notice") {
+			t.Errorf("the held check tells the controller to act on a notice it does not receive: %q", reason)
+		}
+		if !strings.Contains(reason, "the issue's architect") || !strings.Contains(reason, "on the issue") {
+			t.Errorf("the held check does not say who gets the workspace-no-reader notice or where it is recorded: %q", reason)
+		}
+	}
 	if notices := outboxPodWaitHeld(t, r.runner, issue.Key); len(notices) != 0 {
 		t.Fatalf("the held production check also queued pod wait notices: %v", notices)
 	}

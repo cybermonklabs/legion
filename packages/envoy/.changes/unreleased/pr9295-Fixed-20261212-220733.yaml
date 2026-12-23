@@ -2,9 +2,9 @@ kind: Fixed
 body: |-
   The stand-in the outbox sends in place of an `ask.answered` the bus refused keeps `named_targets`
   whole, whatever its size, as it keeps `ask_sessions`, `project_key` and `artifact_slug`. The
-  outbox sends an answer to each agent and role its text names, and a named Legion controller
-  reads `named_targets` to know the answer is addressed to it. Before, a list past 256 bytes was
-  left out of the stand-in, so a controller the answer named dropped it.
+  outbox sends an answer to each agent and role its text names, and a named session's client reads
+  `named_targets` to tell that the answer names it. Before, a list past 256 bytes was left out of
+  the stand-in.
 time: 2026-12-12T22:07:33Z
 custom:
   Issue: pr9295

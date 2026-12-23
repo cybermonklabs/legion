@@ -6,29 +6,39 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // requestedPodUpdateReasons is the reasons a round the project's controller asked for records
-// (requestPodUpdate). The round's ask states them to each role ("The reasons are: …",
+// (requestPodUpdate), and architectRequestedPodUpdateReasons those of a round the architect that
+// owns the issue asked for. The round's ask states them to each role ("The reasons are: …",
 // supervise.UpdateTask), and every later notice of the round names them, as a drift's round
 // names what drifted.
-const requestedPodUpdateReasons = "the project's controller asked for the replacement of this pod"
+const (
+	requestedPodUpdateReasons          = "the project's controller asked for the replacement of this pod"
+	architectRequestedPodUpdateReasons = "the issue's architect asked for the replacement of this pod"
+)
 
 // requestPodUpdate opens the update round over issue's pod on the request of the project's
-// controller (api.Options.RequestPodUpdate, the route POST /legion/v1/issues/pod-update). The
-// round is the one a drift opens, opened through the sweep's own opening step
+// controller, or of the architect that owns the issue, architect, empty where the controller
+// asked (api.Options.RequestPodUpdate, the route POST /legion/v1/issues/pod-update, which judges
+// the grant). The round is the one a drift opens, opened through the sweep's own opening step
 // (openPodUpdateUnderLimits): posted to every claim of the issue that has run a worker, and to
 // every claim whose launch waits on the pod (openPodUpdate, postedClaims), charged to the
 // project's limits as the sweep charges an opening (recordPodUpdateOpening), and carried from then
-// on by the sweep alone. Its reasons say the controller asked for it (requestedPodUpdateReasons),
-// and it records the repository the pod was built from at its open, as a drift's round does
-// (podBuiltFrom), so each message of the round on the issue names the work by that repository
-// where a correction has moved the issue's record since (roundMove).
+// on by the sweep alone. Its reasons say who asked for it (requestedPodUpdateReasons,
+// architectRequestedPodUpdateReasons), and it records the repository the pod was built from at its
+// open, as a drift's round does (podBuiltFrom), so each message of the round on the issue names
+// the work by that repository where a correction has moved the issue's record since (roundMove).
 // The sweep asks each role of the pod, at the first sweep that reads the round recorded on its
 // claim, to push its work and answer ready_for_update (askRound). The round reaches its end once
 // every role it asks has answered, no turn runs and no claim with a process in the pod reports
@@ -132,8 +142,8 @@ const requestedPodUpdateReasons = "the project's controller asked for the replac
 // is then refused 503 POD_UPDATE_BUSY (api.PodUpdateBusy), a refusal that names its reason; the
 // controller asks again. The finish stays in the turn: moved out of it, a request could open a
 // round beside a replacement that is still being finished.
-func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, error) {
-	answer, asked, err := s.postRequestedPodUpdate(ctx, issue)
+func (s *supervision) requestPodUpdate(ctx context.Context, issue string, architect claim.Token) (api.PodUpdateResponse, error) {
+	answer, asked, err := s.postRequestedPodUpdate(ctx, issue, architect)
 	if err != nil || len(asked) == 0 {
 		return answer, err
 	}
@@ -149,7 +159,7 @@ func (s *supervision) requestPodUpdate(ctx context.Context, issue string) (api.P
 // (api.PodUpdateBusy), naming which ended the wait and the bound. It answers the round and the
 // claims whose machines record the round once the post lands (noticeClaims), whose record of it
 // the answer then waits for; none where the claims record the round already.
-func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) (api.PodUpdateResponse, []claim.Token, error) {
+func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string, architect claim.Token) (api.PodUpdateResponse, []claim.Token, error) {
 	turn := s.podUpdateWalkTurn()
 	bound := s.roundRecordBound()
 	waiting, stopWaiting := context.WithTimeout(ctx, bound)
@@ -237,7 +247,30 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return api.PodUpdateResponse{}, nil, fmt.Errorf("read the repository the pod of %s was built from: %w", issue, err)
 	}
 	clock := s.roundClockAt(now, holds[issue])
-	step := s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, requestedPodUpdateReasons, built, clock)
+	reasons, asker := requestedPodUpdateReasons, "the project's controller"
+	if architect != "" {
+		reasons, asker = architectRequestedPodUpdateReasons, "the issue's architect"
+	}
+	var step podOpeningStep
+	post := func(ctx context.Context) {
+		step = s.openPodUpdateUnderLimits(ctx, &sweep, issue, told, pod, reasons, built, clock)
+	}
+	if architect == "" {
+		post(ctx)
+	} else {
+		// The walk decides which round to post. At that point, keep the authorizing owner
+		// fixed until the post is in the claims' queues; those machines record it later.
+		err := store.TransactScoped(ctx, s.supervisor.store.Pool(), "post an architect's pod replacement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := record.RequireOwningArchitect(ctx, record.NewStore(), tx, s.plan.project, issue, architect); err != nil {
+				return err
+			}
+			post(ctx)
+			return nil
+		})
+		if err != nil {
+			return api.PodUpdateResponse{}, nil, err
+		}
+	}
 	if step.pauseHeld {
 		return refusePodUpdate(api.PodUpdatePauseHeld,
 			"a project's pause holds pod %s of %s, which a claim of the issue records, and the hold is still needed: a pause began after the request read the project as running, or more than a launch that waits for this pod's round still needs the pod, such as a claim with a process in it. Nothing was opened. Ask again at a later wake: the hold ends once a role of the pod is ready, and a round over a held pod that nothing needs, or only such launches, replaces it only after the launcher reads every visible jj commit and every Git ref outside jj's own on its disk and finds nothing that origin lacks", pod, issue)
@@ -246,8 +279,8 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 		return refusePodUpdate(api.PodUpdateLimited, "%s", podUpdateLimitHolds(issue, step.held, step.heldSet))
 	}
 	if step.opened {
-		s.log.Info("supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted",
-			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked))
+		s.log.Info("supervise: "+asker+" asked for the replacement of this issue's pod; its update round is posted",
+			"issue", issue, "round", round, "pod", pod, "roles", namesOf(asked), "architect", architect)
 	}
 	return api.PodUpdateResponse{Round: round, Reasons: step.reasons, Opened: step.opened}, tokens, nil
 }

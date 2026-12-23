@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -151,6 +153,58 @@ func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	if _, err := m.reviewHeadHolds(ctx, true); err != nil {
 		m.logStoreFailure(ctx, err, slog.LevelWarn, reviewTurnHeadUnread)
 	}
+}
+
+// leftReviewHead is whether the let-go of a reviewer holding no task, for cause, leaves a process
+// launched at a head the record no longer holds: the relaunch raised for the record's head
+// (endReviewHead), or any other end once the record has moved on, a death among them. The next
+// process is launched at the record's head and handed no task, so the record of this end, which
+// its ready hands it (queueRelaunch), is what carries the contract naming that head
+// (Delivery.message); without it the newest contract the reviewer was given names the old head. A
+// record that does not answer is read as no move. A let-go at the head the record still holds
+// records nothing here, and where the head moves before the next launch, that launch records it
+// (launchedAtAnotherHead). The caller holds mu.
+func (m *Machine) leftReviewHead(ctx context.Context, cause string) bool {
+	if m.claim.Role != claim.RoleReviewer || HoldsTask(m.claim.Pending) {
+		return false
+	}
+	if cause == endReviewHead {
+		return true
+	}
+	if m.deps.ReviewHead == nil {
+		return false
+	}
+	head, err := m.deps.ReviewHead(ctx, m.claim.Issue, m.claim.Role, m.claim.Token)
+	return err == nil && head != "" && !m.launchedAt(head)
+}
+
+// launchedAtAnotherHead records, at a launch that gives a reviewer holding no task head, that the
+// process before it was launched at another head (Claim.ReviewLaunchHead): the record of the
+// last let-go (EndedWork, under endReviewHeadAway), which the ready hands the new process
+// (queueRelaunch) and whose prompt ends with the contract naming head (Delivery.message). It
+// covers the let-go that found the record still at its process's head and recorded nothing
+// (leftReviewHead), after which the head moved while no process ran: an idle release, a suspension
+// or a pause, and the wake that started the reviewer again, which hands it no task. Without the
+// record the newest contract the reviewer was given names the head it was let go at.
+//
+// A reviewer holding a task is given the contract with the task, and a record that still tells is
+// told with it, so neither is recorded here; nor is a launch where either head is not a full
+// commit, the first launch included, since no contract naming a full head has to be replaced. The
+// record is of the process before (EndedWork.Generation, its launch's), and it is written with
+// nothing of that process's work: its let-go recorded none worth telling, or its record was told
+// already. It writes nothing itself: the launch's write carries the record (launchNow). The caller
+// holds mu.
+func (m *Machine) launchedAtAnotherHead(head string) {
+	before := m.claim.ReviewLaunchHead
+	if m.claim.Role != claim.RoleReviewer || HoldsTask(m.claim.Pending) || m.claim.EndedWork.Tells() ||
+		!reviewround.IsHead(before) || !reviewround.IsHead(head) || before == head {
+		return
+	}
+	m.log.Info("supervise: the reviewer holding no task is launched at another head than the process before it; its ready gives it the contract naming that head",
+		"launchedAt", before, "launchGeneration", m.claim.ReviewLaunchGeneration, "head", head, "generation", m.claim.Generation)
+	m.claim.EndedWork = EndedWork{At: m.deps.Clock.Now(), Cause: endReviewHeadAway, Generation: m.claim.ReviewLaunchGeneration,
+		Reported: true, SentAgain: m.claim.EndedWork.SentAgain}
+	m.carried.ended = false
 }
 
 // reviewTurnHeadUnread is the line of a reviewer's turn end whose read of whether its role reviews

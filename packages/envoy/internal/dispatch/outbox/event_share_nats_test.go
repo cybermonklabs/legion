@@ -423,13 +423,13 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 }
 
 // An answer whose text names many parties records each of them in named_targets, and the outbox
-// sends the answer to each (addAnswerParties): a named session on its own topic. A named Legion
-// controller's plugin reads named_targets to know the answer is addressed to it, and takes the
-// answer only then. Here the answer's text is past the server's maximum payload, so NATS refuses
-// the event and a stand-in goes to each named party in its place, and named_targets encodes past
-// the standInPayloadFieldBytes a stand-in keeps of any other field. The stand-in a named session
-// receives keeps named_targets whole and in order, with the session among them, and leaves out
-// the answer. A session the answer does not name receives nothing.
+// sends the answer to each (addAnswerParties): a named session on its own topic. A named session's
+// card reads named_targets to say that the answer names it and to give the command that replies in
+// the ask's thread (envoy-client's answerNaming). Here the answer's text is past the server's
+// maximum payload, so NATS refuses the event and a stand-in goes to each named party in its place,
+// and named_targets encodes past the standInPayloadFieldBytes a stand-in keeps of any other field.
+// The stand-in a named session receives keeps named_targets whole and in order, with the session
+// among them, and leaves out the answer. A session the answer does not name receives nothing.
 func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -16,8 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its two
-// notices queued, as the workspace check records it (store.IdleReleaseDecline.NoReader), and a
+// noReaderReholdRig is LEGION-1's pod pod-a, recorded as a read that no path can make with its
+// architect's notice queued, as the workspace check records it (store.IdleReleaseDecline.NoReader), and a
 // runner over it at the rig's clock whose architect claim works on session ses_arch.
 type noReaderReholdRig struct {
 	pool    *store.Pool
@@ -48,22 +48,38 @@ func newNoReaderReholdRig(t *testing.T, lingers bool, publisher outboxNotices) *
 	reason := "The daemon keeps the pod pod-a of LEGION-1. No path of the pod can read its workspace."
 	rig.notice = record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}
 	architect := mustOutboxRow(t, "LEGION-1", rig.notice, rig.clock)
-	controller := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, rig.clock)
 	if told, err := st.DeclineLeftPodClose(ctx, "legion", "LEGION-1", store.IdleReleaseDecline{At: rig.clock, Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a", NoReader: &store.WorkspaceNoReader{Operation: store.PodReleaseLeftPodClose,
-			Evidence:   []string{"architect: the shim refused workspace-work in a response frame"},
-			Architect:  store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload},
-			Controller: store.IdleReleaseRow{Kind: string(controller.Kind), Payload: controller.Payload}}}); err != nil || !told {
-		t.Fatalf("record the read of pod-a = %t, %v; want its two notices queued", told, err)
+			Evidence:  []string{"architect: the shim refused workspace-work in a response frame"},
+			Architect: store.IdleReleaseRow{Kind: string(architect.Kind), Payload: architect.Payload}}}); err != nil || !told {
+		t.Fatalf("record the read of pod-a = %t, %v; want its notice queued", told, err)
 	}
 	rig.row = rig.observed(t).Architect.OutboxID
-	// The store queues the two rows due at its own moment (now()), which is after the clock was
-	// read, so the runner's clock starts there and the rows are due at its first run.
+	// The store queues the row due at its own moment (now()), which is after the clock was
+	// read, so the runner's clock starts there and the row is due at its first run.
 	if err := rig.pool.QueryRow(ctx, `select max(next_at) from outbox where issue = 'LEGION-1'`).Scan(&rig.clock); err != nil {
-		t.Fatalf("read when the two rows are due: %v", err)
+		t.Fatalf("read when the row is due: %v", err)
 	}
 	rig.clock = rig.clock.UTC()
 	return rig
+}
+
+// earlierControllerCopy queues the controller's copy of the notice of pod-a as an earlier release
+// queued it beside the architect's row: a controller_notice row of kind workspace-no-reader, due at
+// the rig's clock, that the record of the read names. It answers the row's id.
+func (rig *noReaderReholdRig) earlierControllerCopy(t *testing.T) int64 {
+	t.Helper()
+	copied := mustOutboxRow(t, "LEGION-1", record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: rig.notice.Reason}, rig.clock)
+	var id int64
+	if err := rig.pool.QueryRow(context.Background(), `with copied as (
+			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
+			values ($1, 'LEGION-1', $2, 0, $3, '', '') returning id)
+		update workspace_no_reader_observations set controller_outbox_id = (select id from copied)
+		where issue = 'LEGION-1' and pod_uid = 'pod-a' returning controller_outbox_id`,
+		string(copied.Kind), string(copied.Payload), rig.clock).Scan(&id); err != nil {
+		t.Fatalf("queue the controller's copy as an earlier release did: %v", err)
+	}
+	return id
 }
 
 func TestTheNoReaderNoticeEndThatTakesTheFactLockCountsAsFacts(t *testing.T) {

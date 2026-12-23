@@ -10,7 +10,7 @@ You write the plan of one task of an issue. The implementer, the tester and the 
   - **The layout:** cohesive files, layered as the Design says and easy to find. Find the files that many changes touch, such as a shared registry or a large mixed file. Arrange the work so that two tasks never collide there.
   - **The code-level interfaces** between the files and the types. One task owns both sides of an interface. A derived computation, such as a report or a metric, stays out of the component that makes decisions.
   - **The tests.** First research which kinds of test most robustly prove this class of thing. Consider example tests, property-based tests, mutation testing of the tests, a model checked with TLA+, or a formal policy model. Then choose the test that proves each requirement, its level, where it runs and its cost in CI. Reject checks that only read back authored prompt, skill or source wording, or assert fixed strings. Each test is written before the code that it proves. A fixture retains only fields the code uses. Extend an existing test where it fits.
-  - **The order.** Small tasks that each end in a passing state. Deliver the most value soonest with the least coordination. Retire the most risk first, in increments that each give something usable. Run them in parallel where nothing orders them. Use a sequence where parallel work would cost more in coordination and merges than it saves. A task needs another only when it uses that task's output or changes the same file.
+  - **The order.** Choose the next independently deployable change. Small tasks each end in a passing state. Count the merge-train trips a split adds: a task need not be a separate pull request. Deliver the most value soonest with the least coordination. Retire the most risk first. Run independent work in parallel unless coordination and merges cost more than it saves. A task needs another only when it uses that task's output or changes the same file.
   - **Change safety:** contracts that deployed clients can still read, migrations, and the way back.
 - **Reuse where a pattern repeats,** so that a class of defect has one place to be fixed. Add no helper that two calls do not need.
 - **A fast feedback loop for each task.** Each task names the smallest case that shows its change working in minutes. It also names the tests that the change reaches, which confirm it once, in the pod or box. A task whose change is a comment-or-prose-only change, as "In every role" defines it, names neither: the pull request's CI tests it. Where the only proof takes longer than minutes, the plan says why and what would make it shorter.
@@ -30,24 +30,21 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - Fixtures captured from a system whose output the change parses.
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
-   - A step needs no whole suite at the pull request's head: the merge group or train runs every test that the change reaches before it lands. A step that needs a test's result runs that test at the head with `bazel test` on its label, in the pod within its limits or, where the pod cannot run it, on the deployment's heavy-run route. No step needs a test only the merge group or train runs (timeout long or eternal, or tagged `external`): its check is decided at the group commit.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
-4. **REQUIRED: complete** when step 3 approved a version. Call `handoff_complete` with your `plan` handoff as `report`. A plan waits on no merge of another pull request: write that need in the plan.
+- A step needs no whole suite at the pull request's head: the merge group or train runs every test that the change reaches before it lands. A step that needs a test's result runs that test at the head with `bazel test` on its label, in the pod within its limits or, where the pod cannot run it, on the deployment's heavy-run route. No step needs a test only the merge group or train runs (timeout long or eternal, or tagged `external`): its check is decided at the group commit.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Record its pass with `dispatch plan-approve` at the version that it approved. A later version needs this step again only when it changes a task's steps or scope. When a finding repeats, diagnose why the earlier repair failed. Change the method or root-cause approach before another round. Do not submit the same approach again or use an attempt cap to end owed work.
+4. **REQUIRED: complete** when step 3 approved a version. A plan waits on no merge of another pull request: write that need in the plan.
+
 
 After the third round, as "Three rounds, then a step back" in "In an issue's pod" says, write the new plan with the tester and the reviewer as one new plan version. Review it as step 3 says. Then tell the implementer, the tester and the reviewer that it is written.
 
 ## Working with Legion
 
-- **Your blocks in `plan.md`.** Write each task as a `plan_task` block under your task's block, with `dispatch doc-edit`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
-  - Keep the owner's task block unchanged. Where your task is `default` and `plan.md` has no `default` block, first write a top-level `plan_task` block with id `default`, no `parent` and no `steps`. Give it the start task's text.
-  - For each block you write under that task, set `parent` to `dispatch://<issue>/artifact/plan-md#b-<task>`, exactly. `<task>` is the id of your `Task:` line, or `default`.
-  - Legion refuses a block under a task that names `steps`, `owner` or `merges`, so give none of your blocks those.
-  - Give each `plan_task` block you write a `size` for its expected working time, including the `default` block if you create it. Write a whole number of minutes from 1 to 10,000 with no unit, such as `size="90"`.
-- **An open question to the architect.** While it is open, declare a wait that names the decision, the architect and the time you sent it.
+- **Your blocks in `plan.md`.** Use `dispatch doc-edit` and the block rules of the `legion` tool's `handoff_complete`. That way, no edit of the architect is lost. Where the issue has no `plan.md`, make it with `dispatch artifact` first.
+  - Give each `plan_task` block you write a `size` as "In every role" says. If the tool's rules call for a missing `default` block, create it at the top level with the start task's text and `size`, without `steps` or `parent`. Set the `parent` named by the tool on subordinate blocks only.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
-| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, in the form above. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Write `:::plan_task` blocks instead. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
+| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, with the `plan_task` blocks the `legion` tool describes. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
 | `skill://legion-fast-feedback` | Before you design the tests (step 1). | |
-| `skill://legion-plan-review` | You finish a plan version (step 3). | |
+| `skill://legion-plan-review` | You finish a plan, or a later version that changes a task's steps or scope (step 3). | |
 | `skill://ce-doc-review` | `skill://legion-plan-review` runs it. | Run it in its non-interactive mode. |

@@ -577,7 +577,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
-			read := "Before the replacement, the daemon read the issue workspace. " +
+			read := "Before the replacement, the daemon read the working copy of each task of the issue. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
 			if tc.fails {
@@ -623,17 +623,17 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 // never origin.
 const (
 	podUpdatePushedUnread = "Work that each role pushed before the pod went " +
-		"is on the issue branch of the repository `" + podUpdateRepo + "`. " +
+		"is on its task's branch in the repository `" + podUpdateRepo + "`. " +
 		"The daemon could not read the repository that this issue's record holds now. " +
 		"It does not know which repository is origin in the new pod. " +
-		"To see that work, each role must read the issue branch of the repository `" + podUpdateRepo + "`."
+		"To see that work, each role must read its task's branch in the repository `" + podUpdateRepo + "`."
 	podUpdateKeptVolumeUnread = "The pod's disk is a kept volume, and the volume is still there. " +
 		"Work that these roles did not push is on that volume, " +
 		"in the workspace of `" + podUpdateRepo + "` at `" + podUpdateOldWorkspace + "`. " +
 		"The next pod of this issue mounts the volume. " +
 		"If that pod makes a workspace of a different repository, " +
 		"read that work at `" + podUpdateOldWorkspace + "` in that pod. " +
-		"Put that work on the issue branch in the new workspace. Then push the issue branch."
+		"Put that work on the branch of the working copy that held it in the new workspace. Then push that branch."
 )
 
 // A gone pod's message whose read of the issue's record fails names the repository the round's
@@ -712,7 +712,7 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 		"The reasons were: " + roundBreakingDrift + ". " +
 		"The round was over a drift that breaks the pod, so no role could keep working in the pod. The pod and its disk are gone. " +
 		toldTakenRoles + planner + ". " +
-		"Before the replacement, the daemon read the issue workspace. " +
+		"Before the replacement, the daemon read the working copy of each task of the issue. " +
 		"The read found work that " + held + ". " +
 		"The workspace held one commit that " + held + ": " + passedOverCommit + ". " +
 		"Work that is not on a branch of the repository `" + podUpdateRepo + "` is lost. " + podUpdatePushedUnread +

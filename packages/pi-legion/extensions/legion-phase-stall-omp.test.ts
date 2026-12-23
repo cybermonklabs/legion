@@ -1280,7 +1280,7 @@ const UPDATE_ASK = [
   "",
   "This message can arrive while you are in a turn. Do these three steps now:",
   "",
-  "1. Push every commit that you want to keep to this issue's branch.",
+  "1. Push every commit that you want to keep to the branch of the working copy that holds it.",
   `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
   "3. End your turn.",
   "",

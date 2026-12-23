@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The architect that owns an issue asks for the replacement of that issue's pod (`POST /legion/v1/issues/pod-update`), records a person's confirmation that the pod's workspace may go (`POST /legion/v1/issues/pod-release-confirmation`) and resumes a suspended agent of that issue (`POST /legion/v1/agents/resume`) with its own grant, as the controller does.
+  The owner is the architect the daemon's pod notices reach: the issue's own architect while it holds its role, else the nearest one above it.
+  An architect's grant for an issue that another architect owns is refused `403 ISSUE_NOT_OWNED`, which names the owner. A phase worker's grant is refused `403 CONTROLLER_OR_ARCHITECT_REQUIRED` on the three routes, where it was refused `403 CONTROLLER_REQUIRED`.
+  The architect's resume lifts only a suspension the daemon placed on its issue's agents (the workflow's own suspend, a root's exit, an idle pod's release): a suspension the controller placed refuses it `409 SUSPENDED_BY_CONTROLLER`, which names the placer, and the operator's refuses it `409 SUSPENDED_BY_OPERATOR`. The other actions on an agent stay the controller's.
+  A round the architect asks for gives the reasons `the issue's architect asked for the replacement of this pod`, and a confirmation the architect records names the caller `architect` with its session.
+  The record of a pod no path can read leaves out `controllerNotice` where the daemon queued no controller notice for it.
+time: 2026-12-16T22:49:39Z
+custom:
+    Issue: INFRA-6331

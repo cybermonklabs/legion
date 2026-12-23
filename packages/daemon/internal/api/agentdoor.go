@@ -14,6 +14,7 @@ import (
 
 // ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
 // A role shared by multiple non-retired claims requires a claim token or a plan task.
+// Every action accepts the project's controller grant. Resume also accepts the grant of the architect that owns the issue.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`
@@ -77,6 +78,14 @@ type ClaimRequest struct {
 // startsTheAgent is whether the action's event starts the agent's session, the resume's alone:
 // its answer is given once the start is under way, never once it ended (agentEventAction,
 // startUnderWay, dispatch://INFRA-5649 R4), as the operator's resume is answered.
+//
+// architectOwns is whether the grant of the architect that owns the issue opens the action too,
+// beside the controller's: the resume's alone (agentDoor, podOwner). That architect acts on its
+// own issue's pod itself, and the resume of a role of that issue is how it gets a role to push
+// the work in the pod where none runs, so it resumes the agents of the issue it owns. It lifts only
+// a suspension the daemon placed (supervise.RequestResume.Architect): the controller's and the operator's
+// decisions stand against it. ownAct is what the refusal of another issue's architect says an architect
+// does of its own issue only (ISSUE_NOT_OWNED).
 type agentAction struct {
 	name                 string
 	invalidRole          string
@@ -85,6 +94,8 @@ type agentAction struct {
 	refusesATurn         bool
 	controllerPassesHold bool
 	startsTheAgent       bool
+	architectOwns        bool
+	ownAct               string
 	cutsTheTurn          string
 	reaches              string
 	liveStates           string
@@ -92,19 +103,33 @@ type agentAction struct {
 
 // claimTarget is the claim of the agent an action of the agent door named, read and
 // authenticated: the machine to run the effect on, the issue and role the caller spelled, which
-// the route logs as the caller named them, by, who the caller is — the project's controller,
-// supervise.SuspendedByController — which is the source its suspension records and what decides
-// which suspensions refuse it (supervise.Claim.HeldAgainst), and request, the caller's request
-// carrying the step's standing, which the two recoveries run on (agentDoor, claimFreshSession,
-// claimCompact).
+// the route logs as the caller named them, by, the source the caller asks with — the project's
+// controller, supervise.SuspendedByController — which is the source its suspension records and what
+// decides which suspensions refuse it (supervise.Claim.HeldAgainst), architect, the claim of the
+// architect that owns the issue where that architect asked (agentAction.architectOwns), which asks
+// with the controller's source and is named in its own words (caller), and request, the caller's
+// request carrying the step's standing, which the two recoveries run on (agentDoor,
+// claimFreshSession, claimCompact).
 type claimTarget struct {
-	machine *supervise.Machine
-	release func()
-	token   claim.Token
-	issue   string
-	role    claim.Role
-	by      supervise.SuspendSource
-	request *http.Request
+	machine   *supervise.Machine
+	release   func()
+	token     claim.Token
+	issue     string
+	role      claim.Role
+	by        supervise.SuspendSource
+	architect claim.Token
+	request   *http.Request
+}
+
+func (t claimTarget) caller() string {
+	return callerWords(t.by, t.architect)
+}
+
+func callerWords(by supervise.SuspendSource, architect claim.Token) string {
+	if architect != "" {
+		return "the architect " + string(architect)
+	}
+	return callerName(by)
 }
 
 // agentDoor is the door all six agent actions come through — the two recoveries
@@ -113,10 +138,14 @@ type claimTarget struct {
 // role, optionally selecting its claim or plan task. The door answers every refusal of the body,
 // the grant and the lookup itself, and reports false when it has; only the effect differs.
 //
-// The controller's grant is the one grant it takes, and the controller reaches every agent of its
-// project. Every other grant, an architect's or a phase worker's, is refused 403
-// CONTROLLER_REQUIRED before the claim is looked up, so nothing of any claim is read or changed
-// for it.
+// The controller's grant is the one grant every action takes, and the controller reaches every
+// agent of its project. The resume also takes the grant of the architect that owns the issue
+// (agentAction.architectOwns): the end of the owner walk from the issue, which the pod routes
+// judge too (podOwner), so another architect is refused 403 ISSUE_NOT_OWNED, naming the owner,
+// and an issue the daemon records nothing of 404 ISSUE_NOT_FOUND. The architect can lift only
+// suspensions the daemon placed (supervise.RequestResume.Architect). Every other grant is refused before the
+// claim is looked up, so nothing of any claim is read or changed for it: 403 CONTROLLER_REQUIRED,
+// or at the resume 403 CONTROLLER_OR_ARCHITECT_REQUIRED.
 //
 // An agent the operator's suspension holds, held for a turn or landed, is refused here before the
 // action asks anything (supervise.Claim.HeldAgainst, refuseHold: SUSPENDED_BY_OPERATOR). So a held
@@ -134,8 +163,8 @@ type claimTarget struct {
 // agent that works the role's step of the issue (workerToken), which the issue's role names, or
 // the claim the body names, which must be an agent's claim of the issue (claim.AgentToken refuses
 // the controller's name); no issue's role spells the controller's token (claim.ControllerToken),
-// so neither can name it. That claim is read from the record once the grant is the controller's,
-// so nothing of any claim is read for another grant.
+// so neither can name it. That claim is read from the record once the grant is one the action
+// takes, so nothing of any claim is read for another grant.
 //
 // For the step's worker, compaction and fresh session check that the claim still works the
 // step (worksStep, supervise.Standing). The machine checks under its lock before acting,
@@ -161,7 +190,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	// The claim the body names is judged by its form here, with the body's other fields: that form
-	// reads nothing of any claim. The record is read only below the controller's grant.
+	// reads nothing of any claim. The record is read only below a grant the action takes.
 	if req.Claim != "" {
 		_, agent, cut := claim.Token(req.Claim).Cut()
 		if of, err := claim.AgentToken(s.project, req.Issue, agent); !cut || err != nil || of != claim.Token(req.Claim) {
@@ -175,9 +204,17 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if !ok {
 		return claimTarget{}, false
 	}
+	var architect claim.Token
 	if !grant.Controller {
-		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
-		return claimTarget{}, false
+		if !op.architectOwns {
+			s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
+			return claimTarget{}, false
+		}
+		actor, ok := s.actorOfGrant(w, r, grant, op.name+" requires a controller grant or the grant of the architect that owns the issue")
+		if !ok || !s.podOwner(w, r, actor, req.Issue, op.ownAct, " Nothing of the claim changed.") {
+			return claimTarget{}, false
+		}
+		architect = actor.architect
 	}
 	worker, err := s.workerToken(r.Context(), req.Issue, role, req.PlanTask)
 	var several *tasksOfRole
@@ -236,7 +273,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		}
 		if !op.controllerPassesHold {
 			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
+				s.refuseHoldOf(w, r, token, op, callerWords(by, architect), err, nothingChanged)
 				release()
 				return claimTarget{}, false
 			}
@@ -246,7 +283,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if token == worker {
 		request = r.WithContext(supervise.Standing(r.Context(), s.worksStep(req.Issue, role, req.PlanTask, token)))
 	}
-	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, request: request}, true
+	return claimTarget{machine: m, release: release, token: token, issue: req.Issue, role: role, by: by, architect: architect, request: request}, true
 }
 
 // ambiguousRoleClaims is the sorted tokens of role's non-retired claims of issue when there are

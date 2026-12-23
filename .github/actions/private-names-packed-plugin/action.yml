@@ -11,7 +11,7 @@ description: >-
   (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root.
   The vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js,
   so Claude and Codex sit at packages/claude-envoy below that root: Codex's dist/envoy-channel.js
-  is the same bundle. Pi Legion sits at its own repository path. Six files of the
+  is the same bundle. Pi Legion sits at its own repository path. Two files of the
   compound-engineering package below packages/pi-legion/node_modules/compound-engineering
   keep their listed matches of the company's capitalized word only while each file's whole
   bytes are the audited ones. Neither exception excuses a term of the list.

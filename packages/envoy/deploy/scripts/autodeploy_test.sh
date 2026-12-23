@@ -1139,6 +1139,8 @@ if [[ "$output" == *"deployed new-image ("* ]]; then
 else
   fail "deployer did not deploy new-image; output: $output"
 fi
+grep -Fxq "ENVOY_IMAGE_TAG=new-image@$promoted_digest" "$compose/.env" ||
+  fail 'deployer did not persist the promoted image reference'
 [[ $(compose_dispatch_image) == "$promoted_image" ]] ||
   fail 'Compose did not select the exact promoted image from the persisted reference'
 printf 'PASS: pull, up, and Compose reading the persisted ref select %s\n' "$promoted_image"

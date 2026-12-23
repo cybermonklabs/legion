@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -171,6 +173,59 @@ func TestPodUpdateTheControllerAsksForOpensTheRoundAndItsAskReachesEachReadyRole
 	lines := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateLogLine+`"`)
 	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["opened"] != true {
 		t.Fatalf("lines %q = %v, want one naming %s and round %s opened", podUpdateLogLine, lines, podUpdateIssue, podUpdateRound)
+	}
+}
+
+// The architect that owns the issue asks for the round the controller asks for, and the round
+// names who asked: each claim that has run a worker records the architect's reasons, and the ask
+// each ready role gets states them. A round the architect asked for keeps its terms at boot, as
+// the controller's does (keepsItsTermsAtBoot), since no drift opened it either. The route judges
+// the grant (api's podActorOf and podOwner) before it asks; this test asks the daemon's side.
+//
+// The negative control is the controller's reasons written for every request: each role then
+// records "the project's controller asked for the replacement of this pod", where this test wants
+// the architect named.
+func TestPodUpdateTheArchitectAsksForNamesTheArchitectInItsReasons(t *testing.T) {
+	t.Parallel()
+	asked := []claim.Role{claim.RoleArchitect, claim.RoleImplementer}
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleArchitect), readyWorker(claim.RoleImplementer))
+	architect := rig.claimOf(claim.RoleArchitect).Token
+
+	// The HTTP precheck is not the grant to open a round. Model a post that reached the
+	// supervisor carrying an architect token that the current owner walk no longer selects.
+	stale := mustClaimToken(t, "LEGION-991", claim.RoleArchitect)
+	answer, err := rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, stale)
+	var denied *record.ArchitectActRefused
+	if !errors.As(err, &denied) || denied.Owner != architect || !denied.Recorded || answer != (api.PodUpdateResponse{}) {
+		t.Fatalf("former architect's request = %+v, %v; want refusal naming current owner %s", answer, err, architect)
+	}
+	for _, role := range asked {
+		if got := rig.claimOf(role).UpdateRound; got != "" {
+			t.Fatalf("the refused request opened round %q on %s", got, role)
+		}
+	}
+	if got := rig.asks(); len(got) != 0 {
+		t.Fatalf("the refused request queued asks: %v", got)
+	}
+
+	answer, err = rig.s.requestPodUpdate(rig.ctx, podUpdateIssue, architect)
+	if want := (api.PodUpdateResponse{Round: podUpdateRound, Reasons: architectRequestedPodUpdateReasons, Opened: true}); err != nil || answer != want {
+		t.Fatalf("the architect's request answered %+v, %v; want %+v", answer, err, want)
+	}
+	for _, role := range asked {
+		if c := rig.awaitRound(role, podUpdateRound); c.UpdateReasons != architectRequestedPodUpdateReasons {
+			t.Errorf("the %s records the reasons %q, want %q", role, c.UpdateReasons, architectRequestedPodUpdateReasons)
+		}
+		rig.awaitAsked(role, podUpdateRound)
+	}
+	text := supervise.UpdateTask(podUpdateRound, architectRequestedPodUpdateReasons, podUpdateStart.Add(podUpdateGrace))
+	for _, ask := range rig.asks() {
+		if ask.Text != text {
+			t.Errorf("the ask to the %s says:\n%s\nwant:\n%s", ask.Role, ask.Text, text)
+		}
+	}
+	if !keepsItsTermsAtBoot(architectRequestedPodUpdateReasons) {
+		t.Error("a round the architect asked for does not keep its terms at boot, want it kept as the controller's is")
 	}
 }
 

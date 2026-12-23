@@ -324,17 +324,19 @@ func TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead(t *testing.T) {
 // first, as TestARoundOpensOverAHeldPodThatOnlyItsOwnWaitingLaunchKeeps shows, and a read that
 // finds work origin lacks, or fails, keeps the pod and its disk and ends the round. The launch still
 // waits for a round to replace the pod, and no role can run in the kept pod, so nothing ends the
-// keep by itself: the round tells the controller, by an update-stalled notice that names the pod,
-// the waiting role and what the read found (recordPodKept), and the sweep opens no other round over
-// the pod while that read stands and the controller was told of it (podHolds.keptForWaitingLaunch),
-// so the project's round limits and the launcher are not spent on a read that finds the same.
+// keep by itself: the round tells the issue's architect, by an update-stalled notice that names the
+// pod, the waiting role and what the read found (recordPodKept), and writes no controller notice;
+// and the sweep opens no other round over the pod while that read stands and the architect was told
+// of it (podHolds.keptForWaitingLaunch), so the project's round limits and the launcher are not
+// spent on a read that finds the same.
 //
 // Each row holds one transition. A silent keep of the pod that told nobody, recorded before the
-// launch waited, holds no round back: the round opens, and its keep tells the controller. The
-// architect's notice of the same pod keeps no controller notice back. A read that fails is tried
-// again once pods.DeclineUnreadRetry has passed, and its keep tells nothing new where the read
-// fails again, and tells again where it now finds work. Sweeps that find nothing new tell nothing.
-func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testing.T) {
+// launch waited, holds no round back: the round opens, and its keep tells the architect. The
+// workspace-kept notice of the same pod keeps no update-stalled notice back. A read that fails is
+// tried again once pods.DeclineUnreadRetry has passed, and its keep tells nothing new where the
+// read fails again, and tells again where it now finds work. Sweeps that find nothing new tell
+// nothing.
+func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheArchitectIsTold(t *testing.T) {
 	t.Parallel()
 	work := roundUnpushed.Commits[0]
 	unread := errRoundRead.Error()
@@ -357,7 +359,7 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 		{name: "a_silent_keep_of_the_pod_stands_first", before: func(rig *podUpdateRig) {
 			rig.declines(silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil))
 		}, read: findsWork, found: work},
-		{name: "the_architect_was_told_of_the_pod_first", before: func(rig *podUpdateRig) {
+		{name: "the_workspace_kept_notice_of_the_pod_went_first", before: func(rig *podUpdateRig) {
 			decline := silentKeptDecline(podUpdatePod, rig.clock.Now(), roundUnpushed, nil)
 			told, err := record.NewOutboxRow(podUpdateIssue, record.RoleMessage{Role: string(rig.tokens[claim.RoleImplementer]),
 				Body: "the architect's workspace-kept notice of this pod"}, rig.clock.Now())
@@ -390,14 +392,15 @@ func TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold(t *testin
 				t.Helper()
 				notices := rig.notices()
 				if len(notices) != len(found) {
-					t.Fatalf("%s: the controller was told %d times, want %d: %+v", when, len(notices), len(found), notices)
+					t.Fatalf("%s: the architect was told %d times, want %d: %+v", when, len(notices), len(found), notices)
 				}
 				for i, notice := range notices {
-					if notice.Kind != record.UpdateStalledNotice || notice.Update == nil || notice.Update.Pod != podUpdatePod ||
+					if notice.Kind != record.UpdateStalledNotice || notice.Role != claim.RoleArchitect || notice.Update == nil ||
+						notice.Update.Pod != podUpdatePod ||
 						notice.Update.Round != podUpdateRound || len(notice.Update.Waiting) != 1 ||
 						notice.Update.Waiting[0].Role != claim.RoleImplementer ||
 						!strings.Contains(notice.Reason, found[i]) {
-						t.Fatalf("%s: the controller's notice %d = %+v, want an update-stalled notice of pod %s naming the waiting implementer and %q",
+						t.Fatalf("%s: the architect's notice %d = %+v, want an update-stalled notice of the architect, of pod %s, naming the waiting implementer and %q",
 							when, i, notice, podUpdatePod, found[i])
 					}
 				}

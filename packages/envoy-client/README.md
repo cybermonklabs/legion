@@ -661,6 +661,12 @@ says a role was given up is the mark a hand-back leaves on a claim it could not 
 marked claim is renewed by nobody. A registration that
 states no instance renews the claims of its own session that name no process, and adopts none, so
 a claim standing at a deploy is kept by a client that cannot say which process it is.
+It sends the topics the session follows only because of a role it holds (`roleTopics`: a notice
+subject a plugin opened for the role, a topic the deployment names for it) as `role_topics`, in the
+wire forms `topics` takes less every form another of its topics takes too, and omits the key when
+the host names none, so an older listener sees an unchanged body. The listener keeps a workflow
+run's default-branch subject from a session that holds a Legion controller role only where that
+list names it, and every such subject from a session whose registration carries no list.
 `getRole` returns a role holder with its last-seen timestamp and, where the
 claim names a process, the `client_instance_id` of that process; a claim that names none leaves
 the field out, on the 200 as on a lapsed holder's 404. It also returns `handed_back` where the

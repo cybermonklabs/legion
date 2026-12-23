@@ -43,11 +43,20 @@ A whole suite or all of CI gets no check: the merge group or train tests every t
 
 `serves` and `needs` name a block of this issue or an ancestor.
 Another agent can tell from these alone what to deliver and what failure each check shows.
-A small change gets a few sentences per part, no matrix; split a large design into children.
+A small change gets a few sentences per part, no matrix.
+Keep children few and independent, and only for work the root's goal needs.
+Argue that each proposed child should not exist before keeping it.
 
 - **Outcomes in the spec, steps in the plan.**
   A spec states the outcomes the person cares about and their limits, not the steps to reach them.
   Put order, staging and test procedure in the plan, so a change to them needs no spec version and no approval.
+
+- **A finite approved outcome.**
+  Give each delivery a finish line.
+  Add no recurring duty to a running delivery.
+  A person's request after approval that changes what the issue must deliver is a changed requirement of this spec; record it as a new issue only when it is work that a person must see or decide on its own.
+  Resolve circular release conditions with a recorded decision.
+  A condition based on a person's decision needs that person's decision to change.
 
 - **A check only where it can show a real failure.**
   One model run is no check.
@@ -83,10 +92,15 @@ Read `skill://asking-well` before asking a person.
    Answer each comment in its thread.
    Never narrate an edit.
 
-2. Before a version goes to the person, give the whole spec to a fresh subagent to find its gaps and check its facts.
+2. Before the first approval request, give the spec, verification and stated intent to a fresh subagent.
+   Ask whether the design matches that intent, and ask it to find gaps and verify facts.
+   Use a shell-capable subagent for claims that need commands, with a read-only assignment.
    Read its answer with `wait`.
+   Repeat readers only when a requirement, check or scope changes.
+   Give them only that change since the last reader's pass.
 
 3. Name each version with `dispatch doc-edit --summary`.
+   Notify workers only of changed requirements, verification or assigned work, not an unchanged version.
 
 ## Decisions
 
@@ -105,12 +119,16 @@ When a change touches it, rewrite in the outline the parts the change touches, t
 
 - For a spec under a root of The Spec, before the request, have a fresh reviewer run `skill://spec-statement-review` on it, then fix or record in the spec each finding.
 
-- Request approval of the spec and `verification.md` (`--include-verification`): each ask block answered or waived, each claim checked, this version unapproved.
-  An unrun check never delays it.
+- Request approval of the spec and `verification.md` (`--include-verification`) after each ask block is answered or waived and each claim checked.
+  Request renewed approval for a new or changed requirement or check, a stronger check as well as a weaker one, never for a version number alone.
+  An unrun check never delays the request.
 
 - After approval, version only a change to an outcome, its limits, the scope, what a check shows, cost, risk or a person's decision, all at once.
   Put other fixes, such as order, staging or test procedure, in the plan or a comment.
   An exact undo can restore approval.
+  A new or changed requirement or check needs the person's decision, a stronger check as well as a weaker one.
+  Any other version still makes the approval stale, and a Legion design gate that records the document then holds each issue's first phase and each merger that has not started until approval returns.
+  So make such a version only when it cannot wait, and say in its request that it changes no requirement and no check.
 
 ## The plan
 

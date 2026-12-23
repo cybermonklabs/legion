@@ -1,0 +1,24 @@
+kind: Fixed
+body: |-
+  The listener keeps from a session that holds a Legion controller role (`legion-<project>-controller`,
+  in either form of the role's name) each workflow run's default-branch subject the session follows
+  only for its role: `notifications.github.<owner>.<repo>.default_branch.workflow.…`, and a wildcard
+  over such subjects alone. A registration names those topics in a new optional field,
+  `role_topics`, which pi-envoy now sends: a default-branch subject it names leaves the session's
+  consumer filter and its stored row, the stored row's own included, and each one the controller
+  subscribed to itself stays. A registration without the field, from a client that predates it or
+  from Claude Code's channel server, says nothing of which topics the session subscribed to itself,
+  so every default-branch subject leaves such a controller's interests. The answer names each
+  withheld topic in a warning each time, and the listener logs one WARN line for it per session. A
+  Legion daemon from before its alert route names the project's watched workflows to its controller,
+  and that release's controller plugin follows each one's default-branch subject for the role and
+  sends no `role_topics`; the controller's plugin now drops nothing the listener delivers, so the
+  listener is where those runs stop. The same run is published on its workflow's own subject
+  (`notifications.github.<owner>.<repo>.workflow.<file>.<action>`), which a controller follows, as it
+  follows every other topic it registers. The role claim view is read only for a registration that
+  carries a topic the hold would take, and a view that cannot answer refuses nothing: the
+  registration is stored whole, and the session's next registration whose view answers withholds
+  the subject.
+time: 2026-12-16T23:26:30Z
+custom:
+    Issue: INFRA-6331

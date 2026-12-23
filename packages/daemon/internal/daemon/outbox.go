@@ -212,7 +212,7 @@ type outbox struct {
 	// the idle rule for a pod with no live claim ends a start's wait for a pod built before its
 	// role. False is off (idle_minutes: 0, or a runtime with no issue pods), and then such a wait
 	// where no claim records a pod, a process in it or a launch that waits on it, is told to the
-	// controller (podlessWaitNotice).
+	// issue's architect (podlessWaitNotice).
 	idleReleases bool
 	// pauseStopViews is the daemon's one reading of the machines of an issue's claims
 	// (supervision.issueStopViews): the stops of a project's pauses they owe the store, and the
@@ -729,6 +729,9 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if err == errHeldPublicationReplaced {
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -3227,8 +3230,8 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // child is out of the workflow by its status or its phase (record.InWorkflow), whose next launch
 // writes a fresh one. A person's spec decision in either of the two cases a notice finishes
 // undelivered because nobody will hold the role (its architect stopped with its finished tree, or
-// will not hold its role again) goes to the controller instead (parkDecision), and so does a
-// notice of the issue pod's disk (tellControllerOfKeptPod).
+// will not hold its role again) goes to the controller instead (parkDecision), and a notice of the
+// issue's pod is written on the issue (writeUnheardPodNotice).
 // What the listener's answer to the publish then decides — a delivery the architect's session did
 // not confirm, a holder that cannot take the payload, a forward the listener's own NATS grant
 // denies, a holder only unresponsive, a role nobody holds — is the re-hold policy's
@@ -3243,7 +3246,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // errNoticeRowGone) is found gone in the tree's snapshot and finishes without a publish, and so
 // does a catch-up a newer one superseded (catchUpSuperseded, read against the
 // row's own issue as the snapshot holds it and its architect's claim as it runs now): the re-hold
-// reads the claim from memory and writes its copy outside ApplyFact's lock, so it can lose the
+// reads the claim (heldClaim) and writes its copy outside ApplyFact's lock, so it can lose the
 // race to a ready and commit an older copy after the fresh catch-up. A catch-up that publishes
 // records the telling and forgets the decisions it named (toldKept, settleTold), but for a kept
 // approval that the told standing alone withheld from a text published under its key before that
@@ -3513,12 +3516,27 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		if err := r.tellControllerOfKeptPod(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, "it stopped with its finished tree"); err != nil {
 			return err
 		}
 		r.log.Info("outbox notice finished undelivered: its architect stopped with its finished tree",
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "state", held.State, "stopping", held.Stopping)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: its architect stopped with its finished tree")
+	}
+	// A pod notice whose owning architect is a claim of the notice's own pod that cannot take any
+	// notice until what the notice reports lifts — its launch waits on the pod's round, or a
+	// suspension of the operator's or the controller's that holds the pod's rounds is over it — would
+	// wait for a session that cannot come, and the per-architect fence below would hold it behind
+	// that architect's other waiting rows too. It goes on the issue now, before any wake or publish
+	// (architectCannotTake, writeUnheardPodNotice).
+	if why := architectCannotTake(held, row.Issue, payload); why != "" {
+		if err := r.writeUnheardPodNotice(ctx, row.Issue, row.ID, notice, key, architect, why); err != nil {
+			return err
+		}
+		r.log.Info("outbox notice finished undelivered: its architect cannot take it until what it reports lifts",
+			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", why)
+		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect,
+			fmt.Sprintf("not delivered: its architect %s cannot take it: %s", architect, why))
 	}
 	// A notice whose owning architect's pod was released is that architect's still (holdsRole),
 	// and this is the wake that brings it back for it: the row waits on its backoff, as it waits
@@ -3815,8 +3833,8 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 // gone, launch_uncertain among them, is on its way back or live. A later stop of the role that is
 // still open, or that ended cancelled, taken over or failed, changes nothing; a later stop that
 // ended `stopped` carries the debt itself, under its own pause and with its own pod-release
-// comparison. A claim this daemon does not supervise has the zero view, whose issue is empty, and
-// answers 0.
+// comparison. A claim this daemon neither supervises nor stores has the zero view (heldClaim),
+// whose issue is empty, and answers 0.
 func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {
 	if row.HeldByPause == 0 || view.Issue == "" {
 		return 0, nil
@@ -3849,7 +3867,7 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 // turn, as a later release closes it, and when a released claim's issue can no longer be woken
 // (wakeableIssue), which is read only once its resume is open, so a row retried while no wake is
 // coming costs one read. It ends delivered when a publish reaches the session. A claim this daemon
-// does not supervise has the zero view and is owed nothing.
+// neither supervises nor stores has the zero view (heldClaim) and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
 	if view.Issue == "" || (view.Gone() && !view.Released()) {
 		return false, nil
@@ -4122,10 +4140,9 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 // finishes at the claim-round read below.
 //
 // An outbox row cannot be withdrawn, and the round it names can end while the row waits. So the
-// row reads the claim before it publishes, through the machine's view as every other read of a
-// claim here does (supervisedClaim), and finishes without a publish where the claim no longer
-// records the row's round: the round ended, another round replaced it, or this daemon no longer
-// supervises the claim. A role is never asked about a round that is not its own.
+// row reads the claim before it publishes (heldClaim), and finishes without a publish where the
+// claim no longer records the row's round: the round ended, another round replaced it, or this
+// daemon no longer supervises the claim. A role is never asked about a round that is not its own.
 //
 // The publish and the claim's ask mark are one step of the claim's machine
 // (supervise.Machine.PublishUpdateAsk), whose comment holds the order and why it neither loses an
@@ -4336,10 +4353,7 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 // architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
 // and the stall of that architect whose replacement failed its claim over a stop the runtime did
 // not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
-// architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
-// tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
-// the daemon's reconcilePodUpdates); a start the session store could not answer
+// notice of the tree reaches that architect; a start the session store could not answer
 // (`session-store-fault`, workflow's sessionStoreFault); a claim whose turns keep ending in a
 // provider error (`provider-errors`, supervise's tellOfProviderErrors), which the issue's
 // architect is told as well, unless the run is the tree root's architect's own, and a child's own
@@ -4426,9 +4440,13 @@ func (r *outbox) publishToRole(ctx context.Context, row record.OutboxRow, key, t
 // notifications.legion.<project>.controller, is still readable at the listener for the daemons of
 // other projects at earlier releases; this daemon publishes nothing there.
 //
-// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice) writes its
-// delivery on the controller's half of the store's record of that read once the listener takes it
-// (noReaderNoticeEnded); while it waits, it writes nothing.
+// A controller notice of a pod that no path can read (record.WorkspaceNoReaderNotice), which only
+// an earlier release queued, writes its delivery on the controller's half of the store's record of
+// that read once the listener takes it (noReaderNoticeEnded); while it waits, it writes nothing.
+// The daemon queues no controller notice of an issue pod's disk, of an update round or of a wait
+// on a pod (`workspace-kept`, `workspace-taken`, `workspace-no-reader`, `update-stalled`,
+// `pod-wait-held`): the issue's architect gets those. A row of those kinds that an earlier release
+// queued is published as every controller notice is.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
@@ -8261,7 +8279,7 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 //
 // Whether the walk owns the issue's pod is one answer, walkOwnsPod, which the walk switches on
 // (reconcileIssuePodUpdate). Where the walk owns the pod, the walk decides what becomes of the
-// wait, by its own clock and rules, and tells the controller what holds its round back where
+// wait, by its own clock and rules, and tells the issue's architect what holds its round back where
 // anything is told, so the fence tells nothing: no wait is told twice, and no notice of the fence
 // can say what the walk does not do. A later try that finds the walk no longer owns the pod tells
 // what holds the wait then.
@@ -8270,9 +8288,9 @@ func (r *outbox) designGateStandsInDispatch(ctx context.Context, issue record.Is
 // Under a deployment with no idle release (idleReleases false) the idle release of a pod no claim
 // holds (releaseUnownedPod) never ends the wait either: nothing ends it until an operator acts.
 // With the release on, the decline on record can hold the pod against that release too, by that
-// release's own rule (workflow.NoRoleDiskHold). Each such wait is told to the controller once, as
-// one pod-wait-held notice in a transaction of its own, and the wait's text then begins with
-// startWaitToldPrefix. That text is the record that the notice was written, and it is read only
+// release's own rule (workflow.NoRoleDiskHold). Each such wait is told to the issue's architect
+// once, as one pod-wait-held notice in a transaction of its own, and the wait's text then begins
+// with startWaitToldPrefix. That text is the record that the notice was written, and it is read only
 // while the row's own wait stands (record.OutboxRow.AwaitsPodSince): a try that ends another way
 // clears the wait, and so does a start written over the row (record.Store.EnqueueStart), which
 // carries the row's last error but not its wait, whichever role it starts, so the next wait is
@@ -8369,18 +8387,21 @@ type podStartWait struct {
 	decline        workflow.IdleHold
 }
 
-// holdsCheck distinguishes the waits that need operator action from ordinary pod waits.
+// holdsCheck distinguishes waits that need operator action from ordinary pod waits.
 func (w podStartWait) holdsCheck(mayHoldCheck bool) bool {
 	return mayHoldCheck && (w.idleReleaseOff ||
 		w.decline == workflow.IdleHoldUnownedUnpushedWork || w.decline == workflow.IdleHoldUnownedWorkspaceNoReader)
 }
 
+// podlessWaitNotice describes an operator-held start or check. A start sends the notice to
+// the issue's owning architect (noticeArchitect). If that architect cannot hear it, the daemon
+// writes on the issue (writeUnheardPodNotice). A held check uses the reason to end its look.
 func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim.Role, pod, made string, mayHoldCheck bool) (
-	record.ControllerNotice, bool, error,
+	record.Notice, bool, error,
 ) {
 	w, err := r.readPodStartWait(ctx, issue, role, pod)
 	if err != nil || !w.idleReleaseOff && w.decline == workflow.IdleHoldNone {
-		return record.ControllerNotice{}, false, err
+		return record.Notice{}, false, err
 	}
 	holdCheck := w.holdsCheck(mayHoldCheck)
 	var reason string
@@ -8389,7 +8410,7 @@ func (r *outbox) podlessWaitNotice(ctx context.Context, issue string, role claim
 	} else {
 		reason = podWaitDeclinedWords(issue, pod, role, made, w.decline, holdCheck)
 	}
-	return record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
+	return record.Notice{Kind: record.PodWaitHeldNotice, Role: role, Reason: reason}, holdCheck, nil
 }
 
 // readPodStartWait leaves a walk-owned pod to the walk. Otherwise the same
@@ -8452,52 +8473,51 @@ func (r *outbox) podlessDeclineHold(issue, pod string, claims []supervise.Claim,
 	return hold
 }
 
-// startWaitToldPrefix begins the last error of a start that waits for its pod once the controller
-// has been told of that wait (roleWaitsForItsPod says when that record is read). It begins with
-// pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
-const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the controller is told: "
+// startWaitToldPrefix begins the last error of a start that waits for its pod once the issue's
+// architect has been told of that wait (roleWaitsForItsPod says when that record is read). It
+// begins with pods.StartWaitsForPodPrefix, so an operator reads the row as every other such wait.
+// A row an earlier release marked carries the words of its telling to the controller, so it reads
+// as untold here, and its next try tells the architect once.
+const startWaitToldPrefix = pods.StartWaitsForPodPrefix + "the issue's architect is told: "
 
-// podWaitWithNoReleaseWords is what the controller is told of a start of role that waits for the
-// pod of issue under a deployment with no idle release: the pod, the waiting role, what it was
-// built without (made, runtime.PodLacks' answer, naming the slot of the claim's agent where that
-// is what it lacks), what is true now, and that the pod's disk can hold work a role did not push.
-// It tells nobody to take the pod away.
+// podWaitWithNoReleaseWords describes a start that cannot run while idle release is off.
+// The owning architect of an ordinary waiting start asks a person (askOnRootIssue).
+// A held check uses the same facts without saying its start is still waiting.
 func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string, holdCheck bool) string {
-	wait := ""
+	steps := ""
 	if !holdCheck {
-		wait = fmt.Sprintf("The start of %s waits until an operator acts. ", role)
+		steps = fmt.Sprintf(" The start of %s waits until an operator acts. To have the pod replaced, ask a person. %s", role, askOnRootIssue)
 	}
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s, and no role runs in that pod now. "+
-		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. %s"+
-		"The disk of that pod can hold work that a role did not push.", role, issue, pod, issue, made, wait)
+		"The idle release of this deployment is off (idle_minutes: 0), so the daemon keeps that pod. "+
+		"The disk of that pod can hold work that a role did not push.%s", role, issue, pod, issue, made, steps)
 }
 
-// podWaitDeclinedWords is what the controller is told of role of issue that waits on pod, the
-// issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
+// podWaitDeclinedWords is what the issue's architect is told of role of issue that waits on pod,
+// the issue's pod made as made says (podMade), while the decline on record holds the pod (hold,
 // workflow.NoRoleDiskHold's answer). For a read that found work, or for a last read that failed
-// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found and what ends the wait.
-// For a pod no path can read (workflow.IdleHoldUnownedWorkspaceNoReader), it gives the read's
-// facts and points to the steps that the controller's copy of the notice of that pod gives
-// (record.WorkspaceNoReaderNotice, noReaderControllerSteps) and to the full rules
-// (noReaderRules). The words are for a wait of an issue whose claims record no process in the pod
-// and none waits on it, so no update round opens, and the idle release, which reads the same
-// decline by the same rule, holds the pod. The controller agent reads it in its session and people
-// read it in its history, so it follows ASD-STE100.
+// (workflow.IdleHoldUnownedWorkspaceUnread), it says what the read found. For an ordinary start
+// it says what ends the wait. For a pod no path can read, it points to the workspace-no-reader
+// notice and the full rules. A held check tells the controller where that notice goes.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold, holdCheck bool) string {
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
+		notice := "The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice."
+		if holdCheck {
+			notice = "The daemon sends the workspace-no-reader notice of this pod to the issue's architect. " +
+				"If the architect cannot receive it, the daemon writes it on the issue. The notice says what the read found and what to do."
+		}
 		return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. "+
 			"No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. "+
 			"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. "+
-			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
-			role, issue, pod, issue, made, noReaderRules)
+			"%s %s", role, issue, pod, issue, made, notice, noReaderRules)
 	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := "Have a role push that work first."
+	ends := fmt.Sprintf("Tell a role of %s in this pod to push that work.", issue)
 	if !holdCheck {
 		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. %s", issue, ends)
 	}
 	then := "Then the idle release reads the workspace again before it releases the pod. " +
-		fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
+		fmt.Sprintf("If no role of %s runs in this pod, resume one yourself with the `legion` tool's `resume_agent`. Give it issue %s and that role.", issue, issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)

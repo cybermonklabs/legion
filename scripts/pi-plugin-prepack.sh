@@ -73,6 +73,16 @@ if [ "$name" = "@sjawhar/pi-envoy" ]; then
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else
+  # Bun re-reads package.json after prepack and packs bundled dependencies by their installed
+  # names. Point each local archive spec at the directory we actually ship: a consumer sees
+  # a bundled folder, not a missing .tgz to extract or a GitHub package to fetch.
+  jq '
+    reduce .bundledDependencies[] as $dep (.;
+      if (.dependencies[$dep] // "" | startswith("file:") and endswith(".tgz"))
+      then .dependencies[$dep] = "file:./node_modules/\($dep)"
+      else . end)
+  ' package.json > "$metafiles/package.json"
+  cat "$metafiles/package.json" > package.json
   bun run build --metafile="$metafiles/extension.json"
   bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
 fi

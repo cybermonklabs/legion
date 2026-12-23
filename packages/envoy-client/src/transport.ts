@@ -326,6 +326,11 @@ export type SubscribeInput = {
   readonly clientInstanceID?: string;
   readonly plugin: { readonly name: string; readonly version: string };
   readonly place?: TmuxPlace;
+  /**
+   * Topics followed only for a role. An empty list tells the listener that all topics are the
+   * session's own; omission keeps its behavior for older clients.
+   */
+  readonly roleTopics?: readonly string[];
 };
 
 export function newClientInstanceID(): string {
@@ -367,6 +372,15 @@ export function expandSubscriptionTopics(
     expanded.add(topic);
   }
   return [...expanded];
+}
+
+// An expanded role wildcard's base can also be a topic the session follows for itself.
+function roleWireTopics(input: SubscribeInput): readonly string[] {
+  const roleTopics = new Set(input.roleTopics);
+  const own = new Set(
+    expandSubscriptionTopics(input.topics.filter((topic) => !roleTopics.has(topic)))
+  );
+  return expandSubscriptionTopics(input.roleTopics ?? []).filter((form) => !own.has(form));
 }
 
 export type MessageSource = "agent" | "human";
@@ -864,6 +878,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed }),
     delivery: input.delivery,
     ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    ...(input.roleTopics === undefined ? {} : { role_topics: roleWireTopics(input) }),
     host: machineID(),
     machine_label: machineLabel(),
     ...(input.place === undefined ? {} : { tmux_place: input.place }),

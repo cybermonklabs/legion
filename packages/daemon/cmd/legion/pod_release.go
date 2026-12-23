@@ -15,10 +15,11 @@ import (
 )
 
 // The operator's hand on an issue pod that no path can read (internal/api/pod_release.go): the
-// daemon keeps such a pod, tells the issue's architect and the project's controller once, and lets
+// daemon keeps such a pod, tells the issue's architect once, and lets
 // it go only once a person confirms that its workspace may go. confirm-pod-release records that
 // confirmation under the operator's bearer, and pod-release-records reads what the daemon holds of
-// the issue's pods: each observation with the record of its two notices, and each confirmation.
+// the issue's pods: each observation with the record of its architect's notice, a controller's
+// notice beside it where an earlier release queued one, and each confirmation.
 
 // podReleaseConfirmationRoute and podReleaseRecordsRoute are the daemon's operator routes of the
 // two commands.
@@ -60,8 +61,8 @@ func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // newIssuePodReleaseRecordsCommand is `legion issue pod-release-records <issue>
 // --operator-token-file <file>`: what the daemon holds of the issue's pods that no path could read,
-// each observation with the record of its two notices and each confirmation, newest first. The
-// records outlive the pod and its decline.
+// each observation with the record of its architect's notice and of a controller's copy an earlier
+// release queued, and each confirmation, newest first. The records outlive the pod and its decline.
 func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "pod-release-records <issue> --operator-token-file <file>",
@@ -107,8 +108,9 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 
 // podReleaseRecordsPrinter prints the records issue's answer carries (api.PodReleaseRecordsView):
 // one line that counts them, then a line for each observation with a line for its evidence, a line
-// for its newest read that found no reader again where one was made, with that read's evidence, and
-// one for each notice, then a line for each confirmation. Every word a person or another program
+// for its newest read that found no reader again where one was made, with that read's evidence, a
+// line for its architect's notice and one for a controller's notice where the observation names
+// one, then a line for each confirmation. Every word a person or another program
 // wrote reaches the terminal as terminalText: the evidence, a notice's error and outcome, and a
 // confirmation's person, reference, reason and session.
 func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
@@ -133,7 +135,9 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 				}
 			}
 			fmt.Fprintf(&lines, "  architect's notice %s\n", noticeWords(o.ArchitectNotice))
-			fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))
+			if o.ControllerNotice != nil {
+				fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(*o.ControllerNotice))
+			}
 		}
 		for _, c := range records.Confirmations {
 			fmt.Fprintf(&lines, "confirmation %d of pod %s: %s confirmed at %s, recorded by %s", c.ID, terminalText(c.PodUID),

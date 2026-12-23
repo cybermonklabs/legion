@@ -44,6 +44,9 @@
   So a `before_merge` `ci_check` names no test job or leg, such as `test-arm64 (3)`, and not `private-names`: it names only a job, other than `ci-ok`, that runs on the pull request.
   A check that needs a test's result runs that test at the head with `bazel test` on its label, in the pod or, where the pod cannot run it, through `legion-remote-test.sh`, and starts no whole `ci.yaml` run by hand.
 
+- **No test of a prompt's words.**
+  No test compares, counts, requires or forbids the words of a role prompt, a skill or a task agent. Prove such a change by the check its spec names.
+
 - **The architecture records.**
   An `ARCHITECTURE.md` records what the code cannot show: a component's purpose, its boundaries and what crosses them, its invariants and the decisions behind them, and how it is built and run.
   When a change alters one of those, update its package's `ARCHITECTURE.md` in the same pull request; add no line for a new file or function.

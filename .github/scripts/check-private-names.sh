@@ -17,7 +17,7 @@
 #      hostnames included); and its first word capitalized or in capitals, as a whole word or
 #      before a "_", which is the company's proper noun or a constant named after it wherever it
 #      stands, at the start of a sentence or a heading too. The lowercase English word names nothing
-#      and passes. The proper noun and the constant pass in six files of the compound-engineering
+#      and passes. The proper noun passes in two audited files of the compound-engineering
 #      package that the Pi Legion plugin bundles, and nowhere else: at each file's path below
 #      packages/pi-legion/node_modules/compound-engineering from the scan root, and while the
 #      file's whole bytes are the ones audited (the SHA-256 of each is listed below), only the
@@ -224,7 +224,7 @@ vendored_property='this[.]internal[.][[:alnum:]_]+'
 namespace_host='[^[:alnum:]]?[[:alnum:]-]*[[:upper:]][[:alnum:]-]*[.]Internal[.]'
 lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
 
-# Six files of the compound-engineering package that the Pi Legion plugin bundles, as
+# The two audited files in the filtered compound-engineering package the Pi Legion plugin bundles,
 # EveryInc/compound-engineering-plugin holds them at bea80fcea450cae35de947d0e35494c80a62d81d:
 # each one's path below that package, from the scan root, and the SHA-256 of its whole raw bytes.
 # While a file's bytes are those, the whole matches of the proper-noun rule listed for its lines
@@ -232,32 +232,16 @@ lean_option='Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?'
 # and every match in a file whose bytes differ, is refused.
 audited_package='packages/pi-legion/node_modules/compound-engineering'
 declare -A audited_sha256=(
-  [docs/guides/ce-babysit-pr.md]=7417cab9fab235a624ff5aef6eeca73bc71f6f32c9047fe7e08e59a010df12cd
   [skills/ce-babysit-pr/scripts/pr-snapshot]=d792430505be14dd0a515c3a1e8400fb5a33ddcea11be24fc8b1d49a9bf04abb
   [skills/ce-doc-review/references/personas/product-lens-reviewer.md]=ca0348a7e35c0ba563c1fc202fd937346c27bdf065e7111d7b7b2c11cd4bde13
-  [tests/ce-babysit-pr-contract.test.ts]=e6f2dd4332975166a0c3e92bd2b5565519f0fd95bbd4a9dccef714afff481772
-  [tests/skill-eval-cell/catalog.ts]=bcee99661a0f8a0681711844f56c33b6e657e89115cb9d3aae9ed6d5a6b56874
-  [tests/skill-eval-cell/hosts.ts]=9ddbd929cef8c1e9219b3884ba0c9dca723764ee5866175c264dd1de0c32343f
 )
 # Each listed line's whole matches, keyed by <file>:<line>, one a line in grep's order. A match is
 # grep's -o output, so it holds the character the rule reads on each side of the word.
 audited_noun='T''rajectory'
-audited_caps='T''RAJECTORY'
 declare -A audited_matches=(
-  [docs/guides/ce-babysit-pr.md:159]=" $audited_noun "
   [skills/ce-babysit-pr/scripts/pr-snapshot:105]=" $audited_noun "
   [skills/ce-babysit-pr/scripts/pr-snapshot:109]=" $audited_noun "
   [skills/ce-doc-review/references/personas/product-lens-reviewer.md:53]="*$audited_noun*"
-  [tests/ce-babysit-pr-contract.test.ts:82]=" ${audited_caps}_"
-  [tests/ce-babysit-pr-contract.test.ts:93]="_${audited_caps}_"
-  [tests/ce-babysit-pr-contract.test.ts:102]="_${audited_caps}_"
-  [tests/ce-babysit-pr-contract.test.ts:171]=".${audited_caps}_"
-  [tests/ce-babysit-pr-contract.test.ts:195]="_${audited_caps}_"
-  [tests/ce-babysit-pr-contract.test.ts:199]="_${audited_caps}_"
-  [tests/skill-eval-cell/catalog.ts:483]="\`$audited_caps:"$'\n'"\`$audited_caps:"
-  [tests/skill-eval-cell/catalog.ts:485]=" $audited_caps:"
-  [tests/skill-eval-cell/hosts.ts:41]="_${audited_caps}_"
-  [tests/skill-eval-cell/hosts.ts:133]="_${audited_caps}_"
 )
 declare -A audited_sums=() audited_counts=()
 # permitted_audited <file> <line> <match>: whether this whole match of the proper-noun rule is the

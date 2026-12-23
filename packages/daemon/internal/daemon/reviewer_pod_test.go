@@ -79,8 +79,9 @@ func TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced(t *testing
 			if err := rig.lane.deliverHeld(rig.ctx, row, held); err != nil {
 				t.Fatalf("deliver the held message in the drifted pod: %v", err)
 			}
-			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != held.message || delivered[0].topic != rig.roleTopic(reviewer) {
-				t.Fatalf("delivered %+v, want the hold once to the reviewer's topic", delivered)
+			want := held.message + rig.claimOf(reviewer).ReviewContract(false)
+			if _, delivered := rig.listener.snapshot(); len(delivered) != 1 || delivered[0].message != want || delivered[0].topic != rig.roleTopic(reviewer) {
+				t.Fatalf("delivered %+v, want the hold once to the reviewer's topic, ending with the reviewer's contract", delivered)
 			}
 			rig.tick()
 			rig.awaitPosted(reviewer)
