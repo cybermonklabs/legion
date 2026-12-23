@@ -172,6 +172,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	}
 	answer.Session, answer.Person, answer.Service, answer.Machine = claims.Session, claims.Person, claims.Service, claims.Machine
 	answer.PersonPod = claims.PersonPod
+	if claims.PersonPod {
+		answer.SandboxUID = claims.SandboxUID
+	}
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {
 		answer.SignIn = claims.CredentialID

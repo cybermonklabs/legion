@@ -87,6 +87,7 @@ type Claims struct {
 	Principal    string
 	Instance     string
 	PersonPod    bool
+	SandboxUID   string
 	Fleet        string
 	Actor        string
 	CI           *oauthwire.CIRun

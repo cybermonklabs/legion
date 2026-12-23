@@ -70,18 +70,21 @@ var proofAlgorithmNames = func() []string {
 }()
 
 type Caller struct {
-	Session      string
-	Person       string
-	PersonPod    bool
-	Service      string
-	Projects     []string
-	ProjectScope string
-	Consented    []string
-	SignIn       string
-	ReadOnly     bool
-	ResultsOnly  bool
-	CI           *oauthwire.Run
-	Held         bool
+	Session       string
+	Person        string
+	PersonPod     bool
+	SandboxUID    string
+	BoxMachine    string
+	KeyThumbprint string `json:"-"`
+	Service       string
+	Projects      []string
+	ProjectScope  string
+	Consented     []string
+	SignIn        string
+	ReadOnly      bool
+	ResultsOnly   bool
+	CI            *oauthwire.Run
+	Held          bool
 	// NotHeldUntil describes the broker's answer and times nothing here: the broker counts the
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
@@ -259,6 +262,7 @@ func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, e
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, kept.answer.Thumbprint, false); err != nil {
 		return Verified{}, v.refused(err, signed, kept.answer.Thumbprint)
 	}
+	caller.KeyThumbprint = kept.answer.Thumbprint
 	// The answer passed live's check, so it holds for a while (ValidFor above 0): an answer of no
 	// time never does. So this check fails only for an answer that ran out while the proof was
 	// checked (errRanOut).
@@ -272,6 +276,7 @@ func (v *Verifier) VerifyHeld(ctx context.Context, r *http.Request) (Verified, e
 	if fresh.answer.Thumbprint != kept.answer.Thumbprint {
 		return Verified{}, ErrKeyMismatch
 	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
 	return Verified{Caller: caller, kept: fresh, askedAgain: true}, nil
 }
 
@@ -290,6 +295,7 @@ func (v *Verifier) Recheck(ctx context.Context, r *http.Request, verified Verifi
 	if fresh.answer.Thumbprint != verified.kept.answer.Thumbprint {
 		return Caller{}, time.Time{}, ErrKeyMismatch
 	}
+	caller.KeyThumbprint = fresh.answer.Thumbprint
 	return caller, v.began.Add(fresh.deadline), nil
 }
 

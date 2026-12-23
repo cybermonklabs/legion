@@ -173,8 +173,8 @@ type claimsPersonPods struct{}
 
 func (claimsPersonPods) Rostered(_, subject string) bool { return subject == claimsPersonPodAccount }
 
-func (claimsPersonPods) PersonOfPod(context.Context, string, identity.PodClaims) (string, error) {
-	return claimsPerson, nil
+func (claimsPersonPods) PersonOfPodForExchange(context.Context, string, identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	return claimsPerson, identity.SandboxAssignment{}, nil
 }
 
 func decideOn(t *testing.T, provider *Provider, subject claimsSubject, session *oauthstore.ExchangeSession) {

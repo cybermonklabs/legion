@@ -47,6 +47,7 @@ func claimsCases(credential string) []claimsCase {
 			Host: "example-host", DispatchScopes: &scopes,
 			Act:           &oauthwire.Actor{Subject: "109000000000000000002", ClientID: "example-client", Act: &oauthwire.Actor{Subject: "prior-actor"}},
 			PersonPod:     true,
+			SandboxUID:    "sandbox-uid-1",
 			Introspectors: []string{"kubernetes:system:serviceaccount:example-ns:example-dispatch", "kubernetes:system:serviceaccount:example-ns:example-listener"},
 		},
 	}, {
@@ -324,6 +325,12 @@ func existingShapes() []existingShape {
 		stored: `{"session":"agent-1","person":"ada@example.com","person_pod":true,"service":"","project_scope":"person","projects":""}`,
 		typed: oauthwire.Claims{Session: "agent-1", Person: "ada@example.com", PersonPod: true, ProjectScope: oauthwire.ProjectScopePerson,
 			Projects: []string{}},
+	}, {
+		name: "a person's pod's token attested to its controller Sandbox",
+		stored: `{"session":"agent-2","person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1","service":"",` +
+			`"project_scope":"person","projects":""}`,
+		typed: oauthwire.Claims{Session: "agent-2", Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1",
+			ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{}},
 	}, {
 		name: "a read entry's token bound to two listed callers",
 		stored: `{"session":"reader-1","person":"","service":"example-reader","project_scope":"none","projects":"",` +

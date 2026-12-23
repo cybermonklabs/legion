@@ -18,7 +18,7 @@ var storedClaims = []string{
 	"session", "person", "service", "machine", "project_scope", "projects", "project",
 	"account_issuer", "account_subject", "credential_created_at", "as_of", "held_for", "ci",
 	"credential_id", "operator", "record_id", "host", "dispatch_scopes", "act",
-	"introspectors", "person_pod",
+	"introspectors", "person_pod", "sandbox_uid",
 }
 
 // claimRow is one round trip of the claims boundary: typed claims as a writer holds them, and
@@ -136,6 +136,11 @@ func claimRows() []claimRow {
 		claims: []string{"person_pod"},
 		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true},
 		stored: `{"person":"ada@example.com","person_pod":true}`,
+	}, {
+		name:   "a person's pod token attested to its controller Sandbox",
+		claims: []string{"person_pod", "sandbox_uid"},
+		typed:  oauthwire.Claims{Person: "ada@example.com", PersonPod: true, SandboxUID: "sandbox-uid-1"},
+		stored: `{"person":"ada@example.com","person_pod":true,"sandbox_uid":"sandbox-uid-1"}`,
 	}, {
 		name:   "a session holding no claim",
 		typed:  oauthwire.Claims{},

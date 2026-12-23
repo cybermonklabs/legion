@@ -888,6 +888,14 @@ type Config struct {
 	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
 	// BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
+	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
+	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
+	// created strictly after its cutoff, once controller-only admission of Pod owner references
+	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
+	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
+	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
 	// person's pod's only in a token of that issuer, since the same namespace in another cluster
@@ -1871,6 +1879,24 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	rosters, err := podperson.ParseRosters(getenv(podperson.RosterSetting))
 	if err != nil {
 		return err
+	}
+	const attestedSetting = "BROKER_PERSON_POD_ATTESTED_AFTER"
+	for entry := range strings.FieldsSeq(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
+		namespace, stamp, ok := strings.Cut(entry, "=")
+		if !ok || rosters[namespace] == "" {
+			return fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
+		}
+		cutoff, err := time.Parse(time.RFC3339, stamp)
+		if err != nil || cutoff.IsZero() {
+			return fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
+		}
+		if _, duplicate := cfg.PersonPodAttestedAfter[namespace]; duplicate {
+			return fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
+		}
+		if cfg.PersonPodAttestedAfter == nil {
+			cfg.PersonPodAttestedAfter = make(map[string]time.Time)
+		}
+		cfg.PersonPodAttestedAfter[namespace] = cutoff
 	}
 	issuer := strings.TrimSpace(getenv(issuerSetting))
 	api := strings.TrimSpace(getenv(apiSetting))
