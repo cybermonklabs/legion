@@ -273,8 +273,10 @@ func (w *window) publishBatch(parent context.Context, messages []*nats.Msg) (out
 			}
 		}
 		if err != nil {
-			// orbit.go v0.4.0 wraps a write nats.go refused in these words, with no sentinel of its own.
-			if errors.Is(err, jetstreamext.ErrBatchClosed) || strings.Contains(err.Error(), "publish failed:") || strings.Contains(err.Error(), "commit failed:") {
+			// Before its first publish, orbit.go can fail Subscribe and leave the publisher open.
+			// A later first-message error closes it; refused writes have only these text wrappers.
+			if (i == 0 && !publisher.IsClosed()) || errors.Is(err, jetstreamext.ErrBatchClosed) ||
+				strings.Contains(err.Error(), "publish failed:") || strings.Contains(err.Error(), "commit failed:") {
 				outcome.Sent--
 			}
 			break

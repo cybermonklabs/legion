@@ -209,3 +209,112 @@ func TestAFastBatchReadsTheServerOncePerPinnedLife(t *testing.T) {
 		t.Fatalf("new life version reads = %d, want two total", got)
 	}
 }
+
+func TestAFastBatchWhoseFirstSubscriptionIsRefusedSentNothing(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	client := batchClientReading(t, url, func(context.Context, *nats.Conn) (string, error) {
+		return "2.15.4", nil
+	})
+	conn := client.Connection()
+	reader := testnats.Connect(t, url)
+	t.Cleanup(reader.Close)
+	js, err := reader.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	const holdSubject = "wbatch.sent.hold"
+	if _, err := conn.Subscribe(holdSubject, func(*nats.Msg) {
+		close(entered)
+		<-release
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Publish(holdSubject, nil); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "a callback to hold subscription drain open", entered)
+
+	w := client.WindowUntil(nil).(*window)
+	if err := w.pinToSend(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if conn.Status() != nats.DRAINING_SUBS || !w.current() {
+		t.Fatal("the pending callback did not keep the pinned connection in subscription drain")
+	}
+
+	items := internalBatchItems()
+	outcome := testwait.Receive(t, "the batch's refused acknowledgement subscription", w.PublishBatchAsync(t.Context(), items))
+	t.Logf("refused first subscription: %+v", outcome)
+	if !errors.Is(outcome.Err, ErrUnavailable) || !errors.Is(outcome.Err, nats.ErrConnectionDraining) {
+		t.Fatalf("outcome = %+v, want the first subscription's connection-draining refusal", outcome)
+	}
+	if outcome.Sent != 0 || outcome.Stored != 0 {
+		t.Errorf("outcome = %+v, want no messages handed off or covered", outcome)
+	}
+	info, err := js.StreamInfo(Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("stream messages after refused first subscription: %d", info.State.Msgs)
+	if info.State.Msgs != 0 {
+		t.Errorf("stream holds %d messages after a refused subscription, want none", info.State.Msgs)
+	}
+
+	control, err := Connect([]string{url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(control.Close)
+	covered := testwait.Receive(t, "the same items on a connection accepting subscriptions", control.WindowUntil(nil).PublishBatchAsync(t.Context(), items))
+	t.Logf("fresh-connection control: %+v", covered)
+	if covered.Err != nil || covered.Sent != len(items) || covered.Stored != len(items) {
+		t.Fatalf("control batch = %+v, want all %d items covered", covered, len(items))
+	}
+}
+
+func TestAFastBatchWhoseFirstAnswerFailsCountsItsHandOff(t *testing.T) {
+	t.Parallel()
+	for _, unanswered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unanswered=%t", unanswered), func(t *testing.T) {
+			_, url := testnats.Start(t)
+			proxy := testnats.StartProxy(t, url)
+			client, err := ConnectOwningStream([]string{proxy.URL()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			setStreamAllowsBatches(t, client.Conn, true)
+			w := client.WindowUntil(nil).(*window)
+			if err := w.pinToSend(); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.batchGate(t.Context(), publishAcknowledgementTimeout); err != nil {
+				t.Fatal(err)
+			}
+			items := internalBatchItems()
+			want := ErrBatchStopped
+			if unanswered {
+				held := proxy.Withhold(items[0].Item.Topic, "")
+				defer held.Release()
+				want = ErrNotAcknowledged
+			} else {
+				setStreamAllowsBatches(t, client.Conn, false)
+			}
+			result := testwait.Receive(t, "the first hand-off's failed answer", w.PublishBatchAsync(t.Context(), items))
+			if result.Sent != 1 || result.Stored != 0 || !errors.Is(result.Err, want) {
+				t.Fatalf("outcome = %+v, want Sent=1 Stored=0 and %v", result, want)
+			}
+		})
+	}
+}
