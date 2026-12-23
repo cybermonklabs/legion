@@ -248,7 +248,7 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGit
 		return
 	}
 	if len(f.Dismissals) != 0 || slices.ContainsFunc(f.Requests, func(w windowReadinessChangeRequest) bool {
-		return !verified[windowReadinessReviewProof{w.windowReadinessDismissal, "DISMISSED"}] &&
+		return p.ReviewsUnread || !verified[windowReadinessReviewProof{w.windowReadinessDismissal, "DISMISSED"}] &&
 			(w.Replacement == nil || !verified[w.Replacement.proof()]) && !w.replacedBy(p.Reviews.Nodes)
 	}) {
 		o.Review = ""

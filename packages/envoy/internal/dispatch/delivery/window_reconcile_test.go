@@ -186,8 +186,9 @@ type windowTestGitHub struct {
 	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
 	reviewsRefused bool
 	// reviewsGone answers every further page of a pull request's reviews with no pull request.
-	reviewsGone bool
-	reviewPages int
+	reviewsGone    bool
+	reviewPages    int
+	reviewPageHead string // the head on continuation pages, when the query requests it
 	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
 	// the fake's lock, and the page then answers nothing until its request ends.
 	holdReviews func()
@@ -392,15 +393,20 @@ func newWindowTestReconcileWithClock(t *testing.T, ci CIRecords, rateClock clock
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": nil}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsPastBound:
-			state.reviewPages++
-			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}, "nodes": []any{}}}}
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
-			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
-				"pageInfo": map[string]any{"hasNextPage": false}, "nodes": windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)}}}
+			page := map[string]any{"hasNextPage": false}
+			nodes := windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)
+			if state.reviewsPastBound {
+				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
+				nodes = []any{}
+			}
+			pull := map[string]any{"latestOpinionatedReviews": map[string]any{"pageInfo": page, "nodes": nodes}}
+			if strings.Contains(body.Query, "headRefOid") {
+				pull["headRefOid"] = state.reviewPageHead
+			}
+			data["repository"] = map[string]any{"pullRequest": pull}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
 			if !strings.Contains(body.Query, "stack{") {
