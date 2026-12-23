@@ -1060,7 +1060,7 @@ def holds(label, rule, modes, checkout, rules):
     srcs, data, args = rule["srcs"], rule["data"], rule["args"]
     files = {path for path in (path_of(item) for item in public["srcs"] + public["data"] + srcs + data) if path}
     held = set()
-    if kind == "go_test":
+    if kind in ("go_test", "go_test_binary"):
         package = label[2:].partition(":")[0] or "."
         race = {"on": True, "off": False}.get(rule.get("race"))
         held |= {("go", go_test(package, set(tags) | set(rule.get("gotags", [])), mode_race if race is None else race))

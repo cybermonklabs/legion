@@ -14,6 +14,7 @@ single_version_override(
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
+        "//bazel/patches:rules_go-test-binary.patch",
     ],
     version = "0.65.0",
 )
@@ -29,6 +30,7 @@ single_version_override(
     patches = [
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
+        "//bazel/patches:rules_itest-service-test-binary.patch",
     ],
 )
 

@@ -260,7 +260,7 @@ GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 # GO_TEST_KIND, less the test executables of a rig_binaries collector of //packages/..., which the
 # skill-scenario rig runs with its own -test.run selection (ci-targets/targets.py), and less the
 # service test and runner such an executable runs under it when it is a service test.
-GO_TEST_KIND = re.compile(r"(go|sh|service|timed_service)_test rule")
+GO_TEST_KIND = re.compile(r"(?:(go|sh|service|timed_service)_test|go_test_binary|sh_binary|service_test_binary) rule")
 GO_TEST_ROOTS = ("//packages/", "//packages:", "//tools/", "//tools:")
 
 
@@ -285,7 +285,7 @@ def go_test_rules(saved=None, *, graph=None) -> dict:
     walk = list(rig)
     while walk:
         label = walk.pop()
-        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test"):
+        if label in graph.rules and graph.rules[label].kind in ("service_test", "timed_service_test", "service_test_binary"):
             package = label[2:].partition(":")[0]
             for attr in ("service", "test"):
                 for value in graph.values(label, attr):
@@ -375,18 +375,18 @@ def go_tests(saved=None, *, graph=None) -> dict:
                         if tag.startswith(RESERVATION_TAG) and tag[len(RESERVATION_TAG):].isdigit()]
             if max(reserved, default=0) < TELEMETRY_MEMORY_MB:
                 problems.append(f"{label}: its public target lacks {TELEMETRY_MEMORY_TAG} or more")
-        if rule.get("ruleClass") == "go_test":
+        if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None, build_of(attributes))
             (inners if "ci-inner" in tags else tests)[label] = test
-        elif rule.get("ruleClass") in ("service_test", "timed_service_test"):
+        elif rule.get("ruleClass") in ("service_test", "timed_service_test", "service_test_binary"):
             kind = rule["ruleClass"]
             for attr in ("test", "service"):
                 value = attributes.get(attr, {}).get("stringValue")
                 if value:
                     internal.add(absolute(value, package))
             services.append((label, package, kind, strings(attributes, "args"), strings(attributes, "data")))
-        else:
+        elif rule.get("ruleClass") == "sh_test":
             wrappers.append((label, package, strings(attributes, "args"), strings(attributes, "data"),
                              env_of(attributes).get("LEGION_WRAPPED_TEST", "")))
     for label, package, args, data, wrapped in wrappers:
@@ -437,7 +437,8 @@ def go_tests(saved=None, *, graph=None) -> dict:
             service = rules.get(absolute(service_label, package), {}) if service_label else {}
         runner_label = attributes_of(service).get("test", {}).get("stringValue", "")
         runner = rules.get(absolute(runner_label, package), {}) if runner_label else {}
-        if (service.get("ruleClass") != "service_test" or runner.get("ruleClass") != "sh_test"
+        if (service.get("ruleClass") not in ("service_test", "service_test_binary")
+                or runner.get("ruleClass") not in ("sh_test", "sh_binary")
                 or held[0] not in strings(attributes_of(runner), "data")):
             problems.append(f"{label}: its service does not name a runner holding the inner Go test")
             continue
