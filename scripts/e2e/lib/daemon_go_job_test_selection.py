@@ -44,10 +44,8 @@ def selectors(graph, *, nats):
         sources = [path_of(source) for source in test.sources if source.endswith("_test.go")]
         try:
             declared = sorted(set().union(*(tests_in_source(path) for path in sources if path is not None)))
-        except OSError:
-            if any(missing[label].values()):
-                continue
-            declared = None
+        except OSError as error:
+            raise ValueError(f"{label}: could not read Go test declarations: {error}") from error
         by_package[f"//{test.package}"].append({
             "label": label,
             "run": flag_value(test.args, "-test.run"),

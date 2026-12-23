@@ -5,7 +5,6 @@ import os
 import re
 import subprocess
 import sys
-import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -22,8 +21,6 @@ RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGB
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 RUNFILE = re.compile(r"\$\(rlocationpath ([^\s)]+)\)")
-BAZEL_PREPARE_SECONDS = 21 * 60
-BAZEL_SHUTDOWN_SECONDS = 30
 
 
 def step_packages(steps):
@@ -87,28 +84,18 @@ def fixture_labels(graph, packages, notices):
     return catalogs, relevant
 
 
-def remaining(deadline):
-    if deadline is None:
-        return None
-    seconds = deadline - time.monotonic()
-    if seconds <= 0:
-        raise subprocess.TimeoutExpired("Bazel fixture preparation", 0)
-    return seconds
-
-
-def build_outputs(bazel, config, targets, env, *, deadline=None):
+def build_outputs(bazel, config, targets, env):
     print(f"Building Bazel fixtures: {', '.join(targets)}", file=sys.stderr)
     subprocess.run([*bazel, "build", *config, "--spawn_strategy=local", "--keep_going", *targets],
-                   stdout=sys.stderr, check=False, env=env, timeout=remaining(deadline))
+                   stdout=sys.stderr, check=False, env=env)
     print("Finding the built fixture files.", file=sys.stderr)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
     cquery = [*bazel, "cquery", *config, "--keep_going"]
     files = subprocess.run([*cquery, "--output=starlark", f"--starlark:expr={expr}", wanted],
-                           stdout=subprocess.PIPE, text=True, check=False, env=env, timeout=remaining(deadline)).stdout
-    root = Path(subprocess.check_output([*bazel, "info", "execution_root"],
-                                       text=True, timeout=remaining(deadline)).strip())
+                           stdout=subprocess.PIPE, text=True, check=False, env=env).stdout
+    root = Path(subprocess.check_output([*bazel, "info", "execution_root"], text=True).strip())
     by_label = {}
     for row in files.splitlines():
         label, *outputs = row.split("\t")
@@ -119,7 +106,7 @@ def build_outputs(bazel, config, targets, env, *, deadline=None):
         if outputs is None:
 
             outputs = subprocess.run([*cquery, "--output=files", label], stdout=subprocess.PIPE,
-                                     text=True, check=False, env=env, timeout=remaining(deadline)).stdout.splitlines()
+                                     text=True, check=False, env=env).stdout.splitlines()
         candidates = (root / name for name in outputs)
         matches = [path for path in candidates if path.exists()]
         if len(matches) == 1:
@@ -184,39 +171,37 @@ def migration_build_env(ref, notices):
     return env
 
 
-def downloader_config(directory, *, deadline=None):
+def downloader_config(directory):
     writer = TOOLS / ".github/actions/setup-bazel/home-rc.sh"
     return subprocess.check_output(["bash", str(writer)],
                                    env={**os.environ, "HOME": str(directory), "RUNNER_TEMP": str(directory)},
-                                   text=True, timeout=remaining(deadline)).strip()
+                                   text=True).strip()
 
 
-def prepare(directory, config, daemon_helper, *, bazel_budget=BAZEL_PREPARE_SECONDS):
+def prepare(directory, config, daemon_helper):
     groups = step_packages(config["steps"])
     packages = {label for group in groups for label in group.values() if label is not None}
     patterns = [f"{package}:*" for package in sorted(packages)
                 if any((Path(package[2:]) / file).is_file() for file in ("BUILD.bazel", "BUILD"))]
     bazel = [os.environ.get("BAZEL", "bazel")]
     notices = []
-    relevant = packages & {CLI}
     paths, root = {}, None
     bindings = [{} for _ in groups]
-    deadline = time.monotonic() + bazel_budget
     try:
         print("Reading Bazel test rules.", file=sys.stderr)
-        graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
-                                timeout=remaining(deadline)) if patterns else RuleGraph(()))
-        catalogs, relevant = fixture_labels(graph, packages, notices)
         try:
+            graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
+                                    startup_flags=("--batch",)) if patterns else RuleGraph(()))
             by_package = selectors(graph, nats=config.get("nats", False))
-        except ValueError as error:
-            relevant = packages
-            notices.append(f"The Job could not read the CI-only test selectors. It still runs the tests: {error}")
-        else:
             for n, group in enumerate(groups, start=1):
                 routes = {name: by_package.get(label, []) for name, label in group.items()}
-                if any(any(rule["requires"].values()) for rules in routes.values() for rule in rules):
-                    (directory / f"{n}.routes").write_text(json.dumps(routes))
+                (directory / f"{n}.routes").write_text(json.dumps(routes))
+        except QueryFailed as error:
+            print(error.stderr, file=sys.stderr, end="")
+            raise ValueError(f"Bazel could not read CI-only routes for {', '.join(patterns)}: {error.reason}.") from error
+        except (OSError, ValueError) as error:
+            raise ValueError(f"The Job could not prepare CI-only routes in {directory}: {error}") from error
+        catalogs, relevant = fixture_labels(graph, packages, notices)
         bindings = step_bindings(groups, catalogs, notices)
         targets = sorted({label for step in bindings for labels in step.values() for label in labels})
         if targets:
@@ -224,20 +209,13 @@ def prepare(directory, config, daemon_helper, *, bazel_budget=BAZEL_PREPARE_SECO
                 "DISPATCH_MIGRATION_BASE_STATE" in step for step in bindings) else None
             flags = []
             try:
-                flags.append(f"--downloader_config={downloader_config(directory, deadline=deadline)}")
+                flags.append(f"--downloader_config={downloader_config(directory)}")
             except (OSError, subprocess.CalledProcessError) as error:
                 print(error, file=sys.stderr)
                 notices.append("The Job could not write the Bazel downloader configuration. It builds fixtures without it.")
             if config.get("race"):
                 flags.append("--config=race")
-            paths, root = build_outputs(bazel, flags, targets, env, deadline=deadline)
-    except subprocess.TimeoutExpired:
-        relevant = packages
-        notices.append(f"Bazel fixture preparation exceeded its {bazel_budget:g}-second limit. The Job still runs the tests.")
-    except QueryFailed as error:
-        print(error.stderr, file=sys.stderr, end="")
-        relevant = packages
-        notices.append(f"Bazel could not read fixture declarations or CI-only test selectors: {error.reason}.")
+            paths, root = build_outputs([*bazel, "--batch"], flags, targets, env)
     except (OSError, subprocess.CalledProcessError) as error:
         print(error, file=sys.stderr)
         notices.append("Bazel could not locate the built fixtures. The fixture steps run without them.")
@@ -245,9 +223,7 @@ def prepare(directory, config, daemon_helper, *, bazel_budget=BAZEL_PREPARE_SECO
         if patterns:
             try:
                 print("Stopping the Bazel server.", file=sys.stderr)
-                subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False, timeout=BAZEL_SHUTDOWN_SECONDS)
-            except subprocess.TimeoutExpired:
-                notices.append(f"Bazel did not shut down within {BAZEL_SHUTDOWN_SECONDS} seconds.")
+                subprocess.run([*bazel, "shutdown"], stdout=sys.stderr, check=False)
             except FileNotFoundError:
                 pass
     for n, (group, step) in enumerate(zip(groups, bindings), start=1):

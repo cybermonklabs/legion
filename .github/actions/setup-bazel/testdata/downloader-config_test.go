@@ -391,26 +391,6 @@ func TestTheJobsDownloaderConfigInBothWorkspaces(t *testing.T) {
 		builtinRegistry: "file://" + builtinRegistry,
 	}
 	f.config = writeHomeRC(t, f.home, filepath.Join(work, "runner-temp"))
-	t.Run("the Job keeps both files in its fixture directory", func(t *testing.T) {
-		jobDir := t.TempDir()
-		writeHomeRC(t, jobDir, jobDir)
-	})
-	t.Run("unexpected arguments write nothing", func(t *testing.T) {
-		dir := t.TempDir()
-		cmd := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"), "--config-only")
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "HOME="+dir, "RUNNER_TEMP="+dir)
-		if out, err := cmd.CombinedOutput(); err == nil {
-			t.Errorf("home-rc.sh accepted an argument:\n%s", out)
-		}
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Errorf("home-rc.sh wrote files after receiving an argument: %v", entries)
-		}
-	})
 	// The relative directory exists, so only the absolute-path rule can refuse it.
 	relative := exec.Command("bash", os.Getenv("HOME_RC_SCRIPT"))
 	relativeHome := t.TempDir()

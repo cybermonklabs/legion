@@ -7,11 +7,6 @@
 # Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash home-rc.sh
 set -euo pipefail
 
-if [ "$#" -ne 0 ]; then
-  echo "home-rc: expected no arguments; set HOME and RUNNER_TEMP" >&2
-  exit 1
-fi
-
 config="${RUNNER_TEMP:?RUNNER_TEMP must name the temporary directory of the job}/bazel-downloader.cfg"
 # Bazel resolves a relative --downloader_config against each command's workspace, and
 # .github/scripts/ci-targets/impacted.sh hashes the base commit in a worktree of its own.

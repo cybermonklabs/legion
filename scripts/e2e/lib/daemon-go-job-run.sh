@@ -200,28 +200,48 @@ daemon_go_module_downloads() {
     LC_ALL=C sort
 }
 
+daemon_go_setup_error() {
+  local directory=$1 message=$2
+  printf '%s\n' "$message" | tee "$directory/notice" >&2
+  : >"$directory/setup_failed"
+}
+
 daemon_go_fixtures() {
   local directory=$1 config=$2 daemon_helper=${3:-}
+  local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
   mkdir -p "$directory" || return
-  if ! env -u OUTPUT -u INPUT python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-    "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2; then
-    printf '%s\n' 'The Job could not prepare the test fixtures. It still runs the tests.' >"$directory/notice"
-    : >"$directory/setup_failed"
+  timeout --signal=INT --kill-after=10s "$limit" env -u OUTPUT -u INPUT \
+    python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
+  if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+      daemon_go_setup_error "$directory" "The Job did not run Go tests. Fixture preparation exceeded its $limit-second limit in $directory."
+    else
+      daemon_go_setup_error "$directory" "The Job could not prepare fixtures or CI-only routes in $directory. See $directory/stderr."
+    fi
+    cat "$directory/notice" >>"$directory/stderr"
+    return 3
   fi
   cat "$directory/notice" >>"$directory/stderr"
 }
 
 daemon_go_select_tests() {
-  local routes=$1 names=$2 step=$3 errors=$4 notice=$5 n=$6
-  if [ -f "$routes" ]; then
-    if env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
-      --select "$routes" <<<"$names" 2>>"$errors"; then
-      return 0
-    fi
-    printf 'CI-only test selection failed for step %s. The Job runs every requested test in that step instead.\n' "$n" >>"$notice" || return 3
+  local routes=$1 names=$2 errors=$3
+  if env -u OUTPUT -u INPUT python3 "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
+    --select "$routes" <<<"$names" 2>>"$errors"; then
+    return 0
   fi
-  jq -c --slurpfile names <(printf '%s' "$names") \
-    '{groups: [{packages: .packages, tests: $names[0]}], ci_only: {}}' <<<"$step"
+  daemon_go_setup_error "${routes%/*}" "The Job could not read the test selection at $routes."
+  cat "$errors" >&2
+  return 3
+}
+
+daemon_go_validate_routes() {
+  local directory=$1 config=$2 count n
+  count=$(jq -er '.steps | length' "$config") || return 3
+  for ((n=1; n<=count; n++)); do
+    daemon_go_select_tests "$directory/$n.routes" '[]' "$directory/stderr" >/dev/null || return 3
+  done
 }
 
 daemon_go_main() {
@@ -312,7 +332,8 @@ daemon_go_main() {
   : >"$actual_skips"
   : >"$database_checks"
   : >"$actual_ci_only"
-  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || true
+  daemon_go_fixtures "$fixtures_dir" "$config" "$daemon_helper" || return 3
+  daemon_go_validate_routes "$fixtures_dir" "$config" || return 3
   while IFS= read -r step; do
     n=$((n + 1))
     dir=$(jq -r '.dir' <<<"$step")
@@ -334,8 +355,6 @@ daemon_go_main() {
     if [ -f "$fixtures_dir/$n.env" ]; then
       mapfile -d '' -t fixture_env <"$fixtures_dir/$n.env"
       runfiles+=("${fixture_env[@]}")
-      cat "$fixtures_dir/stderr" >>"$errors"
-    elif [ -f "$fixtures_dir/setup_failed" ]; then
       cat "$fixtures_dir/stderr" >>"$errors"
     fi
     names=$(jq -c '.tests' <<<"$step")
@@ -365,8 +384,7 @@ daemon_go_main() {
       import_path=$(jq -r '.package' <<<"$inventory")
       names=$(jq -c '.names' <<<"$inventory")
     fi
-    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$step" "$errors" \
-      "$fixtures_dir/notice" "$n") || return 3
+    selection=$(daemon_go_select_tests "$fixtures_dir/$n.routes" "$names" "$errors") || return 3
     ci_only=$(jq -c '.ci_only' <<<"$selection")
     printf '%s\n' "$ci_only" >>"$actual_ci_only"
     runnable_names=$(jq -c '[.groups[].tests[]] | unique' <<<"$selection")

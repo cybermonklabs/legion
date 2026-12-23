@@ -79,9 +79,9 @@ Fixture builds use the GitHub CI downloader rules to try Bazel's mirror before t
 The Job passes `--config=race` to Bazel for a `--race` Job.
 It sets fixture variables for the steps that use them, unless the caller sets a `LEGION_` fixture variable with `--env`.
 The Job streams fixture progress to the test container's log.
-It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture and for every step when the fixture setup fails.
-If Bazel fixture preparation exceeds 21 minutes, the Job stops preparing fixtures and runs the tests without them.
-If the Job cannot supply a fixture, it still runs the tests.
+It saves the same output in `step-<n>.stderr.log` for each step that uses a fixture.
+If preparation reaches its 21-minute limit, the client reports a setup error and the Job does not run the tests.
+If a fixture build fails without hitting the limit, the Job still runs the tests that it can select.
 It reports unavailable fixtures in the client output and the step logs.
 For a tested branch, the Job supplies the merge base with its fetched `origin/main` to the migration fixture, as `.github/scripts/edited-migrations-base.sh` does for a branch dispatch.
 A commit already on main has no change base unless the caller sets `LEGION_BASE_SHA`.
@@ -94,7 +94,8 @@ On the current Bazel targets, all tests in `packages/daemon/internal/answer` and
 This includes pure tests when their only target declares one of those services.
 Older checkouts whose NATS grant target declares `requires-docker` also report those tests as CI only.
 The client prints `CI only, not run here` with the test name and what the Job lacks.
-If selection fails for a step, the Job names that step in the client output and runs all its requested tests.
+If the Job cannot read the test selection for any step, it does not run Go tests.
+The client reports a setup error with the path and reason.
 The Job runs the checkout script and the runner (`lib/daemon-go-job-run.sh`) from the client's tree, not from the commit under test.
 The Job reads its staged inputs from the build bucket.
 A test that reads a file of another commit can still fetch it from GitHub.
