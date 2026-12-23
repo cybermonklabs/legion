@@ -55,9 +55,6 @@ daemon_go_tools_tar() {
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
-# daemon_go_database_metadata reads the tested BUILD.bazel files from stdin. A pg_stat
-# go_test_part must name its tests in a literal -test.run list. A literal postgres_bun service
-# selects the Bun-compatible login for the tests on the primary server.
 daemon_go_database_metadata() {
   python3 -c 'import ast, json, re, sys
 
@@ -155,8 +152,6 @@ for step in "${steps[@]}"; do
       fi
     } | daemon_go_database_metadata | jq -c --arg package "$name" '. + {package:$package}' || exit 1
   done | jq -cs '.') || refuse "cannot tell which server CI runs $step on"
-  # Linux caps one argument or environment string at 128 KiB (MAX_ARG_STRLEN), and the step list
-  # of a whole package's tests passes it, so the list travels on stdin and in files, never as one.
   step_json=$(printf '%s' "$tests" | jq -c -R --arg dir "$dir" --arg pkgs "$pkgs" --argjson databases "$databases" --slurpfile list <(printf '%s' "$step_json") '
     {dir:$dir, packages:($pkgs|split(","))} as $step | split(",") as $tests |
     def requested($stat; $on_stat): $tests | map(select((. as $t | $stat | index($t) != null) == $on_stat));
