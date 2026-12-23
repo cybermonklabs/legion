@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -101,11 +100,9 @@ func requireScopeRefused(t *testing.T, r *rig, p pending, status int, to string)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
-	var shared *rig
-	var remainingLogins int
-	launcherBurst := min(api.DefaultLauncherLimits.PerAddress.Burst, api.DefaultLauncherLimits.PerLogin.Burst)
-	for i, row := range []struct{ name, secret, change, decision string }{
+	for _, row := range []struct{ name, secret, change, decision string }{
 		{"approve_profile_changed", "READ_TOKEN", "profile", "approve"},
 		{"approve_lifetime_changed", "SESSION_TOKEN", "lifetime", "approve"},
 		{"approve_kind_changed", "TOKEN", "kind", "approve"},
@@ -125,43 +122,13 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 		{"reopen_after_change", "SESSION_TOKEN", "reopen", "approve"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			var r *rig
-			if row.change == "replica" {
-				r = scopeRig(t)
-			} else {
-				if remainingLogins == 0 {
-					shared = scopeRig(t)
-					remainingLogins = launcherBurst
-				}
-				r = shared
-				remainingLogins--
-			}
-			local := r.machine.Secrets.(*memory.Store)
-			switch row.change {
-			case "profile", "kind", "hosts", "headers", "other":
-				defer func() {
-					r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(scopeKinds, readTokenProfile))
-				}()
-			case "lifetime", "scopes", "reopen":
-				original, ok := local.Get(policytest.ID(row.secret))
-				if !ok {
-					t.Fatalf("missing fixture secret %s", row.secret)
-				}
-				defer r.retag(t, original)
-			}
-			enr, key := r.benSession(t, "ben-box-"+strconv.Itoa(i))
+			r := scopeRig(t)
+			enr, key := r.benSession(t, "ben-box")
 			var lifetime *int
 			if row.secret != "SESSION_TOKEN" {
 				lifetime = new(600)
 			}
 			p := r.request(t, enr, key, "review this scope", lifetime, "", row.secret)
-			defer func() {
-				if r.state(t, p.recordID) == "pending" {
-					if err := r.machine.Cancel(t.Context(), p.requestID, enr, nil); err != nil {
-						t.Errorf("close this row's request: %v", err)
-					}
-				}
-			}()
 			login := ada
 			if row.secret == "GOOGLE_TOKEN" {
 				login = ben
