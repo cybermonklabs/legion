@@ -1,4 +1,5 @@
 import Engine.Proofs.R9BSilent.TypedWindow
+import Engine.Proofs.R9BSilent.LegacyCutHistory
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -263,7 +264,6 @@ theorem freshFenceHasNoSuccessorBeforeConclusion (r : Runner Original) (boot : B
     (fence m issue epoch : Nat) (duty : NativeDuties.Duty) (row : Issue)
     (seen : (world (r.state fence)).dispatch.issues issue = some row)
     (stamp : row.modeEpoch = epoch) (later : fence ≤ m)
-    (notLegacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) = none)
     (noExit : ∀ k, fence ≤ k → k < m → ¬ Outbox.DrainExitLabel (r.state k) (r.event k) issue) :
     (r.state m).native.dutyDrain.successors (issue, epoch, duty) = none := by
   have empty := Outbox.typedRowsBeforeOldEpoch r boot limits configured fence issue epoch (by
@@ -272,6 +272,16 @@ theorem freshFenceHasNoSuccessorBeforeConclusion (r : Runner Original) (boot : B
     subst other
     rw [stamp]
     exact Nat.le_refl _)
+  have notLegacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) = none := by
+    cases legacy : (r.state fence).native.dutyDrain.legacyWorkerCuts (issue, epoch, duty) with
+    | none => rfl
+    | some record =>
+      obtain ⟨old, found, older⟩ :=
+        legacyCutHasOlderModeEpoch r boot limits (configured 0) fence issue epoch duty record legacy
+      have same := Option.some.inj (found.symm.trans seen)
+      subst old
+      rw [stamp] at older
+      exact (Nat.lt_irrefl _ older).elim
   have noPrior := (typedRowsRequireSnapshot r boot fence issue epoch duty (empty duty).1 notLegacy).2.2
   exact (typedSuccessorStaysBeforeConclusion r fence m issue epoch duty later noExit).trans noPrior
 
