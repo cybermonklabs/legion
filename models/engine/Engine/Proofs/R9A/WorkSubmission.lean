@@ -51,8 +51,6 @@ private theorem nativeWorkFrame {s t : RuleRunner.State} {p event}
     | rfl
     | exact timedWorkFrame (by assumption)
     | contradiction
-    | skip
-    case retire => exact timedWorkFrame (‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›)
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with m | ⟨_, o⟩
     · exact timedWorkFrame m

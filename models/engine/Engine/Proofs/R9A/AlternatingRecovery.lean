@@ -733,8 +733,12 @@ private theorem joinedFixtureLabel (merge : OpaqueMerge.State) (n : Nat) :
     · exact .disconnect
     · omega
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
-    simp only [joinedAlternation, FairContinuation.Prefix.joinOwnerAtTail, FairContinuation.Prefix.joinEventAtTail,
-      FairContinuation.Prefix.joinSenderEventAtTail]
+    let p := alternatingPrefix merge
+    let t := alternatingSettledTail merge
+    change FixtureLabel ((p.join t rfl rfl rfl).owner (11 + k))
+      ((p.join t rfl rfl rfl).event (11 + k)) ((p.join t rfl rfl rfl).senderEvent (11 + k))
+    rw [p.joinOwnerAtTail t rfl rfl rfl k, p.joinEventAtTail t rfl rfl rfl k,
+      p.joinSenderEventAtTail t rfl rfl rfl k]
     change FixtureLabel (phaseOwner (k % 5)) (phaseEvent (windows merge (k / 5)) (k % 5)) none
     generalize k % 5 = phase
     rcases phase with _ | _ | _ | _ | other
@@ -791,7 +795,7 @@ private theorem arrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} {req : 
     · exact ⟨rfl, rfl⟩
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
     change ((alternatingPrefix merge).join (alternatingSettledTail merge) rfl rfl rfl).senderEvent (11 + k) = _ at taken
-    rw [FairContinuation.Prefix.joinSenderEventAtTail] at taken
+    rw [(alternatingPrefix merge).joinSenderEventAtTail (alternatingSettledTail merge) rfl rfl rfl k] at taken
     cases taken
 
 private def alternatingInputs (merge : OpaqueMerge.State) : InputTrace :=
@@ -864,7 +868,9 @@ theorem alternatingCausalInputs (merge : OpaqueMerge.State) :
 
 private theorem joinedCycleFleet (merge : OpaqueMerge.State) (k : Nat) :
     fleet ((joinedAlternation merge).state (11 + k)) = fleet (released merge) := by
-  simp only [joinedAlternation, FairContinuation.Prefix.joinStateAtTail]
+  have joined : (joinedAlternation merge).state (11 + k) = (alternatingSettledTail merge).state k :=
+    (alternatingPrefix merge).joinStateAtTail (alternatingSettledTail merge) rfl rfl rfl k
+  rw [joined]
   exact (phaseKeepsFleet (windows merge (k / 5)) (k % 5)).trans (windowFacts merge (k / 5)).1
 
 private theorem offeredThroughoutCycle (merge : OpaqueMerge.State) (k : Nat) :
