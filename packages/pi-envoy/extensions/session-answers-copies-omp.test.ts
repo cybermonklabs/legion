@@ -29,12 +29,6 @@ import {
 const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
 afterEach(dispose);
 
-// Two copies of this extension (a checkout's and an installed one, say) each run their own
-// `context` handler on one request. When the first reads an empty list it appends nothing, so the
-// second must still see that the request was decided, or it reads Dispatch again and the request
-// waits on both reads. What the request waited on is read off the order of events: one answers
-// request, answered before the Messages request arrived, and a request that carries no failure
-// line, which a wait the deadline ended would have put on it.
 test.skipIf(skipped)(
   "(l) two copies and an empty list: one answers request, and the request waits on that read alone",
   async () => {
@@ -47,8 +41,6 @@ test.skipIf(skipped)(
     const [first, ...rest] = session.turns;
     if (first === undefined) throw new Error("no turn 1");
     expect(rest).toEqual([]);
-    // Both copies ran: each asked for the open asks as its turn started (before turn 1), while
-    // the turn-end stale-ask check coordinated across copies to make one stop-time read (after).
     const openAsks = session.seen.filter((request) => request.path === "/api/v1/asks/open");
     expect(openAsks.filter((request) => request.index < first.index)).toHaveLength(2);
     expect(openAsks.filter((request) => request.index > first.index)).toHaveLength(1);
@@ -57,29 +49,11 @@ test.skipIf(skipped)(
     expect(read.answeredAfter).toBeDefined();
     expect(first.index).toBeGreaterThanOrEqual(read.answeredAfter as number);
     expect(carriesList(first)).toBe(false);
-    // By the session's own record (R4): every wait of both copies ended on the one read's answer,
-    // so neither copy waited a deadline of its own.
     expect(session.waits.length).toBeGreaterThan(0);
     expect(session.waits.filter((wait) => wait.endedBy !== "answered")).toEqual([]);
   }
 );
 
-// Two builds of this plugin in one Oh My Pi, each run as the real module entry of a checkout of
-// its own with its own installed modules, neither importing the other's: first
-// `extensions/envoy.ts` of a checkout of main, which LEGION_TEST_MAIN_PI_ENVOY_ENTRY names, then
-// this checkout's. The build of main runs its `context` handler first and places its list, which
-// holds a person's Send targeted at the session that the session never takes (its frame never
-// comes), whose words are a marker of their own, beside items that must stay. That list's
-// record in the session file (`envoy-answers-sent`, which the build of main writes as it places
-// it) shows it held the marker before this checkout's handler ran; what reached the model is the
-// provider payload after both. This checkout's build rebuilds the older build's list from the
-// local cache that renders it exactly, or, where none does, from its own bounded read, and logs
-// which. Both builds read and write one cache, the process-wide state of
-// `@legion/envoy-client/session-answers` and the session's `answers.json`, so in one process the
-// cache always renders the older build's list exactly: the cases where none does inject that
-// fault with a test-only extension between the two (`CACHE_FAULT`), which takes away this one
-// session's cache for this one Dispatch URL, or puts a stale one in its place, and records what it
-// did. A run without the variable does not run these rows.
 const mainEntry = process.env.LEGION_TEST_MAIN_PI_ENVOY_ENTRY;
 if (mainEntry === undefined && !skipped) {
   console.log(
@@ -87,23 +61,11 @@ if (mainEntry === undefined && !skipped) {
   );
 }
 
-/** What this checkout's build logs for the path it rebuilt an older build's list by: the cache
- *  that renders the list exactly, or its own bounded read where none does; and that it left out an
- *  older list it could not rebuild, once per session. */
 const LEGACY_FROM_CACHE =
   "rebuilding an older extension copy's answers list from its exact matching local cache";
 const LEGACY_FROM_READ = "no local cache matches the older extension copy's answers list";
 const LEGACY_OMITTED = "envoy: an older answers list could not be rebuilt";
 
-/**
- * The test-only fault: an extension whose `context` handler runs between the two builds', once,
- * on the session's first request, and takes away (`CACHE_FAULT=none`) or replaces with the stale
- * cache the file `CACHE_FAULT` names the read cache of this session for this Dispatch URL, in the
- * process-wide state both builds share and in the session's own `answers.json`, then records what
- * it did in `CACHE_FAULT_RECORD`. It returns no messages, so the request is the older build's, and
- * it writes no other entry of the state, no session file and no take record, and imports neither
- * build.
- */
 const CACHE_FAULT = `import { appendFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -143,9 +105,6 @@ export default function cacheFault(pi) {
 }
 `;
 
-/** A person's Send to the session, `minutesAgo` minutes ago, whose words are `text`: with
- *  `targeted`, the field the head route sets on a message the session's own delivery reached;
- *  without, as a Dispatch released before the field serves it. */
 function sendTo(
   text: string,
   minutesAgo: number,
@@ -165,7 +124,6 @@ function sendTo(
   };
 }
 
-/** A person's comment on an issue that reaches the session, `minutesAgo` minutes ago. */
 function commentOn(text: string, minutesAgo: number): SessionAnswer {
   const id = randomUUID();
   return {
@@ -181,14 +139,8 @@ function commentOn(text: string, minutesAgo: number): SessionAnswer {
   };
 }
 
-/** The directory of a two-build row's cache fault and its record, one per row. */
 const faultDirectory = temporaryDirectories("session-answers-fault");
 
-/**
- * The extension entries of a session of two builds: main's, then `CACHE_FAULT` where `fault`
- * names one (`none`, or a stale cache's items), then this checkout's; and the environment and the
- * record file of that fault.
- */
 async function twoBuilds(
   fault?:
     | "none"
@@ -216,7 +168,6 @@ async function twoBuilds(
   };
 }
 
-/** A cached list's read time and the reason its header gives, from the header's second line. */
 function cachedOf(text: string): { readonly readAt: string; readonly reason: string } {
   const match = /^As read at (\S+); this read failed: (.+)\.$/m.exec(text);
   if (match?.[1] === undefined || match[2] === undefined) {
@@ -225,16 +176,12 @@ function cachedOf(text: string): { readonly readAt: string; readonly reason: str
   return { readAt: match[1], reason: match[2] };
 }
 
-/** What the fault recorded it did, once. */
 async function faultInjected(record: string): Promise<Record<string, unknown>> {
   const lines = (await readFile(record, "utf8")).split("\n").filter((line) => line !== "");
   expect(lines, "the cache fault's record").toHaveLength(1);
   return JSON.parse(lines[0] as string) as Record<string, unknown>;
 }
 
-/** Checks that the build of main placed its list first and that it held `marker`: the session file
- *  holds that build's record of the list it placed (`envoy-answers-sent`), written before this
- *  checkout's handler ran, with the marker in its blocks. */
 async function expectMainListHeld(sessions: string, marker: string): Promise<void> {
   const files = (await readdir(sessions, { recursive: true }))
     .filter((file) => file.endsWith(".jsonl"))
@@ -252,10 +199,6 @@ async function expectMainListHeld(sessions: string, marker: string): Promise<voi
   ).toBe(true);
 }
 
-/** The steps of a two-build row after its route: a request before the session takes the person's
- *  Send `send`, a second with the Send still untaken, the take (`TAKER`: a typed turn tagged with
- *  the Send's id, which the take's own request carries as its new input), and a request after it.
- *  With `route`, the answers route changes to it before the take. */
 function untilTaken(send: SessionAnswer, route?: Route): Step[] {
   return [
     { prompt: "First question." },
@@ -266,14 +209,6 @@ function untilTaken(send: SessionAnswer, route?: Route): Step[] {
   ];
 }
 
-/**
- * Checks a two-build session's four requests (`untilTaken`): the Send's words `marker` are in
- * neither request before the take, and the take's request carries them as its newest message
- * that is no answers message; each request's answers messages are `expected`, in order, and no
- * others, which are the lists main's own rule appends over this build's reads with the gated
- * messages left out, each where it first went and none twice; and each request begins with every
- * message of the one before it (`expectPrefixes`).
- */
 function expectTwoBuildRequests(
   turns: readonly Request[],
   marker: string,
@@ -291,8 +226,6 @@ function expectTwoBuildRequests(
   expectPrefixes(turns);
 }
 
-/** The path this checkout's build logged for each older build's list that ended a request, in
- *  order: `cache` (LEGACY_FROM_CACHE) or `read` (LEGACY_FROM_READ). */
 async function legacyPaths(home: string): Promise<string[]> {
   return (await logged(home, "older extension copy's answers list")).map((line) => {
     if (line.includes(LEGACY_FROM_CACHE)) return "cache";
@@ -301,10 +234,6 @@ async function legacyPaths(home: string): Promise<string[]> {
   });
 }
 
-// In each row below, the build of main places its list on the first request, and the newest list
-// this build records lacks the Send main's read still holds, so main appends its list again on
-// the second request, which this build takes off too; after the take, this build's own list holds
-// the Send, and main appends nothing more.
 test.skipIf(skipped || mainEntry === undefined)(
   "(t1) two builds: main's list holding an untaken targeted Send is rebuilt from the cache that renders it exactly, the Send left out and every other item kept, on each request until the take",
   async () => {
@@ -349,8 +278,6 @@ test.skipIf(skipped || mainEntry === undefined)(
     );
     await expectMainListHeld(session.sessions, marker);
     const list = sentList(renderSessionAnswers(items, { now: Date.now() }).text);
-    // The item carries no targeted field, so the list holds it, as main's does, before the take
-    // too: only the take's own request, whose turn is no list, is checked for the words.
     expect(session.turns).toHaveLength(4);
     expect(textOf(withoutList(session.turns[2] as Request).at(-1))).toContain(marker);
     expect(session.turns.map((turn) => listsOf(turn).map(({ text }) => text))).toEqual([
@@ -378,7 +305,6 @@ test.skipIf(skipped || mainEntry === undefined)(
     );
     await expectMainListHeld(session.sessions, marker);
     expect(await faultInjected(builds.record)).toMatchObject({ found: true, fault: "removed" });
-    // The build of main's read, then this build's own, both before the first request.
     const [first] = session.turns;
     if (first === undefined) throw new Error("no turn 1");
     expect((session.answers[1] as Seen).index).toBeLessThan(first.index);
@@ -402,8 +328,6 @@ test.skipIf(skipped || mainEntry === undefined)(
     const send = sendTo(marker, 1, true);
     const answered = answer("ask_t4", "Keep this answer.", 2);
     const current = commentOn("The comment as Dispatch reads it now.", 3);
-    // The stale cache differs from the route's list in one controlled item, so it renders no
-    // list main's build placed, while it is still a structured list the fallback can use.
     const staleComment = commentOn(
       `STALE-${randomUUID().slice(0, 8)}: the comment as read before.`,
       3
@@ -418,8 +342,6 @@ test.skipIf(skipped || mainEntry === undefined)(
     const session = await runSession(
       binary(),
       [
-        // Main's read answers, and every read after it fails, until the route answers again
-        // before the take.
         { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
         ...untilTaken(send, listed),
       ],
@@ -459,8 +381,6 @@ test.skipIf(skipped || mainEntry === undefined)(
     const session = await runSession(
       binary(),
       [
-        // Main's read answers, and every read after it fails, until the route answers again
-        // before the take.
         { route: { kind: "each", routes: [listed, { kind: "error", status: 503 }] } },
         ...untilTaken(send, listed),
       ],

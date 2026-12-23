@@ -15,8 +15,6 @@ import {
 const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
 afterEach(dispose);
 
-// A pod's process ends at its idle release, and its next life resumes the session from the
-// session file, with no memory of where a list went: the session holds it.
 test.skipIf(skipped)(
   "(r) a list placed, then a restart: the resumed process's first request carries it at its old place with its bytes",
   async () => {
@@ -45,16 +43,6 @@ test.skipIf(skipped)(
   }
 );
 
-// Every request shows each Envoy card with `delivered:`, the time the session got it
-// (src/card-age.ts). The session records that time when it first uses it, so a process that resumes
-// the session shows the card with the bytes the process before it sent. A resumed process can also
-// write the same card again before its first request, as it replays a card whose ledger record the
-// process before it never wrote: that write takes the time the session records, and the card
-// already sent keeps its text. The duplicate is written quiet, with no turn, so its `message_end`
-// comes before the resumed process's first request; a duplicate that starts a turn is written after
-// that request's `context` handler has fixed the card's time. The restart, a whole process's exit
-// and the next one's start, puts the duplicate's write more than a second past the first, in
-// another second of the line.
 test.skipIf(skipped)(
   "(s) an Envoy card keeps its delivered line after a resume, also when the resumed process writes it again before its first request",
   async () => {
@@ -70,8 +58,6 @@ test.skipIf(skipped)(
       { deliver: card },
       { prompt: "First question." },
       { restart: true },
-      // The same card, its event id and text, written again by the resumed process before its
-      // first request.
       { deliver: card, quiet: true },
       { prompt: "Second question." },
     ]);
@@ -79,8 +65,6 @@ test.skipIf(skipped)(
     const [a, b, c, ...rest] = session.turns;
     if (a === undefined || b === undefined || c === undefined) throw new Error("want three turns");
     expect(rest).toEqual([]);
-    /** The texts of the request's card messages, in order: the first is the card the first
-     *  process wrote. */
     const cardsOf = (request: Request): string[] =>
       messagesOf(request)
         .map(textOf)
@@ -90,13 +74,9 @@ test.skipIf(skipped)(
       if (found === undefined) throw new Error("the request carries no card");
       return found;
     };
-    // Printed whether or not the case passes, so a failure shows the line in every request.
     const lines = [a, b, c].map(
       (request) => /^ {2}delivered: .*$/m.exec(oldCard(request))?.[0] ?? "(no delivered line)"
     );
-    // The resumed process writes the card again only after it was sent there, once it has
-    // started, and the first process fixed its time before request A: in the order the stand-in
-    // saw them, the duplicate went out after request A.
     console.log(
       `(s) the old card's delivered line in requests A, B and C: ${JSON.stringify(lines)}; ` +
         `the card went to the resumed process again once ${session.sentAfter[2]} requests had ` +
@@ -107,7 +87,6 @@ test.skipIf(skipped)(
     const sent = oldCard(a);
     for (const request of [b, c]) expect(oldCard(request)).toBe(sent);
     expect(sent).toMatch(/^ {2}delivered: /m);
-    // The resumed process wrote the card again before C.
     expect(cardsOf(c)).toHaveLength(2);
   }
 );

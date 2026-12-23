@@ -34,7 +34,6 @@ test.skipIf(skipped)(
     const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
     expect(carriesList(first as Seen)).toBe(false);
-    // Compared after JSON parsing: the text the model reads, not its escaped bytes.
     const list = lastListOf(second as Seen);
     expect(list).toBe(sentList(renderSessionAnswers([item], { now: Date.now() }).text));
     expect(list).toContain(item.text);
@@ -57,7 +56,6 @@ test.skipIf(skipped)(
     expect(rest).toEqual([]);
     expect(carriesList(first as Seen)).toBe(false);
     expect(carriesList(second as Seen)).toBe(false);
-    // The third turn is sent over the compacted history, with the list as its last message.
     const third_ = JSON.stringify(messagesOf(third as Seen));
     expect(third_).not.toContain("First question.");
     expect(third_).toContain(session.summary);
@@ -158,11 +156,9 @@ test.skipIf(skipped)(
     ]);
 
     const carried = listOf(session.turns[0] as Seen);
-    // The cap is the list's, the first block's: the sentence comes after the list.
     expect(carried.endsWith(`\n${REPLACES}`)).toBe(true);
     const list = carried.slice(0, -`\n${REPLACES}`.length);
     expect(list.length).toBeLessThan(8_000);
-    // Shown items are the newest, a strict prefix: the first left out ends the list.
     const shown = items.map((item) => list.includes(item.text));
     const count = shown.indexOf(false);
     expect(count).toBeGreaterThan(0);
@@ -188,7 +184,6 @@ test.skipIf(skipped)(
 
     const [first, second, ...rest] = session.turns;
     expect(rest).toEqual([]);
-    // `dispatch answers` fails against that Dispatch too, so neither request names it.
     for (const turn of [first as Seen, second as Seen]) {
       expect(carriesList(turn)).toBe(false);
       expect(JSON.stringify(messagesOf(turn))).not.toContain("dispatch answers");

@@ -25,16 +25,12 @@ test.skipIf(skipped)(
     const session = await staleSession(binary());
     const id = String((await session.command({ type: "get_state" })).sessionId);
 
-    // A second short of 24 hours old: the stop reads, and nothing continues.
     session.state.asOf = at(-HOUR - 1);
     await session.prompt("First question.");
     const young = session.stepOf(1);
     expect(young.after.map((read) => read.session)).toEqual([id]);
     expect(young.turns.map(isReminder)).toEqual([false]);
 
-    // T, 25 hours old: one continuation of the same run, naming the ask's age and id. Between
-    // the two turns fall the one stop read and the continuation's own `before_agent_start` read;
-    // after the continuation turn, `stop_hook_active` is true, so zero reads follow.
     session.state.asOf = T;
     await session.prompt("Second question.");
     const due = session.stepOf(2);
@@ -46,20 +42,16 @@ test.skipIf(skipped)(
     expect(reminder).toContain(QUESTION);
     expect(reminder).toContain(`ask ${ASK_ID}`);
 
-    // T+24h-1s: quiet.
     session.state.asOf = at(24 * HOUR - 1);
     await session.prompt("Third question.");
     expect(session.stepOf(3).after).toHaveLength(1);
     expect(session.stepOf(3).turns.map(isReminder)).toEqual([false]);
 
-    // A new process over the same session (`--resume`) reads the stamp off the session file.
     await session.restart();
     await session.prompt("Fourth question.");
     expect(session.stepOf(4).after).toHaveLength(1);
     expect(session.stepOf(4).turns.map(isReminder)).toEqual([false]);
 
-    // A move along the tree to before the first question: the stamp stays on the branch left
-    // behind, which the next turn's conversation no longer holds, and still holds.
     const { entries } = await session.command({ type: "get_entries" });
     const firstId = (Array.isArray(entries) ? entries : []).flatMap((entry: unknown) =>
       typeof entry === "object" &&
@@ -80,7 +72,6 @@ test.skipIf(skipped)(
     expect(moved.turns.map(isReminder)).toEqual([false]);
     expect(conversationOf((moved.turns[0] as Turn).request)).not.toContain("Second question.");
 
-    // T+24h, 49 hours old: named again, and its continuation's own stop makes no read.
     session.state.asOf = at(24 * HOUR);
     await session.prompt("Sixth question.");
     expect(session.stepOf(6).between).toHaveLength(2);
@@ -103,13 +94,10 @@ test.skipIf(skipped)(
     const session = await staleSession(binary());
     const parentId = String((await session.command({ type: "get_state" })).sessionId);
 
-    // Parent stamps the ask at T.
     session.state.asOf = T;
     await session.prompt("Parent turn.");
     expect(reminderOf(session.stepOf(1).turns)).toContain("1d 1h · question");
 
-    // Fork carries the parent's transcript into a fresh session id; one hour later, well inside
-    // the parent's 24h cooldown, the fork prompts under its own id.
     const forked = await session.command({ type: "fork" });
     expect(forked.cancelled).toBe(false);
     const childId = String((await session.command({ type: "get_state" })).sessionId);
@@ -141,9 +129,6 @@ test.skipIf(skipped)(
     const session = await staleSession(binary(), { twoCopies: true });
     const id = String((await session.command({ type: "get_state" })).sessionId);
 
-    // Step 1: both copies run `before_agent_start` (2 reads before turn 1, 2 before the
-    // continuation), while `session_stop` runs once (1 read between turn 1 and turn 2, for 3 in
-    // all; a second unguarded copy would make 4 and double the prompt text).
     session.state.asOf = T;
     await session.prompt("First question.");
     const first = session.stepOf(1);
@@ -153,8 +138,6 @@ test.skipIf(skipped)(
     const reminder = reminderOf(first.turns);
     expect(reminder.split(REMINDER_HEAD)).toHaveLength(2);
 
-    // Step 2: both copies still run `before_agent_start` (2 reads), while `session_stop` makes
-    // one read and stays quiet.
     session.state.asOf = at(HOUR);
     await session.prompt("Second question.");
     const second = session.stepOf(2);
@@ -182,7 +165,6 @@ test.skipIf(skipped)(
     const heldRead = await settled("A's stop read to reach the stand-in", session.held());
     expect(heldRead.session).toBe(idA);
 
-    // Switch to a fresh session B while A's read is still open, then release A's read.
     const switched = await session.command({ type: "new_session" });
     expect(switched.cancelled).toBe(false);
     session.releaseHold();

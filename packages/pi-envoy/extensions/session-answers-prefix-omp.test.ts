@@ -25,8 +25,6 @@ import {
 const { binary, dispose, runSession, skipped } = createSessionAnswersFixture();
 afterEach(dispose);
 
-/** The list a request appends when an item of the newest list sent was withdrawn and the read
- *  has no list to give: its first block. */
 const NO_ITEM = `${SESSION_ANSWERS_MARKER}\n\nNo item: every item an earlier list showed was withdrawn or is now older than 72 hours.`;
 
 test.skipIf(skipped)(
@@ -44,9 +42,6 @@ test.skipIf(skipped)(
     const [n, next, ...rest] = session.turns;
     if (n === undefined || next === undefined) throw new Error("want two turns");
     expect(rest).toEqual([]);
-    // N+1 begins with every message of N, N's list included, so a change appends a list after
-    // N+1's last message rather than move or edit the one N sent, which stays right after the
-    // message it followed.
     expectPrefixes([n, next]);
     const [placed] = listsOf(n);
     if (placed === undefined) throw new Error("request N carries no list");
@@ -54,28 +49,16 @@ test.skipIf(skipped)(
     const lists = listsOf(next);
     expect(lists.map(({ index }) => index)).toEqual([placed.index, messagesOf(next).length - 1]);
     expect(textOf(messagesOf(next)[placed.index - 1])).toBe("First question.");
-    // Neither list carries a cache anchor.
     for (const { index } of lists) {
       expect(messagesOf(next)[index]).toMatchObject({ role: "user" });
       expect(JSON.stringify(messagesOf(next)[index])).not.toContain("cache_control");
     }
-    // Each list shows a new item, so each went after its request's last message, and they differ.
     const olderList = sentList(renderSessionAnswers([older], { now: Date.now() }).text);
     expect(lastListOf(n)).toBe(olderList);
     expect(lists.map(({ text }) => text)).toEqual([
       olderList,
       `${renderSessionAnswers([newer], { now: Date.now() }).text}\n${UPDATE}`,
     ]);
-    // N's messages through its last cache_control-bearing one are N+1's first, the same content
-    // once the anchors are set aside (`bare`), as in (o): that is the prefix N+1 reads from the
-    // cache. The anchor itself need not come back. The pinned build sends a per-call message that
-    // repeats at its place in the request before as history (`RepeatedPerCallMessages`,
-    // packages/agent/src/repeated-per-call-messages.ts at the pinned tag), so N's list no longer
-    // holds N+1's anchor on "First question.", and N+1 anchors its own last message. Measured
-    // through the model gateway on 2026-11-25 with claude-sonnet-5-5 and claude-opus-5-5, in this
-    // test's shapes: N+1 read every token N wrote at N's anchor (9,976 of 9,976 and 9,977 of 9,977)
-    // with "First question." sent as a string and no anchor, as it did with the anchor kept; with
-    // one character of "First question." changed it read 0.
     const messages = messagesOf(n);
     const anchor = messages.findLastIndex((message) =>
       JSON.stringify(message).includes("cache_control")
@@ -85,8 +68,6 @@ test.skipIf(skipped)(
     const cached = bare(messages.slice(0, anchor + 1));
     const kept = messagesOf(next).slice(0, anchor + 1);
     expect(bare(kept)).toBe(cached);
-    // The control: the same comparison fails for a prefix one character away, as the provider's
-    // cache did in the measurement above, so setting the anchors aside cannot pass a broken prefix.
     const keptText = JSON.stringify(kept);
     expect(keptText).toContain('"First question."');
     const broken: unknown[] = JSON.parse(
@@ -99,9 +80,6 @@ test.skipIf(skipped)(
   }
 );
 
-// A list that shows nothing new is no new turn: on the turns after the one it first went on, it
-// stays right after the message it followed there, each request ends with its own last message,
-// and the list's bytes are inside the prefix the next request reads from the cache.
 test.skipIf(skipped)(
   "(o) a list with nothing new stays where it first went: later requests end with their own message and cache through it",
   async () => {
@@ -130,8 +108,6 @@ test.skipIf(skipped)(
       expect(textOf(messagesOf(request).at(-1))).toBe(prompt);
       expect(textOf(messagesOf(request)[listAt(request) - 1])).toBe("First question.");
     }
-    // Turn 2's messages through its last cache anchor, which comes after the list, are turn 3's
-    // first, the same content once the anchors are set aside (`bare`).
     const anchor = messagesOf(second).findLastIndex((message) =>
       JSON.stringify(message).includes("cache_control")
     );
@@ -142,17 +118,11 @@ test.skipIf(skipped)(
   }
 );
 
-// What people wrote reaches a request without changing a byte an earlier request sent: every
-// answers message a request carried stays where it went, with its bytes, and a change goes after
-// the last message as a list of its own, with the sentence saying the newest list is the current
-// one. Each case checks the prefix and the places first, and the texts after, so a build that
-// moves or takes out a list sent fails on the bytes at that list's place.
 test.skipIf(skipped)(
   "(p) after a compaction, a new answer, an edit and two retractions each go after the last message, and every request begins with the one before it",
   async () => {
     const first = answer("ask_p1", "Take the first way.", 3);
     const second = answer("ask_p2", "Keep the old flag too.", 2);
-    // The first answer changed by its author: Dispatch keeps its id and time and stamps the edit.
     const edited: SessionAnswer = {
       ...first,
       text: "Take the first way, behind the flag.",
@@ -170,7 +140,6 @@ test.skipIf(skipped)(
       { prompt: "Sixth question." },
       { route: { kind: "list", items: [second, edited] } },
       { prompt: "Seventh question." },
-      // Each retraction leaves the read while the answer's time is inside the window.
       { route: { kind: "list", items: [second] } },
       { prompt: "Eighth question." },
       { route: { kind: "list", items: [] } },
@@ -179,14 +148,11 @@ test.skipIf(skipped)(
     ]);
 
     expect(session.turns).toHaveLength(10);
-    // The turns after the compaction, which summarized the message the first list followed.
     const turns = session.turns.slice(3);
     const messages = turns.map(messagesOf);
     expect(JSON.stringify(messages[0])).not.toContain("First question.");
     expect(JSON.stringify(messages[0])).toContain(session.summary);
     expectPrefixes(turns);
-    // The fourth question's request ends with a list and the fifth's with its prompt; each change
-    // adds one list after the last message; the turn with no change adds none.
     const lists = turns.map(listsOf);
     expect(lists.map((sent) => sent.length)).toEqual([1, 1, 2, 3, 4, 5, 5]);
     expect(
@@ -207,9 +173,6 @@ test.skipIf(skipped)(
   }
 );
 
-// The model reads that a read failed only when the read has no list to give: the failure line,
-// appended once and kept as a list is. A recovery to an empty window has nothing new to say, and a
-// failed read that gives the cached list with the same items keeps the list sent.
 test.skipIf(skipped)(
   "(q) after a compaction, a 503, a recovery to an empty window and a list: the failure line once, nothing for the recovery, the list after the last message",
   async () => {
@@ -235,9 +198,6 @@ test.skipIf(skipped)(
     expect(JSON.stringify(messages[0])).not.toContain("First question.");
     expect(JSON.stringify(messages[0])).toContain(session.summary);
     expectPrefixes(turns);
-    // The first failed read, with nothing cached that renders, puts the failure line after the
-    // last message; the second failure and the recovery to an empty window add nothing and end
-    // with their prompts; the list goes after the last message, the failure line kept at its place.
     const lists = turns.map(listsOf);
     expect(lists.map((sent) => sent.length)).toEqual([0, 0, 1, 1, 1, 2]);
     const [failure] = lists[2] ?? [];
@@ -252,14 +212,11 @@ test.skipIf(skipped)(
 
     console.log(`(q) the failure line: ${failure.text}`);
     expect(failure.text).toStartWith(FAILURE_MARKER);
-    // The failure line alone, with no sentence after it.
     expect(failure.text).toEndWith("); run `dispatch answers`.]");
     expect(lists[5]?.[1]?.text).toBe(
       sentList(renderSessionAnswers([item], { now: Date.now() }).text)
     );
 
-    // A failed read that gives the cached list, with the same item, keeps the list sent where it
-    // went, with its bytes, and adds nothing.
     const cached = await runSession(binary(), [
       { route: { kind: "list", items: [item] } },
       { prompt: "First question." },

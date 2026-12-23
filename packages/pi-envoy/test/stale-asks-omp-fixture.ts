@@ -1,4 +1,3 @@
-// Real host and Dispatch stand-in shared by the stale-ask tests.
 import { afterEach, expect } from "bun:test";
 import { link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -23,19 +22,6 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
-// The turn-end stale-ask check (src/stale-asks-stop.ts) on the real Oh My Pi: only the real binary
-// shows when it runs a `session_stop` pass, what it hands every handler, how it turns the answer
-// into a hidden turn of the same run, when it drops that answer, what `stop_hook_active` reads on
-// the continuation's own stop, and what a resume, a move along the session tree and a `/fork` do
-// to the session file the cooldown is read from. One stand-in is the model gateway, the Envoy
-// listener and Dispatch, whose `/api/v1/asks/open` answers one ask at a time the row sets: the
-// snapshot's `as_of` and the ask's age are the stand-in's own, so T, T+24h-1s and T+24h are values
-// of the row, never a reading of a clock. A read is told apart by when it comes: the run-end
-// self-check's carries `since`; one before the step's first turn is the prompt's arming read,
-// which the stand-in answers 503 unless the row arms the self-check, so no side turn runs; any
-// other is the stop's. A continuation is a turn whose newest message is the reminder.
-// LEGION_TEST_OMP names the binary, as in session-answers-omp.test.ts. A run without one skips,
-// except on GitHub Actions.
 const omp = process.env.LEGION_TEST_OMP;
 export const onActions = process.env.GITHUB_ACTIONS === "true";
 export const skipped = omp === undefined && !onActions;
@@ -44,33 +30,23 @@ export const binary = (): string => {
   return omp;
 };
 
-/** The Dispatch token the session is handed. */
 export const DISPATCH_TOKEN = fixtureSecret("dsp");
 
 export const HOUR = 3_600;
-/** The moment of the first reminder, as the stand-in's own clock. */
 export const T = "2026-12-01T12:00:00.000Z";
 const T_MS = Date.parse(T);
-/** When the session's one ask was opened: 25 hours before T. */
 export const OPENED_MS = T_MS - 25 * HOUR * 1000;
 export const ASK_ID = "00000000-0000-4000-8000-0000000000a1";
 export const QUESTION = "Which window should the deploy use?";
 
-// What the extension writes, as literals of this file rather than imports, so the file fails on
-// the bytes a request and a transcript carry.
-
-/** The reminder's first sentence (`headerText`, packages/envoy-client/src/stale-asks.ts). */
 export const REMINDER_HEAD =
   "Before you end this turn, check the old asks you have open in Dispatch.";
-/** The transcript entry a reminder the host took leaves. */
 const STAMP_ENTRY = "envoy-stale-asks-prompted";
 
-/** `T` moved by `seconds`, as an ISO time. */
 export function at(seconds: number): string {
   return new Date(T_MS + seconds * 1000).toISOString();
 }
 
-/** Dispatch's open asks for `session` at `asOf`: the one ask, as old as `asOf` makes it, or none. */
 function openAsks(session: string, asOf: string | undefined): Record<string, unknown> {
   const asks =
     asOf === undefined
@@ -105,9 +81,6 @@ function openAsks(session: string, asOf: string | undefined): Record<string, unk
   };
 }
 
-/** One open-asks read the stand-in served: its place among every request, the prompt it came
- *  under (`step`, from 1), the session it was made as, what it was, and whether the client gave
- *  it up before an answer. */
 interface Read {
   readonly index: number;
   readonly step: number;
@@ -116,18 +89,14 @@ interface Read {
   aborted: boolean;
 }
 
-/** One turn of the conversation the stand-in answered, and the prompt it came under. */
 export interface Turn {
   readonly index: number;
   readonly step: number;
   readonly request: Request;
 }
 
-/** What the stop read answers: the snapshot, a 503, or nothing until the client gives it up or
- *  the row lets it go (`releaseHold`), then the snapshot. */
 type StopAnswer = "snapshot" | "unavailable" | "hold";
 
-/** Each stale-ask test file tears down only its own row's processes and stand-in. */
 export function createStaleAskFixture() {
   const cleanup: Cleanup = [];
   afterEach(async () => {
@@ -142,11 +111,6 @@ export function createStaleAskFixture() {
   };
 }
 
-/**
- * The stand-in: the gateway, which answers each turn `reply(step, turn)` or `Answer N.` and the
- * self-check PROCEEDING; Dispatch's open-asks route, beside no answers route; and the Envoy
- * listener. `arm` answers the arming read, so a prompt arms the run-end self-check.
- */
 function standIn(
   cleanup: Cleanup,
   workspace: string,
@@ -160,12 +124,9 @@ function standIn(
   const selfChecks: Request[] = [];
   const state = {
     step: 0,
-    /** Turns served under the current step. */
     turnsInStep: 0,
-    /** The `as_of` the open-asks route answers at, or undefined for no ask. */
     asOf: undefined as string | undefined,
     stopAnswer: "snapshot" as StopAnswer,
-    /** The one session whose reads list the ask; every session's when undefined. */
     owner: undefined as string | undefined,
   };
   let held = Promise.withResolvers<Read>();
@@ -173,7 +134,6 @@ function standIn(
   cleanup.push(async () => letGo.resolve());
   let answered = 0;
   const { requests, base } = serveStandin(cleanup, async (url, body, request) => {
-    // The harness records each request just before it hands it here.
     const index = requests.length - 1;
     if (url.pathname === "/anthropic/v1/messages") {
       answered += 1;
@@ -232,11 +192,6 @@ function standIn(
       await over.promise;
       return snapshot();
     }
-    // A Dispatch with no answers route, as a build older than the route answers (routes/router.go's
-    // fallback): the session reads it once, carries no line, and reads it no more for 5 minutes
-    // (`readSessionAnswers`). Served, the route was read before every model request, and a read
-    // that missed its 800 ms put the answers failure line after the reminder, where `isReminder`
-    // looks (the pr-10206 merge group's run 50347992983, row (c)).
     if (/^\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
       return Response.json(
         {
@@ -247,8 +202,6 @@ function standIn(
         { status: 404 }
       );
     }
-    // The Envoy listener: registration and any read answer with an interest, and a registration
-    // the consumer the listener gave the session (`deliveryFor`).
     const id = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: id,
@@ -264,9 +217,7 @@ function standIn(
     reads,
     turns,
     selfChecks,
-    /** Resolves with the next stop read the stand-in holds. */
     held: () => held.promise,
-    /** Answers every held stop read with the snapshot, and holds the next one anew. */
     releaseHold: () => {
       letGo.resolve();
       letGo = Promise.withResolvers<void>();
@@ -275,7 +226,6 @@ function standIn(
   };
 }
 
-/** The data of every stamp entry in the transcripts under `sessions`, with the file it is in. */
 export async function stamps(
   sessions: string
 ): Promise<{ readonly file: string; readonly data: unknown }[]> {
@@ -293,18 +243,10 @@ export async function stamps(
   return found;
 }
 
-/** The text of every message of a request, as JSON: what a check for the reminder anywhere in a
- *  conversation reads. */
 export function conversationOf(request: Request): string {
   return JSON.stringify(ownMessages(request.body));
 }
 
-/**
- * One session of the Envoy extension from this checkout over `omp --mode rpc`, Dispatch and Envoy
- * on the stand-in, and `extension` beside it when given: its source, written into the case's root.
- * With `twoCopies`, the extension loads twice, the second time through a hard link beside it,
- * which omp and Bun both take for another file.
- */
 async function staleSession(
   cleanup: Cleanup,
   ompBinary: string,
@@ -333,8 +275,6 @@ async function staleSession(
     await writeFile(file, options.extension);
     extensions.push(file);
   }
-  // A run has settled at its terminal agent_end once it served a turn: an earlier run's late end
-  // settles no later prompt.
   let runEnded = Promise.withResolvers<void>();
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
   let commands = 0;
@@ -365,14 +305,12 @@ async function staleSession(
       cleanup
     );
   let rpc = start([]);
-  /** Sends `message` as the next step's prompt without waiting for its run to settle. */
   const sendPrompt = (message: string): void => {
     stand.state.step += 1;
     stand.state.turnsInStep = 0;
     runEnded = Promise.withResolvers<void>();
     rpc.send({ type: "prompt", message });
   };
-  /** Sends `message` as the next step's prompt; resolves once its run has settled. */
   const prompt = (message: string): Promise<void> => {
     sendPrompt(message);
     return settled(
@@ -385,7 +323,6 @@ async function staleSession(
     sessions,
     sendPrompt,
     prompt,
-    /** Sends one RPC command and resolves with its answer's `data`; a refusal throws. */
     command: async (command: Record<string, unknown>): Promise<Record<string, unknown>> => {
       commands += 1;
       const id = `stale-asks-${commands}`;
@@ -401,16 +338,11 @@ async function staleSession(
       }
       return (frame.data ?? {}) as Record<string, unknown>;
     },
-    /** Ends omp and starts it again over the newest session (`--resume`). */
     restart: async () => {
       await rpc.end();
       rpc = start(["--resume", await resumeId(sessions)]);
     },
     end: () => rpc.end(),
-    /** The turns of `step` and its non-`since` open-asks reads, split by where they fell:
-     *  before the first turn (`before`: `before_agent_start`), between the first turn and the
-     *  last (`between`: the stop read and the continuation's `before_agent_start`, when the run
-     *  continued), and after the last turn (`after`: the final stop pass's reads). */
     stepOf: (step: number) => {
       const turns = stand.turns.filter((turn) => turn.step === step);
       const reads = stand.reads.filter((read) => read.step === step && read.kind !== "self-check");
@@ -426,12 +358,10 @@ async function staleSession(
   };
 }
 
-/** Whether `turn` is a continuation the reminder started: its newest message is the reminder. */
 export function isReminder(turn: Turn): boolean {
   return newestMessage(turn.request.body).includes(REMINDER_HEAD);
 }
 
-/** The reminder `turns` continued with, as the request carries it: exactly one of them, the last. */
 export function reminderOf(turns: readonly Turn[]): string {
   expect(turns.map(isReminder)).toEqual([false, true]);
   return newestMessage((turns[1] as Turn).request.body);
