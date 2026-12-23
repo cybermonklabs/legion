@@ -470,6 +470,7 @@ var atCalls = map[SiteKey][]string{
 	{Function: "api.server.judgeDocumentEdit", Form: atCallForm, Ordinal: 2}: append([]string{"docs.Service.ApplyOps",
 		"docs.Service.NamedVersion", "docs.Service.SnapshotVersion", "docs.Ledger.Commit", "graphstore.QueueCaused"}, specFormCarry...),
 	{Function: "api.parentWaitPathAtCall", Form: atCallForm, Ordinal: 1}: {"api.assertNoWaitPath"},
+	{Function: "api.closeMoveAtCall", Form: atCallForm, Ordinal: 1}:      {"api.planBoardMove"},
 	// A close's and a reopen's ask-state writes, their commit, and the form of The Spec their
 	// version's carry judges that version by (specFormCarry; the rest of it is held on PATCH
 	// /api/v2/issues/{key} by issuePatchStops).

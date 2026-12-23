@@ -261,7 +261,7 @@ type rowRead struct {
 	entered map[*node]bool
 }
 
-// walkMode is which of the reader's three walks a writesWalk is.
+// walkMode is which of the reader's four walks a writesWalk is.
 type walkMode int
 
 const (
@@ -276,9 +276,12 @@ const (
 	// runs the methods of a value it is handed (runList) and of each call of an entry, and enters
 	// none of those methods.
 	valueWalk
+	// tablesWalk is the walk of what a later call reads and of what a write sends before it
+	// (laterAtCall), which reads each statement's tables (statementTables) and reports nothing.
+	tablesWalk
 )
 
-// writesWalk is one walk of the reader, of the three its mode names.
+// writesWalk is one walk of the reader, of the four its mode names.
 type writesWalk struct {
 	c     *checker
 	table Census
@@ -334,6 +337,11 @@ type writesWalk struct {
 	// handed is each method of a type of the module, "<type key>.<method>", the walk entered as one
 	// a call outside the module runs of a value it is handed (runHanded).
 	handed map[string]bool
+	// windowed is a function whose own body a tablesWalk walks only between from and to, and
+	// tables what that walk reads of each statement (statementTables).
+	windowed *node
+	from, to token.Pos
+	tables   []statementTables
 }
 
 // writeTables is what every walk of the writes under one checker reads alike, built at its first
