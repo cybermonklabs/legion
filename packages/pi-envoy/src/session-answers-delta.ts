@@ -21,7 +21,6 @@ export function emptyAnswersUpdate(previousText: string | undefined): string {
   return `${header}\n\nNo new or changed items were shown.`;
 }
 
-/** Render unseen versions and identify earlier versions the reader must stop using. */
 export function answersDelta(
   present: readonly AnswersSent[],
   current: CarriedAnswers,
@@ -116,7 +115,6 @@ export function answersDelta(
   for (const [id, item] of known) {
     if (
       !returnedIds.has(id) &&
-      // Dispatch can cut between items sharing the boundary timestamp.
       (cutoff === undefined || (cutoff !== null && item.at > cutoff)) &&
       (Number.isNaN(since) || Number.isNaN(item.at) || item.at >= since)
     ) {

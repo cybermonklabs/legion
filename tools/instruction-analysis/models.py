@@ -81,7 +81,6 @@ def _anthropic_reply(events, name):
                 raise SourceError(f'{name}: invalid message_start')
             message = start
             usage = _usage(start.get('usage'))
-            # Only message_delta provides final output accounting.
             usage.pop('output_tokens', None)
         elif kind == 'content_block_start':
             index, block = event.get('index'), event.get('content_block')
