@@ -379,9 +379,6 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     reorder: (sessionId, index) => views.reorder(sessionId, index),
     resizePanes,
     right,
-    // An empty selection is the left pane's to every reader of it (`active`, `views.show`, a
-    // link's choice of pane), so a focus into the left pane leaves it empty: the first focus into
-    // the only pane, as the page's first press on a control in it, draws the shell no further.
     select: (sessionId) =>
       setSelected((current) => (current === null && sessionId === left ? current : sessionId)),
     share,

@@ -114,7 +114,6 @@ interface ParsedAnswer {
 interface SentBody extends WorkerJob {
   readonly engine: MarkdownEngine;
   readonly key: string;
-  /** The slot of the element that asked for it, where its caller names one. */
   readonly slot: AnswerSlot | undefined;
   readonly markdown: string;
   readonly rawHtml: RawHtml;
@@ -208,9 +207,6 @@ export function setParseDeadline(limitMs = PARSE_TIME_LIMIT_MS): void {
 
 export interface RenderWithEngineOptions {
   readonly keepAPostedParse?: boolean;
-  /** The asking element's place in the cache, the same object on each of its renders: of the
-   *  answers to the texts it asks for, the cache keeps only the one that landed last
-   *  (`AnswerSlot`). Without it every answer is kept. */
   readonly slot?: AnswerSlot;
 }
 

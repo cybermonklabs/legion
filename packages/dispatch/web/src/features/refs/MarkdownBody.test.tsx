@@ -1999,7 +1999,6 @@ describe("A long body parsed in the worker", () => {
       expect(topItems(view.container)).toHaveLength(longItems);
       expect(view.container.textContent).not.toContain("- x");
       expect(fallbackMark(view.container)).toBeNull();
-      // A formatted body waiting on its next parse is no literal text, whatever its pending mark.
       expect(sourceMark(view.container)).toBeNull();
 
       await act(() => worker.answer(1));
@@ -2150,8 +2149,6 @@ describe("A long body parsed in the worker", () => {
     try {
       clock.stepUntil(() => sourceMark(view.container) === "true");
       await clock.land("answer 0", worker.answer(0));
-      // The first batch takes the body's own text out of the element, and its mark with it,
-      // while the rest of the body still arrives.
       expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
       expect(sourceMark(view.container)).toBeNull();
       clock.stepUntil(() => topParagraphs(view.container).length === paragraphs + 1);
@@ -2588,14 +2585,9 @@ describe("A long body parsed in the worker", () => {
     }
   });
 
-  // The first batch of a paint that replaces a body's literal text takes the mark out with that
-  // text. A newer text whose answer is ready at once cuts the paint short: the text comes back,
-  // and the mark with it, until the paint that takes over puts in a batch of its own.
   test("puts the mark back with the literal text when a paint replacing it is cut short", async () => {
     const worker = installFakeParseWorker();
     const first = paragraphBody("A long turn the reader is waiting on");
-    // Short enough to parse on the page, so its answer is ready in the commit that draws it, and
-    // more nodes than one batch, so its paint is sliced too.
     const edited = `A turn edited short\n\n${"y\n\n".repeat(600)}`;
     expect(edited.length).toBeLessThanOrEqual(markdownWorkerThreshold);
     const clock = stepPageTasks();
@@ -2607,8 +2599,6 @@ describe("A long body parsed in the worker", () => {
       expect(firstRepaintBatch(clock, view.container, 0)).toBeLessThan(paragraphs + 1);
       expect(sourceMark(view.container)).toBeNull();
 
-      // Each read of the clock is a slice's budget past the one before, so the paint that takes
-      // over builds one piece in this commit and puts in no batch, as a large body's build does.
       let now = performance.now();
       const clockReads = spyOn(performance, "now").mockImplementation(() => {
         now += 1_000;

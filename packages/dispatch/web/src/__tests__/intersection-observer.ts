@@ -11,11 +11,6 @@ export interface IntersectionControl {
   readonly observed: () => readonly Element[];
   readonly show: (element: Element, placement?: Placement) => void;
   readonly hide: (element: Element) => void;
-  /** Reports `element` as `screens` screen heights beyond the visible edge of `scroller`, the
-   *  element that scrolls it, 0 on the screen: inside an observer whose root is `scroller` and
-   *  whose vertical root margin (a percentage, as `"200% 0px"`) reaches that far. An observer of
-   *  any other root sees the element through `scroller`'s clip, which a root margin does not
-   *  widen, so only on the screen. */
   readonly away: (element: Element, screens: number, scroller: Element) => void;
   readonly restore: () => void;
 }
@@ -27,7 +22,6 @@ export function installIntersectionObserver(): IntersectionControl {
   class ObserverStub {
     readonly targets = new Set<Element>();
     readonly callback: IntersectionObserverCallback;
-    /** How many screens beyond the viewport's edge the observer's root margin reaches. */
     readonly reach: number;
     readonly root: Element | null;
 

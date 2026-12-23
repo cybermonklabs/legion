@@ -383,8 +383,6 @@ interface PreservingPaintJob {
   readonly slices: Generator<SliceYield>;
   readonly inSlices: boolean;
   readonly afterPageBatch: () => void;
-  /** Ends the paint: `failed` where it threw, and `queued` where a newer answer waits to paint
-   *  after it. */
   readonly abandon: (failed: boolean, queued: boolean) => void;
 }
 
@@ -717,7 +715,6 @@ export function useRenderedMarkdown(
         const stop = paintAcrossTasks(
           replaceInSlices(element, parsed, paintEngine, taskComments, beforeAttach),
           () => {
-            // The first batch takes the body it replaces out of the element.
             markSource(false);
             layoutBatch();
           },
@@ -765,7 +762,6 @@ export function useRenderedMarkdown(
         const outlets = paintOutlets(prepared);
         yield;
         reconciling = true;
-        // The reconcile takes literal text out of the element before its first batch.
         markSource(false);
         const kept = yield* reconcileMarkdown(
           element,

@@ -217,8 +217,6 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const [expanded, setExpanded] = useState(true);
   const wordsId = useId();
   return (
-    // The words' size and muted ink, set here so a held block and a formatted body, each a
-    // `.dispatch-markdown` that inherits its size, line height and ink, draw alike.
     <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <DisclosureToggle
         controls={wordsId}
@@ -433,9 +431,6 @@ function AssistantMessage(): ReactNode {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const { deleted, edited } = useCorrection();
   const turn = useTurnKey();
-  // Whether the turn is one of the newest screenful, whose reasoning is drawn near and held only
-  // once the band lets it go; with the key and the running mark above, what its reasoning parts
-  // read of it (`ReasoningTurn`).
   const newest = useAuiState(
     (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
   );
@@ -951,10 +946,6 @@ export function AgentThread({
     storedPending,
     viewport,
   });
-  // The turns near the reader, read only once the reader is placed in the transcript and while
-  // the view is in front, so a first look from the transcript's top marks no turn the reader is
-  // not near; within the scroller, whose screen is the reader's. A turn the reader leaves far
-  // behind is far again (`TURNS_RELEASE`).
   const [turnList, setTurnList] = useState<HTMLDivElement | null>(null);
   const nearTurns = useNearCards(follow.placed && front ? turnList : null, {
     attribute: "data-message-id",

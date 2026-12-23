@@ -714,8 +714,6 @@ test("an opening pause that never releases cannot strand the shared reads", asyn
   }
 });
 
-// The fake clock holds the opening pause's own timer, so only the reader's open surface can
-// send the reads it holds.
 test("a reader's open surface sends the reads an opening pause holds, and later pauses hold none", async () => {
   jest.useFakeTimers();
   try {

@@ -54,15 +54,10 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
 
 export interface LiveFollowControl {
   atEnd: boolean;
-  /** Holds what the viewport shows under its middle, or the top for a reader there, where it
-   *  stands while rows around the reader change height, until the release it returns
-   *  (`holdLine`). */
   holdLine: () => () => void;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
   newCount: number;
-  /** Whether the hook has put the reader at their place in the transcript yet: the live end, or
-   *  the turn they were on. What is near the reader is read from there (`AgentThread.tsx`). */
   placed: boolean;
 }
 
@@ -125,8 +120,6 @@ export function useLiveFollow({
   const previousPages = useRef(historyPages);
   const previousRows = useRef(historyRows);
   const heldAt = useRef<number | null>(null);
-  // The reader's line, which `holdPlace` holds in place of their turn while `holdLine` has holds
-  // out, and how many it has.
   const line = useRef<HeldLine | typeof THE_TOP | null>(null);
   const lineHolds = useRef(0);
   const landing = useRef<Landing>(NO_LANDING);
@@ -487,10 +480,6 @@ export function useLiveFollow({
     }
     const rows = new MutationObserver(() => holdPlace(element));
     rows.observe(element, { characterData: true, childList: true, subtree: true });
-    // A press is the reader acting on the rows, as a fold they press, which must move the rows
-    // under the control they pressed and never the control: the line is taken there, until their
-    // next scroll takes it afresh (`takeLine`). A press on no turn, or a key whose focus has been
-    // scrolled off the screen, is no place of the reader's, and the line stays where it was.
     const pressed = (event: Event) => {
       if (lineHolds.current === 0 || !(event.target instanceof Element)) return;
       const box = element.getBoundingClientRect();

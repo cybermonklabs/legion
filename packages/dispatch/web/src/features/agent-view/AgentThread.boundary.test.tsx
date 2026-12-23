@@ -299,7 +299,6 @@ test("reasoning that streamed is labelled with how long it thought, from the fra
   }
 });
 
-/** Turns enough after a reasoning turn that it is not among the newest screenful. */
 function laterTurns(): KeyedMessage[] {
   return Array.from(
     { length: FIRST_CARDS },
@@ -312,7 +311,6 @@ function laterTurns(): KeyedMessage[] {
   );
 }
 
-/** The reasoning turn's element, once the view watches whether it is near the reader. */
 async function watchedTurn(viewport: IntersectionControl): Promise<Element> {
   const turn = screen.getByTestId("agent-reasoning").closest('[data-message-id="a40"]');
   if (turn === null) throw new Error("the reasoning is in no turn");
@@ -385,8 +383,6 @@ test("the follow hook writes its scroll floor on the thread's spacer, whose heig
         },
       },
     });
-    // A turn that arrives while the reader follows the live end moves them to it, and the floor
-    // keeps that range until the hook reconciles the end.
     view.rerender(<Harness messages={[reasoningTurn(false), ...laterTurns()]} />);
     const floored = [...viewport.children].filter(
       (child) =>
@@ -587,7 +583,6 @@ test("a part whose turn the reader leaves three screens behind stays formatted, 
     expect(reasoningHeld()).toBe(false);
     act(() => viewport.away(turn, 5, scroller));
     expect(reasoningHeld()).toBe(true);
-    // Back inside the band but not near, a part the band let go stays held.
     act(() => viewport.away(turn, 3, scroller));
     expect(reasoningHeld()).toBe(true);
     act(() => viewport.away(turn, 1, scroller));
@@ -612,7 +607,6 @@ test("a turn drawn with no reasoning, then given a part among the newest while f
     if (turn === null) throw new Error("the answer is in no turn");
     await waitFor(() => expect(viewport.observed()).toContain(turn));
 
-    // The turn's reasoning arrives after it was drawn, as the newest turn's does.
     view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
     act(() => viewport.hide(turn));
@@ -623,8 +617,6 @@ test("a turn drawn with no reasoning, then given a part among the newest while f
   }
 });
 
-/** Whether the page draws a held block from now until `stop`: an added element that is one, or
- *  an element that becomes one. */
 function heldBlockDrawn(): { seen: () => boolean; stop: () => void } {
   let seen = false;
   const isHeld = (node: Node) =>
@@ -652,7 +644,6 @@ function heldBlockDrawn(): { seen: () => boolean; stop: () => void } {
   };
 }
 
-/** Whether the reasoning draws its held block in place of its body. */
 function reasoningHeld(): boolean {
   return screen.getByTestId("agent-reasoning").querySelector("[data-markdown-held]") !== null;
 }
@@ -661,7 +652,6 @@ test("a held part whose turn comes near takes the view's own hold on the reader'
   const viewport = installIntersectionObserver();
   const worker = installFakeParseWorker();
   const keeper = spyOn(readersPlace, "keepTheReadersPlace");
-  // Long enough for the parse worker, so the body paints after the commit that swaps it in.
   const words = `Weighing **both** paths.\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
   try {
     render(

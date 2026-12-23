@@ -55,8 +55,6 @@ function box(top: number, height: number): DOMRect {
   };
 }
 
-/** A turn's parts, where a row gives it some: each child carrying the height it is drawn at in
- *  `data-height`, as a reasoning part and the answer under it are. */
 function partsOf(turn: Element): Element[] {
   return [...turn.children].filter((child) => child.hasAttribute("data-height"));
 }
@@ -65,8 +63,6 @@ function heightOf(part: Element): number {
   return Number(part.getAttribute("data-height"));
 }
 
-/** Each turn the viewport draws, with its top under the transcript's `aboveHeight` and its
- *  height: its parts' heights where it has parts, else `TURN_HEIGHT` and what it has `grown`. */
 function turnBoxes(
   viewport: HTMLElement,
   geometry: Geometry
@@ -234,7 +230,6 @@ function Harness({
 interface LiveFollowHarness {
   readonly atEnd: () => boolean;
   readonly count: () => number;
-  /** A hold on the reader's line, as a part that comes near the reader takes one. */
   readonly holdLine: () => () => void;
   readonly jumpToEnd: () => void;
   readonly layout: (change: Partial<Geometry>) => void;

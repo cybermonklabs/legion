@@ -41,20 +41,15 @@ afterEach(() => {
   restoreParseWorker();
 });
 
-/** Reasoning long enough for the parse worker, so its body paints after the commit it mounts in;
- *  each part's its own, since one text is one parse however many parts draw it. */
 function long(lead: string): string {
   return `${lead}\n${"- a step of the reasoning\n".repeat(Math.ceil(markdownWorkerThreshold / 26) + 20)}`;
 }
 
-/** The held part's words, whose first line fits a desktop pane's column and wraps in a phone's. */
 const HELD = long("Held. Its first line runs to seventy characters, so a phone wraps it.");
 
-/** The column a 390 px phone's live view draws its turns in, and a desktop pane's. */
 const PHONE_COLUMN = 362;
 const DESKTOP_COLUMN = 560;
 
-/** `held`, far above the newest screenful, and then 24 turns, the newest of which reasons too. */
 const MESSAGES: ThreadMessageLike[] = [
   { content: [{ text: HELD, type: "reasoning" }], id: "held", role: "assistant" },
   ...Array.from({ length: 23 }, (_, index) => ({
@@ -65,18 +60,14 @@ const MESSAGES: ThreadMessageLike[] = [
   { content: [{ text: long("Newest."), type: "reasoning" }], id: "newest", role: "assistant" },
 ];
 
-/** Whether the parts are open: a fold draws no words, as every reasoning element of the thread. */
 const Open = createContext(true);
 
-/** Whether the session still writes the newest turn. */
 const NewestRunning = createContext(false);
 
 function Part({ text }: { text: string }): ReactNode {
   return useContext(Open) ? <ReasoningBody text={text} /> : null;
 }
 
-/** What the held part's block and the near part's body hold in the commit that first draws the
- *  thread. */
 const firstDraw: { held: string | null; near: string | null }[] = [];
 
 function FirstDraw(): null {
@@ -90,8 +81,6 @@ function FirstDraw(): null {
   return null;
 }
 
-/** A turn as the view draws one: its parts read the turn's key, and only `newest` is one of the
- *  newest screenful. */
 function Turn(): ReactNode {
   const turn = useAuiState((state) => state.message.id);
   const runningNewest = useContext(NewestRunning);
@@ -159,7 +148,6 @@ test("a held part holds the reader's line from its turn coming near until after 
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
 
   try {
-    // The newest turn's part is near from its first draw; the other draws its own text, held.
     await act(() => worker.waitForRequests(1));
     expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
     expect(events).toEqual([]);
@@ -168,15 +156,11 @@ test("a held part holds the reader's line from its turn coming near until after 
     expect(events).toEqual(["hold"]);
     expect(view.container.querySelector("[data-markdown-held]")).toBeNull();
 
-    // The newest part, which drew with no hold, keeps the reader's place across its own late
-    // paint; the worker takes the held part's body next.
     expect(keeper).not.toHaveBeenCalled();
     await act(() => worker.answer(0));
     await waitFor(() => expect(keeper).toHaveBeenCalledTimes(1));
     await act(() => worker.waitForRequests(2));
 
-    // The line is let go only once the follow hook has answered the paint's own mutations, and
-    // the body that formats under it keeps no place of its own.
     const painted = new MutationObserver(() => {
       if (!events.includes("painted")) events.push("painted");
     });
@@ -202,9 +186,6 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
   };
   const view = render(<Thread cards={cards} holdLine={holdLine} />);
   const failure = new Error("The formatted paint failed");
-  // The page's tasks are held only for the failing paint. The render has set the fake worker's
-  // ready task on the real clock, and a clock installed before the first body would step
-  // waitForRequests's flush ticks ahead of that task, so the first body's wait would end empty.
   let clock: PageTasks | undefined;
   try {
     await act(() => worker.waitForRequests(1));
@@ -240,14 +221,8 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     events.push("hold");
     return () => events.push("release");
   };
-  // A list longer than one batch of nodes, which paints across tasks, and a shorter text. Two
-  // other parts have the worker parse both first, so the held part's own frames of them are
-  // answered from the parse cache in their commits, and no worker answer lands, nor steps the
-  // page's tasks, between the sliced paint's start and its failure.
   const sliced = `Sliced.\n${"- a step of the reasoning\n".repeat(400)}`;
   const queued = long("Queued.");
-  // The held part's first text is one no other part of this thread parses, so it shows that text
-  // until its next frame is answered.
   const unparsed = long("Held, and parsed by no other part.");
   const heldAs = (text: string): ThreadMessageLike[] => [
     { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
@@ -256,18 +231,14 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     { content: [{ text: sliced, type: "reasoning" }], id: "newest", role: "assistant" },
   ];
   const view = render(<Thread cards={cards} holdLine={holdLine} messages={heldAs(unparsed)} />);
-  /** Whether `body` begins with `lead` and is drawn formatted, with nothing owed. */
   const formattedAs = (body: Element, lead: string) =>
     body.textContent?.startsWith(lead) === true &&
     !body.matches("[data-markdown-pending], [data-markdown-held], [data-markdown-source]");
-  /** Whether some body that begins with `lead` is drawn formatted. */
   const formatted = (lead: string) =>
     [...view.container.querySelectorAll(".dispatch-markdown")].some((body) =>
       formattedAs(body, lead)
     );
   const failure = new Error("The sliced paint failed");
-  // The page's tasks are held only from the held part's coming near on, so the worker's start and
-  // the two answers that prime the cache run on the real clock.
   let clock: PageTasks | undefined;
   try {
     await act(() => worker.waitForRequests(1));
@@ -287,14 +258,10 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
     const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
     if (body === null) throw new Error("the held part shows no text of its own");
 
-    // The sliced paint stops at its first batch at the latest, so it is still running when the
-    // queued text's frame is answered behind it.
     view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(sliced)} />);
     expect(body).toHaveAttribute("data-markdown-pending", "true");
     view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(queued)} />);
     expect(body.textContent?.startsWith("Queued.")).toBe(false);
-    // The paint's next insert anywhere in the body throws, wherever its first step stopped: the
-    // body's own children, or the list's items.
     const insertBefore = Node.prototype.insertBefore;
     let thrown = false;
     const insert = spyOn(Node.prototype, "insertBefore").mockImplementation(function <
@@ -327,7 +294,6 @@ test("a held part whose sliced first paint fails while a newer answer waits keep
 test("a held part whose turn comes near while the reader's own scroll may still be moving the page keeps its held block until that scroll ends", async () => {
   const worker = installFakeParseWorker();
   const cards = nearCardsStore();
-  // The follow hook's own watch, which the live view always holds.
   const stopWatching = watchTheReadersScroll(() => {});
   const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
 
@@ -339,7 +305,6 @@ test("a held part whose turn comes near while the reader's own scroll may still 
     act(() => cards.cameNear("held"));
     expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
 
-    // Two frames with no scroll end the reader's scroll, and the body swaps in then.
     await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
     await waitFor(() => expect(view.container.querySelector("[data-markdown-held]")).toBeNull());
   } finally {
@@ -371,7 +336,6 @@ test("a newest part the band let go holds the reader's line as its turn comes ba
     act(() => cards.cameNear("newest"));
     expect(events).toEqual(["hold"]);
     expect(held()).toBe(1);
-    // The body draws the parse it was answered before, and lets go after that paint.
     await waitFor(() => expect(events).toEqual(["hold", "release"]));
   } finally {
     view.unmount();
@@ -439,12 +403,10 @@ test("a part whose turn goes far again before its body's formatted paint lets go
 
   act(() => cards.wentFar("held"));
   expect(view.container.querySelectorAll("[data-markdown-held]")).toHaveLength(1);
-  // The release waits a microtask, past the paint's own mutations.
   await act(async () => {});
   expect(out).toBe(0);
   await act(() => worker.answer(0));
   expect(out).toBe(0);
-  // A held part paints no body, so a second release could come only as it unmounts.
   view.unmount();
   expect(out).toBe(0);
 });
@@ -474,8 +436,6 @@ test("a part the reader is in, its turn gone far and brought back near, leaves n
     await act(() => worker.answer(1));
     await waitFor(() => expect(out).toBe(0));
 
-    // The reader selects words of the held part's formatted body, so its turn going far keeps
-    // the body drawn, and coming near again swaps nothing.
     const words = [...view.container.querySelectorAll("p")].find((each) =>
       each.textContent?.startsWith("Held. Its first line")
     );
@@ -506,7 +466,6 @@ test("a held part shows its words in the commit that mounts it, as a near one do
 
   try {
     await act(() => worker.waitForRequests(1));
-    // No frame shows a held part's toggle over an empty block.
     expect(firstDraw).toEqual([{ held: HELD, near: long("Newest.") }]);
   } finally {
     view.unmount();
@@ -540,7 +499,6 @@ test("a part whose turn comes near and goes far again while the worker parses an
     act(() => cards.wentFar("held"));
     expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
 
-    // The worker takes the next body only once it has answered the one it holds.
     await act(() => worker.answer(0));
     await act(() => flushTasks());
     expect(worker.requests.map(({ markdown }) => markdown.split("\n")[0])).toEqual(["Newest."]);
@@ -615,7 +573,6 @@ test("a held block's estimate wraps at the width of the column the thread measur
 
   try {
     await act(() => worker.waitForRequests(1));
-    // The first line wraps in a phone's column.
     const desktop = heldLines(HELD, DESKTOP_COLUMN);
     expect(height()).toBe(`${desktop + 1}lh`);
 
@@ -645,7 +602,6 @@ test("a part whose words changed after its body drew is held again at the estima
     const block = view.container.querySelector("[data-markdown-held]");
     if (block === null) throw new Error("the far part is not held");
     act(() => cards.cameNear("held"));
-    // The body drew 240 px tall in the desktop column.
     block.getBoundingClientRect = () => new DOMRect(0, 0, DESKTOP_COLUMN, 240);
     act(() => cards.wentFar("held"));
     expect(height()).toBe("240px");
