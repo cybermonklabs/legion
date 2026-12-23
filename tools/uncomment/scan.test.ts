@@ -134,6 +134,18 @@ view.dispatch(insert().scrollIntoView());
 box["scrollTop"] = 0;
 `,
   },
+  {
+    path: "fixture-annotations.ts",
+    source: `// Unused comment.
+const label = "example"; // fixture-secret: public fixture metadata.
+// fixture-secret-next-line: public fixture metadata.
+const other = "example";
+`,
+    want: `const label = "example"; // fixture-secret: public fixture metadata.
+// fixture-secret-next-line: public fixture metadata.
+const other = "example";
+`,
+  },
 ];
 
 for (const { path, source, want } of cases) {
@@ -146,6 +158,20 @@ for (const { path, source, want } of cases) {
 
 test("refuses invalid syntax before removing comments", () => {
   expect(() => stripJS("invalid.ts", "const = ; // leave alone\n")).toThrow();
+});
+
+test("keeps JSX comments that separate explicit text children", () => {
+  const jsx = `export const line = (
+  <span>
+    <Recipient /> ·{" "}
+    {/* Biome uses this boundary to keep the explicit space separate. */}
+    {state}
+  </span>
+);
+`;
+  const changed = stripJS("delivery.tsx", `// Remove this heading.\n${jsx}`);
+  expect(changed).toBe(jsx);
+  expect(stripJS("delivery.tsx", changed)).toBe(changed);
 });
 
 test("Bash grammar finds comments around associative array keys", async () => {

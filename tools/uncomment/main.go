@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"syscall"
 )
 
 //go:embed scan.ts
@@ -141,23 +145,24 @@ func run(args []string, stdout io.Writer) error {
 		if err := json.Unmarshal(out, &result); err != nil {
 			return fmt.Errorf("read the Bun scanner result: %w", err)
 		}
-		for name, content := range result.Scripts {
-			mode, ok := modes[name]
-			if !ok {
+		for name := range result.Scripts {
+			if _, ok := modes[name]; !ok {
 				return fmt.Errorf("Bun scanner returned an unrequested path: %q", name)
 			}
-			formatted := []byte(content)
-			if !*check {
-				biome := filepath.Join(cwd, "node_modules", ".bin", "biome")
-				formatted, err = command(cwd, formatted, biome, "format", "--write", "--stdin-file-path", name)
-				if err != nil {
-					return fmt.Errorf("%s: format the result: %w", name, err)
-				}
-				if len(formatted) == 0 && len(content) != 0 {
-					return fmt.Errorf("%s: Biome returned empty output", name)
-				}
+		}
+		if *check {
+			for name, content := range result.Scripts {
+				changes[name] = change{[]byte(content), modes[name]}
 			}
-			changes[name] = change{formatted, mode}
+		} else if len(result.Scripts) > 0 {
+			biome := filepath.Join(cwd, "node_modules", ".bin", "biome")
+			workers := min(len(result.Scripts), 8, runtime.GOMAXPROCS(0))
+			err := formatScripts(context.Background(), cwd, biome, result.Scripts, workers, func(name string, formatted []byte) {
+				changes[name] = change{formatted, modes[name]}
+			})
+			if err != nil {
+				return err
+			}
 		}
 		for _, name := range input.Shell {
 			src := shell[name]
@@ -246,8 +251,58 @@ func scriptPath(path string) bool {
 	}
 }
 
+func formatScripts(parent context.Context, cwd, biome string, sources map[string]string, workers int, save func(string, []byte)) error {
+	ctx, cancel := context.WithCancelCause(parent)
+	defer cancel(nil)
+	slots := make(chan struct{}, workers)
+	var group sync.WaitGroup
+	var lock sync.Mutex
+queue:
+	for name, content := range sources {
+		select {
+		case <-ctx.Done():
+			break queue
+		case slots <- struct{}{}:
+		}
+		if ctx.Err() != nil {
+			<-slots
+			break
+		}
+		group.Go(func() {
+			defer func() { <-slots }()
+			cmd := exec.CommandContext(ctx, biome, "format", "--write", "--stdin-file-path", name)
+			cmd.Env = append(os.Environ(), "RAYON_NUM_THREADS=1")
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			cmd.Cancel = func() error {
+				err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				if errors.Is(err, syscall.ESRCH) {
+					return os.ErrProcessDone
+				}
+				return err
+			}
+			formatted, err := runCommand(cmd, cwd, []byte(content))
+			if err != nil {
+				cancel(fmt.Errorf("%s: format the result: %w", name, err))
+				return
+			}
+			if len(formatted) == 0 && len(content) != 0 {
+				cancel(fmt.Errorf("%s: Biome returned empty output", name))
+				return
+			}
+			lock.Lock()
+			defer lock.Unlock()
+			save(name, formatted)
+		})
+	}
+	group.Wait()
+	return context.Cause(ctx)
+}
+
 func command(dir string, input []byte, name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+	return runCommand(exec.Command(name, args...), dir, input)
+}
+
+func runCommand(cmd *exec.Cmd, dir string, input []byte) ([]byte, error) {
 	cmd.Dir = dir
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
@@ -256,7 +311,7 @@ func command(dir string, input []byte, name string, args ...string) ([]byte, err
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s: %w: %s", filepath.Base(cmd.Path), err, strings.TrimSpace(stderr.String()))
 	}
 	return out, nil
 }

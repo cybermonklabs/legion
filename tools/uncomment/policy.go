@@ -6,16 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/bazelbuild/buildtools/build"
 )
 
 const copiesManifest = "packages/proof-editor/copies/manifest.json"
 
 func protectedSources(cwd string) (map[string]bool, error) {
 	protected := make(map[string]bool)
+	root, err := os.OpenRoot(cwd)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err := protectLockedExtensions(root.FS(), protected); err != nil {
+		return nil, err
+	}
 	raw, err := os.ReadFile(filepath.Join(cwd, copiesManifest))
 	if err == nil {
 		var manifest struct {
@@ -50,6 +61,70 @@ func protectedSources(cwd string) (map[string]bool, error) {
 		}
 	}
 	return protected, nil
+}
+
+func protectLockedExtensions(repo fs.FS, protected map[string]bool) error {
+	data, err := fs.ReadFile(repo, "MODULE.bazel.lock")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var lock struct {
+		ModuleExtensions map[string]json.RawMessage `json:"moduleExtensions"`
+	}
+	if err := json.Unmarshal(data, &lock); err != nil {
+		return fmt.Errorf("read MODULE.bazel.lock: %w", err)
+	}
+	queue := make([]string, 0, len(lock.ModuleExtensions))
+	for key := range lock.ModuleExtensions {
+		label, _, _ := strings.Cut(key, "%")
+		if name, ok := localBazelLabel("", label); ok {
+			queue = append(queue, name)
+		}
+	}
+	for len(queue) != 0 {
+		name := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		if protected[name] {
+			continue
+		}
+		protected[name] = true
+		source, err := fs.ReadFile(repo, name)
+		if err != nil {
+			return fmt.Errorf("read locked Bazel extension input %s: %w", name, err)
+		}
+		tree, err := build.ParseBzl(name, source)
+		if err != nil {
+			return fmt.Errorf("parse locked Bazel extension input %s: %w", name, err)
+		}
+		for _, statement := range tree.Stmt {
+			if load, ok := statement.(*build.LoadStmt); ok {
+				if dep, ok := localBazelLabel(path.Dir(name), load.Module.Value); ok {
+					queue = append(queue, dep)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func localBazelLabel(parent, label string) (string, bool) {
+	label = strings.TrimPrefix(strings.TrimPrefix(label, "@"), "@")
+	if pkg, ok := strings.CutPrefix(label, "//"); ok {
+		dir, file, hasName := strings.Cut(pkg, ":")
+		if !hasName {
+			return "", false
+		}
+		name := path.Join(dir, file)
+		return name, fs.ValidPath(name) && strings.HasSuffix(name, ".bzl")
+	}
+	if file, ok := strings.CutPrefix(label, ":"); ok && parent != "" {
+		name := path.Join(parent, file)
+		return name, fs.ValidPath(name) && strings.HasSuffix(name, ".bzl")
+	}
+	return "", false
 }
 
 func goFixture(path string) bool {

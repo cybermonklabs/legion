@@ -51,6 +51,8 @@ function directive(raw: string, text: string): boolean {
       "jscpd:ignore-",
       "design-allow ",
       "SLOW(",
+      "fixture-secret: ",
+      "fixture-secret-next-line: ",
     ])
   );
 }
@@ -303,6 +305,7 @@ export function stripJS(
   const comments: { start: number; end: number; keep: boolean }[] = [];
   const js = [".js", ".jsx", ".mjs", ".cjs"].some((ext) => path.endsWith(ext));
   const keepsDoc = pragmaStarts(tree);
+  const jsxTextGuards: Array<[start: number, end: number]> = [];
   const reasonLines = new Map<number, number>();
   for (const line of browserReasons) reasonLines.set(line, 1);
   const checksFireEvent = path.startsWith("packages/dispatch/web/src/");
@@ -330,7 +333,11 @@ export function stripJS(
         comments.push({
           start,
           end: stop,
-          keep: header || directive(raw, text) || keepsDoc.has(start),
+          keep:
+            header ||
+            directive(raw, text) ||
+            keepsDoc.has(start) ||
+            jsxTextGuards.some(([open, close]) => open < start && stop < close),
         });
       }
     }
@@ -338,6 +345,23 @@ export function stripJS(
   }
 
   function visit(node: ts.Node) {
+    if (ts.isJsxElement(node) || ts.isJsxFragment(node)) {
+      const visible = node.children.filter(
+        (child) => !(ts.isJsxText(child) && child.text.trim() === "")
+      );
+      for (const [index, child] of visible.entries()) {
+        if (!ts.isJsxExpression(child) || child.expression !== undefined) continue;
+        const guardsSpace = [visible[index - 1], visible[index + 1]].some(
+          (other) =>
+            other &&
+            ts.isJsxExpression(other) &&
+            other.expression &&
+            ts.isStringLiteralLike(other.expression) &&
+            other.expression.text.trim() === ""
+        );
+        if (guardsSpace) jsxTextGuards.push([child.getStart(tree), child.end]);
+      }
+    }
     if (checksReaderPlace) {
       const site = readerPlaceSite(node);
       if (site) reasonLines.set(tree.getLineAndCharacterOfPosition(site.getStart(tree)).line, 1);

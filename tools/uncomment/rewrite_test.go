@@ -2,8 +2,63 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 )
+
+func TestProtectsFilesReadByBazelLock(t *testing.T) {
+	t.Parallel()
+	const tables = `{"moduleExtensions":{"//bazel:extensions.bzl%runtime":{},"@@upstream+//:missing.bzl%other":{}}}`
+	repo := fstest.MapFS{
+		"MODULE.bazel.lock":    {Data: []byte(tables)},
+		"bazel/extensions.bzl": {Data: []byte(`load(":transitive.bzl", "repo")`)},
+		"bazel/transitive.bzl": {Data: []byte(`load("//common:leaf.bzl", "source")`)},
+		"common/leaf.bzl":      {Data: []byte(`source = "input"`)},
+		"common/unused.bzl":    {Data: []byte(`unused = "not hashed"`)},
+	}
+	protected := make(map[string]bool)
+	if err := protectLockedExtensions(repo, protected); err != nil {
+		t.Fatal(err)
+	}
+	if len(protected) != 3 || !protected["bazel/extensions.bzl"] || !protected["bazel/transitive.bzl"] || !protected["common/leaf.bzl"] {
+		t.Fatalf("wrong lockfile digest inputs protected: %v", protected)
+	}
+}
+
+func TestFormatterFailureCancelsAnotherProcess(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	biome := filepath.Join(dir, "biome")
+	const script = `#!/bin/sh
+set -eu
+case "$4" in
+slow.ts) printf 'started\n' > started; sleep 8 & wait ;;
+bad.ts) IFS= read -r marker < started; printf '%s\n' 'deliberate formatter failure' >&2; exit 42 ;;
+*) exit 43 ;;
+esac
+`
+	if err := os.WriteFile(biome, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("mkfifo", filepath.Join(dir, "started")).CombinedOutput(); err != nil {
+		t.Fatalf("make formatter synchronization pipes: %v: %s", err, output)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := formatScripts(ctx, dir, biome, map[string]string{"slow.ts": "1", "bad.ts": "2"}, 2, func(name string, _ []byte) {
+		t.Errorf("saved output from an unsuccessful formatter: %s", name)
+	})
+	if ctx.Err() != nil || err == nil || !strings.Contains(err.Error(), "bad.ts: format the result:") ||
+		!strings.Contains(err.Error(), "deliberate formatter failure") {
+		t.Fatalf("expected the first formatter error before the deadline; got %v (context: %v)", err, ctx.Err())
+	}
+}
 
 func TestGoCommentRemoval(t *testing.T) {
 	t.Parallel()
@@ -223,10 +278,117 @@ thing(
         "a.go",  # keep: required by another rule
     ],
 )
-
 `
 	for _, path := range []string{"BUILD", "BUILD.bazel", "MODULE.bazel", "a.bzl"} {
 		checkRewrite(t, path, src, want)
+	}
+}
+
+func TestStarlarkKeepsCommentUsedByBuildifier(t *testing.T) {
+	t.Parallel()
+	const sorted = `filegroup(
+    name = "sample",
+    srcs = [
+        "a.txt",
+        # Remove this: these inputs already sort in this order.
+        "b.txt",
+    ],
+)
+`
+	const ordered = `filegroup(
+    name = "sample",
+    srcs = [
+        "b.txt",
+        # This line stops Buildifier from reordering the inputs.
+        "a.txt",
+    ],
+)
+`
+	checkRewrite(t, "BUILD.bazel", "# Remove this file description.\n"+ordered, ordered)
+	checkRewrite(t, "BUILD.bazel", sorted, `filegroup(
+    name = "sample",
+    srcs = [
+        "a.txt",
+        "b.txt",
+    ],
+)
+`)
+}
+
+func TestStarlarkDoesNotCreateTwoBlankLines(t *testing.T) {
+	t.Parallel()
+	checkRewrite(t, "BUILD.bazel", `filegroup(name = "first")
+
+# Remove this paragraph.
+
+# keep
+filegroup(name = "second")
+`, `filegroup(name = "first")
+
+# keep
+filegroup(name = "second")
+`)
+	checkRewrite(t, "BUILD.bazel", `filegroup(name = "first")
+
+# Remove this standalone description.
+
+# Remove this description of the next rule.
+# keep
+filegroup(name = "second")
+`, `filegroup(name = "first")
+
+# keep
+filegroup(name = "second")
+`)
+}
+
+func TestStarlarkKeepsBuildifierSortGuardsOutsideLists(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		path   string
+		source string
+		keep   string
+	}{
+		{
+			path: "BUILD.bazel",
+			source: `# Remove this description.
+filegroup(
+    name = "sample",
+    srcs =
+        # Hold the wrapper around the ordered inputs.
+        (["z.txt", "a.txt"]),
+)
+`,
+			keep: "# Hold the wrapper around the ordered inputs.",
+		},
+		{
+			path: "MODULE.bazel",
+			source: `# Remove this description.
+ext = use_extension("//:ext.bzl", "ext")
+
+use_repo(
+    ext,
+    "z",
+    # Repositories from the second group.
+    "a",
+)
+`,
+			keep: "# Repositories from the second group.",
+		},
+	} {
+		t.Run(tt.path, func(t *testing.T) {
+			got, err := rewrite(tt.path, []byte(tt.source))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Contains(got, []byte(tt.keep)) || bytes.Contains(got, []byte("# Remove this description.")) {
+				t.Fatalf("wrong Buildifier comments preserved:\n%s", got)
+			}
+			again, err := rewrite(tt.path, got)
+			if err != nil || !bytes.Equal(got, again) {
+				t.Fatalf("second rewrite differs: %v\n%s", err, again)
+			}
+		})
 	}
 }
 

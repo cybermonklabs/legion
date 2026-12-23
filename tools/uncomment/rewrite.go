@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -196,6 +197,7 @@ func rewriteStarlark(path string, src []byte) ([]byte, error) {
 		return nil, err
 	}
 	var comments []span
+	var parenComments map[int]bool
 	collect := func(c *build.Comments) {
 		for _, list := range [][]build.Comment{c.Before, c.Suffix, c.After} {
 			for _, comment := range list {
@@ -223,16 +225,111 @@ func rewriteStarlark(path string, src []byte) ([]byte, error) {
 			collect(e.End.Comment())
 		case *build.ParenExpr:
 			collect(e.End.Comment())
+			for _, list := range [][]build.Comment{e.Before, e.After, e.Suffix} {
+				for _, comment := range list {
+					if parenComments == nil {
+						parenComments = make(map[int]bool)
+					}
+					parenComments[comment.Start.Byte] = true
+				}
+			}
 		case *build.IfStmt:
 			collect(e.ElsePos.Comment())
 		}
 	})
-	return rewriteHashComments(src, comments, func(_ int, text string) bool {
-		return text == "keep" || begins(text, "gazelle:", "keep:", "buildifier:")
-	}, false), nil
+	removable := removableHashComments(src, comments, func(pos int, text string) bool {
+		return parenComments[pos] || starlarkDirective(text)
+	})
+	if len(removable) == 0 {
+		return src, nil
+	}
+	original := buildifierShape(f)
+	lf, crlf := []byte("\n"), []byte("\r\n")
+	lineCount := bytes.Count(src, lf)
+	windowsLines := lineCount != 0 && lineCount == bytes.Count(src, crlf)
+	try := func(remove []span) ([]byte, bool) {
+		result := erase(src, remove, false, false)
+		tree, err := build.Parse(path, result)
+		if err != nil {
+			return nil, false
+		}
+		formatted := build.FormatWithoutRewriting(tree)
+		if !slices.Equal(original, buildifierShape(tree)) {
+			return nil, false
+		}
+		if windowsLines {
+			formatted = bytes.ReplaceAll(bytes.ReplaceAll(formatted, crlf, lf), lf, crlf)
+		}
+		printed, err := build.Parse(path, formatted)
+		return formatted, err == nil && slices.Equal(original, buildifierShape(printed))
+	}
+	accepted := make([]span, 0, len(removable))
+	result := src
+	var keepSafeRemovals func([]span)
+	keepSafeRemovals = func(group []span) {
+		trial := append(accepted, group...)
+		if next, ok := try(trial); ok {
+			accepted, result = trial, next
+		} else if len(group) > 1 {
+			middle := len(group) / 2
+			keepSafeRemovals(group[:middle])
+			keepSafeRemovals(group[middle:])
+		}
+	}
+	keepSafeRemovals(removable)
+	return result, nil
+}
+
+func starlarkDirective(text string) bool {
+	lower := strings.ToLower(text)
+	return text == "keep" || begins(text, "gazelle:", "keep:") ||
+		strings.Contains(lower, "buildifier:") || strings.Contains(lower, "keep sorted") ||
+		strings.Contains(lower, "do not sort")
+}
+
+type starlarkNode struct {
+	kind  reflect.Type
+	depth int
+	text  string
+}
+
+func buildifierShape(f *build.File) []starlarkNode {
+	build.Rewrite(f)
+	var shape []starlarkNode
+	build.Walk(f, func(n build.Expr, parents []build.Expr) {
+		var text string
+		switch e := n.(type) {
+		case *build.CommentBlock:
+			return
+		case *build.Ident:
+			text = e.Name
+		case *build.LiteralExpr:
+			text = e.Token
+		case *build.StringExpr:
+			text = e.Value
+		case *build.DotExpr:
+			text = e.Name
+		case *build.DefStmt:
+			text = e.Name
+		case *build.BranchStmt:
+			text = e.Token
+		case *build.AssignExpr:
+			text = e.Op
+		case *build.BinaryExpr:
+			text = e.Op
+		case *build.UnaryExpr:
+			text = e.Op
+		}
+		shape = append(shape, starlarkNode{reflect.TypeOf(n), len(parents), text})
+	})
+	return shape
 }
 
 func rewriteHashComments(src []byte, comments []span, directive func(int, string) bool, shell bool) []byte {
+	return erase(src, removableHashComments(src, comments, directive), shell, shell && bytes.Contains(src, []byte("LINENO")))
+}
+
+func removableHashComments(src []byte, comments []span, directive func(int, string) bool) []span {
 	slices.SortFunc(comments, func(a, b span) int { return a.start - b.start })
 	comments = slices.Compact(comments)
 	remove := comments[:0]
@@ -244,7 +341,7 @@ func rewriteHashComments(src []byte, comments []span, directive func(int, string
 		}
 		group := comments[i:j]
 		if slices.ContainsFunc(group, func(s span) bool { return generated(commentText(string(src[s.start:s.end]))) }) {
-			return src
+			return nil
 		}
 		if !slices.ContainsFunc(group, func(s span) bool { return license(commentText(string(src[s.start:s.end]))) }) {
 			for _, s := range group {
@@ -256,7 +353,7 @@ func rewriteHashComments(src []byte, comments []span, directive func(int, string
 		}
 		i = j
 	}
-	return erase(src, remove, shell, shell && bytes.Contains(src, []byte("LINENO")))
+	return remove
 }
 
 func erase(src []byte, comments []span, shell, keepLines bool) []byte {
