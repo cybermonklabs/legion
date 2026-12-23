@@ -1761,6 +1761,7 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 			return false
 		}
 		before := st.Checks[observation.CheckName]
+		beforeApp := st.ChecksByApp[observation.CheckName][observation.AppID]
 		applied := s.marked(byWebhook, func(st *State) bool {
 			return s.applyAttributedCheckRun(st, observation)
 		})(st)
@@ -1771,6 +1772,11 @@ func (s *Store) Record(ctx context.Context, observation contracts.CIObservation)
 				markLog = "dispatch verification run marked"
 			case after.MergeBot:
 				markLog = mergeBotRunMarked
+			}
+		} else if applied && observation.CheckName == checknames.DispatchVerificationCheck {
+			afterApp := st.ChecksByApp[observation.CheckName][observation.AppID]
+			if afterApp.Verification && afterApp.CheckRunID != beforeApp.CheckRunID {
+				markLog = "dispatch verification run marked"
 			}
 		}
 		return applied
@@ -2423,9 +2429,14 @@ func (s *Store) dropForeignVerificationRun(observation contracts.CIObservation) 
 	return true
 }
 
+func verificationWakes(next, previous AppRun) bool {
+	return next.Verification && next.Status == "completed" &&
+		classify(Check{Status: next.Status, Conclusion: next.Conclusion}) != catRunning &&
+		(next.CheckRunID != previous.CheckRunID || next.Status != previous.Status || next.Conclusion != previous.Conclusion)
+}
+
 func (s *Store) wakeForVerificationRun(st *State, next, previous AppRun) {
-	if next.Status != "completed" || classify(Check{Status: next.Status, Conclusion: next.Conclusion}) == catRunning ||
-		(next.CheckRunID == previous.CheckRunID && next.Status == previous.Status && next.Conclusion == previous.Conclusion) {
+	if !verificationWakes(next, previous) {
 		return
 	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
@@ -3225,12 +3236,22 @@ func settlementWakeRunsChanged(current, published State) bool {
 			continue
 		}
 		previous := published.Checks[name]
-		if (check.MergeWindow && previous != check) || verificationWakes(check, previous) {
+		if (check.MergeWindow && previous != check) || verificationWakes(check.appRun(), previous.appRun()) {
 			return true
 		}
 	}
 	for name, check := range published.Checks {
 		if check.MergeWindow && current.Checks[name] != check {
+			return true
+		}
+	}
+	const verification = checknames.DispatchVerificationCheck
+	for app, run := range current.ChecksByApp[verification] {
+		previous := published.ChecksByApp[verification][app]
+		if named := published.Checks[verification]; named.AppID == app {
+			previous = named.appRun()
+		}
+		if verificationWakes(run, previous) {
 			return true
 		}
 	}
