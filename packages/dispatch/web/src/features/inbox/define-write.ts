@@ -157,7 +157,7 @@ async function waitForDefinition(
       let delay = 1_000;
       try {
         const read = await api.getDefinition(pending.id, controller.signal);
-        if (read.state === "defined" || read.state === "failed") return read;
+        if ("state" in read && (read.state === "defined" || read.state === "failed")) return read;
         // A rolling server may not know `state`. A missing state cannot
         // finish a request whose POST already said it was pending.
         if (Date.now() - lastDraft >= 3 * DEFINE_STREAM_QUIET_MS) connection?.abort();
