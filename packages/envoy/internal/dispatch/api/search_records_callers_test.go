@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
-// The real-caller rule (realCallerSQL): GET /api/v1/search-records?real_callers=true keeps the
-// searches of the answerer, of people and of agent sessions, and leaves out every other caller's,
-// and each record's real_caller reads the same predicate.
-
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
 // over one window of 24 hours of searches, each a full search and a keyword-only one: the
 // answerer's; a person's at the browser; a personal token's and the shared token's with
@@ -96,8 +92,6 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	askAs(t, handler, "/api/v1/going/requests", "alice", "Go-http-client/1.1", map[string]any{"words": question, "project": "CALLERS"})
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", "Python-urllib/3.12")
-	// Past every route, so the context holds the viewer the parameters name for the search's
-	// transaction to read (snapshotViewerOf).
 	if _, err := served.runSearch(withHeldViewer(context.Background(), everyProjectViewer), searchorigin.ForAnswerRun(asking), searchParameters{
 		text: "lighthouse keeper", project: "CALLERS", limit: searchDefaultLimit, keywordsOnly: true, who: model.Actor{Kind: "user", ID: "alice"},
 		viewer: everyProjectViewer,
@@ -110,8 +104,6 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	// The 24 hours from the moment the test began, the widest window the route reads, so no search
-	// of the test falls outside it, whatever UTC day it runs across.
 	to := from.Add(searchRecordsWindowMax)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
@@ -144,8 +136,6 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 		for id, item := range items {
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
-			// The time the search waited for its embedding: its embed_wait step where it embedded
-			// beside its read, its embed_us where it embedded before its statement.
 			lessEmbed := stored.TotalUS
 			if wait := slices.IndexFunc(stored.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The page of one priority's issues that the priorities page sends for its first rows, and the
-// limit of it: `advances=<id>&open=true&limit=200&offset=0`.
 const priorityPageRows = 200
 
 // TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex holds a page of one priority's issues to
@@ -67,8 +65,6 @@ func TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex(t *testing.T) {
 	}
 }
 
-// requirePriorityPageRowsFromTheIndex holds the rows of a page of one priority's issues, the plan's
-// `CTE priority_page`, to at most maxRows rows of priority_members read in all.
 func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading, where string, maxRows int) {
 	t.Helper()
 	rows := readingSubplan(t, reading, "CTE priority_page")
@@ -88,8 +84,6 @@ func requirePriorityPageRowsFromTheIndex(t *testing.T, reading forcedPlanReading
 	}
 }
 
-// readingSubplan is the node of reading's plan that begins the subplan named name, a term of the
-// statement's `with` list ("CTE <term>"), and stops the test where the plan has none.
 func readingSubplan(t *testing.T, reading forcedPlanReading, name string) analyzedNode {
 	t.Helper()
 	for _, node := range reading.top.everyNode() {
@@ -101,8 +95,6 @@ func readingSubplan(t *testing.T, reading forcedPlanReading, name string) analyz
 	return analyzedNode{}
 }
 
-// priorityPageAnswer is a paged answer of GET /api/v1/issues with its issues as the route wrote
-// them, so two answers compare by their bytes.
 type priorityPageAnswer struct {
 	Issues    json.RawMessage `json:"issues"`
 	Total     int             `json:"total"`
@@ -111,8 +103,6 @@ type priorityPageAnswer struct {
 	NextAfter string          `json:"next_after"`
 }
 
-// readPriorityPageAnswer reads one page of target as alice, held to 200 OK, and its issues decoded
-// beside it.
 func readPriorityPageAnswer(t *testing.T, handler http.Handler, target string) displaymodel.IssueSummaryPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -237,16 +227,11 @@ func TestAPriorityPageAnswersAsTheGeneralListing(t *testing.T) {
 	}
 }
 
-// priorityPageServers are the two servers a page of one priority's issues is compared on: pages,
-// which sends the page's own statement, and general, which sends the listing's text for every
-// request, each with the trace that reads what it sent.
 type priorityPageServers struct {
 	pages, general          http.Handler
 	pageTrace, generalTrace *speedTrace
 }
 
-// compareWhole holds the complete indexed listing to the independent general statement, with
-// the same byte and order comparison the merge-base checks use and no page cut on either side.
 func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bool) {
 	t.Helper()
 	target := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t", priority, open)
@@ -265,7 +250,6 @@ func (s priorityPageServers) compareWhole(t *testing.T, priority string, open bo
 	holdToAnswer(t, target, "the indexed listing's answer", "the general statement's", got, want)
 }
 
-// pageOf reads target of pages, holds the statement it sent to the page's own, and answers it.
 func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAnswer {
 	t.Helper()
 	response, sent := listingRequest(t, s.pages, s.pageTrace, target)
@@ -275,8 +259,6 @@ func (s priorityPageServers) pageOf(t *testing.T, target string) priorityPageAns
 	return decodeBody[priorityPageAnswer](t, response)
 }
 
-// generalOf reads target of general, holds the statement it sent to the listing's paged text, and
-// answers it.
 func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPageAnswer {
 	t.Helper()
 	response, sent := listingRequest(t, s.general, s.generalTrace, target)
@@ -286,9 +268,6 @@ func (s priorityPageServers) generalOf(t *testing.T, target string) priorityPage
 	return decodeBody[priorityPageAnswer](t, response)
 }
 
-// holdPage fails t unless got, a page the page's own statement answered, is want's, the general
-// text's page at the same place: the same issues in the same bytes, the same total and limit, and
-// a next_after exactly where rows follow the page. It answers got's next_after.
 func holdPage(t *testing.T, target string, got, want priorityPageAnswer, offset int) string {
 	t.Helper()
 	if !bytes.Equal(got.Issues, want.Issues) {
@@ -315,16 +294,12 @@ func holdPage(t *testing.T, target string, got, want priorityPageAnswer, offset 
 	return got.NextAfter
 }
 
-// compareEveryPage compares every page of priority's issues, open ones alone where open, limit at a
-// time: each by offset, the one past the end included, and each by cursor from the first page's
-// next_after until a page answers none, with the general text's page at the same offset.
 func (s priorityPageServers) compareEveryPage(t *testing.T, priority string, open bool, limit int) {
 	t.Helper()
 	base := fmt.Sprintf("/api/v1/issues?advances=%s&open=%t&limit=%d", priority, open, limit)
 	generalAt := map[int]priorityPageAnswer{}
 	var first string
 	total := -1
-	// Every offset of a page that holds issues, and the first past the end, which holds none.
 	for offset := 0; total < 0 || offset < total+limit; offset += limit {
 		target := fmt.Sprintf("%s&offset=%d", base, offset)
 		want := s.generalOf(t, target)
@@ -353,9 +328,6 @@ func (s priorityPageServers) compareEveryPage(t *testing.T, priority string, ope
 	t.Logf("%s: %d pages of %d issues by offset and by cursor answer as the listing's text", base, walked, total)
 }
 
-// compareTheTail compares the last tail issues of priority's issues one at a time: the page at the
-// offset tail rows before the end, and each page after it by cursor until a page answers none, with
-// the general text's page at the same offset.
 func (s priorityPageServers) compareTheTail(t *testing.T, priority string, tail int) {
 	t.Helper()
 	base := fmt.Sprintf("/api/v1/issues?advances=%s&limit=1", priority)
@@ -430,8 +402,6 @@ func TestAPriorityPageRefusesAnAfterItCannotAnswer(t *testing.T) {
 		refuse(handler, refusal)
 	}
 
-	// A filled store admits the valid cursor, not the unfilled server's refusal
-	// (priorityPageAfterUnserved).
 	fillPriorityMembers(t, database)
 	paging, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database})
 	target := "/api/v1/issues?advances=ref-p&limit=50&after=" + cursor

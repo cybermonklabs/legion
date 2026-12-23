@@ -192,7 +192,6 @@ func requestServedOpenAPI(t *testing.T, handler http.Handler, query, encoding st
 	for _, tag := range tags {
 		request.Header.Add("If-None-Match", tag)
 	}
-	// The recorder reads the original body, with no transparent decompression.
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response

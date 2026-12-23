@@ -32,8 +32,7 @@ func TestEveryReadServesATreeAtTheDepthBound(t *testing.T) {
 		depth    int
 		status   int
 		versions int
-		// stored writes the tree into the stored history rather than through a browser peer.
-		stored bool
+		stored   bool
 	}{
 		{name: "at the bound", depth: pmdoc.MaxTreeDepth, status: http.StatusOK, versions: 2},
 		{name: "past the bound", depth: pmdoc.MaxTreeDepth + 1, status: http.StatusConflict, versions: 1, stored: true},

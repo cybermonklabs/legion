@@ -13,18 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Review round 1 of this change: a retired document takes no new text (docs' joinLiveWrite refuses a
-// live write into it), and a comment thread anchored in one stays a thread. Its resolve, its
-// reopen, the edit of one of its comments and a reply to it change the thread's own rows and write
-// nothing into the retired document: the thread's margin record reads the retirement under the
-// document owner's lock and skips the document (docs.Service.ProjectMark, retiredUnderOwnerLock),
-// so no version and no live update is written. A reword of a block ask whose block is in a retired
-// document, a named version of a retired document and its rebuild are refused as an edit of that
-// document is, and write nothing.
-
-// retiredThread is one thread of a retiredThreads fixture: the document it is anchored in, the
-// thread's root comment, the route a reply to it posts on, and what the document held of its
-// writes once it was retired.
 type retiredThread struct {
 	what       string
 	document   string
@@ -33,8 +21,6 @@ type retiredThread struct {
 	written    versionsAndUpdates
 }
 
-// versionsAndUpdates is what a document holds of its writes: how many versions, and its live
-// history, each stored update's version and digest in order, which a rebuild replaces whole.
 type versionsAndUpdates struct {
 	versions int
 	history  string
@@ -52,8 +38,6 @@ func readDocumentWrites(t *testing.T, database *store.Store, artifactID string) 
 	return written
 }
 
-// unwritten holds that what, a write a retired document took no part of, left the document
-// artifactID the versions and the live history it held before.
 func unwritten(t *testing.T, database *store.Store, artifactID, what string, before versionsAndUpdates) {
 	t.Helper()
 	if after := readDocumentWrites(t, database, artifactID); after != before {
@@ -62,12 +46,6 @@ func unwritten(t *testing.T, database *store.Store, artifactID, what string, bef
 	}
 }
 
-// retiredThreads is a server holding three comment threads, each anchored on a quote of a document
-// that was retired once the thread was written: an issue's notes.md, the same issue's decisions.md,
-// and a project document. The decisions step retires a decisions.md through docs.RetireDocument,
-// which retireTestDocument runs as well, as
-// TestAnAnswerToAnAskWhoseRowNamesARetiredDecisionsDocumentIsTakenAndWritesItNoVersion retires one.
-// Each thread's root is alice's, and resolved before the retirement where resolved says.
 type retiredThreads struct {
 	handler  http.Handler
 	database *store.Store
@@ -114,9 +92,6 @@ func newRetiredThreads(t *testing.T, resolved bool) retiredThreads {
 	return fixture
 }
 
-// taken holds that action answered want on thread, and that the thread's retired document holds
-// the versions and the live history it held before. It answers whether the action answered want,
-// so a test goes on with the other threads past one that failed.
 func (f retiredThreads) taken(t *testing.T, thread retiredThread, action string, want int, response *httptest.ResponseRecorder) bool {
 	t.Helper()
 	if response.Code != want {
@@ -128,7 +103,6 @@ func (f retiredThreads) taken(t *testing.T, thread retiredThread, action string,
 	return true
 }
 
-// commentRow is the comment row id as the store holds it: whether it is resolved, and its body.
 func (f retiredThreads) commentRow(t *testing.T, id string) (bool, string) {
 	t.Helper()
 	var resolved bool
@@ -244,9 +218,6 @@ func TestARewordOfABlockAskInARetiredDocumentIsRefusedAsAnEditOfItIs(t *testing.
 	}
 }
 
-// retiredRefusal is one write a retired document refuses: what it is, the route it posts on with
-// its body, the document, the 409 code it answers, and what the test
-// does just before the request (nil for nothing).
 type retiredRefusal struct {
 	what, route   string
 	body          map[string]any
@@ -255,8 +226,6 @@ type retiredRefusal struct {
 	beforeRequest func()
 }
 
-// refusedOnRetired holds that each write answered its 409 and left its retired document the
-// versions and the live history it held.
 func refusedOnRetired(t *testing.T, handler http.Handler, database *store.Store, writes []retiredRefusal) {
 	t.Helper()
 	for _, write := range writes {

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The name a trace's faults give the capped count of a search's transaction.
 const searchCountName = "the capped count"
 
 // A search of the present runs every statement of its transaction but its capped count, the bm25
@@ -98,8 +97,6 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 		}
 	})
 
-	// The control: #10155's scope, the 16 MB set with the transaction's settings, as the keyword
-	// search of one project ran it. The reading must see the transaction at 16 MB.
 	t.Run("control: 16 MB for the whole transaction", func(t *testing.T) {
 		tx, err := served.beginSearchScan(ctx, append(oneProject.readScan(searchKeywordScan), searchCountWorkMem), searchStatementBound)
 		if err != nil {

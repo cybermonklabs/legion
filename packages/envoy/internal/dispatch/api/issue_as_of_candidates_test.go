@@ -25,26 +25,13 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// issueRowAtCutSelect is issueRowWithProgressStatementAtCut's text with progress as the lateral that
-// counts the issue's children: issueRowSelect with the other arguments
-// issueRowWithProgressStatementAtCut passes it. requireTheRowAtCutArguments holds those arguments to
-// issueRowWithProgressStatementAtCut's.
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)
 }
 
-// mainIssueRowStatementAtCut is main's issue row statement for a read at a cut, before Bind: the
-// row at a cut built with main's children count, which builds the state of every issue at the cut
-// to count the few whose parent is the issue. That count is mainIssueProgressLateral
-// (issue_list_equality_test.go), main's issueProgressLateral held letter for letter as an oracle:
-// a copy, not the package's own issueProgressLateral, so main's side does not move with the
-// package's text.
 var mainIssueRowStatementAtCut = issueRowAtCutSelect(mainIssueProgressLateral)
 
-// requireTheRowAtCutArguments fails t unless issueRowAtCutSelect, given this change's children
-// count, is issueRowWithProgressStatementAtCut letter for letter, so main's row statement at a cut differs from
-// this change's in the children count alone.
 func requireTheRowAtCutArguments(t *testing.T) {
 	t.Helper()
 	if issueRowAtCutSelect(issueProgressLateralAtCut) != issueRowWithProgressStatementAtCut {
@@ -53,42 +40,26 @@ func requireTheRowAtCutArguments(t *testing.T) {
 	}
 }
 
-// The three reads of an issue at a cut that both tests compare and measure, by name.
 const (
 	cutChildrenRead = "children"
 	cutRowRead      = "row"
 	cutBlockedRead  = "blocked-by"
 )
 
-// cutReadForm is the three statements of an issue's read at a cut that build the state of
-// candidate issues, before Bind or bound to a cut: the children with their rollup, the issue's own
-// row with its ancestors and its count of children, and the keys of the issues whose links name it
-// as blocked by.
 type cutReadForm struct {
 	children, row, blocks string
 }
 
-// at is each of the form's statements bound to cut.
 func (f cutReadForm) at(t testing.TB, cut asof.Cut) cutReadForm {
 	t.Helper()
 	return cutReadForm{children: boundAtCut(t, f.children, cut), row: boundAtCut(t, f.row, cut), blocks: boundAtCut(t, f.blocks, cut)}
 }
 
-// mainCutReads are main's statements: the present texts issueChildrenStatement and
-// issueBlocksStatement are main's, unchanged, and main's row at a cut is
-// mainIssueRowStatementAtCut. candidateCutReads are this change's.
 var (
 	mainCutReads      = cutReadForm{children: issueChildrenStatement, row: mainIssueRowStatementAtCut, blocks: issueBlocksStatement}
 	candidateCutReads = cutReadForm{children: issueChildrenStatementAtCut, row: issueRowWithProgressStatementAtCut, blocks: issueBlocksStatementAtCut}
 )
 
-// issueBlocksStatementAtCutKeepingLaterMatches is the wrong variant of ao-bounded:
-// issueBlocksStatementAtCut with its candidate read on public.events, the table, in place of the
-// events that Bind shadows, so its candidates also keep each whole-issue event after the cut that
-// names the issue. It builds the state at the cut of every such issue, and the issue_links shadow's
-// own target_key still decides the answer, so it answers what main's statement answers. Spliced
-// fails the test where issueBlocksStatementAtCut does not read events once, or where the splice
-// changes nothing.
 func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	t.Helper()
 	return explaintest.Spliced(t, issueBlocksStatementAtCut, explaintest.Part{
@@ -96,7 +67,6 @@ func issueBlocksStatementAtCutKeepingLaterMatches(t testing.TB) string {
 	})
 }
 
-// boundAtCut is statement with the shadows at cut in front of it (asof.Bind).
 func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 	t.Helper()
 	bound, err := asof.Bind(statement, cut)
@@ -106,8 +76,6 @@ func boundAtCut(t testing.TB, statement string, cut asof.Cut) string {
 	return bound
 }
 
-// cutRows runs statement, bound to a cut or sent as written, with key on the pool under a context
-// that carries no cut, so the pool sends it as given, and answers every column of every row.
 func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, key)
@@ -129,8 +97,6 @@ func cutRows(t testing.TB, database *store.Store, statement, key string) [][]any
 	return answer
 }
 
-// rowTexts is each row of answer as text, every column of it, in the statement's order: how two
-// statements' answers are compared here.
 func rowTexts(answer [][]any) []string {
 	texts := make([]string, len(answer))
 	for index, values := range answer {
@@ -139,8 +105,6 @@ func rowTexts(answer [][]any) []string {
 	return texts
 }
 
-// firstColumn is the first column of each row of answer as text, sorted: the keys of a children
-// answer, or the URLs of an external links answer.
 func firstColumn(answer [][]any) []string {
 	values := []string{}
 	for _, row := range answer {
@@ -150,7 +114,6 @@ func firstColumn(answer [][]any) []string {
 	return values
 }
 
-// blockedKeys is the keys of a blocked-by answer, its one row's array, sorted.
 func blockedKeys(t testing.TB, answer [][]any) []string {
 	t.Helper()
 	if len(answer) != 1 || len(answer[0]) != 1 {
@@ -168,8 +131,6 @@ func blockedKeys(t testing.TB, answer [][]any) []string {
 	return keys
 }
 
-// cutIssueRow is the issue row statement's answer for key, scanned as the read scans it, and false
-// where it answers no row: an issue that did not exist at the cut.
 func cutIssueRow(t testing.TB, database *store.Store, statement, key string) (model.Issue, model.IssueProgress, bool) {
 	t.Helper()
 	issue, progress, err := scanIssueRow(database.Pool.QueryRow(context.Background(), statement, key))
@@ -182,7 +143,6 @@ func cutIssueRow(t testing.TB, database *store.Store, statement, key string) (mo
 	return issue, progress, true
 }
 
-// childrenCount is the done and total children progress counts, 0 and 0 where it counts none.
 func childrenCount(progress model.IssueProgress) (int, int) {
 	if progress.Children == nil {
 		return 0, 0
@@ -190,8 +150,6 @@ func childrenCount(progress model.IssueProgress) (int, int) {
 	return progress.Children.Done, progress.Children.Total
 }
 
-// requireSameAnswers reports, through Errorf alone so that a control can be run through it
-// (explaintest.RequireControlFails), where got, one read's rows as text, are not want, main's.
 func requireSameAnswers(tb testing.TB, read string, got, want []string) {
 	tb.Helper()
 	if !slices.Equal(got, want) {
@@ -200,8 +158,6 @@ func requireSameAnswers(tb testing.TB, read string, got, want []string) {
 	}
 }
 
-// createAtCutIssue creates an issue of project titled title, with fields besides, through the
-// handler, and answers its key.
 func createAtCutIssue(t *testing.T, handler http.Handler, project, title string, fields map[string]any) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title}
@@ -209,9 +165,6 @@ func createAtCutIssue(t *testing.T, handler http.Handler, project, title string,
 	return asOfIssue(t, handler, body).Key
 }
 
-// cutAfterSettling finishes what the writes so far left running (settle) and answers a cut at the
-// database's clock, waiting until the clock is past it, so every write the test sends afterwards
-// is stamped after the cut.
 func cutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.Cut {
 	t.Helper()
 	settle()
@@ -220,23 +173,6 @@ func cutAfterSettling(t *testing.T, database *store.Store, settle func()) asof.C
 	return cut
 }
 
-// cutWorld is ao-same's issues, written through the handler, and its three cuts, each taken with
-// writes before and after it, so each case below happens before one cut and after another:
-//   - the subject, with a child whose subtree is three levels deep (child, grandchild,
-//     greatGrandchild), one of whose leaves is closed between the first and second cuts
-//     (closedGrandchild);
-//   - a child moved to newParent between the first and second cuts (movedFirst) and one between
-//     the second and third (movedSecond), a child closed between the first and second (closed), a
-//     child added between the first and second (added), and one after the third (late);
-//   - the subject's own links: blocked by firstBlocker before the first cut, by both blockers from
-//     the second, and by secondBlocker alone from the third; and its external links, changed
-//     between the first and second cuts and after the third;
-//   - the issues whose links name it as blocked by: one of another tree and another project
-//     (otherTree, under otherRoot), whose link is removed after the third cut; one whose link is
-//     removed between the first and second cuts (unlinkedAfter); one whose link is removed before
-//     the first (unlinkedBefore); one whose link is added between the first and second
-//     (linkedAfter); and an issue created between the second and third cuts with the link
-//     (createdAfter).
 type cutWorld struct {
 	cuts                                                 [3]asof.Cut
 	subject, newParent                                   string
@@ -248,12 +184,8 @@ type cutWorld struct {
 	createdAfter                                         string
 }
 
-// cutWorldLinks are the subject's external links, each URL unique, as issue_external_links_url
-// requires.
 var cutWorldLinks = [...]string{"https://github.com/owner/repo/pull/101", "https://github.com/owner/repo/pull/102"}
 
-// keys is every issue of the world: the subject, each child, the moved children's old and new
-// parents, the blockers and the blocked issues, and the issues created after a cut.
 func (w cutWorld) keys() []string {
 	return []string{
 		w.subject, w.newParent, w.child, w.grandchild, w.greatGrandchild, w.closedGrandchild,
@@ -262,7 +194,6 @@ func (w cutWorld) keys() []string {
 	}
 }
 
-// writeCutWorld writes the world through the handler and takes its three cuts.
 func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, settle func()) cutWorld {
 	t.Helper()
 	const project, otherProject = "AOSM", "AOSX"
@@ -327,12 +258,6 @@ func writeCutWorld(t *testing.T, handler http.Handler, database *store.Store, se
 	return w
 }
 
-// cutWorldExpected is what the world's reads answer at one cut: the children of the issues whose
-// children change or stand three levels deep, by parent, the issues whose links name each blocker
-// and the subject as blocked by, the subject's external links, its own blockers and its children
-// counts, the rollup of the child with the three-level subtree (done and total, the child itself
-// among them, as the walk starts at it), and the issues no row answers, since they were created
-// after the cut.
 type cutWorldExpected struct {
 	children                    map[string][]string
 	blocks                      map[string][]string
@@ -341,7 +266,6 @@ type cutWorldExpected struct {
 	subtreeDone, subtreeTotal   string
 }
 
-// expected is what the world's reads answer at each of its cuts.
 func (w cutWorld) expected() [3]cutWorldExpected {
 	sorted := func(keys ...string) []string { return slices.Sorted(slices.Values(keys)) }
 	return [3]cutWorldExpected{{
@@ -415,8 +339,6 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	for index, cut := range w.cuts {
 		name := fmt.Sprintf("cut %d (%s)", index+1, cut)
 		candidates := candidateCutReads.at(t, cut)
-		// answered is this change's rows at the cut, by read and by issue, which the checks of the
-		// concrete answers below read.
 		answered := map[string]map[string][][]any{}
 		for _, read := range []struct{ name, statement string }{
 			{cutRowRead, candidates.row},
@@ -478,14 +400,11 @@ func TestTheIssueReadAtACutAnswersWhatMainsStatementsAnswered(t *testing.T) {
 	}
 }
 
-// cutBulkTemplate is what every row a cutBulk writes copies from an issue event the handler wrote:
-// its actor, its notify and its payload, as JSON text.
 type cutBulkTemplate struct {
 	actor, payload string
 	notify         bool
 }
 
-// readCutBulkTemplate is the first issue.updated the handler wrote.
 func readCutBulkTemplate(t *testing.T, database *store.Store) cutBulkTemplate {
 	t.Helper()
 	var template cutBulkTemplate
@@ -497,20 +416,10 @@ func readCutBulkTemplate(t *testing.T, database *store.Store) cutBulkTemplate {
 	return template
 }
 
-// cutBulkState is one whole-issue event of each issue of a cutBulk: when it was written (at), and
-// the parent and the blocked_by its payload names. Each is a SQL expression of n, the issue's
-// number: a timestamptz, a text or null::text, and a text[] or null::text[].
 type cutBulkState struct {
 	at, parent, blocked string
 }
 
-// cutBulk is issues the test writes straight into issues, events and issue_links, in the shapes the
-// server writes them: count issues of project numbered from first, each keyed project-n, each with
-// states, its whole-issue events oldest first (an issue.created, then issue.updated), seq 1 up.
-// Each event's payload is the template's with key, parent, blocked_by and title set; the issue's
-// row holds the newest state's parent and the title, created_at the first event's time, updated_at
-// the newest's and last_seq the newest seq; and issue_links holds the newest state's blocked_by,
-// each link written at that state's time.
 type cutBulk struct {
 	project      string
 	first, count int
@@ -518,7 +427,6 @@ type cutBulk struct {
 	states       []cutBulkState
 }
 
-// keys is the key of each issue the bulk writes.
 func (b cutBulk) keys() []string {
 	keys := make([]string, b.count)
 	for index := range keys {
@@ -527,15 +435,11 @@ func (b cutBulk) keys() []string {
 	return keys
 }
 
-// write writes the bulk in one transaction.
 func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemplate) {
 	t.Helper()
 	key := `'` + b.project + `-' || n`
 	series := fmt.Sprintf(` from generate_series(%d, %d) n`, b.first, b.first+b.count-1)
 	newest := b.states[len(b.states)-1]
-	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
-	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
-	// keys the triggers would have passed it, and writes the rows they would have written.
 	statements := cutBulkInsert(cutBulkStatement{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 		b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
@@ -558,14 +462,11 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	runCutBulk(t, database, fmt.Sprintf("write %d issues of %s from %d", b.count, b.project, b.first), statements)
 }
 
-// cutBulkStatement is one statement of cutBulk.write with its arguments.
 type cutBulkStatement struct {
 	text      string
 	arguments []any
 }
 
-// runCutBulk runs statements in one transaction of database's, committed after the last; what names
-// the write in a failure.
 func runCutBulk(t *testing.T, database *store.Store, what string, statements []cutBulkStatement) {
 	t.Helper()
 	ctx := t.Context()
@@ -584,18 +485,6 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []c
 	}
 }
 
-// cutBulkInsert is cutBulk.write's insert of a bulk's issues, insert being the statement and keys an
-// SQL text[] of the issues' keys, between disabling and re-enabling the insert triggers. The
-// deferred task_progress_owe_issues trigger would leave pending events that prevent ALTER TABLE
-// from re-enabling the triggers (55006). The bulk's issues hold no spec, and the measured reads
-// do not use task_progress_owed.
-//
-// The insert trigger of meaning_vectors would queue each issue that already holds an embedded window
-// (meaning_vectors_queue_owner_if_source), which it learns by reading every issue window there is,
-// since its predicate's `or` keeps the primary key from answering it: one read of a growing table an
-// issue, thousands of them a bulk. cutBulkOwnerRepairs runs once instead, where the trigger would
-// have run, right after the insert. TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues runs
-// these same statements.
 func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	return []cutBulkStatement{
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
@@ -607,27 +496,19 @@ func cutBulkInsert(insert cutBulkStatement, keys string) []cutBulkStatement {
 	}
 }
 
-// cutBulkOwnerRepairs is the statement cutBulk.write runs right after its insert, in place of the
-// meaning_vectors_issue_insert trigger it turns off, over the issues the SQL text[] keys names.
-// TestTheBulkIssueInsertQueuesTheOwnerRepairsItsTriggerQueues holds it to what the trigger queues.
 func cutBulkOwnerRepairs(keys string) string {
 	return `select public.meaning_vectors_queue_owner_if_source('issue', e.id) from public.embeddings e
 		where e.kind = 'issue' and e.id = any(` + keys + `) and e.embedding is not null and e.model is not null`
 }
 
-// groupParent is the parent of issue n of a bulk of project from first: each run of ten issues is
-// one tree, its first issue the root, the parent of the other nine.
 func groupParent(project string, first int) string {
 	return fmt.Sprintf(`case when (n - %d) %% 10 = 0 then null else '%s-' || (n - (n - %d) %% 10) end`, first, project, first)
 }
 
-// nextBlocker is the blocked_by of issue n of a bulk of project from first to last: the next
-// issue of the bulk, the last issue's the first.
 func nextBlocker(project string, first, last int) string {
 	return fmt.Sprintf(`array['%s-' || case when n = %d then %d else n + 1 end]`, project, last, first)
 }
 
-// boundedStep is a reading of ao-bounded, after what each step wrote.
 type boundedStep int
 
 const (
@@ -639,7 +520,6 @@ const (
 	boundedSteps
 )
 
-// boundedStepNames name each reading as the log does.
 var boundedStepNames = [boundedSteps]string{
 	"before the noise",
 	"after ten times as many issues and events, none of which the reads answer",
@@ -648,22 +528,17 @@ var boundedStepNames = [boundedSteps]string{
 	"after the candidates moved away and unlinked before the cut",
 }
 
-// boundedRead is one statement of a form of ao-bounded, bound to the cut, with the shared blocks it
-// read at each step and the plan it read them by, whose outline a broken bound prints.
 type boundedRead struct {
 	name, text string
 	blocks     [boundedSteps]float64
 	plans      [boundedSteps]json.RawMessage
 }
 
-// boundedForm is the statements ao-bounded measures under one name: this change's three, main's
-// three, or the wrong variant's blocked-by read.
 type boundedForm struct {
 	name  string
 	reads []*boundedRead
 }
 
-// newBoundedForm is the three statements of form, bound to the cut, measured under name.
 func newBoundedForm(name string, form cutReadForm) *boundedForm {
 	return &boundedForm{name: name, reads: []*boundedRead{
 		{name: cutChildrenRead, text: form.children},
@@ -672,7 +547,6 @@ func newBoundedForm(name string, form cutReadForm) *boundedForm {
 	}}
 }
 
-// read is the form's read of name, or nil where it has none.
 func (f *boundedForm) read(name string) *boundedRead {
 	for _, read := range f.reads {
 		if read.name == name {
@@ -682,17 +556,12 @@ func (f *boundedForm) read(name string) *boundedRead {
 	return nil
 }
 
-// boundedLimits is what ao-bounded's bounds are computed from: N and M, the issues the inline and
-// the TOASTed steps add, T, the shared blocks of one read that detoasts each of the M payloads once,
-// and the candidates of the children and row reads and of the blocked-by read before and after the
-// proportional step.
 type boundedLimits struct {
 	n, m                               int
 	toast                              float64
 	childCandidates, blockedCandidates [2]int64
 }
 
-// boundedBound is one of ao-bounded's bounds.
 type boundedBound int
 
 const (
@@ -702,15 +571,6 @@ const (
 	proportionalBound
 )
 
-// hold reports through Errorf, and logs, each of bounds that read, one statement of the form
-// named form, breaks; it logs each reading it holds, with its bound, whether it holds or not:
-//   - noise: after the noise, the read grows by at most 20% and by at most 100 blocks over the
-//     reading before it;
-//   - inline: after the N issues, the children read and the row grow by at most 20% and 100 blocks,
-//     and the blocked-by read by at most 2N + 10;
-//   - toasted: after the M issues, the blocked-by read grows by at most T + 2M + 10;
-//   - proportional: after the candidates, each read is at most before × (candidates after /
-//     candidates before) × 1.25 + 10.
 func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bounds ...boundedBound) {
 	tb.Helper()
 	growth := func(step boundedStep, limit float64, rule string) {
@@ -759,55 +619,30 @@ func (l boundedLimits) hold(tb testing.TB, form string, read *boundedRead, bound
 	}
 }
 
-// boundedSeedIssues is how many unrelated issues, each with its whole-issue event and its link, the
-// database holds before the first reading: enough that every index the reads use and the bulk
-// writes grow is two levels deep already, a root over leaves. A fixture so small that each index
-// fits one page grows a level when ten times as many rows land, which costs a block a probe and is
-// not the cost measured; at ten times this, every such index stays two levels deep.
 const boundedSeedIssues = 3000
 
-// boundedIndexes are the indexes ao-bounded requires two levels deep before its first reading,
-// whatever the plans read: the newest state of each issue, the issues by key, the candidates by
-// parent and by blocked_by.
 var boundedIndexes = []string{"events_issue_state", "issues_pkey", "events_issue_parent", "events_issue_blocked_by"}
 
-// boundedRig is ao-bounded's database, the subject and the world around it at the cut, and the
-// forms it measures.
 type boundedRig struct {
-	t        *testing.T
-	database *store.Store
-	cut      asof.Cut
-	template cutBulkTemplate
-	// subject is the issue read; otherRoot is the root of another tree of its project, which the
-	// moved-away candidates move to.
-	subject, otherRoot string
-	// children are the subject's children at the cut, and blockedBy the issues whose links name it
-	// as blocked by then, each sorted.
-	children, blockedBy []string
-	// candidates is this change's three statements, main main's three, and wrong the wrong
-	// variant's blocked-by read.
+	t                       *testing.T
+	database                *store.Store
+	cut                     asof.Cut
+	template                cutBulkTemplate
+	subject, otherRoot      string
+	children, blockedBy     []string
 	candidates, main, wrong *boundedForm
-	// indexes are the pages of each index the reads use, on a table the bulk writes, at the first
-	// reading.
-	indexes map[string]boundedIndex
+	indexes                 map[string]boundedIndex
 }
 
-// forms is the forms the rig measures, this change's, main's and the wrong variant's, in that
-// order.
 func (r *boundedRig) forms() []*boundedForm {
 	return []*boundedForm{r.candidates, r.main, r.wrong}
 }
 
-// boundedIndex is an index's table and its size in pages.
 type boundedIndex struct {
 	table string
 	pages int64
 }
 
-// writeBoundedWorld writes ao-bounded's subject and its world through the handler and takes the cut:
-// a subject with three children, one with a subtree three levels deep and one closed, and three
-// issues blocked by it, one of another tree of its project, one of another project, and one a root
-// of its own.
 func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store, settle func()) *boundedRig {
 	t.Helper()
 	const project, otherProject = "AOBD", "AOBX"
@@ -838,11 +673,6 @@ func writeBoundedWorld(t *testing.T, handler http.Handler, database *store.Store
 	return rig
 }
 
-// settleTables vacuums and analyzes the tables the bulk writes, as the step's "analyzes the
-// tables": the analyze gives the planner the new rows, and the vacuum leaves autovacuum nothing to
-// do while the readings run, so none of them sees a visibility map or statistics that changed
-// under it, and counts the rows of the events' TOAST table exactly (disable_page_skipping, so it
-// reads every page).
 func (r *boundedRig) settleTables() {
 	r.t.Helper()
 	if _, err := r.database.Pool.Exec(r.t.Context(), `vacuum (analyze, disable_page_skipping) issues, events, issue_links`); err != nil {
@@ -850,14 +680,11 @@ func (r *boundedRig) settleTables() {
 	}
 }
 
-// toastRows is the row count of the events' TOAST table as the last vacuum counted it: the test's
-// role may not read the pg_toast schema.
 func (r *boundedRig) toastRows() int64 {
 	r.t.Helper()
 	return countRows(r.t, r.database, `select coalesce(t.reltuples, 0)::bigint from pg_class c left join pg_class t on t.oid = c.reltoastrelid where c.oid = 'events'::regclass`)
 }
 
-// payloadSizes is the smallest and the largest pg_column_size of the payloads of the events of keys.
 func (r *boundedRig) payloadSizes(keys []string) (int64, int64) {
 	r.t.Helper()
 	var least, most int64
@@ -869,8 +696,6 @@ func (r *boundedRig) payloadSizes(keys []string) (int64, int64) {
 	return least, most
 }
 
-// candidateCount is how many issues have a whole-issue event at or before the cut that names the
-// subject as parent (parent) or as a blocked_by target.
 func (r *boundedRig) candidateCount(parent bool) int64 {
 	r.t.Helper()
 	names := `payload->'blocked_by' @> jsonb_build_array($1::text)`
@@ -881,9 +706,6 @@ func (r *boundedRig) candidateCount(parent bool) int64 {
 		r.subject, r.cut.Time())
 }
 
-// sharedBlocks is the shared blocks, hit and read, of the top node of statement's plan under
-// EXPLAIN (ANALYZE, BUFFERS) with arguments, a custom plan made for their values, run once to warm
-// and then measured, and that plan.
 func sharedBlocks(t testing.TB, database *store.Store, statement string, arguments ...any) (float64, json.RawMessage) {
 	t.Helper()
 	explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, statement, nil, arguments...)
@@ -892,10 +714,6 @@ func sharedBlocks(t testing.TB, database *store.Store, statement string, argumen
 	return top.SharedHitBlocks + top.SharedReadBlocks, plan
 }
 
-// measure reads every form's statements at step, logging each reading, and holds their answers:
-// this change's and the wrong variant's are main's, and this change's are the subject's children,
-// its children count and the issues blocked by it at the cut. At the first step it also records the
-// size of each index the plans read on a table the bulk writes.
 func (r *boundedRig) measure(step boundedStep) {
 	t := r.t
 	t.Helper()
@@ -940,7 +758,6 @@ func (r *boundedRig) measure(step boundedStep) {
 	}
 }
 
-// indexSizes is the table and the pages of each index of names on a table the bulk writes.
 func (r *boundedRig) indexSizes(names []string) map[string]boundedIndex {
 	r.t.Helper()
 	rows, err := r.database.Pool.Query(r.t.Context(), `
@@ -967,10 +784,6 @@ func (r *boundedRig) indexSizes(names []string) map[string]boundedIndex {
 	return indexes
 }
 
-// requireTwoLevels fails the test where an index the reads use on a table the bulk writes was one
-// level deep at the first reading and the bulk grew it, or where an index of boundedIndexes was:
-// a btree or GIN index of four pages or more has split, so a root stands over its leaves (page 0 is
-// the metapage, and the first split adds a leaf and a new root).
 func (r *boundedRig) requireTwoLevels() {
 	t := r.t
 	t.Helper()
@@ -1059,10 +872,6 @@ func TestTheIssueReadAtACutReadsBlocksInProportionToItsCandidates(t *testing.T) 
 	t.Logf("before the noise the database holds %d issues and %d events", issues, events)
 	rig.measure(beforeTheNoise)
 
-	// The noise: a third of the issues in another project, a third in other trees of the subject's
-	// project, each in trees of ten and blocked by another of its bulk, and a third parented to the
-	// subject only after the cut; the first two thirds take as many more events as ten times the
-	// events need.
 	noiseIssues, noiseEvents := int(10*issues), int(10*events)
 	otherProjects, otherTrees := noiseIssues/3, noiseIssues/3
 	createdUnder := (noiseIssues - otherProjects - otherTrees) / 2

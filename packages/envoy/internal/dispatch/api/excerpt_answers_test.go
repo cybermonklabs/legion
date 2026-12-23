@@ -22,17 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// excerptRouteAnswer is one references route's answer: its HTTP status, the queried node and the
-// edges it listed (Edges on /api/v1/references, Items on /api/v2/references).
 type excerptRouteAnswer struct {
 	Status int
 	Node   model.GraphNode
 	Edges  []model.GraphEdge
 }
 
-// readBothReferencesRoutes reads GET /api/v1/references and GET /api/v2/references with the same
-// query as login, and requires both routes to answer the same status, the same edges and the same
-// excerpts.
 func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, query url.Values) excerptRouteAnswer {
 	t.Helper()
 	encoded := query.Encode()
@@ -78,8 +73,6 @@ func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, 
 	return excerptRouteAnswer{Status: v1Resp.Code, Node: v1.Node, Edges: v1.Edges}
 }
 
-// withHiddenDocument reserves the document refKey and every block node of it for alice while fn
-// runs, then restores project visibility so subsequent writes run on normal nodes.
 func withHiddenDocument(t *testing.T, database *store.Store, refKey string, fn func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -97,8 +90,6 @@ func withHiddenDocument(t *testing.T, database *store.Store, refKey string, fn f
 	fn()
 }
 
-// createExcerptTargetIssue creates a fresh issue in project, bypassing the near-copy gate so a
-// single test can hold many targets in one project.
 func createExcerptTargetIssue(t *testing.T, handler http.Handler, project, title string) model.Issue {
 	t.Helper()
 	return createdIssue(t, fmt.Sprintf("create target issue %q in %s", title, project), createIssueUnder(t, handler, project, title, "", nil))
@@ -136,8 +127,6 @@ func readArtifactRefRows(t *testing.T, database *store.Store, artifactID string)
 	return out
 }
 
-// readExcerptFreshness is the version reference_excerpt_freshness holds for artifactID, nil where
-// it holds no row.
 func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string) *int {
 	t.Helper()
 	var version int
@@ -177,8 +166,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		return createExcerptTargetIssue(t, handler, "CORE", fmt.Sprintf("Target %d %s", targetCount, label))
 	}
 
-	// assertMention reads both references routes as alice (who sees all) and, with the citing
-	// document reserved for alice when citingRefKey is non-empty, as bob (who may not see it).
 	assertMention := func(stage, toRef, citingRefKey, wantNodeKind, wantArtifactID, wantBlockID, wantExcerptText string) {
 		t.Helper()
 		query := url.Values{"to": {toRef}, "kind": {"mentions"}}
@@ -244,11 +231,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		}
 	}
 
-	// State 1: a target no document mentions (no edge).
 	unmentioned := newTarget("unmentioned")
 	assertMention("unmentioned target", "dispatch://"+unmentioned.Key, "", "", "", "", "")
 
-	// State 2, 3, 4: recorded mention, version changing no excerpt, version changing excerpt.
 	tSmall := newTarget("small")
 	smallRef := "dispatch://" + tSmall.Key
 	smallText1 := "The plan lives in " + smallRef + " today."
@@ -264,7 +249,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v1 stored row = %+v, want version 1 and text %q", row, smallText1)
 	}
 
-	// State 3: version that changes no excerpt (same text, stamp stays at 1, freshness moves to 2).
 	uploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText1+"\n\nAnother uncited paragraph.\n")
 	assertMention("version changing no excerpt (v2)", smallRef, notes.RefKey, "block", notes.ID, wantBlock1, smallText1)
@@ -275,7 +259,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v2 freshness = %v, want 2", fresh)
 	}
 
-	// State 4: version that changes the excerpt (new text, stamp and freshness move to 3).
 	uploadDocument(t, handler, owner, "notes.md",
 		"# Notes\n\n"+smallText3+"\n\nAnother uncited paragraph.\n")
 	wantBlock3 := blockIDsByText(t, handler, notes.ID)[smallText3]
@@ -287,11 +270,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("notes v3 stored row = %+v, want version 3 and text %q", row, smallText3)
 	}
 
-	// State 5 (and State 2's artifact mentions edge): an upload of a version over 2,000 blocks.
-	// Before its drains, no block_refs exist and excerpt_version is null, so the routes list the
-	// document's artifact mentions edge with the document's name; after excerpt reconciliation
-	// (before block index), the routes serve the artifact mentions edge with the block's text;
-	// after the block-index pass, the routes list the block edge with the block's text.
 	tLargeKeep := newTarget("large-keep")
 	tLargeEdit := newTarget("large-edit")
 	largeKeepRef := "dispatch://" + tLargeKeep.Key
@@ -308,12 +286,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if indexed := blockIndexVersion(t, database, heavy.ID); indexed != nil {
 		t.Fatalf("large upload indexed blocks at %d, want nil (deferred past %d)", *indexed, itemsOverTheBlockBound)
 	}
-	// Before drains: artifact mentions edge with the document's name.
 	assertMention("large upload before drains (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 	assertMention("large upload before drains (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, "", "heavy.md")
 
-	// After excerpt reconciliation (before block index): recorded mention as an artifact mentions
-	// edge serving its block's text from refs.StoredExcerpts.
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 		t.Fatalf("reconcile large upload excerpts = %d, %v; want 1", docsRec, err)
 	}
@@ -326,7 +301,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("recorded artifact mention after excerpt reconciliation (keep)", largeKeepRef, heavy.RefKey, "artifact", heavy.ID, keepBlock, largeKeepText)
 	assertMention("recorded artifact mention after excerpt reconciliation (edit)", largeEditRef, heavy.RefKey, "artifact", heavy.ID, editBlock, largeEditBefore)
 
-	// After block-index pass: block edge with the block's text.
 	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
 		t.Fatalf("reconcile large upload block index = %+v, %v; want 1 document", tick, err)
 	}
@@ -334,10 +308,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("large upload after drains (keep)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large upload after drains (edit)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditBefore)
 
-	// State 6: an edit of a document over 2,000 blocks through POST /api/v1/artifacts/{id}/edits.
-	// The edit renders and records in its own request: new text right after it, nothing owed
-	// (DriftedExcerptsAt lists no document), the row whose cut changed is stamped at the edit's
-	// version (2) while the unchanged row keeps its stamp (1), and freshness moves to 2.
 	editedLarge := editDocument(t, handler, heavy.ID, map[string]any{
 		"ops":     []map[string]any{{"op": "replace", "find": "Initial passage", "with": "Edited passage"}},
 		"summary": "Edit one cited paragraph of a large document",
@@ -363,20 +333,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("large edit freshness = %v, want 2", fresh)
 	}
 
-	// State 7: an unrendered upload (identical markdown replacement), before and after its drains.
-	// The identical upload owes the document's excerpts in one row (reference_excerpt_owed), leaves
-	// its mention row's stamp as it was, and leaves its block index owed. The test deletes version
-	// 1's block_refs first, so the routes list the document's artifact mentions edge across the
-	// upload: the document's name while the document is owed, the block's text after the excerpt
-	// reconciliation, and the block edge after the block-index pass.
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key
 	unrenderedText := "Unrendered line cites " + unrenderedRef + "."
 	sameDoc := uploadDocument(t, handler, owner, "same.md", "# Same\n\n"+unrenderedText+"\n").Artifact
 	sameMarkdown := versionText(t, database, sameDoc.ID, 1)
-	// Remove block_refs from v1 so the artifact mentions edge itself is exposed across the
-	// unrendered v2 upload (before drains: document name; after excerpt reconciliation: block text;
-	// after block index: block edge).
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, sameDoc.ID); err != nil {
 		t.Fatalf("clear block_refs before unrendered upload: %v", err)
 	}
@@ -403,10 +364,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	requireIndexedAt(t, database, sameDoc.ID, 2)
 	assertMention("unrendered upload after drains", unrenderedRef, sameDoc.RefKey, "block", sameDoc.ID, sameBlock, unrenderedText)
 
-	// State 8: a deleted target block. Before the target block is deleted, alice sees the citing
-	// block's mention and bob does not (citing document hidden). Once a new version removes the
-	// target block, an unpinned read of that block answers 404 on both routes, and a pinned read
-	// (@v1) answers 200 with pin.state="removed" and no edges for either reader.
 	cited := uploadDocument(t, handler, owner, "cited.md", "# Cited\n\nThe cited passage.\n\nKeep this passage.\n").Artifact
 	citedBlockID := blockIDsByText(t, handler, cited.ID)["The cited passage."]
 	if citedBlockID == "" {
@@ -438,12 +395,6 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		}
 	})
 
-	// State 9: a document behind its latest version, built as
-	// TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled builds it: edited through
-	// POST /api/v1/artifacts/{id}/edits so its live text holds the new text, block_refs deleted so
-	// heldByABlock admits the document's artifact mentions edge, and both the mention row and the
-	// freshness row set back to the earlier version. Read before MarkStaleExcerpts (older text),
-	// after it (document's name), and after excerpt reconciliation (new text).
 	tBehind := newTarget("behind")
 	behindRef := "dispatch://" + tBehind.Key
 	behindOld := "The older plan is " + behindRef + "."
@@ -479,16 +430,13 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 		t.Fatalf("set behind.md freshness back to v1: %v", err)
 	}
 
-	// Before MarkStaleExcerpts: artifact mentions edge with the older text.
 	assertMention("behind latest version before MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, *prevRow.BlockID, behindOld)
 
-	// After MarkStaleExcerpts: artifact mentions edge falling back to the document's name.
 	if marked, err := refs.MarkStaleExcerpts(ctx, database.Pool); err != nil || marked != 1 {
 		t.Fatalf("MarkStaleExcerpts = %d, %v; want 1", marked, err)
 	}
 	assertMention("behind latest version after MarkStaleExcerpts", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, "", "behind.md")
 
-	// After reconciliation: artifact mentions edge with the new text.
 	if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 		t.Fatalf("ReconcileReferenceExcerpts for behind.md = %d, %v; want 1", docsRec, err)
 	}
@@ -584,7 +532,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		holder := createExcerptTargetIssue(t, handler, "OPS", "Document owner")
 		owner := "/api/v1/issues/" + holder.Key
 
-		// CORE-1 does not exist yet when the document is created through the upload route.
 		const targetKey = "CORE-1"
 		targetRef := "dispatch://" + targetKey
 		citedLine := "Track " + targetKey + " closely."
@@ -594,7 +541,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("before %s exists, refs = %+v, want none", targetKey, rows)
 		}
 
-		// Create CORE-1; the mention is still absent before RebuildAll.
 		created := createExcerptTargetIssue(t, handler, "CORE", "Future target")
 		if created.Key != targetKey {
 			t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
@@ -603,8 +549,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after %s created and before RebuildAll, refs = %+v, want none", targetKey, rows)
 		}
 
-		// RebuildAll inserts the mention owed (excerpt_version null) with no source_seq, and
-		// writes refs alone (no block_refs for the bare key).
 		if _, err := refs.RebuildAll(ctx, database.Pool, testOrigins); err != nil {
 			t.Fatalf("refs.RebuildAll: %v", err)
 		}
@@ -620,8 +564,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after RebuildAll, source_seq = %d, want nil", *rebuiltRow.Seq)
 		}
 
-		// Right after RebuildAll, inbound read lists the document's own artifact edge (no
-		// block_refs holds CORE-1), and a ?since= read does not list it (source_seq is null).
 		inbound := readBothReferencesRoutes(t, handler, "alice", url.Values{"to": {targetRef}, "kind": {"mentions"}})
 		if len(inbound.Edges) != 1 || inbound.Edges[0].Node.Kind != "artifact" || inbound.Edges[0].Node.ID != doc.ID {
 			t.Fatalf("after RebuildAll inbound edges = %#v, want 1 artifact edge from %s", inbound.Edges, doc.ID)
@@ -635,7 +577,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			},
 			func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 
-		// Excerpt reconciliation records the owed mention.
 		if docsRec, _, err := service.ReconcileReferenceExcerpts(ctx); err != nil || docsRec != 1 {
 			t.Fatalf("ReconcileReferenceExcerpts after RebuildAll = %d, %v; want 1", docsRec, err)
 		}
@@ -647,9 +588,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after reconciliation source_seq = %d, want still nil", *afterReconcile.Seq)
 		}
 
-		// Upload a rendered version 2 that edits only the uncited paragraph, leaving the mention's
-		// excerpt as it was. The upload appends artifact.version and queues refs.QueueStamp, which
-		// stamps that row's source_seq.
 		uploadDocument(t, handler, owner, "notes.md",
 			"# Notes\n\n"+citedLine+"\n\nUncited paragraph two.\n")
 		v2EventID := latestArtifactEventID(t, database, holder.Key, "artifact.version", doc.ID, 2)
@@ -661,9 +599,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			t.Fatalf("after version 2 excerpt_version = %v, want 1 (unchanged)", afterV2.Version)
 		}
 
-		// After version 2, a ?since= read before its event lists the target once, through the
-		// block edge of the block holding the bare key (inserted by v2's in-request block index
-		// and stamped with v2's event), in place of the document's mention (heldByABlock).
 		holdingBlock := blockIDsByText(t, handler, doc.ID)[citedLine]
 		if holdingBlock == "" {
 			t.Fatalf("notes.md v2 missing block holding %q", citedLine)
@@ -721,7 +656,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("large document in refs_forms_owed = %v (%v), want true", formsOwed, err)
 			}
 
-			// Create CORE-1; mention is still absent before the drain runs.
 			created := createExcerptTargetIssue(t, handler, "CORE", "Future target")
 			if created.Key != targetKey {
 				t.Fatalf("created target key = %q, want %q", created.Key, targetKey)
@@ -730,8 +664,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after %s created and before drain, refs = %+v, want none", targetKey, rows)
 			}
 
-			// The drain indexes v1, records its excerpt and publishes the previously absent
-			// mention at the event the drain's own transaction appends.
 			if drain.formsPass {
 				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
@@ -776,8 +708,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
 			}
 
-			// Next rendered version leaving the mention's excerpt as it was (edit the uncited
-			// paragraph through POST /api/v1/artifacts/{id}/edits, which renders at any size).
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
 				"summary": "Edit uncited paragraph",
@@ -792,8 +722,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 	}
 }
 
-// assertReadyArtifactMentionStamp audits the artifact row itself, not an inbound block edge that
-// can hide it.
 func assertReadyArtifactMentionStamp(t *testing.T, database *store.Store, document, target, text string, version int, event int64) {
 	t.Helper()
 	row, ok := readArtifactRefRows(t, database, document)[refs.Target{Kind: "issue", ID: target}]

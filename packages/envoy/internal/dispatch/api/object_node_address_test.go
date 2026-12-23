@@ -104,13 +104,8 @@ func TestADocumentMadeWhereAnOrphanedNodeStandsStatesItGoneThenLive(t *testing.T
 	}
 }
 
-// laterNodeState is a state a later release marks a node with, such as a requirement's proposed,
-// which this build never writes.
 const laterNodeState = "proposed"
 
-// markNodeState writes the node kind/id at state, as a later release's build marks a node: the
-// store's own writer moving the state, which states it in one tuple, at the sentinel, since the mark
-// is no event of the node's: a later release's state write states it so.
 func markNodeState(t *testing.T, database *store.Store, kind, id, state string) {
 	t.Helper()
 	ctx := context.Background()
@@ -207,12 +202,7 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 		answered <- dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
 			map[string]any{"name": "Scratch.md"}, "alice")
 	}()
-	// The create's own owner lock, which every upload takes before its owner check (issueStatus
-	// under lockIssue): a document settlement queues on the issue's owner lock too, and is never
-	// taken for the create, since no settlement runs on the document service's unmoved clock.
 	waitForLockWait(t, database, `%public.owner_lock(%`, answered)
-	// The create's transaction has begun. The removal states the node gone at its own time and
-	// deletes the row, as the removal of a release before this one does, then commits.
 	goneAt, err := graphstore.StatementTime(ctx, removal, graphstore.KindArtifact, first.RefKey)
 	if err != nil {
 		t.Fatalf("read the removal's time: %v", err)
@@ -260,8 +250,6 @@ func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {
 	requireProjectsComplete(t, database)
 }
 
-// removeAsAnEarlierBuild removes the untouched document as a build before this one does
-// (earlierBuildRemoval), failing the test where it cannot.
 func removeAsAnEarlierBuild(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
 	if err := earlierBuildRemoval(context.Background(), database, artifactID); err != nil {
@@ -269,10 +257,6 @@ func removeAsAnEarlierBuild(t *testing.T, database *store.Store, artifactID stri
 	}
 }
 
-// earlierBuildRemoval removes the untouched document as a build before this one does, in one
-// transaction: the document's owner lock first, as every writer of the store takes it
-// (events.LockOwnerRows, the order a settlement of the document takes it in), then the rows that
-// removal took away (deleteArtifactRows), and no node written.
 func earlierBuildRemoval(ctx context.Context, database *store.Store, artifactID string) error {
 	return pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		artifact, err := loadArtifactRowByID(ctx, tx, artifactID)
@@ -292,14 +276,6 @@ func earlierBuildRemoval(ctx context.Context, database *store.Store, artifactID 
 	})
 }
 
-// removeBesideASettlement removes the untouched document as an earlier build does while a
-// transaction holds what a settlement of it takes, in the store's lock order: the issue's owner
-// lock, then the document's revision fence row (document_block_versions), and then, once the
-// removal waits, the document's own row `for key share`, as a version's insert checks its foreign
-// key. The removal must wait at the issue's owner lock, so the settlement's last step takes nothing
-// the removal holds; it then commits, and the removal finishes. It waits for the removal's backend
-// to wait on a lock, failing at once should the removal finish first, and then for the removal to
-// finish; each wait's one bound is the test binary's deadline (testwait.Until, testwait.Receive).
 func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifactID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -314,8 +290,6 @@ func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifac
 	if tag, err := settlement.Exec(ctx, `select 1 from document_block_versions where artifact_id = $1::uuid for no key update`, artifactID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("take the document's revision fence as a settlement does: %d row(s), %v", tag.RowsAffected(), err)
 	}
-	// The removal runs on a connection of its own, so the wait read is its own and never a
-	// background settlement's queued on the same row.
 	remover := storetest.SingleConnection(t, database)
 	var pid uint32
 	if err := remover.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
@@ -349,9 +323,6 @@ func removeBesideASettlement(t *testing.T, database *store.Store, issue, artifac
 	}
 }
 
-// clearAndDeleteArtifact runs, in tx, the statements the removal of an untouched document ran in
-// the releases before this one to take its rows away (deleteArtifactRows), failing the test where
-// one fails.
 func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID string) {
 	t.Helper()
 	artifact, err := loadArtifactRowByID(ctx, tx, artifactID)
@@ -363,12 +334,6 @@ func clearAndDeleteArtifact(t *testing.T, ctx context.Context, tx pgx.Tx, artifa
 	}
 }
 
-// earlierBuildRemovalStatements are, in their order, the statements the removal of an untouched
-// document ran in the releases before this one, whose delete keeps the row and marks it: the rows
-// of the document that its artifact row's own delete would leave behind or be refused by, the
-// reference rows package refs kept for it, and the artifact row, which cascades the keys that do.
-// This build runs none of them; the tests here play that removal with them, as a release before
-// this one serves it while a release rolls.
 var earlierBuildRemovalStatements = []string{
 	`delete from artifact_versions where artifact_id = $1`,
 	`delete from doc_updates where artifact_id = $1`,
@@ -385,8 +350,6 @@ var earlierBuildRemovalStatements = []string{
 	`delete from artifacts where id = $1`,
 }
 
-// deleteArtifactRows runs, in tx, the statements the removal of an untouched document ran in the
-// releases before this one (earlierBuildRemovalStatements).
 func deleteArtifactRows(ctx context.Context, tx pgx.Tx, artifact model.Artifact) error {
 	for _, statement := range earlierBuildRemovalStatements {
 		if _, err := tx.Exec(ctx, statement, artifact.ID); err != nil {
@@ -396,7 +359,6 @@ func deleteArtifactRows(ctx context.Context, tx pgx.Tx, artifact model.Artifact)
 	return nil
 }
 
-// requireProjectsComplete fails unless the project census names no row or node incomplete.
 func requireProjectsComplete(t *testing.T, database *store.Store) {
 	t.Helper()
 	incomplete, err := graphcensus.ProjectComplete(context.Background(), database.Pool)
@@ -408,11 +370,6 @@ func requireProjectsComplete(t *testing.T, database *store.Store) {
 	}
 }
 
-// waitForLockWait waits until a session of database waits on a lock at a statement matching the
-// LIKE pattern like, which the call whose answer answered carries must queue at, and fails the
-// test at once should that call answer first: it then took no lock there, and the row proves
-// nothing. Its one bound is the test binary's deadline (testwait.Until), whose failure prints the
-// count of waiting sessions last read.
 func waitForLockWait(t *testing.T, database *store.Store, like string, answered <-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("a session to wait on a lock at %q (the sessions waiting there)", like), func() (int, bool) {

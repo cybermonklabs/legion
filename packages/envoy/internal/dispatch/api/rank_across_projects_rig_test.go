@@ -1,9 +1,5 @@
 package api
 
-// The rig of TestRankAcrossProjects (rank_across_projects_test.go): a test server whose statements
-// a trace records and can hold, the issues it files at chosen ranks, and the checks of the one order
-// and of the events a move appends.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// crossRankTrace records the statements of each request marked with crossRankMark, with the
-// backend that ran each, and holds the first one pause matches at its end until the test lets it
-// go: the barrier that stops a write between two of its statements.
 type crossRankTrace struct {
 	mu         sync.Mutex
 	statements []crossRankStatement
@@ -105,7 +98,6 @@ func (r *crossRankTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 
 func (r *crossRankTrace) Release() { r.release.Do(func() { close(r.released) }) }
 
-// of is every statement the request name sent, in order.
 func (r *crossRankTrace) of(name string) []crossRankStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -126,8 +118,6 @@ type crossRankRig struct {
 	trace    *crossRankTrace
 }
 
-// newCrossRankRig is a test server whose statements trace records, so a barrier can watch the
-// backend of the request it holds (txBackend); a nil trace records without holding any statement.
 func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	t.Helper()
 	if trace == nil {
@@ -137,8 +127,6 @@ func newCrossRankRig(t *testing.T, trace *crossRankTrace) *crossRankRig {
 	return &crossRankRig{t: t, h: h, db: db, projects: map[string]bool{}, trace: trace}
 }
 
-// txBackend is the backend of the latest transaction the marked request name began, 0 before it
-// began one: the one a lock it waits for is waited on, its retry's or its separate wait's included.
 func (r *crossRankTrace) txBackend(name string) uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -151,9 +139,6 @@ func (r *crossRankTrace) txBackend(name string) uint32 {
 	return pid
 }
 
-// awaitBehind waits for the request name's transaction to queue behind a lock holder holds
-// (storetest.QueuedBehind on that request's own backend), and fails the test at once where the
-// request answers first: it never waited there.
 func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	return testwait.Until(r.t, name+" to queue behind the held lock", func() (uint32, bool) {
@@ -174,8 +159,6 @@ func (r *crossRankRig) awaitBehind(holder pgx.Tx, name string, answer <-chan *ht
 	})
 }
 
-// issue files an issue of project and sets its rank and its creation time, the second ordinal
-// of 2026: two issues of one ordinal tie on created_at, and their keys order them.
 func (r *crossRankRig) issue(project, rank string, ordinal int) string {
 	r.t.Helper()
 	if !r.projects[project] {
@@ -260,8 +243,6 @@ func crossRankPlace(after, before string) map[string]any {
 	return map[string]any{"rank": place}
 }
 
-// send serves one marked request on a goroutine of its own, bounded by ctx, and answers its
-// recorder on the channel it returns.
 func (r *crossRankRig) send(ctx context.Context, name, method, target string, body any) <-chan *httptest.ResponseRecorder {
 	r.t.Helper()
 	request := newDispatchRequest(r.t, method, target, body, "alice").WithContext(crossRankMark(ctx, name))
@@ -283,9 +264,6 @@ func (r *crossRankRig) move(moved, after, before string) *httptest.ResponseRecor
 	return response
 }
 
-// events holds that every issue whose rank changed since before got exactly one issue.updated
-// with its new rank, its whole row and its parent chain as its ancestors ([] for a root), the moved
-// issues naming no cause and every other naming one of them, with changed rank alone.
 func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 	r.t.Helper()
 	old, changed := map[string]string{}, map[string]string{}
@@ -343,8 +321,6 @@ func (r *crossRankRig) events(before crossRankSnapshot, moved ...string) {
 	}
 }
 
-// chain is the parent chain of the issue key, parent first up to the root, read a link at a time
-// from parent_key, so it is no copy of the walk the server runs.
 func (r *crossRankRig) chain(key string) []string {
 	r.t.Helper()
 	chain := []string{}
@@ -361,7 +337,6 @@ func (r *crossRankRig) chain(key string) []string {
 	}
 }
 
-// rankKey is project's board rank key, hashtext('issue-rank:' || project).
 func (r *crossRankRig) rankKey(project string) int64 {
 	r.t.Helper()
 	var key int64
@@ -371,8 +346,6 @@ func (r *crossRankRig) rankKey(project string) int64 {
 	return key
 }
 
-// holdRankKey takes project's board rank key in a transaction of the test's, rolled back at the
-// end of the test unless the test ends it first.
 func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
@@ -386,7 +359,6 @@ func (r *crossRankRig) holdRankKey(project string) pgx.Tx {
 	return tx
 }
 
-// holdOwners takes the owner locks of keys in a transaction of the test's.
 func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(context.Background())
@@ -404,14 +376,10 @@ func (r *crossRankRig) holdOwners(keys ...string) pgx.Tx {
 	return tx
 }
 
-// crossRankKeyLock matches a board rank key's lock in this test's own database: advisory locks
-// are per database, and other tests' databases share the server.
 const crossRankKeyLock = `locktype = 'advisory' and objsubid = 1
 	and database = (select oid from pg_database where datname = current_database())
 	and classid = ((($1::bigint) >> 32) & 4294967295)::oid and objid = (($1::bigint) & 4294967295)::oid`
 
-// rankKeyWaiter waits for the request name's latest transaction to wait for project's board rank
-// key, and answers its backend. It fails the test at once where the request answers first.
 func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httptest.ResponseRecorder) uint32 {
 	r.t.Helper()
 	key := r.rankKey(project)
@@ -431,8 +399,6 @@ func (r *crossRankRig) rankKeyWaiter(project, name string, answer <-chan *httpte
 	})
 }
 
-// crossRankContext is a request's context: the test binary's deadline, which a barrier, not a
-// machine-speed bound, orders.
 func crossRankContext(t *testing.T) (context.Context, context.CancelFunc) {
 	t.Helper()
 	return context.WithCancel(testwait.Context(t))

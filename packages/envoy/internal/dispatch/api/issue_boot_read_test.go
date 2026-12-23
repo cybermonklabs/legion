@@ -68,10 +68,8 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		"parent":         parent.Key,
 		"external_links": []map[string]string{{"url": "https://example.invalid/boot", "label": "Boot"}},
 	})
-	// Give child a document and a child of its own so the full read has artifacts and children.
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+child.Key, "notes.md", "# Notes\n\nBoot read.\n")
 	_ = createIssue(map[string]any{"title": "Grandchild", "parent": child.Key})
-	// Second issue with a different last_seq (comment appended on child below).
 	other := createIssue(map[string]any{"title": "Other issue"})
 	if resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/comments",
 		map[string]any{"body": "Advance last_seq on child."}, "alice"); resp.Code != http.StatusCreated {

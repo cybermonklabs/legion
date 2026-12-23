@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// flakyIdentity fails its next `failures` lookups with a 503, as an identity read that met a
-// database restart does, then answers as inner does. The 503 is the identity layer's own
-// (SIGNIN_UNAVAILABLE), since a refusal names a code of apicode's list.
 type flakyIdentity struct {
 	inner    identity.Identity
 	failures atomic.Int32
@@ -29,8 +26,6 @@ func (f *flakyIdentity) Login(r *http.Request) (string, error) {
 	return f.inner.Login(r)
 }
 
-// writeRequest is a write of body to thing as login, under key when key is not empty, its length
-// declared or, with undeclared, left for the server to find as it reads.
 func writeRequest(t *testing.T, thing string, body []byte, login, key string, undeclared bool) *http.Request {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/test/"+thing+"/writes", bytes.NewReader(body))
@@ -45,9 +40,6 @@ func writeRequest(t *testing.T, thing string, body []byte, login, key string, un
 	return request
 }
 
-// lookupRig is one write route behind the keyed layer whose handler resolves its caller and
-// stores only once it has one, as a route's handler does, served by an identity whose next
-// lookups fail while told to (flakyIdentity).
 type lookupRig struct {
 	*keyedRig
 	flaky  *flakyIdentity
@@ -88,8 +80,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("the caller lookup fails for a passing reason", func(t *testing.T) {
 		t.Run("control", func(t *testing.T) {
-			// The fallback the layer took before: its lookup fails, and the handler, run with no
-			// key, resolves the caller again and stores the write.
 			rig := newLookupRig(t)
 			body, err := json.Marshal(map[string]any{"n": 2})
 			if err != nil {
@@ -134,7 +124,6 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Run("control", func(t *testing.T) {
-				// The same write with no key runs its handler, as the layer used to run it.
 				rig := newKeyedRig(t, answerRun)
 				response := httptest.NewRecorder()
 				rig.handler.ServeHTTP(response, writeRequest(t, "a", body, "alice", "", undeclared))

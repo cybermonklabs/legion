@@ -9,8 +9,6 @@ import (
 
 func init() { addTourSteps("index", indexTourSteps) }
 
-// indexTourSteps are the route tour's steps of the route index, GET /api/v2: read whole, as a
-// request naming no limit reads it, and a page of it.
 func indexTourSteps() []tourStep {
 	return []tourStep{
 		{

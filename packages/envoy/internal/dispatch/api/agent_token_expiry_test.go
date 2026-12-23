@@ -24,30 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tokenExpiryLogin is the person whose tokens the expiry tests mint and read.
 const tokenExpiryLogin = "alice"
 
-// tokenKind is one of the two kinds of personal token, each kept in a table of its own
-// (agentTokenColumns): what a row calls it, the scopes its mint names, and its table.
 type tokenKind struct {
 	name   string
 	scopes []string
 	table  string
 }
 
-// tokenKinds are a token that writes and a read-only one: each row of these tests runs for both,
-// since each table has statements of its own.
 var tokenKinds = []tokenKind{
 	{name: "a token that writes", scopes: []string{model.ScopePerson}, table: "agent_tokens"},
 	{name: "a read-only token", scopes: []string{model.ScopeRead}, table: "agent_read_tokens"},
 }
 
-// tokenRouteVersions are the two API versions whose token routes these tests cover, by the prefix
-// each mounts its routes under.
 var tokenRouteVersions = []string{"/api/v1", "/api/v2"}
 
-// mintRequest asks the mint route at pattern for a token of login's named name, holding scopes and
-// naming expiresAt where it is not nil, and answers whatever the route answers.
 func mintRequest(t *testing.T, handler http.Handler, pattern, login, name string, scopes []string, expiresAt *time.Time) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"name": name, "scopes": scopes}
@@ -57,7 +48,6 @@ func mintRequest(t *testing.T, handler http.Handler, pattern, login, name string
 	return dispatchRequest(t, handler, http.MethodPost, pattern, body, login)
 }
 
-// mintTokenAt is mintRequest that fails t unless the mint answers 201, and answers the token.
 func mintTokenAt(t *testing.T, handler http.Handler, pattern, login, name string, scopes []string, expiresAt *time.Time) agentTokenResponse {
 	t.Helper()
 	minted := mintRequest(t, handler, pattern, login, name, scopes, expiresAt)
@@ -67,8 +57,6 @@ func mintTokenAt(t *testing.T, handler http.Handler, pattern, login, name string
 	return decodeBody[agentTokenResponse](t, minted)
 }
 
-// listedTokens is login's tokens as the list of the version at prefix answers them: GET
-// /api/v1/me/agent-tokens whole, or GET /api/v2/me/agent-tokens's largest page.
 func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []agentTokenRow {
 	t.Helper()
 	target := prefix + "/me/agent-tokens"
@@ -85,8 +73,6 @@ func listedTokens(t *testing.T, handler http.Handler, prefix, login string) []ag
 	return decodeBody[[]agentTokenRow](t, response)
 }
 
-// listedToken is the token id names as the list of the version at prefix answers it, failing t
-// when that list holds no such token of login's.
 func listedToken(t *testing.T, handler http.Handler, prefix, login, id string) agentTokenRow {
 	t.Helper()
 	for _, token := range listedTokens(t, handler, prefix, login) {
@@ -98,9 +84,6 @@ func listedToken(t *testing.T, handler http.Handler, prefix, login, id string) a
 	return agentTokenRow{}
 }
 
-// databaseLater is at plus interval (`90 days`) by the database's own arithmetic: the one a
-// column default and a bound of the mint's statement add with, in the time zone the database's
-// sessions take.
 func databaseLater(t *testing.T, database *store.Store, at time.Time, interval string) time.Time {
 	t.Helper()
 	var later time.Time
@@ -110,14 +93,6 @@ func databaseLater(t *testing.T, database *store.Store, at time.Time, interval s
 	return later
 }
 
-// databaseClockAt is a store on database whose connections read now() as at, to the microsecond,
-// as those of a database host whose clock stands there would: a function now() in a schema of its
-// own shadows pg_catalog.now() for a connection whose search_path names that schema first, which
-// only this store's connections do. Every other connection, and every column default (created_at's
-// and expires_at's among them), still reads pg_catalog's, and each call makes a schema of its own,
-// so stores whose clocks stand at different moments share one database. It is databaseClockAhead
-// (database_clock_test.go) with a clock that does not move, so a row can stand a request exactly
-// at a bound.
 func databaseClockAt(t *testing.T, database *store.Store, at time.Time) *store.Store {
 	t.Helper()
 	ctx := context.Background()
@@ -134,16 +109,12 @@ func databaseClockAt(t *testing.T, database *store.Store, at time.Time) *store.S
 	pinned := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = schema + ", public, pg_catalog"
 	})
-	// Without this check a search_path the store ignored would leave the row judging against the
-	// true clock and passing for the wrong reason.
 	if now := databaseNow(t, pinned.Pool); !now.Equal(at) {
 		t.Fatalf("the pinned clock reads %s, want %s", timestampValue(now), timestampValue(at))
 	}
 	return pinned
 }
 
-// setTokenExpiry moves the expires_at of the token id names, of kind, to expiresAt, as a test
-// alone does: Dispatch never changes a token's expiry.
 func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id string, expiresAt time.Time) {
 	t.Helper()
 	moved, err := database.Pool.Exec(context.Background(), `update `+kind.table+` set expires_at = $2 where id = $1`, id, expiresAt)
@@ -270,8 +241,6 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// whoamiAt is GET /api/v1/whoami with token through a fresh server whose database clock
-	// stands at at, and whose identity cache's clock stands.
 	whoamiAt := func(t *testing.T, token string, at time.Time) *httptest.ResponseRecorder {
 		t.Helper()
 		reader, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(clocktest.New(at))})
@@ -333,7 +302,6 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 // Control: personalTokenActor reading Expired alone answers both requests 200.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	// Not parallel: it counts the requests waiting on a token's flight in the whole process
-	// (requestsWaitingOnATokenFlight), which would count every parallel test's too.
 	_, database := newTestHandlerWithStore(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
@@ -377,10 +345,6 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	}
 }
 
-// requestsWaitingOnATokenFlight counts the goroutines of the process that wait in a select under a
-// request's personal-token lookup (personalTokenActor, through identity.Cache.JoinToken). The one
-// select on that path is the request's wait on the flight it opened or joined
-// (identity.Cache.joinOnce); the flight's read runs on a goroutine of its own, under no request.
 func requestsWaitingOnATokenFlight() int {
 	stacks := make([]byte, 1<<20)
 	for {
@@ -450,7 +414,6 @@ func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 	for _, kind := range tokenKinds {
-		// Each statement names its table in its own text, as lookUpPersonalToken's do.
 		recordUse := `update agent_tokens ` + agentTokenUse
 		if kind.table == "agent_read_tokens" {
 			recordUse = `update agent_read_tokens ` + agentTokenUse

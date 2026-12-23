@@ -23,23 +23,13 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
 	ctx := context.Background()
-	// The shared index could win on a tiny limit even with sorting disabled. The template holds
-	// none (store.RetireIndexes dropped it), so the executed walk must use its own kind's index.
 	if retiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
 	walkSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	// Exact reference work is not a production latency check, as the oracle's reference settings
-	// say (TestSearchAnswersMainsRowsOrderTotalAndReachable): main's control drops the approximate
-	// indexes in its own transaction (searchWithoutApproximateIndexes), so it finds candidates
-	// exactly, and lifts its timeout. The walks keep the production bound; the test binary's
-	// -timeout bounds these. The subtests run one after another on this test's own clone, so the
-	// drop's lock blocks no walk.
 	exactSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		searchWithoutApproximateIndexes, "set local jit = off")
-	// exactPlanSettings turn every index and bitmap scan off instead: "short exact scope reads
-	// distance once" holds the plan of this build's statement read that way, not only its rows.
 	exactPlanSettings := append(searchScanSettings(searchMeaningScan, searchStatementBound), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
@@ -75,8 +65,6 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << index), viewer: everyProjectViewer}
 				vector := fixture.embedder.vectors[kind.word]
 				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
-				// This build's statement takes the bm25 read's answer after its own arguments, and
-				// main's at 497581c7 the broadened run's two values among them.
 				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
 				mainArguments := mainAt4975Arguments(meaningArguments, true)
 				selectText := func(s *searchStatements) string {
@@ -104,23 +92,15 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					for at, name := range types {
 						typed[at] = "$" + strconv.Itoa(at+1) + "::" + name
 					}
-					// Keep the page's parameters typed even though this probe reads only candidates.
 					return before + `reach_bound_parameters as (
   select ` + strings.Join(typed, ", ") + `
 )
 select count(*) from ` + source
 				}
-				// The parameters each side's statement binds, by type: the page's eleven, then
-				// main's opener's six with the acting credential, or this build's four with the
-				// credential, viewer, snippet-origin flag and cut, words, conditions, BM25 arrays and
-				// the capped count's answer (searchBM25StatementArguments).
 				page := []string{"text", "text", "bigint", "text", "text", "bigint", "bigint", "int", "vector", "double precision", "text"}
 				mainTypes := append(slices.Clone(page), "text", "text", "text[]", "text", "text", "timestamptz", "jsonb")
 				liveTypes := append(slices.Clone(page), "text[]", "text", "text", "timestamptz", "jsonb", "jsonb",
 					"boolean", "timestamptz", "text", "text", "text[]", "text[]", "text[]", "timestamptz[]", "bigint")
-				// Simple protocol substitutes all parameters before planning, including ones only
-				// the removed page tail used. The candidate SQL itself is the production text.
-				// Simple protocol sends []byte as bytea, so the viewer goes as JSON text.
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
 				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
@@ -152,15 +132,11 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		// Every vector of the fixture carries its project, which the label trigger writes on
-		// each insert (20261110064913), as the done of a finished fill records: the issue arm
-		// reads unlabelled vectors beside a full walk only while the fill has not recorded itself
-		// done (searchMeaningIssueArm), and a fixture's database never runs the fill.
 		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
 			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
-		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
+		arguments[6] = 10
 		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte
 		runSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
@@ -197,7 +173,7 @@ select count(*) from ` + source
 
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
 		parameters := searchParameters{text: "unmatchedlexeme", project: fixture.projects[0], status: "todo",
-			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer} // Ask windows only.
+			limit: searchDefaultLimit, kinds: searchNoKind &^ (1 << 3), viewer: everyProjectViewer}
 		arguments := presentMeaningArguments(t, ctx, fixture.database, parameters,
 			fixture.embedder.vectors["quokka"], fixture.embedder.Identity())
 		statement := parameters.kinds.statements().meaningScoped
@@ -216,8 +192,6 @@ select count(*) from ` + source
 	})
 }
 
-// Count the lowest executed projections: parent sorts and joins can print expressions their
-// children already computed. A one-time gate with zero output rows evaluates no output expression.
 func countMeaningDistanceReads(t *testing.T, nodes []explaintest.Node) int {
 	t.Helper()
 	cosines := func(node explaintest.Node) int {

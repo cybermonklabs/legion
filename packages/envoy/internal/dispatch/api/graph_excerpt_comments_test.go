@@ -17,32 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// taskFormTask is a checked task in the written form whose first paragraph is the comment alone,
-// before a heading, and taskFormHead that task and a blank line: the head of every longer fixture
-// below. Its comment starts at byte 6.
 const (
 	taskFormTask = "- [x] <!-- -->\n  # KEEP\n"
 	taskFormHead = taskFormTask + "\n"
 )
 
-// markedTask is taskFormTask behind a byte order mark, and markedLater a paragraph and then that
-// task, both behind the mark: a whole text drops the mark and reads each task, a piece reads the
-// mark as its first character.
 const (
 	markedTask  = "\ufeff" + taskFormTask
 	markedLater = "\ufeffWords.\n\n" + taskFormTask
 )
 
-// taskFormFixture is a text the tests below cut: its name and its text.
 type taskFormFixture struct{ name, text string }
 
-// taskFormCutFixtures are the texts the every-offset test cuts: the form before each of the nine
-// kinds of block a task's form holds, checked and unchecked, as the corpus writes them
-// (pmdoc/testdata/corpus/task-form-*.md); a comment with words after it on its line and with words
-// on the next line; a comment followed by a `***`, a `---` and a `___` line with words, which a cut
-// right after the marks would read as a closing line were the line's own line feed not asked for;
-// a link reference definition of `[x]` and of `[ ]` after the task; a table in the task whose row
-// is wider than its header; and a text whose complete parse the weighed element limit refuses.
 func taskFormCutFixtures() []taskFormFixture {
 	blocks := []taskFormFixture{
 		{"heading", "  # Heading CHARLIE\n"},
@@ -74,9 +60,6 @@ func taskFormCutFixtures() []taskFormFixture {
 	)
 }
 
-// cutReach is how far into a fixture the every-offset test cuts it: past the longest cut the
-// server stores of a block (refs.BlockExcerptRunes runes, of these one-byte runes), so the weighed
-// fixture, tens of thousands of bytes long, is cut wherever a stored cut of it can end.
 const cutReach = 2 * refs.BlockExcerptRunes
 
 // Each cut of a fixture text, at every offset, leaves out of its tree only comments that the
@@ -239,14 +222,11 @@ func TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText(t *testing.T) {
 	}
 }
 
-// excerptEvents is what a read logged of one graph excerpt: its excerpt events, and the comments
-// each of its miss events names, by cause.
 type excerptEvents struct {
 	excerpts int
 	misses   map[string][]int64
 }
 
-// excerptEventsOf is what records hold of the excerpt of the node whose id is node.
 func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 	events := excerptEvents{misses: map[string][]int64{}}
 	for _, record := range records {
@@ -269,15 +249,12 @@ func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 	return events
 }
 
-// drawnNode is one node of a display tree, as far as the tests below read it.
 type drawnNode struct {
 	Type    string         `json:"type"`
 	Attrs   map[string]any `json:"attrs"`
 	Content []drawnNode    `json:"content"`
 }
 
-// drawnTask is the first list item of node with a box, nil where it holds none, and whether node
-// holds an html node anywhere.
 func drawnTask(node drawnNode) (*drawnNode, bool) {
 	var task *drawnNode
 	html := node.Type == "html"
@@ -294,12 +271,6 @@ func drawnTask(node drawnNode) (*drawnNode, bool) {
 	return task, html
 }
 
-// requireExcerptDrawing requires of excerpt that its text is text byte for byte and that its tree
-// is the display tree of text with the comments at hidden left out (pmdoc.DisplayJSONWithout),
-// which with none left out is the tree the cut alone draws, the comment's html node in it. A piece,
-// a document block's cut, is read as a piece is (pmdoc.PieceMarkdown), and hidden is in that
-// spelling. A tree that leaves comments out holds no html node, and its task keeps its box, its
-// checked state and its empty first paragraph, and blocks blocks after it.
 func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, text string, piece bool, hidden []int, blocks int) {
 	t.Helper()
 	if excerpt.Text != text {
@@ -422,8 +393,6 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		every, onCut = append(every, cited), append(onCut, cited)
 	}
 
-	// read reads the references from comment with the trees: each excerpt by the id of its node,
-	// and what the read logged.
 	read := func(t *testing.T, comment model.Comment) (map[string]graphExcerptRead, []slog.Record) {
 		t.Helper()
 		logged := len(records.Records())

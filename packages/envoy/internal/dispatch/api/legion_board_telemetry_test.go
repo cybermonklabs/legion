@@ -35,8 +35,6 @@ func TestABoardWithoutTheEventStoreShowsCurrentStateAndSaysTelemetryIsNotConfigu
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldSlot, `0`, hour(2))
 	seedLegionObservation(t, database, "INFRA", key, legion.ClaimFieldPrefix+"implementer", `"working"`, hour(2))
 	seedLegionObservation(t, database, "INFRA", legion.AdmissionKey, legion.FieldAdmission, `{"cap": 2, "active": ["INFRA-1"], "waiting": [], "blocked": []}`, hour(2))
-	// A row repeating the value, which the intake never writes but another writer may: it moves
-	// the row's observed_at and leaves the moment the phase began.
 	seedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"implementing"`, hour(3))
 	seedLegionRead(t, database, "INFRA", hour(3), "")
 	var observedAt, changedAt time.Time
@@ -177,8 +175,6 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
 	conn.snapshot(t, "vault")
-	// The listener's first connection and the relay's feed each mark the board; both recomputes
-	// run before the removal, so the board is marked below by the daemon's record alone.
 	rig.waitFor(t, 0, "the listener's first connection", noteIs("connected"))
 	rig.settlePastQuiet(t)
 

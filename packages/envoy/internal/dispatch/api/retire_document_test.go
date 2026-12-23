@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// retireTestDocument retires artifactID through docs.RetireDocument in a transaction it commits,
-// as alice, and answers what the retirement reports.
 func retireTestDocument(t *testing.T, database *store.Store, artifactID string) docs.Retirement {
 	t.Helper()
 	ctx := context.Background()
@@ -38,7 +36,6 @@ func retireTestDocument(t *testing.T, database *store.Store, artifactID string) 
 	return retirement
 }
 
-// issueDocumentIDs is the id of each artifact GET /api/v1/issues/{key}/artifacts lists.
 func issueDocumentIDs(t *testing.T, handler http.Handler, key string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/artifacts", nil, "alice")
@@ -54,7 +51,6 @@ func issueDocumentIDs(t *testing.T, handler http.Handler, key string) []string {
 	return ids
 }
 
-// approvalStateOf is the approval state GET /api/v1/artifacts/{id} answers.
 func approvalStateOf(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -240,8 +236,6 @@ func TestAWriteToARetiredDocumentIsRefused(t *testing.T) {
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "More."}}, "summary": "edit"}
 	refused("an edit by its slug", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+notes.Slug+"/edits", ops, "alice"))
 	refused("an edit by its id", dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", ops, "alice"))
-	// The socket to its room is refused in docs, whose own server proves the browser's login
-	// (docs' TestASocketToARetiredDocumentIsRefused).
 
 	if versions := latestVersion(t, database, notes.ID); versions.Number != 1 {
 		t.Fatalf("the retired document reads version %d after the refused writes, want 1", versions.Number)

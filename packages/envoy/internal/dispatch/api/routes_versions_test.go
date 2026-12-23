@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// madeUpRow is a routeRow no group declares, well formed: a read of widgets.
 func madeUpRow() routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/widgets", Auth: authAny, Description: "A made-up row.",

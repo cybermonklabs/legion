@@ -39,8 +39,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		"id": id, "title": "Ship the daemon", "description": "# Why\n\nThe daemon runs every workspace.",
 	}, "alice")
 
-	// priorityUpdates counts the priority.updated events the store holds, which is what each
-	// write that lands appends one of (priorityEvent).
 	priorityUpdates := func(t *testing.T) int {
 		t.Helper()
 		var count int
@@ -50,9 +48,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 		return count
 	}
-	// changed reads a write the precondition refused: 409 PRIORITY_CHANGED, its message naming
-	// each value stored now that it quotes, and the priority, its history and the event log
-	// exactly as they were before it. It answers the message.
 	changed := func(t *testing.T, what string, body map[string]any, quotes ...string) string {
 		t.Helper()
 		before := readTestPriority(t, handler, id)
@@ -79,8 +74,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 		return text
 	}
-	// lands reads a write that is written: 200 with the priority as it now stands, one act in
-	// the history for each attribute it names, and one priority.updated.
 	lands := func(t *testing.T, what string, body map[string]any, attributes int, login string) displaymodel.Priority {
 		t.Helper()
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
@@ -95,8 +88,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 	}
 
 	t.Run("a write naming no expected writes as before", func(t *testing.T) {
-		// Bob rewrites both attributes while Alice's edit, which started from what the create
-		// wrote, is still open. His write names no expected, so it lands whatever is stored.
 		written := lands(t, "a rename naming no expected", map[string]any{
 			"title": "Ship the daemon everywhere", "description": "Every pod runs it.",
 		}, 2, "bob")
@@ -112,8 +103,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		changed(t, "a description from the one Bob wrote over", map[string]any{
 			"description": "Alice's reasons", "expected": map[string]any{"description": made.Description},
 		}, `description is now "Every pod runs it."`)
-		// One attribute whose value is still the one stored does not carry the other: the
-		// whole write is refused, naming the one that moved.
 		if text := changed(t, "a write whose description is stale and title is not", map[string]any{
 			"title": "Ship it", "description": "Alice's reasons",
 			"expected": map[string]any{"title": "Ship the daemon everywhere", "description": made.Description},
@@ -121,7 +110,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 			t.Fatalf("the refusal %q names the title, whose expected is the one stored", text)
 		}
 
-		// A stored value past the quote's bound is quoted to it, with a trailing ellipsis.
 		long := strings.Repeat("a", priorityChangedQuoteMax) + "TAIL"
 		lands(t, "a long description", map[string]any{"description": long}, 1, "bob")
 		changed(t, "a description from before the long one", map[string]any{
@@ -150,33 +138,21 @@ func TestPriorityPatchExpected(t *testing.T) {
 	})
 
 	t.Run("a list of values writes where the stored value is one of them", func(t *testing.T) {
-		// What a page names where a write of the reader's may have landed unseen - its answer
-		// lost, or the write stopped while still out: the value the edit started from, and the
-		// reader's own texts the server may hold in its place.
 		start := readTestPriority(t, handler, id).Description
 		describe := func(text string, over ...string) map[string]any {
 			return map[string]any{"description": text, "expected": map[string]any{"description": over}}
 		}
-		// Its start is stored: the write lands.
 		lands(t, "a write over its start", describe("D1", start, "a stopped write that never landed"), 1, "alice")
-		// Her earlier write landed unseen: the server holds it, and her next write, naming her
-		// start and that write's text, lands over it.
 		lands(t, "her write whose answer was lost", map[string]any{
 			"description": "D2", "expected": map[string]any{"description": "D1"},
 		}, 1, "alice")
 		lands(t, "her next write over her own unseen one", describe("D3", "D1", "D2"), 1, "alice")
-		// Her write stopped while out lands late, after the write that followed it: that one
-		// named both, landed over its start, and the late one, naming only its own start, is
-		// refused, so her newer text stands.
 		lands(t, "her next write while the stopped one is still out", describe("D4", "D3", "D3, stopped"), 1, "alice")
 		changed(t, "the stopped write landing late", map[string]any{
 			"description": "D3, stopped", "expected": map[string]any{"description": "D3"},
 		}, `description is now "D4"`)
-		// Another person's text is none of hers: the write naming her texts is refused, naming
-		// his, and writes nothing.
 		lands(t, "Bob's description", map[string]any{"description": "Bob's reasons"}, 1, "bob")
 		changed(t, "her write over Bob's", describe("D5", "D4", "D4, stopped"), `description is now "Bob's reasons"`)
-		// A title names a list the same way.
 		title := readTestPriority(t, handler, id).Title
 		lands(t, "a rename naming a list", map[string]any{
 			"title": "Ship it by list", "expected": map[string]any{"title": []string{"Never stored", title}},
@@ -196,9 +172,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 				map[string]any{"description": "D6", "expected": map[string]any{"description": []any{"D5", 1}}},
 				"expected.description is the description an edit started from, a string, or a list",
 			},
-			// A list naming null is no list of strings: read as a list of strings it would name
-			// "", the text of a description nobody has written, which a writer who never read
-			// the priority could then write over.
 			"a list holding a null": {
 				map[string]any{"description": "D6", "expected": map[string]any{"description": []any{nil}}},
 				"expected.description is the description an edit started from, a string, or a list",
@@ -265,14 +238,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		}
 	})
 
-	// What a list holding a null would reach if it were read as a list of strings: Go would read
-	// the null as "", the description of a priority nobody has written, so a write naming [null]
-	// would go over that empty description though its writer never read it. Each list shape
-	// holding a null is refused 400 and the description stays empty; a writer who did read it
-	// names "" itself, and that write lands. This guards the list alone. A bare null and an absent
-	// expected are no precondition at all, as they were before the list: a write naming either
-	// writes over whatever is stored, the empty description included, read or not, and the last
-	// two writes below pin that.
 	t.Run("a list holding a null does not reach an empty description; a bare null or no expected is no precondition", func(t *testing.T) {
 		const empty = "unwritten-description"
 		createTestPriority(t, handler, map[string]any{"id": empty, "title": "No description yet"}, "alice")
@@ -301,7 +266,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 				t.Fatalf("%s wrote %q over the empty description", test.what, stored)
 			}
 		}
-		// Read first, and the same write lands: she names the "" a read answered.
 		written := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+empty,
 			map[string]any{"description": "Written by a reader", "expected": map[string]any{"description": []any{""}}}, "bob")
 		if code, text := refusalOf(t, written); written.Code != http.StatusOK {
@@ -311,8 +275,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 		if stored := readTestPriority(t, handler, empty).Description; stored != "Written by a reader" {
 			t.Fatalf("the description is %q after the write that named it, want it written", stored)
 		}
-		// No precondition: a bare null, and no expected at all, write over what is stored, which
-		// this writer never read.
 		for _, test := range []struct {
 			what string
 			body map[string]any
@@ -333,9 +295,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 	})
 
 	t.Run("two writes from one value do not both land", func(t *testing.T) {
-		// A transaction of the test's own holds the priority's row, so each write reaches the
-		// row and waits there before either has compared; when the row comes free, one write
-		// takes it and writes, and the other compares against what that one wrote.
 		from := readTestPriority(t, handler, id).Title
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
 		holder, err := database.Pool.Begin(ctx)
@@ -362,8 +321,6 @@ func TestPriorityPatchExpected(t *testing.T) {
 					map[string]any{"title": title, "expected": map[string]any{"title": from}}, logins[index])
 			})
 		}
-		// Each write is waiting when the backend running it waits on a lock with a statement
-		// of the priority's row in hand, whichever of the row's statements that is.
 		testwait.Until(t, fmt.Sprintf("the %d writes to wait on the priority's row (the count of backends waiting on a lock with a statement of priority_nodes)", len(titles)), func() (int, bool) {
 			waiting, err := storetest.CountLockWaits(ctx, database, "%priority_nodes%")
 			if err != nil {

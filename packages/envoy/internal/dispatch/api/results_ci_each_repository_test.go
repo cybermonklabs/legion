@@ -19,15 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ciRepositoryShared is the commit both #70 of acme/widgets and #9 of acme/infra are open at.
 const ciRepositoryShared = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 
-// ciRepositoryRead is c1 as the results read answers it, with only the members these tests read.
-// Each CI read is a map, so a test sees a member the answer leaves out as absent.
 type ciRepositoryRead struct {
-	CI      map[string]any       `json:"ci"`
-	Results []ciRepositoryResult `json:"results"`
-	// ComparedWith is c1's compared_with: the bases its results are compared with.
+	CI           map[string]any       `json:"ci"`
+	Results      []ciRepositoryResult `json:"results"`
 	ComparedWith []struct {
 		Commit string `json:"commit"`
 		Repo   string `json:"repo"`
@@ -49,7 +45,6 @@ type ciRepositoryRead struct {
 	} `json:"pass_stands"`
 }
 
-// ciRepositoryResult is one result of c1, with only the members these tests read.
 type ciRepositoryResult struct {
 	ID           string `json:"id"`
 	Verdict      string `json:"verdict"`
@@ -64,12 +59,6 @@ type ciRepositoryResult struct {
 	} `json:"commit_stands"`
 }
 
-// ciRepositoryRig is a Dispatch whose issue lives in acme/widgets and links pull requests of
-// acme/infra, whose Verification document is ciEachHeadVerification (c1, ci_check go-checks) or
-// c1 naming a repository in ci_repo (ciRepoVerification), and whose GitHub lists check runs by
-// repository and commit (ciEachHeadGitHub). write stores an open pull request of the issue, and
-// database is the rig's store, for the tests that store merged ones (writeHead,
-// writeKnownMergeOnBase).
 type ciRepositoryRig struct {
 	handler  http.Handler
 	github   *ciEachHeadGitHub
@@ -83,10 +72,6 @@ func newCIRepositoryRig(t *testing.T) ciRepositoryRig {
 	return newCIRepositoryRigOf(t, "")
 }
 
-// newCIRepositoryRigOf is a ciRepositoryRig whose c1 names ciRepo in ci_repo, and names none where
-// ciRepo is "" (ciEachHeadVerification). This build creates ci_repo, so the document is written
-// under its own manifest. The App reads Acme/Widgets as well as acme/widgets and acme/infra, for
-// the test of a row stored with capitals.
 func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
@@ -103,20 +88,15 @@ func newCIRepositoryRigOf(t *testing.T, ciRepo string) ciRepositoryRig {
 	}}
 }
 
-// ciRepoVerification is c1 of ciEachHeadVerification naming repo in ci_repo: the repository whose
-// CI runs go-checks.
 func ciRepoVerification(repo string) string {
 	return strings.Replace(ciEachHeadVerification, `ci_check="go-checks"`, `ci_check="go-checks" ci_repo="`+repo+`"`, 1)
 }
 
-// read is c1 as the results read answers it.
 func (r ciRepositoryRig) read(t *testing.T) ciRepositoryRead {
 	t.Helper()
 	return r.readAt(t, "")
 }
 
-// readAt is c1 as the results read at the commit at answers it (?at=), and as read answers it
-// where at is "".
 func (r ciRepositoryRig) readAt(t *testing.T, at string) ciRepositoryRead {
 	t.Helper()
 	path := "/api/v1/issues/" + r.issue + "/results"
@@ -145,8 +125,6 @@ func (r ciRepositoryRig) readAt(t *testing.T, at string) ciRepositoryRead {
 	return ciRepositoryRead{}
 }
 
-// ciReadWants fails the test unless ci, a CI read as the answer carries it, has each member of
-// want with its value, and holds no member want maps to nil.
 func ciReadWants(t *testing.T, what string, ci map[string]any, want map[string]any) {
 	t.Helper()
 	for member, value := range want {
@@ -302,7 +280,6 @@ func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 	if len(want) != 0 {
 		t.Fatalf("c1 names no subject at %v", want)
 	}
-	// The check's own read is the open pull request's of the highest number, #71.
 	ciReadWants(t, "c1's own read", read.CI, map[string]any{"state": "no_result", "commit": ciEachHeadH2, "repo": "acme/widgets", "result": nil})
 
 	t.Run("no head", func(t *testing.T) {
@@ -314,10 +291,6 @@ func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 	})
 }
 
-// The commits of the tests of a check that names its repository whose pull requests merged: the
-// final heads of #69 and #70 of acme/widgets and of #9 and #10 of acme/infra, and the merge commit
-// of #69. Each test says itself which of those pull requests holds the time of its merge and which
-// merged last.
 const (
 	ciRepoWidgetsNewest = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 	ciRepoWidgetsOlder  = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
@@ -326,7 +299,6 @@ const (
 	ciRepoWidgetsMerge  = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 )
 
-// ciSubjectCommits is the commit of each of c1's subjects, in the order the answer names them.
 func ciSubjectCommits(read ciRepositoryRead) []string {
 	commits := make([]string, 0, len(read.PassStands.Subjects))
 	for _, subject := range read.PassStands.Subjects {
@@ -335,10 +307,6 @@ func ciSubjectCommits(read ciRepositoryRead) []string {
 	return commits
 }
 
-// writeWidgetsMergedLastAtTheLowerNumber stores #69 and #70 of acme/widgets as merged pull
-// requests of the rig's issue, each holding the time of its merge: #69 merged last, at
-// ciRepoWidgetsNewest (writeKnownMergeOnBase), and #70 before it, at ciRepoWidgetsOlder
-// (writeHead), so an order by number would name #70 as the newest.
 func writeWidgetsMergedLastAtTheLowerNumber(t *testing.T, rig ciRepositoryRig) {
 	t.Helper()
 	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 69, ciRepoWidgetsNewest, rig.issue, "main", ciRepoWidgetsMerge)
@@ -556,8 +524,6 @@ func TestACheckNamingItsRepositoryIsNotHeldByAnotherRepositorysUnorderedMerges(t
 	writeWidgetsMergedLastAtTheLowerNumber(t, rig)
 	writeHead(t, rig.database, "acme/infra", 9, ciRepoInfraTimed, "merged", rig.issue)
 	writeHead(t, rig.database, "acme/infra", 10, ciRepoInfraUntimed, "merged", rig.issue)
-	// writeHead stores a merged row with a time of merge and this build's rule; #10 keeps the rule
-	// and loses the time, as a row the reconcile offered and GitHub gave no time for.
 	if _, err := rig.database.Pool.Exec(t.Context(),
 		`update pull_request_heads set merged_at = null where repo = 'acme/infra' and number = 10`); err != nil {
 		t.Fatalf("leave acme/infra#10 with no time of merge: %v", err)
@@ -595,8 +561,6 @@ func TestACheckNamingItsRepositoryReadsReadFailedWhereItsOwnMergesCannotBeOrdere
 		writeWidgetsMergedLastAtTheLowerNumber(t, rig)
 		writeHead(t, rig.database, "acme/infra", 9, ciRepoInfraTimed, "merged", rig.issue)
 		writeHead(t, rig.database, "acme/infra", 10, ciRepoInfraUntimed, "merged", rig.issue)
-		// writeHead stores a merged row with a time of merge and this build's rule; #70 keeps the rule
-		// and loses the time, as a row the reconcile offered and GitHub gave no time for.
 		if _, err := rig.database.Pool.Exec(t.Context(),
 			`update pull_request_heads set merged_at = null where repo = 'acme/widgets' and number = 70`); err != nil {
 			t.Fatalf("leave acme/widgets#70 with no time of merge: %v", err)

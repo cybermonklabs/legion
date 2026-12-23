@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// setDefaultRepository sets a project's default repository as a person does, through PUT
-// /api/v1/projects/{key}/default-repository. repo is an `owner/name` string, or nil to clear the
-// default. A write the route refuses fails the test, so a setup that did not happen cannot pass
-// for one that did.
 func setDefaultRepository(t *testing.T, handler http.Handler, project string, repo any) projectDefaultRepository {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
@@ -29,9 +25,6 @@ func setDefaultRepository(t *testing.T, handler http.Handler, project string, re
 	return decodeBody[projectDefaultRepository](t, response)
 }
 
-// listedDefaultRepository reads one project's default_repo member off GET /api/v1/projects as
-// the bytes the list sends, and whether the member is there at all: a project with no default
-// carries no member, not a null one.
 func listedDefaultRepository(t *testing.T, handler http.Handler, project string) (string, bool) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects", nil, "alice")
@@ -53,8 +46,6 @@ func listedDefaultRepository(t *testing.T, handler http.Handler, project string)
 	return "", false
 }
 
-// lastProjectUpdate is the payload of the project's newest project.updated event, member by
-// member, so a test can tell a member that is absent from one that is null.
 func lastProjectUpdate(t *testing.T, database *store.Store, project string) map[string]json.RawMessage {
 	t.Helper()
 	var payload []byte
@@ -103,7 +94,6 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 		t.Fatalf("the project event carries %v, want the whole project row with its gated_steps", event)
 	}
 
-	// The same value again, in another spelling of it, changes no row and appends no event.
 	if answer := setDefaultRepository(t, handler, "CORE", "acme/widgets"); answer.Repo == nil || *answer.Repo != "acme/widgets" {
 		t.Fatalf("the unchanged write answered %+v, want CORE still holding acme/widgets", answer)
 	}
@@ -295,7 +285,6 @@ func TestAnIssueResolvesToItsProjectsDefaultRepository(t *testing.T) {
 	}
 }
 
-// repoName renders a resolved repository in a failure message, "none" for no repository.
 func repoName(repo *string) string {
 	if repo == nil {
 		return "none"
@@ -325,7 +314,6 @@ func TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped(t *testing
 		t.Fatalf("create RESY-1: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	// Put applied_at after every event of RESY-1 so a cut just before it still finds the issue.
 	var appliedAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
 		update schema_migrations set applied_at = clock_timestamp() where version = 20261119000230 returning applied_at

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// formRequirement is a requirement block of id that holds body.
 func formRequirement(id, body string) string {
 	return ":::requirement{#" + id + "}\n" + body + "\n:::\n"
 }
@@ -341,13 +340,8 @@ func TestALineUnderTermsIsRefused(t *testing.T) {
 	}
 }
 
-// unreadableMarkdown is markdown that today's parser refuses, as a version that an earlier release
-// stored outside the schema.
 const unreadableMarkdown = "<div>\nblock HTML\n</div>\n"
 
-// storeUnreadableVersion writes unreadableMarkdown over version of the document by SQL. A browser
-// edit can store such a version too (TestABrowserEditCanStoreAVersionThatDispatchCannotRead), and
-// SQL puts one at any version with no document socket.
 func storeUnreadableVersion(t *testing.T, database *store.Store, artifactID string, version int) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`,
@@ -364,11 +358,6 @@ func storeUnreadableVersion(t *testing.T, database *store.Store, artifactID stri
 // approval is refused.
 func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	t.Parallel()
-	// The last peer's departure stores version 2 before the server lets its connection go
-	// (settleLastPeer), but only while the settlement timer is still armed. The default delay of
-	// 20 ms can pass between the edit and the departure on a loaded machine: the timer then settles
-	// on a goroutine of its own, closeAndWait returns before version 2 is stored, and the read below
-	// finds no row. With a delay of an hour, the departure's settlement is the only one.
 	handler, database, deps := newTestServer(t, testServerOptions{specRoots: "ACME-1", documentSocket: true, settle: time.Hour})
 	tree := seedSpecFormTree(t, handler, database, deps)
 	issue := createFormIssue(t, tree.handler, tree.root, "A spec that a browser edits", "# Spec\n\n"+
@@ -386,7 +375,6 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 		})
 		return nil
 	})
-	// The peer leaves once the room holds the edit, as in the package's other browser edit tests.
 	peer.barrier(t)
 	peer.closeAndWait(t)
 	if _, err := pmdoc.ParseRendering(versionText(t, database, issue.PrimaryArtifactID, 2)); err == nil {
@@ -414,12 +402,10 @@ func TestABrowserEditCanStoreAVersionThatDispatchCannotRead(t *testing.T) {
 	}
 }
 
-// unreadLine is the line that names an approved document that a judgment could not read.
 func unreadLine(document string, version int, issue string) string {
 	return fmt.Sprintf("Dispatch cannot read %s version %d of %s, an approved document under the root, so no rule compared its texts.", document, version, issue)
 }
 
-// unreadOf is the line of each unread document of an answer's form, as JSON reads it.
 func unreadOf(t *testing.T, form map[string]any) []string {
 	t.Helper()
 	listed, _ := form["unread"].([]any)
@@ -432,7 +418,6 @@ func unreadOf(t *testing.T, form map[string]any) []string {
 	return lines
 }
 
-// containsLine reports whether lines holds one that starts with prefix.
 func containsLine(lines []string, prefix string) bool {
 	for _, line := range lines {
 		if strings.HasPrefix(line, prefix) {
@@ -495,7 +480,6 @@ func TestAnApprovedVersionThatDispatchCannotReadStopsNoOtherJudgment(t *testing.
 		t.Errorf("the person's approval of the clean spec: status=%d body=%s, want 201", approved.Code, approved.Body.String())
 	}
 
-	// The stated limit: the names of the unreadable components are no nouns of the system now.
 	refused := requestFormApproval(t, tree.handler, admin.PrimaryArtifactID, nil)
 	if refused.Code != http.StatusConflict {
 		t.Fatalf("the request that names Dispatch Admin: status=%d body=%s, want 409", refused.Code, refused.Body.String())

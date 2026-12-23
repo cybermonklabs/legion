@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// referenceTargetsRequest reads what references point at, as alice, with etag, when set, as
-// If-None-Match (listRead). Each reference rides as its own ?ref=, in the order given
-// (referenceTargetsOf).
 func referenceTargetsRequest(t *testing.T, handler http.Handler, references []string, etag string) *httptest.ResponseRecorder {
 	t.Helper()
 	return listRead(t, handler, referenceTargetsOf(references...), listReadOptions{etag: etag})
 }
 
-// referenceTargets is the answer of a read that must succeed.
 func referenceTargets(t *testing.T, handler http.Handler, references []string) ([]displaymodel.ReferenceTarget, string) {
 	t.Helper()
 	response := referenceTargetsRequest(t, handler, references, "")
@@ -101,8 +97,6 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 		{Ref: "dispatch://" + other.Key + "/ask/" + ask[:8], Kind: "ask", Name: "An ask named short?", Author: &asker},
 		{Ref: "dispatch://" + other.Key + "/message/" + message.ID[:8], Kind: "message", Name: "A message named short.", Author: &message.Author},
 		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph."},
-		// Resolved to the document, then written under its uuid where its reference holds a
-		// slug, so TargetNames finds nothing and the member is gone (the doc comment above).
 		{Ref: "dispatch://" + other.Key + "/artifact/" + notes.Artifact.ID[:8], Kind: "artifact", Gone: true},
 	}
 	references := make([]string, len(wanted))
@@ -286,7 +280,6 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 		t.Helper()
 		return listRead(t, handler, target, listReadOptions{etag: etag})
 	}
-	// requireMembers fails unless response answers one page of every member of wanted, in order.
 	requireMembers := func(response *httptest.ResponseRecorder, what string) {
 		t.Helper()
 		members := decodeBody[page[displaymodel.ReferenceTarget]](t, response)
@@ -449,8 +442,6 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 	words := []string{commentWords, commentWords, messageWords, messageWords}
 	blocks := []string{set[1], set[3]}
 
-	// read is the answer to the whole set, as a caller given trees or given none is answered it,
-	// and that answer's body.
 	read := func(trees bool) ([]displaymodel.ReferenceTarget, string) {
 		t.Helper()
 		response := listRead(t, handler, referenceTargetsOf(set...), listReadOptions{trees: trees})
@@ -463,8 +454,6 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		}
 		return members, response.Body.String()
 	}
-	// changedBlocks reads the two blocks holding etag, and fails t unless it is answered the new
-	// answer under a new tag, which it answers.
 	changedBlocks := func(what, etag string) ([]displaymodel.ReferenceTarget, string) {
 		t.Helper()
 		response := referenceTargetsRequest(t, handler, blocks, etag)
@@ -475,8 +464,6 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, response.Header().Get("ETag")
 	}
 
-	// standingTrees is each block member's tree before any correction, which the edit leaves as
-	// it was.
 	standingTrees := make([]string, len(set))
 	for _, trees := range []bool{false, true} {
 		members, _ := read(trees)
@@ -530,8 +517,6 @@ func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T
 		t.Fatalf("the deletes answered no mark: comment %v, message %v", commentDeleted, messageDeleted)
 	}
 	deletedAt := []time.Time{*commentDeleted, *commentDeleted, *messageDeleted, *messageDeleted}
-	// deleteMarked fails t unless member, answered for ref after the delete in the read what names,
-	// carries the edit before the delete at edited and alice's delete at deleted.
 	deleteMarked := func(what, ref string, member displaymodel.ReferenceTarget, edited, deleted time.Time) {
 		t.Helper()
 		if member.EditedAt == nil || !member.EditedAt.Equal(edited) {

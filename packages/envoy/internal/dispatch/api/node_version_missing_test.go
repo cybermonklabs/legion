@@ -20,31 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// A document can hold a version that stores no Markdown: a Markdown upload under the name of an
-// issue's role document that an earlier upload stored as a file or an image makes that artifact
-// the document and keeps the file's versions (storeArtifact), and a row can hold neither its
-// bytes nor the hash its object is read by. The change set (GET /api/v1/artifacts/{id}/changes and
-// GET /api/v2/artifacts/{id}/changes) reads each version's type from its row before it reads its
-// text: a version that stores a file is 400 NOT_DOCUMENT naming it, decided from the row with no
-// read of the file store, and a row that stores no Markdown, no bytes and no hash answers what GET
-// …/versions/{number} answers it. Neither is compared as the empty text; a version recorded as ""
-// is. GET …/versions/{number} serves each of these rows as it serves any file's version: its bytes,
-// or the refusal of a file whose bytes cannot be had. The upload route refuses a file under a
-// role's name, so each test seeds that row by SQL (apitest.SeedRoleDocumentAsFile) and converts it
-// through the Markdown upload.
-
-// planFileType is the type the plan stored as a file is seeded under.
 const planFileType = "text/plain; charset=utf-8"
 
-// apiRead is one address of a read that both APIs serve: the API, "/api/v1" or "/api/v2", and the
-// path with its query.
 type apiRead struct {
 	api  string
 	path string
 }
 
-// changesAtBothAPIs is the change set from version from to version to of artifactID at both APIs:
-// /api/v1's from and to, then /api/v2's version_from and version_to.
 func changesAtBothAPIs(artifactID string, from, to int) []apiRead {
 	return []apiRead{
 		{api: "/api/v1", path: changesPath(artifactID, from, to)},
@@ -52,8 +34,6 @@ func changesAtBothAPIs(artifactID string, from, to int) []apiRead {
 	}
 }
 
-// versionReadsAtBothAPIs is GET of version number of artifactID at both APIs: /api/v1's without
-// and with ?blocks=true, then /api/v2's.
 func versionReadsAtBothAPIs(artifactID string, number int) []apiRead {
 	path := fmt.Sprintf("/artifacts/%s/versions/%d", artifactID, number)
 	return []apiRead{
@@ -63,7 +43,6 @@ func versionReadsAtBothAPIs(artifactID string, number int) []apiRead {
 	}
 }
 
-// codeAnsweredOn is the status and the name api answers code with.
 func codeAnsweredOn(api string, code apicode.Code) (int, string) {
 	if api == "/api/v1" {
 		return code.V1Status(), code.V1Name()
@@ -71,8 +50,6 @@ func codeAnsweredOn(api string, code apicode.Code) (int, string) {
 	return code.Status(), code.Name()
 }
 
-// requireRefusedAt holds the answer to read to code under the status and the name its API
-// answers it with, its message holding each of naming.
 func requireRefusedAt(t *testing.T, handler http.Handler, read apiRead, code apicode.Code, naming ...string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, read.path, nil, "alice")
@@ -89,8 +66,6 @@ func requireRefusedAt(t *testing.T, handler http.Handler, read apiRead, code api
 	}
 }
 
-// requireChangesRefused holds the change set from version from to version to of artifactID, on
-// both APIs, to code, its message holding each of naming.
 func requireChangesRefused(t *testing.T, handler http.Handler, artifactID string, from, to int, code apicode.Code, naming ...string) {
 	t.Helper()
 	for _, read := range changesAtBothAPIs(artifactID, from, to) {
@@ -98,8 +73,6 @@ func requireChangesRefused(t *testing.T, handler http.Handler, artifactID string
 	}
 }
 
-// requireChangesAnswered holds the change set from version from to version to of artifactID to
-// 200 on both APIs, one body under both naming the document and the two versions, and answers it.
 func requireChangesAnswered(t *testing.T, handler http.Handler, artifactID string, from, to int) servedChanges {
 	t.Helper()
 	var bodies [2]*httptest.ResponseRecorder
@@ -120,8 +93,6 @@ func requireChangesAnswered(t *testing.T, handler http.Handler, artifactID strin
 	return changes
 }
 
-// requireVersionRefused holds GET of version number of artifactID to v1 on /api/v1, with and
-// without ?blocks=true, and to v2 on /api/v2.
 func requireVersionRefused(t *testing.T, handler http.Handler, artifactID string, number int, v1, v2 apicode.Code) {
 	t.Helper()
 	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
@@ -133,8 +104,6 @@ func requireVersionRefused(t *testing.T, handler http.Handler, artifactID string
 	}
 }
 
-// requireVersionBytes holds GET of version number of artifactID, on both APIs and with ?blocks=true
-// on /api/v1, to the file it stores: 200, its bytes under its own type.
 func requireVersionBytes(t *testing.T, handler http.Handler, artifactID string, number int, contentType string, content []byte) {
 	t.Helper()
 	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
@@ -146,8 +115,6 @@ func requireVersionBytes(t *testing.T, handler http.Handler, artifactID string, 
 	}
 }
 
-// requireVersionMarkdown checks the stored text on both APIs and the rendered text and blocks
-// on /api/v1's ?blocks=true read.
 func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID string, number int, markdown string) {
 	t.Helper()
 	for _, read := range versionReadsAtBothAPIs(artifactID, number) {
@@ -174,9 +141,6 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 	}
 }
 
-// requireConvertedPlan holds an upload's answer to that of a Markdown upload under plan.md that
-// made plan, the file apitest.SeedRoleDocumentAsFile stored there, the issue's plan document at
-// version 2.
 func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, plan string) {
 	t.Helper()
 	answer := decodeBody[uploadedArtifact](t, converted)
@@ -187,9 +151,6 @@ func requireConvertedPlan(t *testing.T, converted *httptest.ResponseRecorder, pl
 	}
 }
 
-// convertThePlan stores markdown under plan.md on issueKey through /api/v1's JSON upload, which
-// makes plan, the file apitest.SeedRoleDocumentAsFile stored there, the issue's plan document at
-// version 2.
 func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown string) {
 	t.Helper()
 	requireConvertedPlan(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
@@ -197,10 +158,6 @@ func convertThePlan(t *testing.T, handler http.Handler, issueKey, plan, markdown
 	}, "alice"), plan)
 }
 
-// seedPlanNamingItsObject seeds plan.md on issueKey as a file whose version 1 names its object by
-// its hash alone, the row an upload wrote where a store held the bytes or backfill-files left once
-// it moved them there: content cleared, sha256 kept. Where memory is not nil the object is put in
-// it under that hash. It answers the artifact's id.
 func seedPlanNamingItsObject(t *testing.T, database *store.Store, memory *filestest.Memory, issueKey string, content []byte) string {
 	t.Helper()
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, issueKey, "plan.md", "file", planFileType, content)
@@ -249,7 +206,6 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireVersionMarkdown(t, handler, plan, 2, second)
 	requireVersionMarkdown(t, handler, plan, 3, third)
 
-	// A row that holds bytes and no hash is a byte version too, as the later version of a change set.
 	seedExec(t, database, "a content-only version 4", `
 		insert into artifact_versions (artifact_id, number, content, mime, size, authors)
 		select artifact_id, 4, content, mime, size, authors
@@ -258,11 +214,9 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireChangesRefused(t, handler, plan, 1, 4, apicode.NotDocument, "version 1", "stores a file")
 	requireVersionBytes(t, handler, plan, 4, planFileType, planText)
 
-	// 9 is no version of the document, and that is the answer whatever version 1 stores.
 	requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, "the document has no version 9")
 	requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
-	// A file is no document, whatever its versions hold.
 	report := []byte("a report's bytes")
 	uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "report.bin"},
 		"report.bin", "application/octet-stream", report, "alice")
@@ -286,13 +240,10 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 	t.Parallel()
 	planText := []byte("The plan, its bytes in the file store.\n")
 	for _, row := range []struct {
-		name string
-		// store is whether the server has a file store, which holds the object once seeded.
+		name  string
 		store bool
-		// after changes that store once the plan is a document; nil changes nothing.
 		after func(memory *filestest.Memory)
-		// read is what GET …/versions/1 answers on both APIs, and the zero Code the object's bytes.
-		read apicode.Code
+		read  apicode.Code
 	}{
 		{name: "the object is in the store", store: true},
 		{
@@ -349,8 +300,7 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		store bool
-		// read is what GET …/versions/1 answers on both APIs.
-		read apicode.Code
+		read  apicode.Code
 	}{
 		{name: "with a file store", store: true, read: apicode.FileMissing},
 		{name: "with no file store", read: apicode.FileStoreUnconfigured},
@@ -397,7 +347,6 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 			requireChangesRefused(t, handler, plan, 1, 9, apicode.NotFound, "the document has no version 9")
 			requireVersionRefused(t, handler, plan, 9, apicode.NotFound, apicode.VersionNotFound)
 
-			// A later unknown row gets the same refusal; a missing earlier number wins first.
 			seedExec(t, database, "an unknown version 10", `
 				insert into artifact_versions (artifact_id, number, authors)
 				select artifact_id, 10, authors from artifact_versions where artifact_id = $1 and number = 1`, plan)

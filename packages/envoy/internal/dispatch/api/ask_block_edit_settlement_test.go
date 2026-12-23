@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockAskHandlerWithDocuments is blockAskHandler plus the document service a browser peer
-// connects to. A test needs the service when the writer has to be a person's own editor: the
-// edits route refuses a batch whose result drops a block an open ask points at (R5 of
-// dispatch://INFRA-1520), and the editor is the seam R5 exempts. The service reads Identity to
-// admit a socket, and connectBrowserPeer dials with an X-Dispatch-User header, so a nil one
-// would admit no peer. Each adjust changes the Deps input (newInteractionServer).
 func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (http.Handler, *store.Store, *docs.Service) {
 	t.Helper()
 	var documentService *docs.Service
@@ -38,15 +32,12 @@ func blockAskHandlerWithDocuments(t *testing.T, adjust ...func(*DepsInput)) (htt
 	return handler, database, documentService
 }
 
-// blockAskHandler is a handler whose documents settle fast enough for a test to observe one.
 func blockAskHandler(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := blockAskHandlerWithDocuments(t)
 	return handler, database
 }
 
-// seedBlockAsk writes an ask block into the issue's spec as sessionActor and returns the issue
-// and the id of the ask settlement indexes from it.
 func seedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, question string) (struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -64,7 +55,6 @@ func seedBlockAsk(t *testing.T, handler http.Handler, title, blockID, markdown, 
 	return issue, blockAskID(t, handler, issue.Key, blockID)
 }
 
-// blockAskID is the id of the ask indexed from blockID on the issue.
 func blockAskID(t *testing.T, handler http.Handler, issueKey, blockID string) string {
 	t.Helper()
 	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/asks?state=all", nil, "alice")
@@ -87,7 +77,6 @@ func blockAskID(t *testing.T, handler http.Handler, issueKey, blockID string) st
 	return found
 }
 
-// readBlockAsk is one ask as the dashboard and the tools read it.
 func readBlockAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
@@ -99,9 +88,6 @@ func readBlockAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 	}](t, read).Ask
 }
 
-// askOptionText is an option without its part id: the label and description a writer sent, which
-// is what a settlement must preserve. A read carries the id of the part the option is stored as
-// and a mutation's answer does not, so a comparison of the two reads the text alone.
 func askOptionText(option model.AskOption) model.AskOption {
 	option.ID = ""
 	return option
@@ -118,7 +104,6 @@ func documentMarkdown(t *testing.T, handler http.Handler, artifactID string) str
 	}](t, text).Markdown
 }
 
-// documentVersions is the document's settled versions, newest last.
 func documentVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
@@ -128,14 +113,6 @@ func documentVersions(t *testing.T, handler http.Handler, artifactID string) []m
 	return decodeBody[model.Artifact](t, read).Versions
 }
 
-// awaitSettledVersion blocks until settlement has published the document's version number, on a
-// subscription taken before the write it settles. Settlement commits a version before it
-// releases the authors that version credits from the document's pending authors, so the version
-// can be read while they are still pending, and a write made then is credited to them as well.
-// It publishes the version's event only after releasing them, which makes the event, not the
-// stored version, the signal that settlement has finished. The wait's one bound is the test
-// binary's deadline (testwait.Receive): a settlement a loaded machine runs late still publishes,
-// and one that never does fails the test by name.
 func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID string, number int) {
 	t.Helper()
 	for {
@@ -157,9 +134,6 @@ func awaitSettledVersion(t *testing.T, published <-chan model.Event, artifactID 
 	}
 }
 
-// settleDocument triggers one settlement of the document by a human and blocks until it has
-// run. The trigger inserts a marker ask block, whose indexing is settlement's own signal, so no
-// test sleeps for a settlement it cannot see. Each call needs a marker id of its own.
 func settleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, marker string) {
 	t.Helper()
 	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -175,7 +149,6 @@ func settleDocument(t *testing.T, handler http.Handler, artifactID, issueKey, ma
 	awaitIndexedAskBlock(t, handler, artifactID, marker, "Marker "+marker+"?")
 }
 
-// askEvents are the issue's ask.* and block.* events, oldest first.
 type askEvent struct {
 	Type    string      `json:"type"`
 	Actor   model.Actor `json:"actor"`
@@ -231,7 +204,6 @@ func TestEditedBlockAskSurvivesTheNextDocumentSettlement(t *testing.T) {
 	if ask.BlockID == nil || *ask.BlockID != "decision" {
 		t.Fatalf("edit moved the ask off its block: block_id=%v", ask.BlockID)
 	}
-	// The same id, so settlement neither opened a duplicate nor retracted the original.
 	if again := blockAskID(t, handler, issue.Key, "decision"); again != askID {
 		t.Fatalf("block decision now indexes ask %s, was %s", again, askID)
 	}
@@ -272,18 +244,12 @@ func TestEditedBlockAskWritesOneVersionCreditingTheEditor(t *testing.T) {
 	if edited.Code != http.StatusOK {
 		t.Fatalf("edit block ask: status=%d body=%s", edited.Code, edited.Body.String())
 	}
-	// The edit's own settlement writes its version. Waiting until that settlement has finished
-	// is what makes the authors the edit's, rather than whoever else happens to touch the
-	// document within the settle window, and what keeps the next edit below from being credited
-	// to this edit's session too.
 	awaitSettledVersion(t, published, issue.PrimaryArtifactID, before+1)
 	edit := documentVersions(t, handler, issue.PrimaryArtifactID)[before]
 	if len(edit.Authors) != 1 || edit.Authors[0].Kind != "session" || edit.Authors[0].ID != sessionActor()["id"] {
 		t.Fatalf("the edit's version authors = %#v, want the editing session alone", edit.Authors)
 	}
 
-	// One version, and only one: a later settlement of the same document writes the versions
-	// its own edit earns and none on the edited ask's account.
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-version")
 	credited := 0
 	for _, version := range documentVersions(t, handler, issue.PrimaryArtifactID)[before:] {
@@ -418,10 +384,6 @@ func TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion(t *testin
 	if markdown := documentMarkdown(t, handler, issue.PrimaryArtifactID); markdown != spec {
 		t.Fatalf("the spec reads back as %q, where it was written as %q", markdown, spec)
 	}
-	// The version a server stored before this rule existed holds the caller's own bytes. A
-	// renderer that wrote them differently would settle a new version over it on the next
-	// anchor, staling an approval for text nobody touched, so the stored markdown is set to
-	// those bytes before the anchor rather than left to this renderer.
 	storeLatestVersionMarkdown(t, database, issue.PrimaryArtifactID, spec)
 	before := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 
@@ -437,8 +399,6 @@ func TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion(t *testin
 	}
 }
 
-// storeLatestVersionMarkdown rewrites the markdown of the document's newest version, standing in
-// for a version an earlier server recorded with its own rendering.
 func storeLatestVersionMarkdown(t *testing.T, database *store.Store, artifactID, markdown string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -528,9 +488,6 @@ func TestEditBlockAskAcceptsWhatTheBlockCanCarry(t *testing.T) {
 	if !strings.Contains(markdown, "- REST\\n") && !strings.Contains(markdown, "- REST\n") {
 		t.Fatalf("a description-less option must render as a bare label:\n%s", markdown)
 	}
-	// The line break is a hard break in the document, not a literal newline: a literal one
-	// renders to markdown that re-parses as a space, which would put the row and block out of
-	// step at the next upload.
 	if !strings.Contains(markdown, "\\\nSay which.") {
 		t.Fatalf("a single newline must survive as a hard break:\n%s", markdown)
 	}
@@ -585,11 +542,6 @@ func TestResolveBlockAskRefusesTheSettlementReason(t *testing.T) {
 	}
 }
 
-// removeBlockAsABrowserDoes deletes one block of the live document through a browser peer, and
-// returns once the room holds that deletion. A person's editor is the writer that removes a
-// block an open ask points at: the edits route refuses a batch whose result drops one (R5 of
-// dispatch://INFRA-1520), and so does an upload. The peer stays connected for the rest of the
-// test, as an open editor does.
 func removeBlockAsABrowserDoes(t *testing.T, documentService *docs.Service, artifactID, blockID string) {
 	t.Helper()
 	peer := connectBrowserPeer(t, documentService, artifactID)
@@ -866,7 +818,6 @@ func TestIdempotentBlockAskEditRewritesNothing(t *testing.T) {
 	beforeVersions := len(documentVersions(t, handler, issue.PrimaryArtifactID))
 	current := readBlockAsk(t, handler, askID)
 
-	// The whole ask, exactly as it reads now - what a retry sends.
 	options := make([]map[string]string, 0, len(current.Options))
 	for _, option := range current.Options {
 		options = append(options, map[string]string{"label": option.Label, "description": option.Description})
@@ -934,8 +885,6 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-preserving")
 
-	// settleDocument appends its marker block, so the document settlement left is the markdown
-	// the edit wrote with that block after it: settlement rewrote none of the ask.
 	if settled := documentMarkdown(t, handler, issue.PrimaryArtifactID); !strings.HasPrefix(settled, written) {
 		t.Fatalf("settlement rewrote the edited ask:\nafter the edit:\n%s\nafter settling:\n%s", written, settled)
 	}
@@ -944,9 +893,6 @@ func TestAskBlockOptionsEditKeepingContentSettlesUnchanged(t *testing.T) {
 			t.Fatalf("settlement marked the edited ask invalid: %#v", event)
 		}
 	}
-	// A read carries each option's part id (the reference a comment writes to name that option),
-	// which the edit never sent and which is no part of what settlement must preserve: compare the
-	// text the edit wrote.
 	ask := readBlockAsk(t, handler, askID)
 	if len(ask.Options) != 2 || askOptionText(ask.Options[0]) != (model.AskOption{Label: "REST", Description: "Ship now"}) ||
 		askOptionText(ask.Options[1]) != (model.AskOption{Label: "gRPC", Description: "Adds streaming"}) {
@@ -975,7 +921,6 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 	issue, askID := seedBlockAsk(t, handler, "Block ask second list", "decision", transportAsk, "Which transport?")
 	indexed := readBlockAsk(t, handler, askID).Options
 
-	// What no route writes: a browser empties the question and leaves a second list behind.
 	second, err := pmdoc.Parse("- Ship: Release it\n")
 	if err != nil {
 		t.Fatalf("parse the second list: %v", err)
@@ -1006,17 +951,12 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		t.Fatalf("the repaired ask reads question=%q urgency=%q, want the edit's own",
 			repaired.Question, repaired.Urgency)
 	}
-	// The edit's own answer carries no part id, where the read that gave `indexed` does, so the
-	// comparison is of the text: what the row held, not the block's two lists joined.
 	if !slices.EqualFunc(repaired.Options, indexed, func(answered, stored model.AskOption) bool {
 		return askOptionText(answered) == askOptionText(stored)
 	}) {
 		t.Fatalf("the repaired ask holds options %#v, want the %#v its row held: the block's two lists "+
 			"joined are no decision's options", repaired.Options, indexed)
 	}
-	// The document holds both lists - the second written with a bullet marker of its own, which
-	// is how the markdown keeps two lists apart - so the block is still no decision, and the row
-	// the next settlement leaves alone is the one the edit wrote.
 	written := documentMarkdown(t, handler, issue.PrimaryArtifactID)
 	for _, want := range []string{
 		"Which transport ships this week?", "- REST: Matches the platform", "- gRPC: Adds streaming", "Ship: Release it",
@@ -1032,10 +972,6 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 			"options its row held", stored.Question, stored.Options)
 	}
 
-	// The same repair, sent again by a caller that names the options beside the question. The
-	// only options such a block accepts are the joined reading of its two lists - any others
-	// are refused, since no options edit can say which list an option is in - so a row taking
-	// the request's own would hold that reading too.
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		for _, child := range tree.Children {
 			if child.ID() != "decision" {
@@ -1071,8 +1007,6 @@ func TestEditOfAnAskWhoseBlockHoldsASecondListKeepsTheRowsOptions(t *testing.T) 
 		t.Fatalf("the ask edited with options holds %#v, want the %#v its row held: the block's two lists "+
 			"joined are no decision's options, whichever fields the request named", repairedAgain.Options, indexed)
 	}
-	// This one is a read, so it carries the part ids the first read carried: the options kept their
-	// parts through the edit, and the comparison is of the whole option.
 	if stored := readBlockAsk(t, handler, askID); !slices.Equal(stored.Options, indexed) {
 		t.Fatalf("the ask row reads options %#v after the edit naming them, want the %#v it held",
 			stored.Options, indexed)

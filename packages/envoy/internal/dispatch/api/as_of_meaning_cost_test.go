@@ -35,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// asOfSyntheticCounts are the counts of the synthetic corpus: its items, the events of its log
-// beside the events that make its items, and the windows of embeddings of each kind.
 type asOfSyntheticCounts struct {
 	projects, issues                                      int
 	documents, files, images                              int
@@ -50,12 +48,6 @@ type asOfSyntheticCounts struct {
 	messageWindows, askWindows                            int
 }
 
-// asOfProductionCounts are production's counts, read on 2026-11-24: the windows from GET
-// /api/v1/search/coverage at 13:3xZ (current), every other count from a copy of production's event
-// log, 1,116,567 events from 2026-10-16T05:50:24.691734Z to 2026-11-24T13:41:25.812227Z, by the
-// type of its events. documents, files and images are the artifact.created events of each kind;
-// versions the artifact.version events, over versionedDocuments documents; asks the ask.opened
-// events; messageAnswers the message.answered events, each a reply message.
 var asOfProductionCounts = asOfSyntheticCounts{
 	projects: 22, issues: 13_493,
 	documents: 30_417, files: 29_870, images: 5_377,
@@ -69,7 +61,6 @@ var asOfProductionCounts = asOfSyntheticCounts{
 	messageWindows: 56_166, askWindows: 17_717,
 }
 
-// all is every count of c.
 func (c *asOfSyntheticCounts) all() []*int {
 	return []*int{
 		&c.projects, &c.issues, &c.documents, &c.files, &c.images, &c.versions, &c.versionedDocuments,
@@ -80,17 +71,12 @@ func (c *asOfSyntheticCounts) all() []*int {
 	}
 }
 
-// events is how many events the corpus's log holds: one for each project, issue, document, file,
-// image, version after the first, comment, message, reply and ask, and each other event.
 func (c asOfSyntheticCounts) events() int {
 	return c.projects + c.issues + c.documents + c.files + c.images + c.versions + c.issueComments + c.documentComments +
 		c.messages + c.messageAnswers + c.asks + c.askAnswers + c.askEdits + c.askResolutions + c.issueUpdates +
 		c.issueCloses + c.issueClaims + c.issueReleases + c.results + c.childStatuses + c.handoffs
 }
 
-// scaled is c with every count multiplied by scale, rounded and at least 1, and then held to what
-// the other counts allow: no more versioned documents than documents or versions, no more issue
-// windows or closes than issues, and no more answers and resolutions together than asks.
 func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
 	for _, count := range c.all() {
 		*count = max(1, int(math.Round(float64(*count)*scale)))
@@ -103,13 +89,6 @@ func (c asOfSyntheticCounts) scaled(scale float64) asOfSyntheticCounts {
 	return c
 }
 
-// asOfProductionLog is how many events production's log held at each of these times: the id of the
-// first event of each payload shape that production's log holds, less the id of the log's first
-// event, 14 (internal/dispatch/asof/testdata/payload_shapes.tsv, first_id and first_at, the
-// first of each day), and the log's count at its newest event. Ids leave gaps, so each count is a
-// little over the true one. The synthetic events are spread over the span as these counts grow,
-// so each cut holds about the share of the log it holds in production: 3.6% at 2026-10-26 12:00Z
-// and 29% at 2026-11-10 00:00Z, where an even spread would put 26% and 63% before them.
 var asOfProductionLog = []struct {
 	at     string
 	events int
@@ -150,35 +129,18 @@ var asOfProductionLog = []struct {
 }
 
 const (
-	// asOfSyntheticSeed seeds every random choice of the corpus: its items, their times, their
-	// words and their vectors, so two builds at one scale write the same corpus.
-	asOfSyntheticSeed = 4620
-	// asOfSyntheticWords is how many made-up words the vocabulary holds.
-	asOfSyntheticWords = 2_000
-	// asOfSyntheticPeople and asOfSyntheticSessions are how many people and agent sessions write
-	// the corpus.
-	asOfSyntheticPeople   = 8
-	asOfSyntheticSessions = 64
-	// What the counts do not give is a choice of this test, each named here. One document in
-	// asOfSyntheticProjectShare is a project's, of no issue (the 861 comments on a document are on
-	// those); one issue.updated in asOfSyntheticRetitleShare changes the issue's title; one comment
-	// or message in asOfSyntheticPersonShare is a person's, the others a session's; one comment on
-	// an issue in asOfSyntheticAskReplyShare is a reply in the thread of an ask of the issue. Every
-	// ask is a question a session opened on an issue, and its answer is a person's.
+	asOfSyntheticSeed          = 4620
+	asOfSyntheticWords         = 2_000
+	asOfSyntheticPeople        = 8
+	asOfSyntheticSessions      = 64
 	asOfSyntheticProjectShare  = 10
 	asOfSyntheticRetitleShare  = 10
 	asOfSyntheticPersonShare   = 4
 	asOfSyntheticAskReplyShare = 10
-	// asOfSyntheticWindowStream is the second seed of a window's random stream, plus the window's
-	// number, apart from the streams the corpus's items and events take (1 and 2).
-	asOfSyntheticWindowStream = 1 << 32
-	// asOfSyntheticLoaders is how many connections load the embeddings at once, each a COPY of a
-	// share of the windows, at most one for each CPU.
-	asOfSyntheticLoaders = 4
+	asOfSyntheticWindowStream  = 1 << 32
+	asOfSyntheticLoaders       = 4
 )
 
-// asOfSyntheticUnit fills components with a random unit vector: normal components, normalised, so
-// its direction is uniform over the sphere.
 func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	length := 0.0
 	for index := range components {
@@ -192,11 +154,6 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 	}
 }
 
-// buildAsOfSyntheticCorpus builds the corpus of counts in an empty, migrated database: it writes
-// the event log into corpus.events, derives the present tables from it, fills the keyword table to
-// its newest event, loads the embeddings, copies their vectors into meaning_vectors by the boot's
-// fill rather than one trigger call for each row the load writes (withMeaningVectorsFilledAfter),
-// and builds each of asOfSyntheticVectorIndexes. It answers the time of each step.
 func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -209,10 +166,6 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
-	// A session's answers are the ask.answered events whose published_destinations hold its
-	// topic, which the outbox records as it publishes each event to the ask's followers, of whom
-	// the session that opened the ask is one. No event of the log holds them, and the derivation
-	// writes none.
 	tag, err := database.Pool.Exec(ctx, `
 		update public.events e
 		   set published_destinations = array[$1 || (a.author->>'id')]
@@ -244,17 +197,10 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticVectorIndexes is every HNSW index of embeddings that this release keeps: the index
-// of each kind's vectors alone that search's issue, ask and message arms read
-// (searchMeaningArmIndexes). The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
-// and stands on no database a test opens. The load drops each, so no row is inserted into a graph
-// one at a time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{
 	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
 }
 
-// dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
-// embeddings, which asOfSyntheticFinish then builds again.
 func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, index := range asOfSyntheticVectorIndexes {
@@ -264,9 +210,6 @@ func dropAsOfSyntheticVectorIndexes(t *testing.T, database *store.Store) {
 	}
 }
 
-// asOfSyntheticFinish builds each of asOfSyntheticVectorIndexes that is missing, as its newest
-// migration writes it (asOfMigrationIndex), under maintenance_work_mem memory and
-// max_parallel_maintenance_workers workers, and vacuums embeddings. It answers the time of each.
 func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, workers int) []string {
 	t.Helper()
 	ctx := t.Context()
@@ -306,10 +249,6 @@ func asOfSyntheticFinish(t *testing.T, database *store.Store, memory string, wor
 	return append(steps, fmt.Sprintf("vacuum of embeddings %v", time.Since(started).Round(time.Millisecond)))
 }
 
-// asOfMigrationIndex is the statement that creates the index name in the newest migration that
-// creates it, as the migration writes it. Comments are read past, so a comment that quotes the
-// statement is not taken for it, and so is a baseline, which creates every index of the files it
-// covers again as pg_dump writes it.
 func asOfMigrationIndex(t *testing.T, name string) string {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*.up.sql"))
@@ -338,9 +277,6 @@ func asOfMigrationIndex(t *testing.T, name string) string {
 	return statement
 }
 
-// asOfSyntheticClock places the corpus's events in time: share is the share of production's log
-// written by at (asOfProductionLog), each in microseconds since the Unix epoch, and the share
-// grows evenly between two of them.
 type asOfSyntheticClock struct {
 	at    []int64
 	share []float64
@@ -364,7 +300,6 @@ func newAsOfSyntheticClock(t *testing.T) asOfSyntheticClock {
 func (c asOfSyntheticClock) start() int64 { return c.at[0] }
 func (c asOfSyntheticClock) end() int64   { return c.at[len(c.at)-1] }
 
-// shareAt is the share of the log written by at.
 func (c asOfSyntheticClock) shareAt(at int64) float64 {
 	next := sort.Search(len(c.at), func(index int) bool { return c.at[index] > at })
 	switch next {
@@ -377,7 +312,6 @@ func (c asOfSyntheticClock) shareAt(at int64) float64 {
 	return c.share[before] + (c.share[next]-c.share[before])*float64(at-c.at[before])/float64(c.at[next]-c.at[before])
 }
 
-// timeAt is the time by which share of the log was written.
 func (c asOfSyntheticClock) timeAt(share float64) int64 {
 	next := sort.Search(len(c.share), func(index int) bool { return c.share[index] > share })
 	switch next {
@@ -390,8 +324,6 @@ func (c asOfSyntheticClock) timeAt(share float64) int64 {
 	return c.at[before] + int64(float64(c.at[next]-c.at[before])*(share-c.share[before])/(c.share[next]-c.share[before]))
 }
 
-// The kinds of event of the corpus, in the order the events of one microsecond are written: an
-// item's creation before anything that follows it, an ask's edit before its answer.
 type asOfSyntheticKind uint8
 
 const (
@@ -416,7 +348,6 @@ const (
 	asOfAskResolved
 )
 
-// asOfSyntheticTypes are the event types of the kinds. A retitle is an issue.updated.
 var asOfSyntheticTypes = [...]string{
 	asOfProjectCreated:  "project.created",
 	asOfIssueCreated:    "issue.created",
@@ -439,15 +370,12 @@ var asOfSyntheticTypes = [...]string{
 	asOfAskResolved:     "ask.resolved",
 }
 
-// asOfSyntheticEvent is one event of the corpus: when, in microseconds since the Unix epoch, its
-// kind, and the item of that kind it is of, by its index.
 type asOfSyntheticEvent struct {
 	at   int64
 	kind asOfSyntheticKind
 	item int32
 }
 
-// asOfSyntheticActor is who wrote something: a person or a session, by its index.
 type asOfSyntheticActor struct {
 	person bool
 	index  int
@@ -455,8 +383,6 @@ type asOfSyntheticActor struct {
 
 type asOfSyntheticProject struct{ key, name string }
 
-// asOfSyntheticIssue is an issue: what it is made with, when it last changed its embedded text
-// (its title or its spec), and, while its events are written, its state.
 type asOfSyntheticIssue struct {
 	key, spec        string
 	project, number  int
@@ -466,8 +392,6 @@ type asOfSyntheticIssue struct {
 	closedAt, claim  any
 }
 
-// asOfSyntheticDocument is a document, a file or an image: of an issue, or of a project when issue
-// is -1. Its version is its newest while its events are written.
 type asOfSyntheticDocument struct {
 	id, kind, name, slug string
 	issue, project       int
@@ -476,8 +400,6 @@ type asOfSyntheticDocument struct {
 	version              int
 }
 
-// asOfSyntheticPost is a comment or a message: on an issue, or on a document when issue is -1; in
-// the thread of an ask when ask is not -1; a reply to a message when replyTo is not -1.
 type asOfSyntheticPost struct {
 	id                            string
 	issue, document, ask, replyTo int
@@ -485,9 +407,6 @@ type asOfSyntheticPost struct {
 	created                       int64
 }
 
-// asOfSyntheticAsk is a question a session opened on an issue: closed is when it was answered or
-// resolved (the span's end while it is open), text when its question or its answer last changed,
-// and the rest its state while its events are written.
 type asOfSyntheticAsk struct {
 	id                    string
 	issue, author         int
@@ -498,8 +417,6 @@ type asOfSyntheticAsk struct {
 	editedAt              any
 }
 
-// asOfSyntheticCorpus is the corpus: its words, its people and sessions, its items, and its events
-// in the order they are written.
 type asOfSyntheticCorpus struct {
 	counts                asOfSyntheticCounts
 	clock                 asOfSyntheticClock
@@ -518,8 +435,6 @@ type asOfSyntheticCorpus struct {
 	newest                int64
 }
 
-// newAsOfSyntheticCorpus makes the corpus of counts: every item and every event, in time order.
-// Its texts are made as its events are written (copyEvents).
 func newAsOfSyntheticCorpus(t *testing.T, counts asOfSyntheticCounts) *asOfSyntheticCorpus {
 	t.Helper()
 	c := &asOfSyntheticCorpus{counts: counts, clock: newAsOfSyntheticClock(t)}
@@ -546,16 +461,11 @@ func newAsOfSyntheticCorpus(t *testing.T, counts asOfSyntheticCounts) *asOfSynth
 	return c
 }
 
-// asOfSyntheticItems is the random stream the corpus's items are drawn from and the vocabulary,
-// the stream's first draw: newAsOfSyntheticCorpus draws the rest of the corpus from the stream,
-// and asOfSyntheticCheckQueries reads the words alone.
 func asOfSyntheticItems() (*rand.Rand, []string) {
 	random := rand.New(rand.NewPCG(asOfSyntheticSeed, 1))
 	return random, asOfSyntheticVocabulary(random)
 }
 
-// asOfSyntheticVocabulary is asOfSyntheticWords made-up words, each two to four syllables of a
-// consonant and a vowel and a consonant to end, of the letters bdfgklmnprstvz and aeiou alone.
 func asOfSyntheticVocabulary(random *rand.Rand) []string {
 	const consonants, vowels = "bdfgklmnprstvz", "aeiou"
 	seen := make(map[string]bool, asOfSyntheticWords)
@@ -574,7 +484,6 @@ func asOfSyntheticVocabulary(random *rand.Rand) []string {
 	return words
 }
 
-// asOfSyntheticPhrase is between least and most words of words, at random.
 func asOfSyntheticPhrase(random *rand.Rand, words []string, least, most int) string {
 	var phrase strings.Builder
 	for index := range least + random.IntN(most-least+1) {
@@ -586,7 +495,6 @@ func asOfSyntheticPhrase(random *rand.Rand, words []string, least, most int) str
 	return phrase.String()
 }
 
-// asOfSyntheticUUID is a random version 4 uuid in its canonical form.
 func asOfSyntheticUUID(random *rand.Rand) string {
 	var id uuid.UUID
 	binary.BigEndian.PutUint64(id[:8], random.Uint64())
@@ -596,7 +504,6 @@ func asOfSyntheticUUID(random *rand.Rand) string {
 	return id.String()
 }
 
-// asOfSyntheticActorJSON is an actor of kind and id as an event carries it.
 func asOfSyntheticActorJSON(t *testing.T, kind, id string) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]string{"kind": kind, "id": id})
@@ -606,37 +513,26 @@ func asOfSyntheticActorJSON(t *testing.T, kind, id string) json.RawMessage {
 	return encoded
 }
 
-// between is a time after from and at most to, drawn as the log grew between them; one
-// microsecond after from where no microsecond lies between.
 func (c *asOfSyntheticCorpus) between(from, to int64) int64 {
 	low, high := c.clock.shareAt(from), c.clock.shareAt(to)
 	return min(max(c.clock.timeAt(low+c.random.Float64()*(high-low)), from+1), max(to, from+1))
 }
 
-// after is a time after from, up to the span's end.
 func (c *asOfSyntheticCorpus) after(from int64) int64 { return c.between(from, c.clock.end()) }
 
-// skewed is an index below n, the lower ones the likelier: the index k with probability
-// sqrt((k+1)/n) - sqrt(k/n), so the first holds about 1/sqrt(n) of the picks.
 func (c *asOfSyntheticCorpus) skewed(n int) int {
 	u := c.random.Float64()
 	return int(float64(n) * u * u)
 }
 
-// busyIssue is an issue at random, some issues much busier than others: the skewed pick over a
-// fixed random order of the issues, so the busiest issue holds about 1/sqrt(n) of the events,
-// comments, messages, asks and documents a random issue takes (0.9% at production's 13,493
-// issues). Production's spread was not read; this is the test's choice.
 func (c *asOfSyntheticCorpus) busyIssue() int { return c.issueOrder[c.skewed(len(c.issueOrder))] }
 
-// busyProject is a project at random, picked as busyIssue picks an issue.
 func (c *asOfSyntheticCorpus) busyProject() int { return c.projectOrder[c.skewed(len(c.projectOrder))] }
 
 func (c *asOfSyntheticCorpus) add(at int64, kind asOfSyntheticKind, item int) {
 	c.events = append(c.events, asOfSyntheticEvent{at: at, kind: kind, item: int32(item)})
 }
 
-// postAuthor is a person one time in asOfSyntheticPersonShare, else a session.
 func (c *asOfSyntheticCorpus) postAuthor() asOfSyntheticActor {
 	if c.random.IntN(asOfSyntheticPersonShare) == 0 {
 		return asOfSyntheticActor{person: true, index: c.random.IntN(len(c.people))}
@@ -644,8 +540,6 @@ func (c *asOfSyntheticCorpus) postAuthor() asOfSyntheticActor {
 	return asOfSyntheticActor{index: c.random.IntN(len(c.sessions))}
 }
 
-// makeProjects makes the projects (asOfSyntheticProjectKeys), each created a microsecond after the
-// one before from the span's start.
 func (c *asOfSyntheticCorpus) makeProjects() {
 	for index, key := range asOfSyntheticProjectKeys(c.words, c.counts.projects) {
 		c.add(c.clock.start()+int64(index), asOfProjectCreated, index)
@@ -654,9 +548,6 @@ func (c *asOfSyntheticCorpus) makeProjects() {
 	c.projectOrder = c.random.Perm(len(c.projects))
 }
 
-// asOfSyntheticProjectKeys is the key of each of projects projects, fewer if words run out: the
-// first six letters of a word of words upper-cased, the words taken in order and a key an earlier
-// word gave passed over.
 func asOfSyntheticProjectKeys(words []string, projects int) []string {
 	seen := map[string]bool{}
 	keys := make([]string, 0, projects)
@@ -674,11 +565,8 @@ func asOfSyntheticProjectKeys(words []string, projects int) []string {
 	return keys
 }
 
-// projectsMade is the time the last project was made.
 func (c *asOfSyntheticCorpus) projectsMade() int64 { return c.clock.start() + int64(len(c.projects)) }
 
-// makeIssues makes the issues, each numbered in its project in the order they were made, and
-// their issue.created; each issue's spec is made with it (makeDocuments).
 func (c *asOfSyntheticCorpus) makeIssues() {
 	for range c.counts.issues {
 		c.issues = append(c.issues, asOfSyntheticIssue{
@@ -699,20 +587,12 @@ func (c *asOfSyntheticCorpus) makeIssues() {
 	c.issueOrder = c.random.Perm(len(c.issues))
 }
 
-// asOfSyntheticSpecName and asOfSyntheticSpecSlug are the name and the slug of every issue's spec,
-// and asOfSyntheticDocExtension the extension of every other document of kind doc's name: what
-// makeDocuments writes, and what asOfSyntheticCheckQueries holds a query to.
 const (
 	asOfSyntheticSpecName     = "spec.md"
 	asOfSyntheticSpecSlug     = "spec"
 	asOfSyntheticDocExtension = ".md"
 )
 
-// makeDocuments makes each issue's spec, its primary document, which its issue.created names and
-// no artifact.created does; then the documents, files and images and their artifact.created,
-// one in asOfSyntheticProjectShare of each a project's; then the versions after the first of the
-// documents of kind doc, specs among them, over versionedDocuments of them at random, each at
-// least one and the rest on busy documents.
 func (c *asOfSyntheticCorpus) makeDocuments() {
 	for index, issue := range c.issues {
 		c.documents = append(c.documents, asOfSyntheticDocument{
@@ -759,7 +639,6 @@ func (c *asOfSyntheticCorpus) makeDocuments() {
 	}
 }
 
-// documentsOfKindDoc is the index of each document of kind doc, specs among them.
 func (c *asOfSyntheticCorpus) documentsOfKindDoc() []int {
 	var documents []int
 	for index, document := range c.documents {
@@ -770,9 +649,6 @@ func (c *asOfSyntheticCorpus) documentsOfKindDoc() []int {
 	return documents
 }
 
-// makeAsks makes the asks, each opened by a session on a busy issue; answers a person gave to
-// askAnswers of them and resolutions of askResolutions others, each after its ask was opened; and
-// edits of asks at random, each while its ask was open.
 func (c *asOfSyntheticCorpus) makeAsks() {
 	for range c.counts.asks {
 		issue := c.busyIssue()
@@ -803,9 +679,6 @@ func (c *asOfSyntheticCorpus) makeAsks() {
 	}
 }
 
-// makePosts makes the comments on busy issues, one in asOfSyntheticAskReplyShare a reply in the
-// thread of an ask at random; the comments on projects' documents of kind doc; the messages on
-// busy issues; and the replies to messages at random, on the issue of the message each answers.
 func (c *asOfSyntheticCorpus) makePosts() {
 	for number := range c.counts.issueComments {
 		post := asOfSyntheticPost{id: asOfSyntheticUUID(c.random), document: -1, ask: -1, replyTo: -1, author: c.postAuthor()}
@@ -853,9 +726,6 @@ func (c *asOfSyntheticCorpus) makePosts() {
 	}
 }
 
-// makeIssueEvents makes the other events of busy issues: updates, one in
-// asOfSyntheticRetitleShare a new title; a close of issueCloses issues at random; claims,
-// releases, results, child statuses and handoffs.
 func (c *asOfSyntheticCorpus) makeIssueEvents() {
 	for range c.counts.issueUpdates {
 		index := c.busyIssue()
@@ -884,9 +754,6 @@ func (c *asOfSyntheticCorpus) makeIssueEvents() {
 	}
 }
 
-// copyEvents writes the corpus's events into corpus.events, which it creates with the columns of
-// GET /api/v1/events/log (TestAsOfCostOnACorpusCopy's doc comment), each event's id its place in
-// time order from 1 and its seq its place among its owner's events.
 func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -918,9 +785,6 @@ func (c *asOfSyntheticCorpus) copyEvents(t *testing.T, database *store.Store) {
 	}
 }
 
-// asOfSyntheticStream writes the corpus's events in time order: each event's owner, its seq among
-// that owner's events, its actor and its payload, the item's state moving with its events, and
-// every text made from the vocabulary as its event is written.
 type asOfSyntheticStream struct {
 	c                                 *asOfSyntheticCorpus
 	random                            *rand.Rand
@@ -942,11 +806,8 @@ func (s *asOfSyntheticStream) session() json.RawMessage {
 	return s.c.sessions[s.random.IntN(len(s.c.sessions))]
 }
 
-// asOfSyntheticStamp is at as a payload writes a time.
 func asOfSyntheticStamp(at int64) string { return time.UnixMicro(at).UTC().Format(time.RFC3339Nano) }
 
-// owner is the owner columns of an event of issue, or of document when issue is -1, with the
-// event's seq among that owner's events.
 func (s *asOfSyntheticStream) owner(issue, document int) (issueKey, artifactID any, project string, seq int32) {
 	if issue >= 0 {
 		s.issueSeq[issue]++
@@ -956,7 +817,6 @@ func (s *asOfSyntheticStream) owner(issue, document int) (issueKey, artifactID a
 	return nil, s.c.documents[document].id, s.c.projects[s.c.documents[document].project].key, s.documentSeq[document]
 }
 
-// row is the event e with id as its row of corpus.events.
 func (s *asOfSyntheticStream) row(id int64, e asOfSyntheticEvent) ([]any, error) {
 	c := s.c
 	var (
@@ -985,7 +845,6 @@ func (s *asOfSyntheticStream) row(id int64, e asOfSyntheticEvent) ([]any, error)
 			issue.status, issue.closedAt = "done", asOfSyntheticStamp(e.at)
 		}
 		if issue.closedAt == nil && e.kind != asOfIssueCreated {
-			// Every status of the lifecycle but triage, the status of a new issue, and done.
 			issue.status = model.IssueStatuses[1+s.random.IntN(len(model.IssueStatuses)-2)]
 		}
 		payload = map[string]any{
@@ -996,9 +855,6 @@ func (s *asOfSyntheticStream) row(id int64, e asOfSyntheticEvent) ([]any, error)
 			"primary_artifact_id": issue.spec,
 		}
 	case asOfIssueClaimed, asOfIssueReleased, asOfResultRecorded, asOfChildStatus, asOfHandoffRecorded:
-		// The smallest payload each type's readers take: the claim alone of a claim or a release
-		// (the issues shadow reads no more), and nothing of the others, whose time and seq alone
-		// the shadows read (events_issue_activity).
 		issueKey, artifactID, project, seq = s.owner(item, -1)
 		actor = s.session()
 		switch e.kind {
@@ -1079,10 +935,6 @@ func (s *asOfSyntheticStream) row(id int64, e asOfSyntheticEvent) ([]any, error)
 		time.UnixMicro(e.at).UTC()}, nil
 }
 
-// askEvent is the payload and the actor of the ask event e: the whole ask as the event leaves it,
-// as each ask.* event of production carries it, with what an edit replaced and who made it. The
-// session that opened the ask opens, edits and resolves it; a person answers it, as the answer's
-// user.
 func (s *asOfSyntheticStream) askEvent(e asOfSyntheticEvent) (map[string]any, json.RawMessage) {
 	ask := &s.c.asks[e.item]
 	actor := s.c.sessions[ask.author]
@@ -1118,7 +970,6 @@ func (s *asOfSyntheticStream) askEvent(e asOfSyntheticEvent) (map[string]any, js
 	return payload, actor
 }
 
-// options is two or three options of an ask, each a part of it after its question (b1).
 func (s *asOfSyntheticStream) options() []map[string]any {
 	options := make([]map[string]any, 2+s.random.IntN(2))
 	for index := range options {
@@ -1127,8 +978,6 @@ func (s *asOfSyntheticStream) options() []map[string]any {
 	return options
 }
 
-// asOfSyntheticWindow is one window of embeddings: its id, the blocks it covers, the project of
-// its item, and when its item last changed its text.
 type asOfSyntheticWindow struct {
 	id      string
 	covers  []string
@@ -1136,8 +985,6 @@ type asOfSyntheticWindow struct {
 	text    int64
 }
 
-// asOfSyntheticWindowKind is the windows of one kind: how many, how many items they are spread
-// over, and the window of an item by the item's index and the window's number among its windows.
 type asOfSyntheticWindowKind struct {
 	kind   string
 	count  int
@@ -1145,11 +992,6 @@ type asOfSyntheticWindowKind struct {
 	window func(owner, number int, random *rand.Rand) asOfSyntheticWindow
 }
 
-// windowKinds is the corpus's windows of each indexed kind, spread evenly over the items of that kind:
-// the i-th window of a kind is the item i modulo the items' count, so each item holds as many as
-// any other, give or take one, and an issue holds one. A window's id is the shape the indexer
-// writes: an issue's key; a document's id and the id of the block the window starts at; an item's
-// owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
 func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	documents := c.documentsOfKindDoc()
 	item := func(kind refs.ItemKind, post asOfSyntheticPost, number int) asOfSyntheticWindow {
@@ -1187,10 +1029,6 @@ func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	}
 }
 
-// loadEmbeddings writes one row of embeddings for each window (windowKinds), embedded with the
-// stand-in embedder's identity a second to two minutes after its item last changed, its hashes
-// equal and its vector random, in asOfSyntheticLoaders COPYs at once. It answers how many rows it
-// wrote.
 func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store) int {
 	t.Helper()
 	kinds := c.windowKinds()
@@ -1213,13 +1051,6 @@ func (c *asOfSyntheticCorpus) loadEmbeddings(t *testing.T, database *store.Store
 	return total
 }
 
-// copyWindows writes the windows from up to to (their place among every kind's, in windowKinds'
-// order) into embeddings in one COPY. Each window's words, delay, block and vector come from a
-// random stream of its own, seeded with its place, so the corpus is the same however the windows
-// are shared among the loaders. The vector goes in pgvector's binary form, which COPY's binary
-// format takes as it is: the dimension and a zero as two 16-bit integers, then each component as
-// a 32-bit float, all big-endian (pgvector's vector_recv). No type of the connection's map knows
-// vector, so pgx sends a []byte as those bytes.
 func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.Store, kinds []asOfSyntheticWindowKind, from, to int) error {
 	source := rand.NewPCG(0, 0)
 	random := rand.New(source)
@@ -1258,16 +1089,9 @@ func (c *asOfSyntheticCorpus) copyWindows(ctx context.Context, database *store.S
 	return nil
 }
 
-// asOfSyntheticWindowColumns is the columns of embeddings a COPY of windows writes, in the order
-// of windowRow's values.
 var asOfSyntheticWindowColumns = []string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding",
 	"embedded_at", "created_at", "pending_since", "covers", "project_key"}
 
-// windowRow is the row of embeddings, in asOfSyntheticWindowColumns' order, of window, a window of
-// kind: its text a phrase of the corpus's words, its hashes both that text's, embedded with
-// identity a second to two minutes after its item last changed, and its vector vector, which the
-// caller may fill after this call and before the row is read. It draws the phrase and then the
-// delay from random, so a caller keeps its own stream's order by calling it where it drew them.
 func (c *asOfSyntheticCorpus) windowRow(random *rand.Rand, kind string, window asOfSyntheticWindow, identity string, vector []byte) []any {
 	text := asOfSyntheticPhrase(random, c.words, 6, 12)
 	sum := sha256.Sum256([]byte(text))

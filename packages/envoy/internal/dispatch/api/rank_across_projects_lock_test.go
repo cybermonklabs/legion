@@ -1,8 +1,5 @@
 package api
 
-// The lock cases of TestRankAcrossProjects (rank_across_projects_test.go): the board rank keys a move
-// takes and tries, the owner locks it adds, the order it takes them in, and moves and creates at once.
-
 import (
 	"context"
 	"net/http"
@@ -18,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// (h) Two moves at once between equal neighbours, each run holding the other's moved issue,
-// both finish; and a move held after it read its run, while a new issue of that rank joins the
-// run, reads the run again under its locks and keeps the new issue's place.
 func testCrossRankRestarts(t *testing.T) {
 	t.Run("two-runs", func(t *testing.T) {
 		r := newCrossRankRig(t, nil)
@@ -60,17 +54,11 @@ func testCrossRankRestarts(t *testing.T) {
 		r.awaitBehind(holder, "joining run", answer)
 		joined := r.issue("DD", "M", 3)
 		before := r.snapshot()
-		// The move must take the owner lock of the issue that joined its run before it rewrites
-		// that issue: held here, the move waits for it and answers only once it is free.
 		joinedOwner := r.holdOwners(joined)
 		if err := holder.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		r.awaitBehind(joinedOwner, "joining run", answer)
-		// A writer that holds joined's owner lock writes its row, as every writer of an issue does.
-		// A move that rewrote joined's rank before it took that owner lock holds the row: this
-		// write waits for the move while the move waits for the owner lock, and Postgres ends one
-		// of the two as a deadlock.
 		rowWrite := testwait.Context(t)
 		if _, err := joinedOwner.Exec(rowWrite, `update issues set title = title where key = $1`, joined); err != nil {
 			t.Fatalf("a write of %s under its owner lock: %v; the move wrote its row without that lock", joined, err)
@@ -85,10 +73,6 @@ func testCrossRankRestarts(t *testing.T) {
 	})
 }
 
-// (i) A create in project Q holding Q's rank lock, held after it read Q's last rank, while a move
-// between equal neighbours of another project would rewrite Q's last issue: the move waits for
-// Q's rank key, and once the create commits no two issues of Q share a rank and the new issue is
-// last in Q.
 func testCrossRankWaitsForCreate(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
 		return s.Request == "Q create" && strings.Contains(s.SQL, "order by rank desc limit 1")
@@ -122,8 +106,6 @@ func testCrossRankWaitsForCreate(t *testing.T) {
 	}
 }
 
-// (k) Two projects whose names give one board rank key: moves at once that lock the keys of
-// {P, R} and of {R, T} all finish within the test's bound.
 func testCrossRankCollidingKeys(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	var pair []string
@@ -135,10 +117,6 @@ func testCrossRankCollidingKeys(t *testing.T) {
 		limit 2) found`).Scan(&pair); err != nil || len(pair) != 2 {
 		t.Fatalf("find two project names of one rank key: %v %v", pair, err)
 	}
-	// P and T give one rank key; each move's run lies in R, so one move tries the keys of {P, R}
-	// and the other those of {R, T}. R's name lies between P's and T's, so an order by name would
-	// take P then R in one move and R then T, P's key, in the other: they would cross. In key
-	// order, the one key P and T share and R's are taken in one order by both.
 	p, tt := pair[0], pair[1]
 	if r.rankKey(p) != r.rankKey(tt) {
 		t.Fatalf("%s and %s give keys %d and %d", p, tt, r.rankKey(p), r.rankKey(tt))
@@ -172,9 +150,6 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	r.between(movedT, c, r2, true)
 }
 
-// (n) With barriers, four failed equal-path rank tries on an unchanged placement: during each
-// separate wait the abandoned attempt's owners are free, then the move finishes with one event per
-// changed issue and no 409; a cancelled wait returns and leaves its backend holding no lock.
 func testCrossRankContention(t *testing.T) {
 	t.Run("four-collisions", func(t *testing.T) {
 		r := newCrossRankRig(t, nil)
@@ -254,9 +229,6 @@ func testCrossRankContention(t *testing.T) {
 	})
 }
 
-// An equal move rewriting an issue of project Q and an ordinary move inside Q, at once, with
-// the ordinary move holding Q's rank lock while it waits for an owner the equal move holds:
-// both finish, with no deadlock, and both placements hold.
 func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
 		return s.Request == "same-project move" && strings.Contains(s.SQL, "pg_advisory_xact_lock(hashtext('issue-rank:'")
@@ -279,12 +251,6 @@ func testCrossRankEqualVersusOrdinary(t *testing.T) {
 	r.between(q3, q1, q2, false)
 }
 
-// A move that names one neighbour lands next to the issue on that neighbour's other side, which
-// it did not name. An equal move held after it wrote its run, which ends with that issue, holds
-// the issue's owner lock: the one-neighbour move waits for it, plans again once the equal move
-// commits, and lands directly before its neighbour. A move that did not lock that issue would read
-// its old rank, answer while the equal move is held, and tie with the run's new ranks in front of
-// the rest of the run.
 func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
 		return s.Request == "equal move" && strings.Contains(s.SQL, "as w(key, rank)")
@@ -320,12 +286,6 @@ func testCrossRankLoneNeighbourVersusEqualRun(t *testing.T) {
 	r.between(loneMoved, c, d, true)
 }
 
-// An equal move that also changes the issue's parent or priority takes its project's dependency
-// lock first, as every dependency write does, before any owner lock. A create in the moved issue's
-// project under the moved issue, held right after it took that project's dependency lock, then
-// needs its parent's owner lock, the moved issue's: a move that held that owner lock while it waited
-// for the dependency lock would close a cycle, which Postgres ends as a deadlock (SQLSTATE 40P01).
-// Here the move waits for the dependency lock holding nothing, both writes finish, and both hold.
 func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	trace := newCrossRankTrace(func(s crossRankStatement) bool {
 		return s.Request == "create under a parent" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")

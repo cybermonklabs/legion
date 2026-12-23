@@ -31,7 +31,6 @@ func TestEveryPatchMemberButTheStatusOnesIsRefusedBesideAV2StatusChange(t *testi
 	}
 	target := decodeBody[model.Issue](t, created)
 
-	// Sample JSON values of the PATCH's non-status members.
 	samples := map[string]any{
 		"title":                        "Retitled",
 		"rank":                         map[string]any{"after": other.Key},

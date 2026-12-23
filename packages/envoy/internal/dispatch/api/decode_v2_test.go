@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// widgetQuery is a made-up row's query.
 type widgetQuery struct {
 	pageQuery
 	Project []string            `query:"project"`
@@ -32,17 +31,13 @@ type widgetQuery struct {
 	State   string              `query:"state" enum:"open,closed" default:"open"`
 }
 
-// widgetQueryDeclares is every key widgetQuery declares, session among them, sorted: what a
-// refusal of an undeclared key names, written out by hand.
 var widgetQueryDeclares = []string{"days", "from", "include", "issue", "limit", "offset", "pinned", "project", "session", "sort", "state"}
 
-// widgetBody is a made-up row's JSON body.
 type widgetBody struct {
 	Title string  `json:"title"`
 	Owner *string `json:"owner"`
 }
 
-// widgetResolved and widgetAnswered are the arms of a made-up state union.
 type widgetResolved struct {
 	State string `json:"state"`
 }
@@ -52,27 +47,22 @@ type widgetAnswered struct {
 	Text  string `json:"text"`
 }
 
-// widgetUpload is a made-up upload's declared fields.
 type widgetUpload struct {
 	Name    string  `json:"name"`
 	Summary *string `json:"summary"`
 }
 
-// madeUpV2Route is row mounted at /api/v2 alone, as register mounts a group's row.
 func madeUpV2Route(row routeRow) apiRoute {
 	row.Versions = onlyV2
 	return mountRow(row)[0]
 }
 
-// widgetListRoute is a made-up list read whose query is widgetQuery.
 func widgetListRoute(bounds listBounds) apiRoute {
 	row := madeUpRow()
 	row.Query, row.List = widgetQuery{}, bounds
 	return madeUpV2Route(row)
 }
 
-// decodeQuery decodes target's query as route declares it, answering the query read or the
-// refusal.
 func decodeQuery(t *testing.T, route apiRoute, target string) (widgetQuery, error) {
 	t.Helper()
 	request, err := decodeV2Request(httptest.NewRequest(http.MethodGet, target, nil), route)
@@ -82,7 +72,6 @@ func decodeQuery(t *testing.T, route apiRoute, target string) (widgetQuery, erro
 	return v2Query[widgetQuery](request), nil
 }
 
-// refusalCodeOf is the v2 name of the refusal err is, and "" for an error that is no refusal.
 func refusalCodeOf(err error) string {
 	var refusal *apiError
 	if errors.As(err, &refusal) {
@@ -95,7 +84,6 @@ func refusalCodeOf(err error) string {
 	return ""
 }
 
-// assertQueryRefused fails unless target is refused with code, its message naming each of names.
 func assertQueryRefused(t *testing.T, route apiRoute, target string, code apicode.Code, names ...string) {
 	t.Helper()
 	_, err := decodeQuery(t, route, target)
@@ -132,7 +120,6 @@ func TestTheV2DecoderRefusesAnUndeclaredKey(t *testing.T) {
 		t.Fatalf("answered %d %s, want 400 {code: QUERY_KEY_UNKNOWN, error, key, declared}", response.Code, response.Body.String())
 	}
 
-	// A route that declares no query takes session alone.
 	bare := madeUpRow()
 	bare.List = listBounds{}
 	_, err = decodeQuery(t, madeUpV2Route(bare), "/api/v2/widgets?session=s-1&limit=5")
@@ -169,7 +156,6 @@ func TestTheV2DecoderReadsWhatTheRowDeclares(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded %+v, want %+v", got, want)
 	}
-	// The raw query changed after the decoder read it: the session is still the decoded one.
 	request.URL.RawQuery = "session=another"
 	if session := requestSession(request); session != "s-1" {
 		t.Fatalf("session = %q; want s-1 trimmed, read by the decoder", session)
@@ -316,7 +302,6 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 	}
 }
 
-// madeUpStateRoute is a made-up transition whose body is a union keyed by state.
 func madeUpStateRoute() apiRoute {
 	row := madeUpRow()
 	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", kindState
@@ -325,7 +310,6 @@ func madeUpStateRoute() apiRoute {
 	return madeUpV2Route(row)
 }
 
-// rawJSONRequest is a request carrying body, JSON text as written.
 func rawJSONRequest(method, target, body string) *http.Request {
 	request := httptest.NewRequest(method, target, strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -500,8 +484,6 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	}
 }
 
-// widgetEcho is what the made-up row of TestABothVersionRowIsDecodedAndGatedAtBothPaths answers:
-// what its handler read of the request through v2Query and v2Body.
 type widgetEcho struct {
 	State   string   `json:"state"`
 	Days    int      `json:"days"`
@@ -589,8 +571,6 @@ func TestABothVersionRowIsDecodedAndGatedAtBothPaths(t *testing.T) {
 	}
 }
 
-// renderedWidgetQuery is a made-up list's query whose include names one member, mark, that
-// renders each listed row whole, and one, thread, that does not.
 type renderedWidgetQuery struct {
 	pageQuery
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"mark"`

@@ -42,13 +42,10 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 		requireExactness(t, "the listing's row of "+each.id, priorityRow(t, listing, each.id).Priority, each.exact)
 	}
 
-	// A write's answer reads the description it wrote: one Parse refuses, written over one it
-	// takes whole, answers false.
 	patched := decodeBody[displaymodel.Priority](t, priorityTreesRequest(t, handler, http.MethodPatch,
 		"/api/v1/priorities/exact-heading", map[string]any{"description": "# Why\n\n<div>now HTML</div>"}, http.StatusOK))
 	requireExactness(t, "the write's answer", patched, false)
 
-	// Without the header there is no tree, and no word on one.
 	plain := treesRequest(t, handler, "/api/v1/priorities", false)
 	if strings.Contains(plain.Body.String(), "description_tree") {
 		t.Errorf("the listing without Dispatch-Trees: 1 carries a description_tree field: %.300s", plain.Body.String())
@@ -63,8 +60,6 @@ func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 	}
 }
 
-// requireExactness fails unless priority, read where where says, carries a description tree and
-// says Parse takes its description whole exactly as want says.
 func requireExactness(t *testing.T, where string, priority displaymodel.Priority, want bool) {
 	t.Helper()
 	if priority.DescriptionTree == nil {

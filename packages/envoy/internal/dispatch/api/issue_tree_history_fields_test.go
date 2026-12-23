@@ -20,16 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// historicalTreeFixtures is where TestHistoricalTreeFieldInventory commits the Go encoding of its
-// example answers at a stored version, from this package's directory. packages/contracts'
-// historical tree tests read them, so the schema a client reads an answer with is held to what the
-// Go types write, as data and not as Go source.
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
 
-// historicalTreeMember is one member of an object of the issue tree answered at a stored version
-// (displaymodel.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
-// object it holds, or of each element where it holds a list of them, and the reason the version's
-// records may not give it, or the contract never carries it.
 type historicalTreeMember struct {
 	class  string
 	shape  string
@@ -37,18 +29,11 @@ type historicalTreeMember struct {
 	reason string
 }
 
-// historicalTreeShape is one object of the answer, by the Go type that writes it: its members by
-// their JSON names, or, for an object written as one of several forms, those forms' shapes (arms).
-// historicalTreeShapes, which `bun run gen:go` writes from packages/contracts'
-// HISTORICAL_TREE_SHAPES, holds one for each object.
 type historicalTreeShape struct {
 	members map[string]historicalTreeMember
 	arms    []string
 }
 
-// historicalTreeExample is one answer at a version as the Go types write it, with the members it
-// leaves out, by their concrete pointers. It is a fixture of the contract, never an answer a
-// route gave.
 type historicalTreeExample struct {
 	name   string
 	answer displaymodel.HistoricalIssueTreeRead
@@ -60,7 +45,6 @@ func historyTime(t *testing.T, text string) *time.Time {
 	return new(parseTimestamp(t, text))
 }
 
-// The fixture ids and literals the examples name besides A1; A2 and A10 are docstest's.
 const (
 	historyA2   = docstest.HistoryA2
 	historyA3   = "80720000-0000-4000-8000-000000000003"
@@ -78,8 +62,6 @@ const (
 	historyKSum = "ba98c6558ae461c37395c5cf6760982f82b75c69dd628645e0291790b574a4c5"
 )
 
-// historicalComplete is the history of a version its own recording event bounds and whose
-// membership is complete.
 func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
 	return displaymodel.HistoricalTreeHistory{
 		Content: content, Boundary: contracts.HistoricalTreeBoundaryRecordingEvent,
@@ -87,16 +69,8 @@ func historicalComplete(content string) displaymodel.HistoricalTreeHistory {
 	}
 }
 
-// historicalUnplaced is each member of a node that no record of a stored version's blocks gives,
-// and that an example leaves out of a node with no record of its own of it: its placement, its
-// authors, its state and visibility, its creation and its whole value map.
 var historicalUnplaced = []string{"parent", "rank", "placement_seq", "author", "state", "visibility", "made_at", "attributes"}
 
-// historicalBlockNodes is each typed block of a stored version as an answer of view's query holds
-// it, through the one factory of historical identities (docs.BuildLegacySourceView): its store
-// address or its projection-only identity, its words as the version's bytes cut them, and its
-// place in the version's whole block list. What no record of such a version gives is left out
-// (historicalUnplaced, and no_conversation), each pointer from the node at index first on.
 func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string, first int) ([]displaymodel.HistoricalTreeNode, []string) {
 	t.Helper()
 	view, err := docs.BuildLegacySourceView(version)
@@ -126,11 +100,6 @@ func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string,
 	return nodes, absent
 }
 
-// historicalTreeExamples are the answers the fixtures hold: A1's spec, whose two unnamed
-// requirements take projection-only identities, and its pinned comment with no saved mark; the
-// first page of A8's eventless version 2, whose membership is incomplete; A9's version 1, a file's
-// bytes, and A10's, which records nothing; and an answer no view gives, which puts every object of
-// the contract through the Go encoder once.
 func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	t.Helper()
 	a1 := uuid.MustParse(docstest.HistoryA1)
@@ -187,11 +156,6 @@ func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	}
 }
 
-// historicalEveryShape is an answer no view gives: HIST-4's decisions at version 1 holding, beside
-// its decision, an ask a person answered and one declined, a result and its check, a plan task and
-// an issue with its two halves, a comment with an orphaned document anchor and an edit, a deleted
-// one with a node anchor and its segments, and a session, with actors that carry every optional
-// member they record. Each member it leaves out is one a version may not record.
 func historicalEveryShape(t *testing.T) (displaymodel.HistoricalIssueTreeRead, []string) {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}

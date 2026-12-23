@@ -23,18 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// bm25ReadSQLStart is how the statement of the BM25 read (searchBM25ReadSQL) begins.
 const bm25ReadSQLStart = "select list, kind, id, written_at"
 
-// bm25CountSQLStart is how the statement of the capped count (searchBM25CountSQL) begins.
 const bm25CountSQLStart = "select count(*) from (select 1 from search_items s"
 
-// bm25ReadTracer watches the server's pool for the BM25 read (searchBM25ReadSQL's statement) and
-// the capped count after it (searchBM25CountSQL's, which countBM25 sends in a batch): once armed,
-// it closes answered at the first read that answered, and closes counted at the
-// first count that answered. pgx traces a query's end once its rows are read and closed, so
-// answered closes after the read has answered whole. Arming it after the test's writes keeps the
-// reads their checks make out of it.
 type bm25ReadTracer struct {
 	armed     atomic.Bool
 	once      sync.Once
@@ -71,9 +63,6 @@ func (r *bm25ReadTracer) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pg
 
 func (r *bm25ReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// gatedQueryEmbedder holds the query embedding of the text it gates until gate is closed, and then
-// answers it with fail, or with the vector fakeEmbedder holds where fail is nil. entered says
-// when that embedding has started. Every other text answers at once, as fakeEmbedder does.
 type gatedQueryEmbedder struct {
 	fakeEmbedder
 	text    string
@@ -108,13 +97,6 @@ func (e *gatedQueryEmbedder) Embed(ctx context.Context, texts []string, kind emb
 	return e.fakeEmbedder.Embed(ctx, texts, kind)
 }
 
-// embedBesideRead serves a full search of sextant on a server whose embedder holds the query's
-// embedding until the server's pool has answered the search's BM25 read and its capped count, and
-// held after that, then lets it answer: so the search answers at all only by making its read and
-// its count while its query is still being embedded, and waits held or longer for the embedding
-// after them. The server's clock is held (clocktest.Held), so the embedding's own bound
-// (searchEmbedTimeout) never ends it on a slow machine. It answers the search's answer and its
-// stored record.
 func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*httptest.ResponseRecorder, storedSearchRecord) {
 	t.Helper()
 	reads := newBM25ReadTracer()
@@ -135,11 +117,6 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	return response, oneSearchRecord(t, database, "id = $1::uuid", id)
 }
 
-// requireEmbeddingBesideRead fails t unless record lists the query's embedding where it began,
-// before the BM25 read it ran beside, then the read, then the wait for the embedding the read and
-// the capped count left (embed_wait), at least held, then the statement; the embedding's step with
-// outcome and the record's embed_us its time; and every step but the embedding within the search's
-// whole time, which a statement step that also counted the wait would pass by about held.
 func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome string, held time.Duration) {
 	t.Helper()
 	names := searchStepNames(record.Steps)
@@ -151,16 +128,12 @@ func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome
 	if got := record.Steps[embedAt]; got.Outcome != outcome || record.EmbedUS == nil || *record.EmbedUS != got.US {
 		t.Errorf("the embedding's step is %+v and embed_us %v, want outcome %s and embed_us its time", got, record.EmbedUS, outcome)
 	}
-	// The embedding is held from when the count's end reaches the test, a little before the search
-	// starts its wait, so the wait holds most of held, not all of it.
 	if got := record.Steps[waitAt]; got.Outcome != searchOutcomeOK || got.US < held.Microseconds()/2 {
 		t.Errorf("the wait for the embedding is %+v, want outcome ok and at least half the %s the embedding was held after the read", got, held)
 	}
 	requireStepsWithinTotal(t, "a search whose embedding ran beside its read", record)
 }
 
-// embeddingHeldPastTheRead is how long these tests hold the embedding after the read has
-// answered: long enough that a statement step counting the wait too passes the search's total.
 const embeddingHeldPastTheRead = 150 * time.Millisecond
 
 // A full search of the present makes its BM25 read while its query is being embedded, so the
@@ -198,8 +171,6 @@ func TestAFullSearchWhoseEmbeddingFailsAfterItsReadAnswersByKeywordsFromThatRead
 	requireEmbeddingBesideRead(t, record, searchOutcomeFailed, 0)
 }
 
-// bm25ReadWaits waits until the BM25 read a search started after mark among trace's statements
-// waits on a lock, and answers its backend.
 func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, mark int) uint32 {
 	t.Helper()
 	var pid uint32
@@ -218,29 +189,17 @@ func bm25ReadWaits(t *testing.T, database *store.Store, trace *statementTrace, m
 	return pid
 }
 
-// heldBM25Read is a full search heldReadSearch serves, whose BM25 read waits on a lock of
-// search_items the test holds.
 type heldBM25Read struct {
-	// cancel ends the search's request, as a client that leaves does.
-	cancel context.CancelFunc
-	// pid is the backend the read waits on, and mark the length of trace before the search began.
-	pid  uint32
-	mark int
-	// release lets go of the lock.
+	cancel   context.CancelFunc
+	pid      uint32
+	mark     int
 	release  func()
 	served   *server
 	database *store.Store
 	trace    *statementTrace
-	// answered carries the search's answer.
 	answered <-chan *httptest.ResponseRecorder
 }
 
-// heldReadSearch serves a full search of sextant whose BM25 read waits on a lock of search_items
-// the test holds, on a server whose embedder holds the query's embedding until the search ends it
-// (a gatedQueryEmbedder whose gate never opens), so the embedding's step spans the read and what
-// follows it, as a slow model service's does. The test drains search_items_queue itself and then
-// marks the server as one whose worker drains it (Deps.SearchItemsWorkerRuns), so the search's own
-// drain, which writes search_items, does not run and wait on the lock before the read.
 func heldReadSearch(t *testing.T) heldBM25Read {
 	t.Helper()
 	trace := &statementTrace{}
@@ -267,12 +226,6 @@ func heldReadSearch(t *testing.T) heldBM25Read {
 	}
 }
 
-// endRead ends the waiting read with pg_cancel_backend, which Postgres answers with the error of a
-// statement_timeout (searchStatementEnded), and returns once the read's statement has ended with
-// an error on its backend (statementTrace). It waits for that end and not for the backend to leave
-// the lock's queue: the search's keyword fallback can take the same backend back from the pool and
-// wait on the same lock before pg_stat_activity is read, and that backend then waits until the
-// test lets the lock go.
 func (h heldBM25Read) endRead(t *testing.T) {
 	t.Helper()
 	var cancelled bool

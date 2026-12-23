@@ -20,12 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// countedRequestKey marks the context of a request projectReads counts (projectReads.counted).
 type countedRequestKey struct{}
 
-// projectReads counts the reads of what a caller reads of the projects (access.Resolve's
-// VisibleProjectsSQL) a server sends on the context of a request it counts, installed on every
-// connection of the server (testServerOptions.tracer).
 type projectReads struct {
 	count atomic.Int64
 }
@@ -39,21 +35,16 @@ func (reads *projectReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (*projectReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// counted is handler with each request it serves counted.
 func (*projectReads) counted(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), countedRequestKey{}, true)))
 	})
 }
 
-// take answers the reads counted since the last take, and forgets them.
 func (reads *projectReads) take() int64 {
 	return reads.count.Swap(0)
 }
 
-// presenting presents the broker token token on a request as the rig's caller holds it: under
-// DPoP, with a proof signed for the request's own method and URL, from the address the verifier
-// keys its bucket on.
 func (rig *privateProjectRig) presenting(t *testing.T, token string) func(*http.Request) {
 	return func(r *http.Request) {
 		signed := rig.caller.caller.Signed(t, r.Method, testServerURL+r.URL.RequestURI(), token)
@@ -63,8 +54,6 @@ func (rig *privateProjectRig) presenting(t *testing.T, token string) func(*http.
 	}
 }
 
-// namingTokenOf is a broker token of the rig's caller that names the private project and acts for
-// person: the answer of a live token of the project scope named, whose list is that one project.
 func (rig *privateProjectRig) namingTokenOf(person string) string {
 	token := person + "'s token naming the private project"
 	answer := liveNamedToken(rig.caller.jkt)
@@ -100,10 +89,7 @@ func TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads(t *testing.T) {
 		caller               documentCaller
 		method, target, body string
 		status               int
-		// missing is the same request for a document that does not exist, which the row's answer
-		// must be byte for byte, where the row's target is the private project's document hidden
-		// from its caller.
-		missing string
+		missing              string
 	}{
 		{"writes the private project's document as a missing one", unlisted, http.MethodPost, comments(rig.private.document), note,
 			http.StatusForbidden, comments(missingDocument)},
@@ -169,9 +155,8 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 	ownerToken := mintPersonalToken(t, rig.handler, brokerTestPerson, "owner", nil).Token
 	listedToken := mintPersonalToken(t, rig.handler, listedPerson, "listed", nil).Token
 	type credential struct {
-		name string
-		send func(path string) *httptest.ResponseRecorder
-		// readsPrivate is whether access.Resolve lets it read the private project.
+		name         string
+		send         func(path string) *httptest.ResponseRecorder
 		readsPrivate bool
 	}
 	credentials := []credential{
@@ -210,10 +195,6 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
 	}
 }
 
-// throughChain serves request through the chain register builds for the route name, "<method>
-// <pattern>" (routeHandler), its handler replaced by a stand-in that answers 204, and answers the
-// chain's answer, how many times the stand-in ran, and how many times the chain read what the
-// caller reads of the projects before it (projectReads, installed on served's connections).
 func throughChain(t *testing.T, served *server, reads *projectReads, name string, request *http.Request) (answer *httptest.ResponseRecorder, ran int, read int64) {
 	t.Helper()
 	route := tableRoute(t, name)
@@ -246,9 +227,6 @@ func TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed(t *t
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
-	// The private project's issue, its ask, its comment, a result the token's session recorded and
-	// a message it posted, filed while the project is still public, as a person, the shared token
-	// and the token write them.
 	hidden := projectFixture{key: privateTestProject, issue: rig.issue(t, privateTestProject, "Written by no token of the unlisted person",
 		map[string]any{"spec": "# Spec\n\nA passage."})}
 	hidden.ask = seededID(t, rig.brokerTokenRig, "ask", "/api/v1/issues/"+hidden.issue+"/asks", map[string]any{"question": "Which way?"})

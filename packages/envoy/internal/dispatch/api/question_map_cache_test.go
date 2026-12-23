@@ -14,8 +14,6 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "QMC", "A spec with a question", "# Spec\n\nA passage.")
-	// The settlement the create path queues would write the spec over the version seeded below;
-	// TestTheQuestionMapRouteAnswersEverySourceKind says why.
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	seedExec(t, database, "a version declaring a question block", `
 		insert into artifact_versions (artifact_id, number, markdown)
@@ -76,8 +74,6 @@ func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	}
 }
 
-// variesOnCookie reports whether a Vary field line of header names Cookie, however many lines
-// the answer spells its Vary over.
 func variesOnCookie(header http.Header) bool {
 	for _, line := range header.Values("Vary") {
 		for field := range strings.SplitSeq(line, ",") {

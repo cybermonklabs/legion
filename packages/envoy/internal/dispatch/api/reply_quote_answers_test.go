@@ -12,9 +12,6 @@ import (
 	"testing"
 )
 
-// deliveryFrameKind is the delivery frame's message.created (finishPendingMessageDelivery): the
-// event a frame replays a message to its session as, which the event part holds beside the kinds
-// of the log.
 const deliveryFrameKind = "message.created, the delivery frame"
 
 // R8 over the answers that can hold a reply_block, each read through its route. The fixture's
@@ -46,7 +43,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			return f.replies[name].repeat(t)
 		}
 	}
-	// spare is the spare reply a pass's delete takes: one while its post stands, one after.
 	spare := func(post string) func(int) string {
 		return func(pass int) string { return post + " spare " + strconv.Itoa(pass) }
 	}
@@ -62,8 +58,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 		}
 	}
 	answers := map[string]struct {
-		read func(t *testing.T, pass int) *httptest.ResponseRecorder
-		// carries is the fixture's replies the read gives the block of, in each pass.
+		read    func(t *testing.T, pass int) *httptest.ResponseRecorder
 		carries func(pass int) []string
 	}{
 		"POST /api/v1/issues/{key}/comments 201":        {repeat("comment"), always("comment")},
@@ -123,9 +118,7 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	events := map[string]struct {
 		payloads func(t *testing.T, id string) []json.RawMessage
 		replies  []string
-		// again is the replies the second pass writes another event of this kind for, after the
-		// delete: an edit, a resolve, a retried delivery.
-		again []string
+		again    []string
 	}{
 		"comment.created":  {inFeed("comment.created"), []string{"comment"}, nil},
 		"comment.answered": {inFeed("comment.answered"), []string{"callback"}, nil},
@@ -165,7 +158,6 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 			}
 		}
 		if pass == 1 {
-			// The message reply's delivery, sent again after the message it answers is deleted.
 			if retried := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+reply("message")+"/deliveries",
 				map[string]any{"delivery": "steer"}, "alice"); retried.Code != http.StatusCreated {
 				t.Fatalf("retry the message reply's delivery: status=%d body=%s", retried.Code, retried.Body.String())

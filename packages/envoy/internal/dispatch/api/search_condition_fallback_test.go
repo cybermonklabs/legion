@@ -21,36 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The keyword half's fallback for a query whose conditions nothing meets (readBM25): a query that
-// writes an operator matches what its websearch_to_tsquery matches, which requires every word of
-// it beside the operator, so a paragraph that quotes a phrase no item holds matched nothing at all.
-// Where the condition-based read answers no row of any kind, the search reads the query's words
-// again as ranked plain words, and the answer and its record say it was broadened. A query whose
-// condition matches something, and a query that writes no operator, run the one read they ran
-// before.
-
-// fallbackHeldPhrase is a phrase one comment of the fallback world holds, and fallbackAbsentPhrase
-// one no item holds: no item holds any of its words.
 const (
 	fallbackHeldPhrase   = "copper gannet whistles twice"
 	fallbackAbsentPhrase = "brass quillfeather wobbles sideways"
 )
 
-// fallbackParagraph is a paragraph-shaped query that quotes phrase among words the fallback world's
-// items hold. It writes no OR and no word led by a dash, so the phrase is its one operator.
 func fallbackParagraph(phrase string) string {
 	return `We keep asking whether the lighthouse keeper logs the tide at dawn, and the harbour clerk wrote "` + phrase +
 		`" in the margin of the ferry ledger, so check what the keeper wrote before the pilot boat leaves.`
 }
 
-// searchBM25ReadMark is a piece of the bm25 read's text (searchBM25ReadSQL) that no other
-// statement of a search holds, so counting the statements that hold it counts the reads a search
-// made.
 const searchBM25ReadMark = "select list, kind, id, written_at\n  from ("
 
-// fallbackWorld is a server traced by recorder, with an issue of project FALL and four comments
-// on it: held, the paragraph quoting fallbackHeldPhrase; near, eight of the paragraph's words;
-// decoy, one of them; and galley, none.
 type fallbackWorld struct {
 	handler                   http.Handler
 	database                  *store.Store
@@ -67,8 +49,6 @@ func newFallbackWorld(t *testing.T, options testServerOptions) *fallbackWorld {
 	return newFallbackWorldTraced(t, options, recorder)
 }
 
-// newFallbackWorldTraced is the fallback world on a server whose pool options.tracer traces, which
-// passes each statement on to recorder.
 func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *storetest.StatementRecorder) *fallbackWorld {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, options)
@@ -82,11 +62,6 @@ func newFallbackWorldTraced(t *testing.T, options testServerOptions, recorder *s
 	}
 }
 
-// firstReadAhead is a statement recorder whose clock reads by ahead of the real clock once the
-// first bm25 read it sees is sent, so the search that makes the read has spent a known part of its
-// bound, by the clock it measures the bound with (searchParameters.clock, the server's), before its
-// second read. The clock keeps the real clock's waits, so nothing in the search waits on it, and no
-// wall-clock time passes for the move.
 type firstReadAhead struct {
 	*storetest.StatementRecorder
 	by    time.Duration
@@ -94,8 +69,6 @@ type firstReadAhead struct {
 	ahead atomic.Int64
 }
 
-// clock is the server's clock for the move: the real clock, read by ahead once the first read has
-// been sent.
 func (d *firstReadAhead) clock() clock.Clock {
 	return clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) })
 }
@@ -107,8 +80,6 @@ func (d *firstReadAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	return d.StatementRecorder.TraceQueryStart(ctx, conn, data)
 }
 
-// fallbackSearch is one search of the fallback world as alice: its answer, its record, how many
-// bm25 reads it made, and the statements it ran between its first read and its second.
 type fallbackSearch struct {
 	answer  displaymodel.SearchResponse
 	record  storedSearchRecord
@@ -116,8 +87,6 @@ type fallbackSearch struct {
 	between []string
 }
 
-// search serves GET /api/v1/search with query as alice, and reads its record once the server has
-// stored it.
 func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 	t.Helper()
 	mark := len(w.recorder.Statements())
@@ -137,9 +106,6 @@ func (w *fallbackWorld) search(t *testing.T, query url.Values) fallbackSearch {
 	return search
 }
 
-// secondReadTimeout is the statement timeout, in milliseconds, that search set between its two bm25
-// reads; it fails t unless search set it once there. The recorder traces the whole pool, so the
-// server's background work can run a statement between the two as well; only the settings are read.
 func secondReadTimeout(t *testing.T, search fallbackSearch) int64 {
 	t.Helper()
 	const setting = "set local statement_timeout = "
@@ -159,8 +125,6 @@ func secondReadTimeout(t *testing.T, search fallbackSearch) int64 {
 	return settings[0]
 }
 
-// requireRecordedAsAnswered fails t unless the search's record holds what its answer holds: each
-// result in rank order, the total and whether it broadened.
 func requireRecordedAsAnswered(t *testing.T, what string, search fallbackSearch) {
 	t.Helper()
 	var kinds, ids []string
@@ -275,8 +239,6 @@ func TestSearchAnswersAnExclusionNoItemMeetsByItsOtherWordsBroadened(t *testing.
 		t.Fatalf("query = %+v, record broadened %t, want broadened in both and the exclusion named", search.answer.Query, search.record.Broadened)
 	}
 	requireRecordedAsAnswered(t, "the broadened exclusion", search)
-	// The snippets are cut by the words the answer was read by, any of them: tide is excluded and
-	// no word the answer ranks by, so no snippet marks it as a match.
 	for _, result := range search.answer.Results {
 		snippet := strings.ToLower(result.Snippet)
 		if strings.Contains(snippet, "<mark>tide</mark>") || !strings.Contains(snippet, "<mark>") {
@@ -365,8 +327,6 @@ func TestABroadenedReadPastItsBoundAnswersTheFirstReadsAnswer(t *testing.T) {
 			if read.broadened != row.broadened || (len(read.ids) > 0) != row.broadened {
 				t.Fatalf("the read answered %v, broadened %t; want broadened %t, with candidates only where broadened", read.ids, read.broadened, row.broadened)
 			}
-			// The statements after the read run under a bound of their own here: the tiny bound
-			// left them none.
 			if _, err := tx.Exec(ctx, "set local statement_timeout = 0"); err != nil {
 				t.Fatalf("lift the statement timeout: %v", err)
 			}

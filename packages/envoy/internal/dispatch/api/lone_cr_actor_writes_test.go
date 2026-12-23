@@ -72,8 +72,6 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 							t.Fatal("another identity changed the post or appended an event")
 						}
 					}
-					// Every form can author a post and correct that same post. This checks both the
-					// row's stored identity and the successful side of its exact comparison.
 					for _, writer := range identifierForms(actorWriter) {
 						own := create(writer)
 						if got := storedText(t, database, "the post's author", `select author->>'id' from `+kind+` where id = $1::uuid`, own); got != writer {

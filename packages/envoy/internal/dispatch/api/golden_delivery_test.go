@@ -21,14 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 )
 
-// deliveryOracleTolerance is how far apart, relative to the larger, two floats may be and still
-// be the same answer: the folds sum and sort the same values the old code did, so only a change
-// of summation order could move a float, and that moves it in its last bits.
 const deliveryOracleTolerance = 1e-9
 
-// deliveryOracleFixture is testdata/golden_delivery/fixture.json as this test reads it: the
-// history the answers were recorded over, the windows recorded, and the top-level fields the
-// recorder left out of every answer.
 type deliveryOracleFixture struct {
 	Head    string `json:"head"`
 	Fixture struct {
@@ -97,7 +91,6 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 
 	handler, database := newTestHandlerWithStore(t)
 	fixture := deliverytest.Seed(t, database.Pool, recorded.Fixture.Spec)
-	// A history other than the recorded one would show as every measure moving; name it instead.
 	if fixture.Summary() != recorded.Fixture.Summary || !slices.Equal(fixture.Repos, recorded.Fixture.Repos) {
 		t.Fatalf("the seeded history is not the recorded one:\n seeded:   %s, repositories %v\n recorded: %s, repositories %v",
 			fixture.Summary(), fixture.Repos, recorded.Fixture.Summary, recorded.Fixture.Repos)
@@ -141,8 +134,6 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 					differing++
 					t.Errorf("%s: GET %s: %s", window.File, target, difference)
 				}
-				// The change failure rate is compared with every other field below; this counts
-				// the values of it that comparison reads, where the recorded answer holds one.
 				failure := func(tree any) any {
 					return tree.(map[string]any)["measures"].(map[string]any)["change_failure_rate"]
 				}
@@ -192,13 +183,7 @@ func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 	}
 }
 
-// deploysShippingOnlyEarlier is how many of the fixture's deploys started in [from, to) ship pull
-// requests every one of which merged before from, by the fixture's own attribution
-// (deliveryseed.Fixture.Shipped): the deploys the base head's rule counted as shipping none in that
-// window and the current rule counts as shipping some.
 func deploysShippingOnlyEarlier(fixture deliveryseed.Fixture, from, to time.Time) int {
-	// shipsInWindow holds every deploy that ships a pull request, true where one of them merged in
-	// the window or after it.
 	shipsInWindow := map[int64]bool{}
 	for i, pr := range fixture.PullRequests {
 		if run, attributed := fixture.Shipped[i]; attributed {
@@ -220,10 +205,6 @@ func deploysShippingOnlyEarlier(fixture deliveryseed.Fixture, from, to time.Time
 	return earlier
 }
 
-// takeWithPRs checks got's with_prs against want's, a measures answer's and the base head's, and
-// takes both fields out of both: deploys_with_prs must be want's plus earlier, exactly, and
-// with_prs_per_day want's plus earlier over days, within deliveryOracleTolerance. It answers the
-// change it measured (`+<n> deploys, +<per day>/day`) and, where either field is off, what is.
 func takeWithPRs(t *testing.T, got, want any, earlier, days int) (string, string) {
 	t.Helper()
 	frequency := func(tree any) map[string]any {
@@ -264,21 +245,11 @@ func takeWithPRs(t *testing.T, got, want any, earlier, days int) (string, string
 	return change, ""
 }
 
-// pipelineDaySeries are the per-day series of a Pipeline answer, each by its path: the PR-checks
-// runs, the staging end-to-end, staging deploy and production deploy cards, and the two lead
-// times. Each holds days, cells naming their day; a card also holds its job, and a staging card is
-// null where the settings name none.
 var pipelineDaySeries = [][]string{
 	{"pr_checks", "run"}, {"staging_e2e"}, {"staging_apply"}, {"production_apply"},
 	{"merge_to_production"}, {"opened_to_merge"},
 }
 
-// sharedPipelineDays is what got, a Pipeline answer read at the window's last instant, and want,
-// the base head's answer of the window, both state of the days both show: of each series of
-// pipelineDaySeries its cells of those days and a card's job, the failing jobs, and the targets,
-// which are no day's and every day's alike. Both answers' last shown day must be the window's, so
-// the shared days are want's last days, as many as both show. It answers the two parts, how many
-// day cells want's part holds, and, where the shown days do not end together, what is off.
 func sharedPipelineDays(got, want any) (any, any, int, string) {
 	daysOf := func(tree any) []string {
 		var days []string
@@ -345,8 +316,6 @@ func readDeliveryOracleFile(t *testing.T, path string, into any) {
 	}
 }
 
-// decodeDeliveryOracleTree is a JSON text as a tree, each number kept as the text it was
-// written as, so an integer is compared as one.
 func decodeDeliveryOracleTree(t *testing.T, text []byte) any {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(text))
@@ -358,11 +327,6 @@ func decodeDeliveryOracleTree(t *testing.T, text []byte) any {
 	return tree
 }
 
-// compareDeliveryOracleTrees walks got and want together, objects by sorted key and arrays by
-// index, and answers how many leaf values it compared and, at the first that differs, its path
-// from the root ($) with both values ("" when every value is the same). Two numbers written as
-// integers must be equal; any other two numbers are floats, within deliveryOracleTolerance
-// relative to the larger.
 func compareDeliveryOracleTrees(path string, got, want any) (int, string) {
 	differs := func(format string, args ...any) string {
 		return fmt.Sprintf("$%s: "+format, append([]any{path}, args...)...)
@@ -425,7 +389,6 @@ func compareDeliveryOracleTrees(path string, got, want any) (int, string) {
 		}
 		return 1, ""
 	default:
-		// A string, a boolean or null: equal or not.
 		if got != want {
 			return 1, differs("got %#v, want %#v", got, want)
 		}

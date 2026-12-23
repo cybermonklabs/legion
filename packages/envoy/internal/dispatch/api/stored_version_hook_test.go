@@ -45,8 +45,6 @@ func TestTheStoredVersionHookIsMountedOnlyUnderTestHooks(t *testing.T) {
 	}
 }
 
-// seedStoredVersionThroughHook posts body to the stored-version hook of document as alice,
-// requires 200, and answers the number of the version the hook wrote.
 func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document string, body map[string]any) int {
 	t.Helper()
 	answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/_test/stored-version", body, "alice")
@@ -56,7 +54,6 @@ func seedStoredVersionThroughHook(t *testing.T, handler http.Handler, document s
 	return decodeBody[storedVersionAnswer](t, answer).Version.Number
 }
 
-// hookVersionCount is how many versions document holds.
 func hookVersionCount(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var versions int
@@ -68,7 +65,6 @@ func hookVersionCount(t *testing.T, database *store.Store, document string) int 
 	return versions
 }
 
-// hookVersionMarkdown is the markdown version number of document stores.
 func hookVersionMarkdown(t *testing.T, database *store.Store, document string, number int) string {
 	t.Helper()
 	var markdown string

@@ -20,21 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The Decisions read reads the store alone. Its entries are held
-// by decision_entries_test.go: the order, the shaped links and their staleness, and the review state
-// a Keep moves are TestTheDecisionsReadAnswersEveryDecisionInOrder's, and a decision whose words
-// change after a Keep waiting again is TestAReadingIsAChildNodeOfTheDecisionItReads'. The Keep on a
-// decision node is TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects'. This file holds
-// the members the release before reads, the Keep on a heading of a decisions document an earlier
-// release stored, each person's last read version of a document, and the ties a first indexing
-// leaves current.
-
-// holdIt is the spec's second callout, written with its id, hold-it.
 func holdIt(body string) string {
 	return ":::callout{#hold-it kind=\"note\" title=\"\"}\n" + body + "\n:::"
 }
 
-// readIssueDecisions is GET /api/v1/issues/{key}/decisions as alice.
 func readIssueDecisions(t *testing.T, handler http.Handler, key string) issueDecisions {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/decisions", nil, "alice")
@@ -44,12 +33,8 @@ func readIssueDecisions(t *testing.T, handler http.Handler, key string) issueDec
 	return decodeBody[issueDecisions](t, response)
 }
 
-// footnotedDecision is the spec of the footnote cases: an agent's decision whose words call a note
-// the spec defines outside the decision block, and a label nothing defines.
 const footnotedDecision = ":::decision{#d-table}\nWe chose the table[^1] over the file[^zz].\n:::\n\n# Notes\n\n[^1]: The table is the simplest storage.\n"
 
-// decisionEntryTree is the text_tree of the Decisions read's entry of the decision block blockID
-// of the issue's spec, read as alice with trees, and the entry's text.
 func decisionEntryTree(t *testing.T, handler http.Handler, key, blockID string) (json.RawMessage, string) {
 	t.Helper()
 	view := readIssueDecisions(t, handler, key)
@@ -83,26 +68,14 @@ func TestTheDecisionsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing
 		"We chose the table", " over the file[^zz].")
 }
 
-// changeAnchorQuote is the quote a decision card anchors a Change of the decision of
-// TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt to: the words of the decision's
-// first block, as `decision-card/change-anchor.ts`'s anchorQuote reads them from the Decisions
-// read's tree through `refs/tree-fragment.ts`'s wordsOf (decisionCardQuote). The tree holds the
-// defined call `[^1]` as a footnote reference, which wordsOf reads as one space before the words
-// after it, and those words open with their own space, so two spaces stand where the markdown
-// writes the call, as they do in the document's text that pmdoc.FindQuote matches.
 const changeAnchorQuote = "We chose the table  over the file."
 
-// decisionCardNode is a display tree as `refs/tree-fragment.ts`'s wordsOf reads it: a node's own
-// characters where it holds a string `text` (textOf), and otherwise its `content` (childrenOf).
 type decisionCardNode struct {
 	Type    string             `json:"type"`
 	Text    *string            `json:"text"`
 	Content []decisionCardNode `json:"content"`
 }
 
-// decisionCardWords is wordsOf over node: every text's characters in document order, with one
-// space before a text where anything that is no text stands between it and the text before - a
-// node's open or close, or a leaf that is no text, such as a footnote reference or a hard break.
 func decisionCardWords(node decisionCardNode) string {
 	var words strings.Builder
 	apart := false
@@ -126,9 +99,6 @@ func decisionCardWords(node decisionCardNode) string {
 	return words.String()
 }
 
-// decisionCardQuote is `decision-card/change-anchor.ts`'s anchorQuote of a decision whose
-// text_tree is tree: the words (decisionCardWords) of the tree holding its first top-level block
-// that is no heading and nothing else (anchorBlock).
 func decisionCardQuote(t *testing.T, tree json.RawMessage) string {
 	t.Helper()
 	var reading decisionCardNode
@@ -181,7 +151,6 @@ func TestAChangeQuotingADecisionThatCallsADefinedNoteAnchorsToIt(t *testing.T) {
 	}
 }
 
-// keepBlock is a person's Keep of the decision at blockID, at the text sum the read served them.
 func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum string) model.DecisionKeep {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost,
@@ -193,8 +162,6 @@ func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum stri
 	return decodeBody[model.DecisionKeep](t, response)
 }
 
-// oldMembersSpec is the spec of the old members' test: one requirement, an ask that shaped it,
-// which bob answers, and an ask nobody answers.
 const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transport.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"low\" multiple=\"false\"}\nWhich region first?\n\n- East: Near the team\n- West: Near the users\n:::\n"
@@ -270,7 +237,6 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 	if view.Document != nil {
 		t.Fatalf("the old document member = %q with no decisions document, want null", *view.Document)
 	}
-	// A decision's text carries the tree a reader is shown, for a caller that asked for the trees.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions", "decisions.0.text", "decisions.0.text_tree")
 
 	standing := seedDecisionsDocument(t, database, documents, issue.Key,
@@ -413,7 +379,6 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 			changed.Code, changed.Body.String(), keeps())
 	}
 	keep := keepBlock(t, handler, decisions, transport, sum)
-	// The sum is no part of the Keep's wire shape (model.DecisionKeep), so it is read off the row.
 	var keptSum string
 	if err := database.Pool.QueryRow(ctx, `select text_sha256 from decision_keeps where artifact_id = $1 and block_id = $2`,
 		decisions, transport).Scan(&keptSum); err != nil {
@@ -491,9 +456,6 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	}
 }
 
-// firstIndexingSpec is the spec of TestAFirstIndexingMarksNothingOutOfDate: two requirements, a
-// decision that shapes both and one that shapes the second. The issue the test creates is CORE-1,
-// the first of its project.
 const firstIndexingSpec = ":::requirement{#r1}\nOne.\n:::\n\n:::requirement{#r2}\nTwo.\n:::\n\n" +
 	":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1 dispatch://CORE-1/spec#b-r2\"}\nOne transport for both.\n:::\n\n" +
 	":::decision{#d2 shaped=\"dispatch://CORE-1/spec#b-r2\"}\nThe second ships first.\n:::\n"
@@ -541,14 +503,10 @@ func TestAFirstIndexingMarksNothingOutOfDate(t *testing.T) {
 		}
 	}
 
-	// The document's first version, written while it had no block rows: the create's own write
-	// indexes it.
 	requireIndexedAt(t, database, spec.id, 1)
 	judge("at the first version,")
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "A paragraph no decision shapes."}})
 
-	// The backfill: the state migration 0121 left a document no block-aware build indexed, then
-	// one reconciliation tick, as the block index's own tests run it.
 	for _, statement := range []string{
 		`delete from block_refs where artifact_id = $1`,
 		`delete from document_blocks where artifact_id = $1`,
@@ -590,10 +548,6 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	if fmt.Sprint(questions) != "[Which store? Which name?]" {
 		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
 	}
-	// Each question is the ask row the ask list answers, and that row declares a question tree,
-	// so this view answers one too: a caller that asked for the trees is given the same row by
-	// both routes, and a client that reads either draws what the server read rather than its own
-	// reading of the markdown.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
 		"open_questions.0.question", "open_questions.0.question_tree")
 
@@ -688,9 +642,6 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	}
 }
 
-// waitForOpenQuestions reads the view until it holds want open questions: settlement indexes a
-// spec's ask blocks, and until it has the issue holds none. Its one bound is the test binary's
-// deadline (testwait.Until), and its failure prints the questions it last read.
 func waitForOpenQuestions(t *testing.T, handler http.Handler, key string, want int) (issueDecisions, []string) {
 	t.Helper()
 	var view issueDecisions

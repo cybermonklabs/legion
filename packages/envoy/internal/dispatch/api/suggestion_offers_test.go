@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// offerRow is one write_suggestions row as the table holds it, every column a case reads.
 type offerRow struct {
 	ID                string
 	CreatedAt         time.Time
@@ -47,7 +46,6 @@ func (row offerRow) String() string {
 		offerText(row.OutcomeDetail), row.Swept)
 }
 
-// offerText prints a nullable column as the table holds it.
 func offerText(value *string) string {
 	if value == nil {
 		return "null"
@@ -55,7 +53,6 @@ func offerText(value *string) string {
 	return *value
 }
 
-// readOfferRows reads the write_suggestions rows where selects, oldest role and rank first.
 func readOfferRows(t *testing.T, database *store.Store, where string, args ...any) []offerRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -85,7 +82,6 @@ func readOfferRows(t *testing.T, database *store.Store, where string, args ...an
 	return read
 }
 
-// offerRanks is the rank of each row, in the order the rows stand.
 func offerRanks(rows []offerRow) []int {
 	ranks := make([]int, len(rows))
 	for index, row := range rows {
@@ -94,7 +90,6 @@ func offerRanks(rows []offerRow) []int {
 	return ranks
 }
 
-// offerSuggestedIDs is the item each row names, in the order the rows stand.
 func offerSuggestedIDs(rows []offerRow) []string {
 	ids := make([]string, len(rows))
 	for index, row := range rows {
@@ -103,31 +98,22 @@ func offerSuggestedIDs(rows []offerRow) []string {
 	return ids
 }
 
-// offerFixture is what the recording cases check with: the asking project, which crossProjectAsker
-// seeds, and one other project holding the answered questions the check offers.
 type offerFixture struct {
 	handler      http.Handler
 	database     *store.Store
 	deps         Deps
-	host         string   // the issue of the asking project the question is asked on
-	hostArtifact string   // that issue's primary document, where an ask block is added
-	owner        string   // the issue of the other project holding the answered questions
-	offered      []string // those questions, the nearest the check's text first
+	host         string
+	hostArtifact string
+	owner        string
+	offered      []string
 }
 
-// seedCrossProjectOffers seeds the two projects and count answered questions of the other one,
-// the first at cosine 0.90 and the second at 0.80, so a check of the asking project offers them
-// in that order (suggestionOtherProjectCount is 2).
 func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offerFixture {
 	t.Helper()
 	embedder := newCrossProjectEmbedder()
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	// The held clock holds the check's relative bounds, which never fire on it. Its meaning
-	// deadline is a moment counted from the check's start on the held clock's Now, which reads the
-	// wall clock, so meaningVerdictBound sets it at the shared wait's give-up rather than at
-	// production's three seconds, which a loaded runner can spend before the check arms it.
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, relatedBound: meaningVerdictBound(t), clock: clocktest.Held()})
 	_, _, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, asking)
 	createSuggestionProject(t, handler, other)
@@ -155,8 +141,6 @@ func seedCrossProjectOffers(t *testing.T, asking, other string, count int) offer
 	}
 }
 
-// askTheQuestion opens the ask every recording case asks, on the issue or the project document
-// target names, and answers what the write offered and the ask's own id.
 func askTheQuestion(t *testing.T, fixture offerFixture, path string) (*displaymodel.Suggestions, string) {
 	t.Helper()
 	response := dispatchRequest(t, fixture.handler, http.MethodPost, path,
@@ -263,8 +247,6 @@ func TestSuggestionOfferIsSweptAndStaysIgnoredWithoutLaterActivity(t *testing.T)
 	t.Parallel()
 	fixture := seedCrossProjectOffers(t, "XSWEEP", "XSWEEPO", 1)
 	srv := directServer(fixture.deps)
-	// The report's window is read off the clock that stamps the offer row, the database's: from
-	// before the ask that offers it to after the sweep.
 	from := databaseNow(t, fixture.database.Pool)
 
 	_, askID := askTheQuestion(t, fixture, "/api/v1/issues/"+fixture.host+"/asks")
@@ -305,7 +287,6 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 	if len(recorded) != 1 {
 		t.Fatalf("recorded %v, want the one offered question", recorded)
 	}
-	// The citation must postdate the row, by the clock that stamps both: the database's.
 	testwait.Until(t, fmt.Sprintf("the database's clock to pass the offer row's created_at %s (its clock)", recorded[0].CreatedAt), func() (time.Time, bool) {
 		var now time.Time
 		if err := fixture.database.Pool.QueryRow(context.Background(), `select clock_timestamp()`).Scan(&now); err != nil {
@@ -328,21 +309,17 @@ func TestSuggestionOfferBecomesActedOnWhenTheSourceCitesTheOfferedAsk(t *testing
 		citation, fixture.host, offerText(judged[0].OutcomeDetail), judged[0])
 }
 
-// seededOffer is one write_suggestions row a report case writes directly, so the window, the
-// source and the role it counts are exactly what it seeded.
 type seededOffer struct {
 	role        string
 	sourceKind  string
-	issueKey    string // the source issue, empty for a row sourced on a project document
-	artifactID  string // the source project document, empty for a row sourced on an issue
-	askID       string // the ask the check ran for, empty for an issue source
+	issueKey    string
+	artifactID  string
+	askID       string
 	rank        int
 	suggestedID string
 	at          time.Time
 }
 
-// seedWriteSuggestionOffers replaces every write_suggestions row (the fixture's own writes
-// recorded some) with offers.
 func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []seededOffer) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "delete from write_suggestions"); err != nil {
@@ -361,8 +338,6 @@ func seedWriteSuggestionOffers(t *testing.T, database *store.Store, offers []see
 	}
 }
 
-// offerReportFixture is the sources the report cases seed rows on: an issue and a project
-// document of one project, an issue of another, and one ask on each of the three.
 type offerReportFixture struct {
 	handler                         http.Handler
 	database                        *store.Store
@@ -392,10 +367,6 @@ func seedOfferReportSources(t *testing.T, project, other string) offerReportFixt
 	}
 }
 
-// reportOffers is the rows the three report cases share: one ask create of the issue that
-// offered two questions (two rows, one write), one of the project document that offered one, one
-// of the other project outside the window, and a related row of the same issue ask, which no
-// count of the role may read.
 func reportOffers(fixture offerReportFixture, hour func(int) time.Time) []seededOffer {
 	return []seededOffer{
 		{"other_project", "ask", fixture.issue, "", fixture.issueAsk, 0, "offer-a", hour(1)},
@@ -406,7 +377,6 @@ func reportOffers(fixture offerReportFixture, hour func(int) time.Time) []seeded
 	}
 }
 
-// reportHours is the window the report cases count over: an hour count from one fixed start.
 func reportHours() (start time.Time, hour func(int) time.Time) {
 	start = time.Date(2026, 2, 10, 0, 0, 0, 0, time.UTC)
 	return start, func(n int) time.Time { return start.Add(time.Duration(n) * time.Hour) }

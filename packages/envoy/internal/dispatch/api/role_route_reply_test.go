@@ -21,27 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// roleRouteListener stands in for the Envoy listener of one Dispatch deployment in the tests of a
-// reply to an attempt that a session the attempt does not name may answer: for each role, the
-// session its claim names now and whether that session is live, as GET /v1/roles/<role> answers
-// them (200 for a live holder, 404 holder_lapsed naming the holder for one that is not); for each
-// session, the sessions that replaced it and the principal it names them for, as GET
-// /v1/sessions/<session>/successors answers them; and every session's own record. A send is
-// stored for its target and answered as the listener
-// answers one.
 type roleRouteListener struct {
 	mu         sync.Mutex
 	holders    map[string]string
 	lapsed     map[string]bool
 	successors map[string][]string
 	principals map[string]string
-	// silent answers every role lookup and every successor read 503, as a listener whose bus does
-	// not answer does.
-	silent bool
-	// pending answers every successor read 200 with no successor and read_pending, as a listener
-	// whose known-session store cannot answer yet does.
-	pending bool
-	server  *httptest.Server
+	silent     bool
+	pending    bool
+	server     *httptest.Server
 }
 
 func newRoleRouteListener(t *testing.T) *roleRouteListener {
@@ -52,7 +40,6 @@ func newRoleRouteListener(t *testing.T) *roleRouteListener {
 	return listener
 }
 
-// claim makes session the holder of role, live or not.
 func (l *roleRouteListener) claim(role, session string, live bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -60,14 +47,10 @@ func (l *roleRouteListener) claim(role, session string, live bool) {
 	l.lapsed[session] = !live
 }
 
-// replace names successor as a session that replaced previous, as a claim that named previous
-// as the session it replaces has the listener's handover record name it, both sessions having
-// registered on a credential that proves no principal.
 func (l *roleRouteListener) replace(previous, successor string) {
 	l.replaceAs(previous, successor, "")
 }
 
-// replaceAs is replace where both sessions last registered as principal.
 func (l *roleRouteListener) replaceAs(previous, successor, principal string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -75,21 +58,18 @@ func (l *roleRouteListener) replaceAs(previous, successor, principal string) {
 	l.principals[previous] = principal
 }
 
-// silence makes the listener answer every role lookup and successor read 503.
 func (l *roleRouteListener) silence() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.silent = true
 }
 
-// hold makes the listener answer every successor read as still pending.
 func (l *roleRouteListener) hold() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.pending = true
 }
 
-// release makes the listener answer successor reads from its records again.
 func (l *roleRouteListener) release() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -163,7 +143,6 @@ func (l *roleRouteListener) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// roleRouteReplies is one Dispatch over a roleRouteListener, with an issue to send on.
 type roleRouteReplies struct {
 	listener *roleRouteListener
 	handler  http.Handler
@@ -176,28 +155,19 @@ func newRoleRouteReplies(t *testing.T) *roleRouteReplies {
 	return newRoleRouteRepliesTraced(t, nil)
 }
 
-// newRoleRouteRepliesTraced is newRoleRouteReplies with tracer on every connection of Dispatch's
-// pool (testServerOptions.tracer); nil traces nothing.
 func newRoleRouteRepliesTraced(t *testing.T, tracer pgx.QueryTracer) *roleRouteReplies {
 	t.Helper()
 	listener := newRoleRouteListener(t)
-	// The relay runs beside the server: each row reads which session the relay resolved a route's
-	// attempt to, in the create's answer, and the reply that session may make.
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, tracer: tracer, relay: true})
 	issue := createInteractionIssue(t, handler, "TEST", "Replies to a role route", "before")
 	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
 }
 
-// message sends a targeted message to role, whose claim names holder, and returns it once its
-// first attempt went to holder.
 func (rig *roleRouteReplies) message(t *testing.T, role, holder, body string) model.Message {
 	t.Helper()
 	message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
 		"body": body, "target": "role:" + role, "delivery": "steer",
 	}, "alice")
-	// The create commits the attempt and sends nothing itself; the relay resolves the role and
-	// sends it, and a request that answered before that settle answers the attempt pending
-	// (spec R5), so the holder is read off the settled row (dispatch://INFRA-7343).
 	if settled := settledMessageDelivery(t, rig.database, message.ID, 1); settled.State != "sent" ||
 		settled.SessionID != holder {
 		t.Fatalf("the message to role:%s = %#v, want one attempt sent to %s", role, settled, holder)
@@ -205,15 +175,11 @@ func (rig *roleRouteReplies) message(t *testing.T, role, holder, body string) mo
 	return message
 }
 
-// mention posts a comment mentioning role, whose claim names holder, and returns it once its
-// mention's first attempt went to holder.
 func (rig *roleRouteReplies) mention(t *testing.T, role, holder, body string) mentionedCommentRead {
 	t.Helper()
 	return rig.mentionOf(t, "role:"+role, holder, body)
 }
 
-// mentionOf posts a comment mentioning target and returns it once its mention's first attempt
-// went to holder.
 func (rig *roleRouteReplies) mentionOf(t *testing.T, target, holder, body string) mentionedCommentRead {
 	t.Helper()
 	comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
@@ -226,8 +192,6 @@ func (rig *roleRouteReplies) mentionOf(t *testing.T, target, holder, body string
 	return comment
 }
 
-// direct sends a person's direct message to session, with no issue, as the Agents page sends one
-// (POST /api/v1/agents/{session_id}/messages), and returns it once its first attempt went there.
 func (rig *roleRouteReplies) direct(t *testing.T, session, body string) model.Message {
 	t.Helper()
 	response := postAgentMessage(t, rig.handler, session, map[string]any{"body": body, "delivery": "steer"}, "alice")
@@ -235,19 +199,12 @@ func (rig *roleRouteReplies) direct(t *testing.T, session, body string) model.Me
 		t.Fatalf("a direct message to %s: status=%d body=%s", session, response.Code, response.Body.String())
 	}
 	message := decodeBody[model.Message](t, response)
-	// The write commits the attempt and its intent and sends nothing itself, and answers the
-	// attempt as it stood inside its wait for the relay's outcome, which a loaded run can end
-	// before the relay has settled it: the attempt is read off the settled row
-	// (dispatch://INFRA-7343).
 	if got := settledMessageDelivery(t, rig.database, message.ID, 1); got.SessionID != session || got.State != "sent" {
 		t.Fatalf("the direct message to %s = %#v, want one attempt sent to it", session, got)
 	}
 	return message
 }
 
-// newRoleRouteRepliesPending is newRoleRouteReplies with no relay beside the server, so every
-// post it writes leaves attempt 1 as its write committed it: pending, naming no session. The relay
-// pins the resolved session before sending the delivery.
 func newRoleRouteRepliesPending(t *testing.T) *roleRouteReplies {
 	t.Helper()
 	listener := newRoleRouteListener(t)
@@ -256,8 +213,6 @@ func newRoleRouteRepliesPending(t *testing.T) *roleRouteReplies {
 	return &roleRouteReplies{listener: listener, handler: handler, database: database, issue: issue.Key}
 }
 
-// pendingMention posts a comment mentioning target and returns it with attempt 1 as the write
-// committed it: pending, naming no session. It is mentionOf for a rig that runs no relay.
 func (rig *roleRouteReplies) pendingMention(t *testing.T, target, body string) mentionedCommentRead {
 	t.Helper()
 	comment := decodeMentionedComment(t, postMentionedComment(t, rig.handler, rig.issue, map[string]any{
@@ -270,9 +225,6 @@ func (rig *roleRouteReplies) pendingMention(t *testing.T, target, body string) m
 	return comment
 }
 
-// pendingDirect sends a person's direct message to session, as the Agents page sends one, and
-// returns it with attempt 1 as the write committed it: pending, naming no session. It is direct
-// for a rig that runs no relay.
 func (rig *roleRouteReplies) pendingDirect(t *testing.T, session, body string) model.Message {
 	t.Helper()
 	response := postAgentMessage(t, rig.handler, session, map[string]any{"body": body, "delivery": "steer"}, "alice")
@@ -286,8 +238,6 @@ func (rig *roleRouteReplies) pendingDirect(t *testing.T, session, body string) m
 	return message
 }
 
-// replyMessage is one reply callback on attempt 1 of message, as session's host makes it: a body
-// or an error, with follow_up when asked.
 func (rig *roleRouteReplies) replyMessage(t *testing.T, message model.Message, session string, reply map[string]any, followUp bool) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
@@ -299,7 +249,6 @@ func (rig *roleRouteReplies) replyMessage(t *testing.T, message model.Message, s
 	return bearerRequest(t, rig.handler, http.MethodPost, path, reply)
 }
 
-// replyComment is one reply callback on attempt 1 of comment's one mention.
 func (rig *roleRouteReplies) replyComment(t *testing.T, comment mentionedCommentRead, session string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
@@ -307,7 +256,6 @@ func (rig *roleRouteReplies) replyComment(t *testing.T, comment mentionedComment
 	return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", reply)
 }
 
-// messageAttempt reads attempt 1 of message: the session it names, its state and its reply.
 func (rig *roleRouteReplies) messageAttempt(t *testing.T, message model.Message) (session, state string, replyID *string) {
 	t.Helper()
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -318,7 +266,6 @@ func (rig *roleRouteReplies) messageAttempt(t *testing.T, message model.Message)
 	return session, state, replyID
 }
 
-// commentAttempt reads attempt 1 of comment's one mention.
 func (rig *roleRouteReplies) commentAttempt(t *testing.T, comment mentionedCommentRead) (session *string, state string, replyID *string) {
 	t.Helper()
 	if err := rig.database.Pool.QueryRow(context.Background(), `
@@ -329,8 +276,6 @@ func (rig *roleRouteReplies) commentAttempt(t *testing.T, comment mentionedComme
 	return session, state, replyID
 }
 
-// replyRefused fails the test unless response is the 403 REPLY_FORBIDDEN a session that may not
-// answer the attempt is told.
 func replyRefused(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), `"code":"REPLY_FORBIDDEN"`) {
@@ -669,7 +614,6 @@ func TestAReplyToADirectMessageComesFromTheSessionThatReplacedItsRecipient(t *te
 			t.Fatalf("the attempt while the read is pending = %s with reply %v, want sent and unanswered", state, replyID)
 		}
 
-		// The control: once the listener answers, the same read names the replaced recipient.
 		rig.listener.release()
 		if response := read(); response.Code != http.StatusOK {
 			t.Fatalf("the successor's read of the direct thread once the listener answers: status=%d body=%s, want 200", response.Code, response.Body.String())
@@ -695,11 +639,6 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 	listener := newRoleRouteListener(t)
 	brokered := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listener.server.URL, relay: true})
 	rig := &roleRouteReplies{listener: listener, handler: brokered.handler, database: brokered.database}
-	// Each answer is the broker's for a token of the successor's session: a person-scoped token
-	// of a person, an account entry's naming no person (personlessAccountToken, whose service is
-	// the whole account subject: one of the person scope naming no person is a machine nobody
-	// signed in on, which writes nothing), and a project entry's acting for alice on
-	// brokerTestProject (liveNamedToken).
 	personToken := func(person string) func(string) ciphertoken.Introspection {
 		return func(jkt string) ciphertoken.Introspection {
 			answer := personScopedTokenAnswer(jkt)
@@ -707,10 +646,6 @@ func TestASuccessorsReplyIsHeldToThePrincipalTheListenerNamesIt(t *testing.T) {
 			return answer
 		}
 	}
-	// entryNoProjectToken is an entry's token naming alice and no project (named::alice), and
-	// personPodToken the broker's token for a person's pod that acts for alice, whose trade named
-	// brokerTestProject: the person scope, that project, and no credential time
-	// (internal/cipher/oauth's TestAPersonsPodTradesForItsPersonsToken pins its shape).
 	entryNoProjectToken := func(jkt string) ciphertoken.Introspection {
 		answer := liveNamedToken(jkt)
 		answer.Projects = nil
@@ -796,7 +731,6 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 		"delivery_session": {current}, "delivery_target": {"role:" + role}, "delivery_attempt": {"1"},
 	}).Encode()
 
-	// The listener can deliver the message before the sending transaction settles the attempt.
 	setState := func(state string) {
 		t.Helper()
 		if _, err := brokered.database.Pool.Exec(context.Background(), `
@@ -811,13 +745,11 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	}
 
 	setState("sent")
-	// The kept role lane can reach this holder before the listener records its handover.
 	notRecorded := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 	if notRecorded.Code != http.StatusServiceUnavailable {
 		t.Errorf("the controller's read before the handover record returned %d, want a retryable 503", notRecorded.Code)
 	}
 
-	// A claim can move again after the listener selects the session for this frame.
 	listener.claim(role, "ses_role_later", true)
 	moved := brokered.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 	if moved.Code != http.StatusServiceUnavailable {
@@ -836,9 +768,6 @@ func TestAnAuthorizedControllerCanReadItsRoleCommentAfterTheAttemptSettles(t *te
 	}
 }
 
-// routeReadFault ends the reply routes' read of the route and the attempt a reply answers
-// (roleHolderReplyOf) while armed, as a statement timeout or a reset pooled connection ends it:
-// that one statement is sent with a context already ended, and every other statement runs.
 type routeReadFault struct{ armed atomic.Bool }
 
 func (f *routeReadFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

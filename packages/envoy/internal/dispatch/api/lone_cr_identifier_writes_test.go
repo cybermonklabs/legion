@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// loneCRForms puts a lone CR inside, before and after value. The boundary forms exercise checks
-// before an existing trim removes the CR; the interior form keeps it in the stored identifier.
 func loneCRForms(value string) []string {
 	middle := len(value) / 2
 	return []string{value[:middle] + "\r" + value[middle:], "\r" + value, value + "\r"}
@@ -36,7 +34,6 @@ func identifierForms(value string) []string {
 	return append(append(loneCRForms(value), value), lineEndingForms(value)...)
 }
 
-// storedText is the one SQL reader for a single text value in these write tests.
 func storedText(t *testing.T, database *store.Store, what, query string, args ...any) string {
 	t.Helper()
 	var text string
@@ -176,8 +173,6 @@ func TestDocumentAndDeliveryIdentifierWritesWarnOfALoneCR(t *testing.T) {
 	listener := sessionListener(t, &live, &sends)
 	testcleanup.Add(t, listener.Close)
 	options := architectureAppOptions(t, &fakeGitHubApp{installations: map[string]string{"acme/widgets": "read"}})
-	// The relay runs beside the server: the test drives it through a wrapped handler, which no
-	// shared wait can start a relay for (relayBesideServing).
 	options.envoyURL, options.files, options.relay = listener.URL, filestest.NewMemory(), true
 	handler, database, _ := newTestServer(t, options)
 	projects := 0

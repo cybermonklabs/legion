@@ -46,8 +46,6 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	}
 }
 
-// documentWindowTexts is the text of each embedding window the document holds, in window id
-// order.
 func documentWindowTexts(t *testing.T, database *store.Store, artifactID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -64,7 +62,6 @@ func documentWindowTexts(t *testing.T, database *store.Store, artifactID string)
 	return windows
 }
 
-// documentsOwedWindows is every document the block-index tick's window arm is owed.
 func documentsOwedWindows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	owed, err := refs.DocumentsOwedWindows(context.Background(), database.Pool, "", 100)

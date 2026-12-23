@@ -33,7 +33,6 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 		t.Fatalf("plan approval = %#v, want approved", read.Approval)
 	}
 
-	// A request for a human's approval of a plan is refused outright.
 	refused := sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+plan.Artifact.ID+"/approval-requests", map[string]any{"actor": sessionActor()})
 	code, _ := refusalOf(t, refused)
@@ -41,7 +40,6 @@ func TestPlanReviewApprovesAPlanVersionAndNoPersonIsAsked(t *testing.T) {
 		t.Fatalf("approval request on a plan: status=%d code=%s body=%s", refused.Code, code, refused.Body.String())
 	}
 
-	// A later plan version makes the review's approval stale, as a spec's approval goes stale.
 	uploadDocument(t, handler, owner, "plan.md", "# Plan\n\nTwo.\n")
 	if read := readApproval(t, handler, plan.Artifact.ID); read.Approval.State != "stale" || read.Approval.LatestVersion != 2 {
 		t.Fatalf("plan approval after a new version = %#v, want stale at version 2", read.Approval)
@@ -72,8 +70,6 @@ func TestARestoredPlanVersionCarriesThePlanReviewsOwnKind(t *testing.T) {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
 
-	// The agent edits the approved plan and undoes the edit exactly, so version 3 is version 1's
-	// text byte for byte.
 	agentEdit(t, handler, plan.Artifact.ID, 2, replaceOp("behind a flag.", "behind a flag and a canary."))
 	agentEdit(t, handler, plan.Artifact.ID, 3, replaceOp("behind a flag and a canary.", "behind a flag."))
 	if restored, approved := versionMarkdown(t, handler, plan.Artifact.ID, 3), versionMarkdown(t, handler, plan.Artifact.ID, 1); restored != approved {
@@ -226,8 +222,6 @@ func TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose(t *testing.T) {
 	}
 	closeIssue(t, handler, issue.Key)
 
-	// The approval request, and the plan review PLAN_APPROVED_BY_REVIEW would send the caller to,
-	// are both refused for the close.
 	for _, refusedWrite := range []struct {
 		route string
 		body  map[string]any

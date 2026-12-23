@@ -20,16 +20,11 @@ import (
 )
 
 const (
-	// closeAuthorityAsker is session A, which opens every approval request of the test: the
-	// session sessionActor names, as requestApproval opens one.
-	closeAuthorityAsker = "session-0123456789abcdef"
-	// closeAuthorityOther is session B, another session of the same project, with no person scope.
-	closeAuthorityOther = "session-not-the-asker"
-	// closeAuthorityReason is the reason every close of the test gives.
+	closeAuthorityAsker  = "session-0123456789abcdef"
+	closeAuthorityOther  = "session-not-the-asker"
 	closeAuthorityReason = "Closed without an answer."
 )
 
-// closeOnV1 is the body of POST /api/v1/asks/{id}/resolve with kind and actor (nil for none).
 func closeOnV1(kind string, actor map[string]any) map[string]any {
 	body := map[string]any{"kind": kind, "reason": closeAuthorityReason}
 	if actor != nil {
@@ -38,7 +33,6 @@ func closeOnV1(kind string, actor map[string]any) map[string]any {
 	return body
 }
 
-// closeOnV2 is the body of PUT /api/v2/asks/{id}/state with state and actor (nil for none).
 func closeOnV2(state string, actor map[string]any) map[string]any {
 	body := map[string]any{"state": state, "reason": closeAuthorityReason}
 	if actor != nil {
@@ -62,8 +56,6 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "CLOSE", "Who closes an approval request", "A spec")
 	documents := 0
-	// openRequest is a fresh approval request of A, on a document of its own: a document holds
-	// one open request at a time, and a second request of it hands the first back.
 	openRequest := func(t *testing.T) string {
 		t.Helper()
 		documents++
@@ -77,7 +69,6 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 	onV2 := func(askID string, body map[string]any) *httptest.ResponseRecorder {
 		return sessionRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", body)
 	}
-	// requireStillOpen is row 5: what a refused close leaves of the request.
 	requireStillOpen := func(t *testing.T, askID string) {
 		t.Helper()
 		if ask := readBlockAsk(t, handler, askID); ask.State != "open" || ask.Resolution != nil {
@@ -91,7 +82,6 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 			t.Fatalf("alice's Inbox after the refused close: status=%d body=%s, want it to list %s", inbox.Code, inbox.Body.String(), askID)
 		}
 	}
-	// requireClosed fails t unless the request is closed with kind, by the actor named.
 	requireClosed := func(t *testing.T, askID, kind string, by model.Actor) {
 		t.Helper()
 		ask := readBlockAsk(t, handler, askID)
@@ -143,13 +133,10 @@ func TestAnotherSessionCannotCloseAnApprovalRequest(t *testing.T) {
 		requireTaken(t, "alice's resolve in her browser",
 			dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+inBrowser+"/resolve", closeOnV1("resolved", nil), "alice"), http.StatusOK)
 		requireClosed(t, inBrowser, "resolved", model.Actor{Kind: "user", ID: "alice"})
-		// The person scope alone, without approve: closing a request records no review.
 		token := mintPersonalToken(t, handler, "alice", actingTokenName, []string{model.ScopePerson})
 		byToken := openRequest(t)
 		requireTaken(t, "alice's token, naming B, resolving on /api/v2",
 			agentRequest(t, handler, http.MethodPut, "/api/v2/asks/"+byToken+"/state", closeOnV2("resolved", other), token.Token), http.StatusOK)
-		// Recorded as her, with B in its act, as her answer or her reword of another session's
-		// ask through the token is (askCloser).
 		requireClosed(t, byToken, "resolved", model.Actor{Kind: "user", ID: "alice"})
 		if act := storedAskResolution(t, database, byToken).Actor.Act; act == nil || act.Session != closeAuthorityOther {
 			t.Fatalf("the close's stored act is %+v, want one naming session %s", act, closeAuthorityOther)

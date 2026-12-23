@@ -24,15 +24,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// The two partial indexes of events the count reads through.
 const (
 	adviceCountPersonIndex = "events_issue_person_events"
 	adviceCountWritesIndex = "events_issue_session_writes"
 )
 
-// adviceCountWholeIssue is the count as a read of every event of the issue answers it, with no
-// cap: the statement the count ran before its two indexes, which tests the actor and the type of
-// each event of the issue. The plan test holds it to failing the plan check.
 const adviceCountWholeIssue = `
 	with last_human as materialized (
 		select coalesce(max(id), 0) as last_id from events
@@ -44,12 +40,8 @@ const adviceCountWholeIssue = `
 	  and id > last_human.last_id
 `
 
-// adviceCountCaller is the session whose writes the count is read for; the other actors of the
-// corpora write beside it.
 const adviceCountCaller = "session-caller"
 
-// adviceCountActors are the actors of the corpora by the name an event names them by: the
-// calling session, another session, a person and the system.
 var adviceCountActors = map[string]string{
 	"caller": `{"kind":"session","id":"` + adviceCountCaller + `"}`,
 	"other":  `{"kind":"session","id":"session-other"}`,
@@ -57,18 +49,12 @@ var adviceCountActors = map[string]string{
 	"system": `{"kind":"system","id":"dispatch"}`,
 }
 
-// adviceCountEvent is one event of a corpus: who wrote it and its type.
 type adviceCountEvent struct{ actor, kind string }
 
-// adviceCountRun is n events of one actor and one type.
 func adviceCountRun(n int, actor, kind string) []adviceCountEvent {
 	return slices.Repeat([]adviceCountEvent{{actor, kind}}, n)
 }
 
-// adviceCountWant is what the count answers over events, an issue's events in the order they
-// were appended: the calling session's events of a type sessionWriteTypes names after the last
-// event by a person, all of them where cap is false and no more than
-// contracts.SessionWritesSinceHumanMax where it is true.
 func adviceCountWant(events []adviceCountEvent, capped bool) int {
 	count := 0
 	for _, event := range events {
@@ -85,8 +71,6 @@ func adviceCountWant(events []adviceCountEvent, capped bool) int {
 	return count
 }
 
-// adviceCountRows are the rows of events for issue key, in the columns seededEventColumns
-// names, one minute apart from start.
 func adviceCountRows(key string, events []adviceCountEvent, start time.Time) [][]any {
 	rows := make([][]any, 0, len(events))
 	actorColumn := slices.Index(seededEventColumns, "actor")
@@ -99,17 +83,11 @@ func adviceCountRows(key string, events []adviceCountEvent, start time.Time) [][
 	return rows
 }
 
-// adviceCountShape is one issue of the answer test's corpus.
 type adviceCountShape struct {
 	name   string
 	events []adviceCountEvent
 }
 
-// adviceCountShapes are the issues the answer test reads the count of: a person's event first,
-// last, between the session's writes and on no event at all; the writes of another session, the
-// session's events of types the count does not name and the system's events beside the
-// session's writes; and runs of writes below, at and above the cap, before and after a person's
-// event.
 func adviceCountShapes() []adviceCountShape {
 	cap := contracts.SessionWritesSinceHumanMax
 	uncounted := slices.Concat(
@@ -152,15 +130,12 @@ func adviceCountShapes() []adviceCountShape {
 	}
 }
 
-// adviceCountStatement is a statement of the count and the arguments it takes for an issue.
 type adviceCountStatement struct {
 	name      string
 	sql       string
 	arguments func(key string) []any
 }
 
-// adviceCountArguments are the arguments sessionWritesSinceHumanQuery takes, and the controls
-// spliced from it.
 func adviceCountArguments(key string) []any { return []any{key, adviceCountCaller} }
 
 // TestSessionWritesSinceHumanAnswersEveryShapeUpToItsCap holds sessionWritesSinceHumanQuery to
@@ -244,11 +219,6 @@ func TestWriteAdviceCountsSessionWritesUpToTheCap(t *testing.T) {
 	}
 }
 
-// requireAdviceCountThroughItsIndexes holds plan, an analyzed plan of the test corpus without
-// record comments, to reading no more than the cap's number of rows of events and the one row of
-// the person's last event, including rows a Filter or a recheck removed (explaintest.ScanReads).
-// Each failure names subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
 func requireAdviceCountThroughItsIndexes(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	var read float64

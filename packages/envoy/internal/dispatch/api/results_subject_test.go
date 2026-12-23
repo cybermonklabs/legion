@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// subjectChecks is a Verification document whose checks name what they read: k5 reads production
-// and names the program it reads, k6 reads the graph and names no program, and k1 names neither.
 const subjectChecks = ":::check{#k5 when=\"after_merge\" subject=\"production\" program=\"dispatch\"}\n" +
 	"Production answers at the deploy's commit.\n" +
 	":::\n\n" +
@@ -95,8 +93,6 @@ func TestAnAuthorWritesACheckSubjectAndProgram(t *testing.T) {
 	}
 }
 
-// requireMarkdownRefused holds a document write to 400 INVALID_MARKDOWN, the caller's markdown to
-// fix.
 func requireMarkdownRefused(t *testing.T, response *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	answer := decodeBody[struct {
@@ -107,8 +103,6 @@ func requireMarkdownRefused(t *testing.T, response *httptest.ResponseRecorder, w
 	}
 }
 
-// servedCheckMembers is each check of the issue's results read, by block id, as the route writes
-// it: its members as raw JSON, so a key the route leaves out is told from an empty value.
 func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
@@ -129,8 +123,6 @@ func servedCheckMembers(t *testing.T, handler http.Handler, issue string) map[st
 	return checks
 }
 
-// requireCheckMember holds check blockID's member name to want, its JSON as the route wrote it,
-// where an empty want is the key left out.
 func requireCheckMember(t *testing.T, checks map[string]map[string]json.RawMessage, blockID, name, want string) {
 	t.Helper()
 	check, ok := checks[blockID]

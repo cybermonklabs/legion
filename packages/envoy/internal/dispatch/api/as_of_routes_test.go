@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// declaredReads is the read class of every GET route the package declares, test hooks included,
-// by "<method> <pattern>": each route's own declaration (routeDecl.Read), read off the registry
-// and not off a mounted row, and each /api/v2 row of kind answers as its row file builds it
-// (v2AnswersRows), named at its /api/v2 pattern.
 func declaredReads() map[string]readEntry {
 	reads := map[string]readEntry{}
 	for _, route := range routeRegistry {
@@ -42,8 +38,6 @@ func declaredReads() map[string]readEntry {
 	return reads
 }
 
-// declared is the declaration of one route file's route by "<method> <pattern>", or of one
-// /api/v2 row of kind answers (v2AnswersRows), the zero value for a name neither declares.
 func declared(name string) routeDecl {
 	if route, found := declaredRoute(name); found {
 		return route
@@ -51,9 +45,6 @@ func declared(name string) routeDecl {
 	return v2AnswersRows()[name]
 }
 
-// v2AnswersRows is each routeRow that answers as_of and is mounted at /api/v2 alone (decision 18
-// of INFRA-1152's plan: GET /api/v2/me/inbox), as a declaration the harnesses read: its method,
-// its /api/v2 pattern, its scopes and its read class, by "<method> <pattern>".
 func v2AnswersRows() map[string]routeDecl {
 	rows := map[string]routeDecl{}
 	for _, row := range (&server{}).routeRows() {
@@ -65,24 +56,14 @@ func v2AnswersRows() map[string]routeDecl {
 	return rows
 }
 
-// rowAnswersAsOf reports whether the row named name answers as_of. It reads the declarations
-// (declaredClass) and not the mounted route, as readOnlyAnswer does, so a table routes() or
-// mountRow built wrong fails the walk rather than agreeing with the gate. A row that is not a GET
-// row answers no as_of.
 func rowAnswersAsOf(route apiRoute) bool {
 	return route.Method == http.MethodGet && declaredClass(route).AsOf == asOfAnswers
 }
 
-// asOfNotServedMessage is the message of the 400 AS_OF_NOT_SERVED a row that holds no history
-// answers, written out here and not read from the server, so a refusal that drifted from it
-// fails.
 func asOfNotServedMessage(name string) string {
 	return "as_of: " + name + " holds no history; it answers the present only"
 }
 
-// asOfProbe is the request the walks below send route: the probe path (readOnlyProbePath) with
-// query, the probe body (routeProbeBody), a valid Idempotency-Key and the person alice by the
-// test identity's header, whose credential holds every scope a row asks for.
 func asOfProbe(route apiRoute, query string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
@@ -95,8 +76,6 @@ func asOfProbe(route apiRoute, query string) *http.Request {
 	return request
 }
 
-// cutRecorder is a row's handler replaced: it counts its runs and keeps the cut each run's
-// context carried, empty for a run with none.
 type cutRecorder struct {
 	runs []string
 }
@@ -211,7 +190,6 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		wantCut = "2026-01-02T03:04:05.123456Z"
 	)
 	query := url.Values{asOfParameter: {asOf}}.Encode()
-	// Each query is sent as it is: url.Values.Encode would escape what makes it malformed.
 	malformed := []string{asOfParameter + "=" + asOf + "%", asOfParameter + "=%zz", asOfParameter + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
@@ -308,7 +286,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	}
 	past := databaseNow(t, database.Pool).Add(-time.Hour).UTC().Truncate(time.Second)
 	pastText := past.Format(time.RFC3339)
-	// send sends query through the row's chain, a fresh recorder its handler.
 	send := func(query string) (*httptest.ResponseRecorder, *cutRecorder) {
 		recorder := &cutRecorder{}
 		route.Handler = recorder.handler
@@ -316,8 +293,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		served.routeHandler(route).ServeHTTP(response, asOfProbe(route, query))
 		return response, recorder
 	}
-	// requireRefused holds the answer to query to 400 INVALID_AS_OF naming as_of, with no run of
-	// the handler.
 	requireRefused := func(t *testing.T, query string, response *httptest.ResponseRecorder, recorder *cutRecorder) {
 		t.Helper()
 		refusal := gateRefusalOf(response)
@@ -330,10 +305,8 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 		}
 	}
 	for _, row := range []struct {
-		name   string
-		values []string
-		// query, when it is set, is the request's query as it is sent, in place of values:
-		// url.Values.Encode would escape what makes it malformed.
+		name    string
+		values  []string
 		query   string
 		wantCut string
 	}{
@@ -368,10 +341,6 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			requireRefused(t, query, response, recorder)
 		})
 	}
-	// This subtest sends as_of one second after the database's now(), read just before each
-	// attempt. The gate compares as_of with a now it reads itself, later, so an attempt it let
-	// through only once the database's clock had reached the as_of sent proves nothing, and is sent
-	// again with a new as_of.
 	t.Run("one second after the database's now", func(t *testing.T) {
 		testwait.Until(t, "the gate to read an as_of one second after the database's now() while it is still later "+
 			"than its own now() (the last attempt)", func() (string, bool) {

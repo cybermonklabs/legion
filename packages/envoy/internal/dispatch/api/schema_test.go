@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// readBlockSchemaRoute reads GET /api/v1/schema/blocks as an anonymous caller, which the public
-// route takes, and answers its body decoded both as the route declares it and as the bytes.
 func readBlockSchemaRoute(t *testing.T, handler http.Handler) (blockSchemaRead, []byte) {
 	t.Helper()
 	response := httptest.NewRecorder()

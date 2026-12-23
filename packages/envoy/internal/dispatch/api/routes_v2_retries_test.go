@@ -144,9 +144,6 @@ func TestV2Retries(t *testing.T) {
 		}
 	})
 
-	// The no-op PUT of a credential request: the broker's request already in that
-	// state by that approver is answered 200 with the request and nothing is relayed, and the same
-	// body from a caller who is not its approver is relayed, for the broker to judge.
 	t.Run("a credential request's decision by its approver", func(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/credential-requests/{id}/state")
 		record := "retry-record-" + uuid.NewString()
@@ -170,8 +167,6 @@ func TestV2Retries(t *testing.T) {
 		}
 	})
 
-	// The equal PUTs whose objects record no setter, or whose setter is the
-	// caller: each answered 200, the repeat writing no event.
 	for _, put := range []struct {
 		name, pattern string
 		request       func(t *testing.T) (tourRequest, tourCaller)
@@ -239,8 +234,6 @@ func TestV2Retries(t *testing.T) {
 func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"
-	// No relay beside the server, so attempt 1 stands as the write committed it: pending, naming
-	// no session.
 	listener := newRoleRouteListener(t)
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL})
 	created := postAgentMessage(t, handler, recipient, map[string]any{

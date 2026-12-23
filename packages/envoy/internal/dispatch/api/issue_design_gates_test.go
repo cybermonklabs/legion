@@ -14,15 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// publishDesignGatesResponse publishes on one issue the way the deployment's daemon does: over the
-// credential the deployment configured, which acts for a machine and holds no personal scope. The
-// body is given whole, so a row can send what a daemon never would.
 func publishDesignGatesResponse(t *testing.T, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return agentRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/design-gates", body, "agent-token")
 }
 
-// publishDesignGates publishes an issue's whole set of gates and answers what the route stored.
 func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gates []issueDesignGate) issueDesignGates {
 	t.Helper()
 	response := publishDesignGatesResponse(t, handler, issueKey, map[string]any{"gates": gates, "actor": sessionActor()})
@@ -32,9 +28,6 @@ func publishDesignGates(t *testing.T, handler http.Handler, issueKey string, gat
 	return decodeBody[issueDesignGates](t, response)
 }
 
-// recordedDesignGates reads an issue's stored set back off GET /api/v1/issues/{key}, which is where
-// a reader of Dispatch finds what each of the issue's gated steps records, rather than off the
-// answer the publish gave back.
 func recordedDesignGates(t *testing.T, handler http.Handler, issueKey string) []issueDesignGate {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey, nil, "alice")
@@ -46,8 +39,6 @@ func recordedDesignGates(t *testing.T, handler http.Handler, issueKey string) []
 	}](t, response).DesignGates
 }
 
-// setIssueStatus moves an issue to one status of the lifecycle, as a person moves it in the
-// dashboard; closeIssue is the `done` case of it, with the answer's own check beside it.
 func setIssueStatus(t *testing.T, handler http.Handler, issueKey, status string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
@@ -57,8 +48,6 @@ func setIssueStatus(t *testing.T, handler http.Handler, issueKey, status string)
 	}
 }
 
-// issueEventTypes is the issue's activity as a reader of it sees it, by event type, so a publish
-// that moved that feed can be told from one that left it where it was.
 func issueEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
 	t.Helper()
 	types := []string{}
@@ -68,8 +57,6 @@ func issueEventTypes(t *testing.T, handler http.Handler, issueKey string) []stri
 	return types
 }
 
-// createDesignGateChild creates a child issue with a spec of its own, the shape a hand-over leaves:
-// the root's gate recorded the root's own document, and the child carries the work on.
 func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, title string) struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -88,9 +75,6 @@ func createDesignGateChild(t *testing.T, handler http.Handler, project, parent, 
 	}](t, response)
 }
 
-// supersededByEdit edits the document as a session, the way an agent's `dispatch doc-edit` reaches
-// that route, and answers the approval that edit superseded. Every row below is about what rides
-// that report, so a write that superseded nothing fails here rather than further down.
 func supersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown string, approved int) *supersededApproval {
 	t.Helper()
 	superseded := editAdviceDocument(t, handler, artifactID, markdown).SupersededApproval
@@ -101,9 +85,6 @@ func supersededByEdit(t *testing.T, handler http.Handler, artifactID, markdown s
 	return superseded
 }
 
-// requireNoDesignGates fails unless the report names no gate. An absent list and an empty one say
-// the one thing a reader acts on - Dispatch's record names no gate for this document - so the row
-// is written over the list's length and not over which of the two the write sent.
 func requireNoDesignGates(t *testing.T, superseded *supersededApproval, what string) {
 	t.Helper()
 	if len(superseded.DesignGates) != 0 {
@@ -111,9 +92,6 @@ func requireNoDesignGates(t *testing.T, superseded *supersededApproval, what str
 	}
 }
 
-// designGateEditRequest builds the one insert at a document's end that editAdviceDocument sends, as
-// a request its caller serves itself. The row that locks the gate read out runs the edit on a
-// goroutine of its own, and a request built in there would have to fail the test from it.
 func designGateEditRequest(t *testing.T, artifactID, markdown string) *http.Request {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
@@ -141,9 +119,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createAdviceProject(t, handler, "DGATE")
-	// The deployment serving DGATE gates both steps, and its rows say nothing of holding their
-	// tree, so the rows below turn on the record alone; the rows at the end are the ones that move
-	// this list or give that answer.
 	publishGatedSteps(t, handler, "DGATE", []string{model.GatedStepCriteria, model.GatedStepSpec})
 	spec := "# Design\n\nThe design, as approved.\n"
 
@@ -160,8 +135,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("%s records %#v, want %#v", issue.Key, got, both)
 		}
 
-		// The daemon publishes the issue's whole set, so a publish that names the Verification
-		// document alone is the set the issue has: the spec's row above is gone, not merged with.
 		criteriaOnly := []issueDesignGate{{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID}}
 		publishDesignGates(t, handler, issue.Key, criteriaOnly)
 		if got := recordedDesignGates(t, handler, issue.Key); !slices.Equal(got, criteriaOnly) {
@@ -177,8 +150,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			t.Fatalf("%s records %#v, want %#v", issue.Key, got, gated)
 		}
 
-		// A deployment whose gate no longer records anything here says so with `[]`, which is the
-		// one publish that clears an issue's record.
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{})
 		if got := recordedDesignGates(t, handler, issue.Key); len(got) != 0 {
 			t.Fatalf("%s records %#v after the empty publish, want none", issue.Key, got)
@@ -189,8 +160,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		root := createAdviceIssue(t, handler, "DGATE", "Handed-over root", &spec)
 		child := createDesignGateChild(t, handler, "DGATE", root.Key, "Hand-over child")
 
-		// A hand-over records the root's own document on the child, so the document a gate names
-		// need not be one of the issue that records it, and Dispatch stores the id it was given.
 		handed := []issueDesignGate{{Step: model.GatedStepSpec, ArtifactID: root.PrimaryArtifactID}}
 		publishDesignGates(t, handler, child.Key, handed)
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child.Key, nil, "alice")
@@ -214,9 +183,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("an issue Dispatch does not know is refused ISSUE_NOT_FOUND", func(t *testing.T) {
-		// The daemon ends a publication on this code alone, and a Dispatch serving no such route
-		// answers the router's own 404 under the code NOT_FOUND, which it retries; so the code,
-		// and not the status, is the whole of what it reads here.
 		response := publishDesignGatesResponse(t, handler, "DGATE-9999", map[string]any{
 			"gates": []issueDesignGate{}, "actor": sessionActor(),
 		})
@@ -229,8 +195,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("no publish appends an issue event", func(t *testing.T) {
 		issue := createAdviceIssue(t, handler, "DGATE", "Quiet publish", &spec)
-		// The creation's own document settlement is the only other writer of this issue's log;
-		// waiting it out here leaves the publishes below as the only thing that could move it.
 		if err := deps.Docs.Quiesce(context.Background()); err != nil {
 			t.Fatalf("settle the issue's documents: %v", err)
 		}
@@ -241,8 +205,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if after := issueEventTypes(t, handler, issue.Key); !slices.Equal(after, before) {
 			t.Fatalf("a publish that changed the set left %v, want the %v already there: the record is the daemon's own fact about its own gate", after, before)
 		}
-		// A daemon republishes at every boot, and a boot must leave every gated issue's feed where
-		// it was.
 		publishDesignGates(t, handler, issue.Key, gated)
 		if after := issueEventTypes(t, handler, issue.Key); !slices.Equal(after, before) {
 			t.Fatalf("a republish of the same set left %v, want the %v already there", after, before)
@@ -251,12 +213,9 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 
 	t.Run("the credential the deployment configured publishes", func(t *testing.T) {
 		issue := createAdviceIssue(t, handler, "DGATE", "Machine publish", &spec)
-		// Such a credential holds no scope at all, so a row the person scope opens refuses it.
 		if inbox := agentRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "agent-token"); inbox.Code != http.StatusForbidden {
 			t.Fatalf("the deployment's credential on the inbox: status=%d body=%s, want 403", inbox.Code, inbox.Body.String())
 		}
-		// This row declares no personal scope, as the project's gated-steps row does, because what
-		// it writes is what a machine's gate did and not a choice a person makes here.
 		published := publishDesignGates(t, handler, issue.Key, []issueDesignGate{
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 		})
@@ -276,7 +235,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
 		})
-		// Published spec first, read back in the order a gate runs the steps.
 		want := []issueDesignGate{
 			{Step: model.GatedStepCriteria, ArtifactID: criteria.Artifact.ID},
 			{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
@@ -332,8 +290,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("two live issues' gates name both, each with its step", func(t *testing.T) {
-		// Two projects, so the two keys order the list as plainly as a reader reads it: the gates
-		// come back by issue key, and GATEA-1 stands before GATEB-1.
 		createAdviceProject(t, handler, "GATEA")
 		createAdviceProject(t, handler, "GATEB")
 		publishGatedSteps(t, handler, "GATEA", []string{model.GatedStepSpec})
@@ -378,8 +334,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a gate on an issue parked out of the workflow is named", func(t *testing.T) {
-		// A gate is live while its issue is not done, so a parked tree's gate is named as a running
-		// tree's is.
 		for _, status := range []string{model.IssueStatusTriage, "icebox", "backlog"} {
 			t.Run(status, func(t *testing.T) {
 				document := createAdviceIssue(t, handler, "DGATE", "The document's own issue", &spec)
@@ -426,10 +380,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a gate on a step the deployment does not gate names none", func(t *testing.T) {
-		// A daemon records a gate row for a step it does not gate - under `gates.design: off` the
-		// registration records the spec step and approves it, and no later event ever moves it -
-		// and such a gate refuses no READY. These rows say nothing of holding their tree, so the
-		// project's own list is what says so.
 		createAdviceProject(t, handler, "GATEONE")
 		publishGatedSteps(t, handler, "GATEONE", []string{model.GatedStepSpec})
 		issue := createAdviceIssue(t, handler, "GATEONE", "Gated on its spec alone", &spec)
@@ -448,10 +398,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a criteria row the daemon says holds its tree is named though the list gates the spec alone", func(t *testing.T) {
-		// A root's architect may register its Verification document as criteria beside a
-		// deployment that gates the spec alone, and from then on that row holds the tree as the
-		// spec's does. The project's list does not name the step, so the daemon's own answer is
-		// what says so, and the issue read shows it beside each document.
 		createAdviceProject(t, handler, "GATEHOLD")
 		publishGatedSteps(t, handler, "GATEHOLD", []string{model.GatedStepSpec})
 		issue := createAdviceIssue(t, handler, "GATEHOLD", "Gated on its spec and its Verification document", &spec)
@@ -477,9 +423,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("PATCH /api/v2/issues/{key}'s design_gates stores holds as the publish does", func(t *testing.T) {
-		// The /api/v2 write of the set takes each entry the publish takes, holds among its
-		// members: an entry's holds is stored as it was given and one that gives none as null, and
-		// the rows it stores decide the advice as the publish's rows do.
 		createAdviceProject(t, handler, "GATEPATCH")
 		publishGatedSteps(t, handler, "GATEPATCH", []string{model.GatedStepSpec})
 		issue := createAdviceIssue(t, handler, "GATEPATCH", "Gated through the /api/v2 write", &spec)
@@ -510,9 +453,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a row the daemon says holds nothing names none though the list names its step", func(t *testing.T) {
-		// Where the daemon gave an answer, its answer is the rule, and the list is not asked: the
-		// list names this row's step, and the daemon that published the row says it holds nothing,
-		// as the daemon of a deployment that gates no step says of every row it keeps.
 		createAdviceProject(t, handler, "GATEFREE")
 		publishGatedSteps(t, handler, "GATEFREE", []string{model.GatedStepSpec})
 		issue := createAdviceIssue(t, handler, "GATEFREE", "Recorded by a daemon whose gate holds nothing here", &spec)
@@ -526,10 +466,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a row an older daemon published keeps the answer the list gives", func(t *testing.T) {
-		// A daemon older than holds sends each entry with its step and its document alone. Each
-		// such entry is stored with no answer, replacing whatever answer an earlier publish gave
-		// the row, and the advice reads it as every row was read before the daemon said: by the
-		// project's list, which names the spec and not criteria. So either side deploys first.
 		createAdviceProject(t, handler, "GATEOLD")
 		publishGatedSteps(t, handler, "GATEOLD", []string{model.GatedStepSpec})
 		issue := createAdviceIssue(t, handler, "GATEOLD", "Recorded by an older daemon", &spec)
@@ -569,8 +505,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 
 	t.Run("a project whose deployment gates nothing names none", func(t *testing.T) {
-		// The empty list is what a deployment with `gates.design: off` publishes, and it is also
-		// what a project reads as before its daemon has published anything at all.
 		createAdviceProject(t, handler, "GATENONE")
 		issue := createAdviceIssue(t, handler, "GATENONE", "Recorded by a daemon that gates nothing", &spec)
 		publishDesignGates(t, handler, issue.Key, []issueDesignGate{
@@ -589,10 +523,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		})
 		approved := approveAdviceDocument(t, handler, issue.PrimaryArtifactID)
 
-		// The gate read is one statement on the advice savepoint, under the 500 ms
-		// statement_timeout that savepoint sets. A lock no part of the write path takes holds that
-		// one statement off until the bound ends it, which is the failure a stuck or slow read
-		// would be, with nothing in the production path arranged for the test.
 		lockTx, err := database.Pool.Begin(context.Background())
 		if err != nil {
 			t.Fatalf("begin the lock's transaction: %v", err)
@@ -601,8 +531,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 		if _, err := lockTx.Exec(context.Background(), "lock table design_gates in access exclusive mode"); err != nil {
 			t.Fatalf("lock design_gates: %v", err)
 		}
-		// The edit runs on a goroutine of its own so the lock's holder can watch the gate read
-		// queue behind it while the write is still open.
 		request := designGateEditRequest(t, issue.PrimaryArtifactID, "A sentence written while the gate read is locked out.")
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -619,8 +547,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 				superseded, approved+1, approved)
 		}
 		requireNoDesignGates(t, superseded, "a write whose gate read was locked out")
-		// The write itself commits: the version is stored, and the approval it superseded reads as
-		// stale on the document a person opens next.
 		if read := readApproval(t, handler, issue.PrimaryArtifactID); read.Approval == nil ||
 			read.Approval.LatestVersion != approved+1 || read.Approval.State != "stale" {
 			t.Fatalf("the document's approval = %#v, want version %d stored and that approval stale",

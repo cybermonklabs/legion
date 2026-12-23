@@ -22,8 +22,6 @@ func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 		t.Parallel()
 		handler, database, _ := newTestServer(t, testServerOptions{})
 		key := issueWithComments(t, handler, "VONEINM", 1)
-		// The spec's settlement writes after the create answers, and would move the validators
-		// between the reads.
 		awaitSettledDocuments(t, database)
 		for _, target := range []string{
 			"/api/v1/issues/" + key + "/comments",
@@ -43,10 +41,6 @@ func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 	})
 }
 
-// requireV1FieldReadAsAtTheBase reads target once for its tag, then holds it to /api/v1's reading
-// of If-None-Match: a first field line equal to the tag answers 304, and each of the four forms
-// below whose first line is not the tag — `*`, the tag marked weak, a list naming the tag, and a
-// second field line naming the tag — answers 200 with the bytes the first read answered.
 func requireV1FieldReadAsAtTheBase(t *testing.T, handler http.Handler, target string) {
 	t.Helper()
 	first := listRead(t, handler, target, listReadOptions{})

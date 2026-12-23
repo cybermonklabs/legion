@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// projectScopedMissingProblem is what is wrong with a project-scoped route's answers
-// (routeRow.ProjectScopedCallers) to a key of no project (missing) and to an existing key of
-// another project (existing), "" for nothing. Every caller of such a route is refused a key outside
-// its own project by the project check before the route runs, so a key of no project is 403
-// PROJECT_SCOPE rather than 404; and the existing key must get that same answer, byte for byte, or
-// the answer would say which keys exist.
 func projectScopedMissingProblem(t *testing.T, missing, existing *httptest.ResponseRecorder) string {
 	t.Helper()
 	if code, _ := refusalOf(t, missing); missing.Code != http.StatusForbidden || code != apicode.ProjectScope.Name() {
@@ -37,13 +31,11 @@ func projectScopedMissingProblem(t *testing.T, missing, existing *httptest.Respo
 	return ""
 }
 
-// dpopProof is the identity of one DPoP proof as dpop_proofs records it.
 type dpopProof struct {
 	JTI string
 	HTU string
 }
 
-// dpopProofOf is the proof sending carries in its DPoP header, and whether it carries one.
 func dpopProofOf(t *testing.T, sending *http.Request) (dpopProof, bool) {
 	t.Helper()
 	header := sending.Header.Get("DPoP")
@@ -68,7 +60,6 @@ func dpopProofOf(t *testing.T, sending *http.Request) (dpopProof, bool) {
 	return dpopProof{JTI: claims.JTI, HTU: claims.HTU}, true
 }
 
-// dpopProofRows is every proof dpop_proofs holds.
 func dpopProofRows(t *testing.T, database *store.Store) map[dpopProof]bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select jti, htu from dpop_proofs`)
@@ -89,7 +80,6 @@ func dpopProofRows(t *testing.T, database *store.Store) map[dpopProof]bool {
 	return held
 }
 
-// sessionOwnerRows is every tie session_owners holds, each as "<session> <login>".
 func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select session_id || ' ' || login from session_owners`)
@@ -107,16 +97,6 @@ func sessionOwnerRows(t *testing.T, database *store.Store) map[string]bool {
 	return held
 }
 
-// refusedWriteProblems is what is wrong with what a refused request left in the database, none for
-// nothing. No table but dpop_proofs and session_owners may change. The authentication layer spends
-// a broker caller's proof before any route runs, and must (else the refused request's proof could
-// be sent again), so dpop_proofs gains exactly that request's proof where it carried one, and
-// nothing where it did not; it loses nothing. The same layer ties a broker token's session to the
-// person it names wherever the process holds no memory of that tie (recordSessionToken), so
-// session_owners gains at most wantTie, the request's own session's tie ("<session> <person>",
-// expectedTie), and nothing where wantTie is empty; it loses none. session_owners has no unique
-// key, so the ties are also counted: its row count (the fingerprint's "<count>:<digest>") grows by
-// exactly the ties added, and a second copy of a tie it held already is a fault.
 func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsAfter map[dpopProof]bool, ownersBefore, ownersAfter map[string]bool, proof dpopProof, carried bool, wantTie string) []string {
 	var problems []string
 	for _, table := range slices.Sorted(maps.Keys(after)) {
@@ -169,8 +149,6 @@ func refusedWriteProblems(before, after map[string]string, proofsBefore, proofsA
 	return problems
 }
 
-// fingerprintRows is the row count of one table's fingerprint ("<count>:<digest>",
-// databaseFingerprint), and false when it holds none.
 func fingerprintRows(fingerprint string) (int, bool) {
 	count, _, found := strings.Cut(fingerprint, ":")
 	if !found {

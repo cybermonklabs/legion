@@ -22,20 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// approveOnlyAnswer is the broker's answer for the token its proxy spends for a person's approve
-// grant: live, bound to jkt (the broker pod's own key in production), acting as its person, naming
-// no project, and holding the one scope approve.
 func approveOnlyAnswer(jkt string) ciphertoken.Introspection {
 	answer := personScopedTokenAnswer(jkt)
 	answer.Scope = ciphertoken.ScopeApprove
 	return answer
 }
 
-// approveOnlyVersion is one version the approve-only token's tests drive: its path prefix, and the
-// key of the project that version's issue is created under, so the two versions of a test never
-// share an issue. The approve list names /api/v1 routes, and the token may call the /api/v2 route
-// each has as its successor, so a proof of what the token does runs on both, but for the behaviour
-// only /api/v2 has.
 type approveOnlyVersion struct {
 	prefix, project string
 }
@@ -45,13 +37,8 @@ var (
 	approveV2 = approveOnlyVersion{prefix: "/api/v2", project: "APT"}
 )
 
-// approveOnlyVersions is both versions, in the order a test that runs on each runs them.
 var approveOnlyVersions = []approveOnlyVersion{approveV1, approveV2}
 
-// approveOnlyRig is the registered server of a broker-token test, the key the tokens it
-// presents are bound to, and the tokens the approve-only tests send: the approve-only token the
-// secrets broker's proxy spends, and the person-scoped token of the box's own session, which holds
-// the person scope and not approve. Both act as the same person.
 type approveOnlyRig struct {
 	*brokerTokenRig
 	caller      *brokerCaller
@@ -59,8 +46,6 @@ type approveOnlyRig struct {
 	person      string
 }
 
-// newApproveOnlyRig is a broker-token rig on a server built from serving, with the broker saying
-// what the tokens are.
 func newApproveOnlyRig(t *testing.T, serving testServerOptions) *approveOnlyRig {
 	t.Helper()
 	rig := &approveOnlyRig{
@@ -74,16 +59,11 @@ func newApproveOnlyRig(t *testing.T, serving testServerOptions) *approveOnlyRig 
 	return rig
 }
 
-// send carries one request of token through the server, signed for method and path, with body.
 func (rig *approveOnlyRig) send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.serve(rig.caller.presenting(t, method, path, token, body))
 }
 
-// refusedAsApproveOnly reports whether response is the 403 APPROVE_ONLY_TOKEN that an
-// approve-only check answers with. It reads the status and the code and never the message, which
-// says nothing of who refused or why that a code does not, and it reads any answer, a list or an
-// empty one among them, without failing on its shape.
 func refusedAsApproveOnly(response *httptest.ResponseRecorder) bool {
 	return response.Code == http.StatusForbidden && gateRefusalOf(response).Code == contracts.DispatchApproveOnlyToken
 }
@@ -126,8 +106,6 @@ func TestAnApproveOnlyTokenApprovesAsItsPersonAndNothingElse(t *testing.T) {
 			if review.Actor.Kind != "user" || review.Actor.ID != brokerTestPerson || review.State != "approved" {
 				t.Fatalf("the review = %+v; want an approval by %s", review, brokerTestPerson)
 			}
-			// The act records the credential's scopes (actScopes): person and approve, never p0, which no
-			// broker-issued token holds.
 			if review.Actor.Act == nil || !slices.Equal(review.Actor.Act.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
 				t.Fatalf("the review's act = %+v; want the scopes person and approve and no other", review.Actor.Act)
 			}
@@ -182,7 +160,6 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 				t.Errorf("%s is caller introspection and answered the approve-only token %d %s; want 200", name, response.Code, response.Body.String())
 			}
 		case route.ApproveStates != nil:
-			// The state sent decides: the probe sends one arm of the row's union.
 		case route.ApproveOnly && refused:
 			t.Errorf("%s is on the approve list and refused the approve-only token %s", name, response.Body.String())
 		case !route.ApproveOnly && !refused:

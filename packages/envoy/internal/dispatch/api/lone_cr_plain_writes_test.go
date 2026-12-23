@@ -135,8 +135,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 	externalLink := func(prefix string) func(t *testing.T) {
 		return func(t *testing.T) {
 			key := issue(t)
-			// A URL links one issue (issue_external_links_url), so each issue's link is its own. The
-			// URL is an identifier, sent with no carriage return; the kind is free text.
 			address := "https://example.com/tracker/" + key
 			patch(t, prefix+"/issues/"+key, map[string]any{
 				"external_links": []map[string]string{{"url": address, "kind": sent}},
@@ -177,8 +175,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the retraction's reason", retraction.Reason, sent)
 		}
 	}
-	// The row holds the reason as an older write stored it. The same retraction sent again is 200
-	// with no second result.retracted event and no rewrite of the reason.
 	retractionRetried := func(t *testing.T) {
 		key := resultIssue(t)
 		result := recorded(t, record(t, "/api/v1", key, nil))
@@ -244,7 +240,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the edited owner", priorityAttribute(t, id, prioritystore.AttributeOwner), more)
 		}
 	}
-	// The row holds the title as an older write stored it, and the edit names it as it was read.
 	priorityExpectedTitle := func(t *testing.T) {
 		const held = "Held\rtitle."
 		id := idOf(t, post(t, "/api/v1/priorities", map[string]any{"title": "Expected over a stored CR"}, "create the priority"))
@@ -262,8 +257,6 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 			requireLineFeeds(t, "the rating's reason", stepAttribute(t, retro, workflowstore.AttributeRatingReason), sent)
 		}
 	}
-	// The record holds the reason as an older write stored it. The same rating sent again is 200
-	// with no tuple appended and no rewrite of the reason.
 	ratingRetried := func(t *testing.T) {
 		key, retro := issue(t), uuid.NewString()
 		rate(t, "/api/v2", key, retro, "rate the retro")

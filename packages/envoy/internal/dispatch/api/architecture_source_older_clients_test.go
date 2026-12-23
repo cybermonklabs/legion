@@ -1,9 +1,5 @@
 package api
 
-// The singular architecture-source routes kept for dispatch clients older than the per-repository
-// sources: their contract. The GitHub fake and the source helpers are shared
-// with architecture_source_test.go.
-
 import (
 	"net/http"
 	"net/http/httptest"

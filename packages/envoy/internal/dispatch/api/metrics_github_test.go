@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// quotaAPI is the API base URL of the client that sends path: a GitHub Enterprise Server's REST
-// root for a path under /api/v3, and GitHub's own root otherwise.
 func quotaAPI(path string) string {
 	if strings.HasPrefix(path, "/api/v3/") {
 		return "https://ghe.example/api/v3"
@@ -319,6 +317,8 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // changes the process-wide default logger.
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
@@ -359,7 +359,6 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			}
 			return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(row.body))}, nil
 		}))
-		// Tagged as a handler's call is (server.go), so the Counter logs no untagged-path line naming it.
 		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), GitHubCaller), http.MethodGet, row.path, nil)
 		request.Header.Set("Authorization", "Bearer "+row.token)
 		response, err := client.RoundTrip(request)
@@ -451,7 +450,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	const token = "fixture-expiring-token"
 	counter.Register(token, "101")
 
-	now = now.Add(2 * time.Hour) // The registration is still live when the headers arrive.
+	now = now.Add(2 * time.Hour)
 	arrived := now
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
 	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {

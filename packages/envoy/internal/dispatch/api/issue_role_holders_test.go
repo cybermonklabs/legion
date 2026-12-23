@@ -21,28 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// putRoleHoldersAs sends PUT /api/v1/issues/{key}/role-holders over the deployment's bearer, the
-// credential every pane of a Legion project holds, with the body given whole, so a row can send
-// what the daemon never would.
 func putRoleHoldersAs(t *testing.T, handler http.Handler, issueKey string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issueKey+"/role-holders", body)
 }
 
-// daemonSessionOf is the actor the Legion daemon of project writes as.
 func daemonSessionOf(project string) map[string]any {
 	return map[string]any{"kind": "session", "id": "legion-daemon:" + project}
 }
 
-// claimTokenOf is the Legion claim token of role's agent on issueKey: legion-<project>-<issue key,
-// lowercased>-<role>, the one shape CutClaimToken splits, so a role-holder set names a holder's
-// claim with it.
 func claimTokenOf(issueKey, role string) string {
 	return "legion-" + strings.ToLower(legionProjectOf(issueKey)) + "-" + strings.ToLower(issueKey) + "-" + role
 }
 
-// publishRoleHolders publishes an issue's whole set as the Legion daemon of the issue's project
-// does, and answers what the route stored.
 func publishRoleHolders(t *testing.T, handler http.Handler, issueKey string, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
 	response := putRoleHoldersAs(t, handler, issueKey, map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issueKey))})
@@ -52,7 +43,6 @@ func publishRoleHolders(t *testing.T, handler http.Handler, issueKey string, hol
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// readRoleHolders reads an issue's stored set back off GET /api/v1/issues/{key}/role-holders.
 func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueRoleHolders {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/role-holders", nil, "alice")
@@ -62,7 +52,6 @@ func readRoleHolders(t *testing.T, handler http.Handler, issueKey string) issueR
 	return decodeBody[issueRoleHolders](t, response)
 }
 
-// requireHeldRole checks the role Dispatch gives a caller who proves its session.
 func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, want string) {
 	t.Helper()
 	got, err := readIssueActorRole(context.Background(), database.Pool, issueKey, model.Actor{Kind: "session", ID: session, Proven: true})
@@ -74,14 +63,12 @@ func requireHeldRole(t *testing.T, database *store.Store, issueKey, session, wan
 	}
 }
 
-// roleHolderIssue makes project ACME and one issue in it.
 func roleHolderIssue(t *testing.T, handler http.Handler) string {
 	t.Helper()
 	createAdviceProject(t, handler, "ACME")
 	return createAdviceIssue(t, handler, "ACME", "Role holders", nil).Key
 }
 
-// countRoleHolders counts every row of issue_role_holders, on any issue.
 func countRoleHolders(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var count int
@@ -138,8 +125,6 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	if len(first.Holders) != 1 || first.Holders[0].RecordedAt.IsZero() {
 		t.Fatalf("the first publish answered %#v, want tester ses-a with its time", first)
 	}
-	// Each write is its own transaction, so a write that sets now() again sets a later time once the
-	// database's clock reads past the first one's: the wait ends on that clock.
 	awaitDatabasePast(t, database, first.Holders[0].RecordedAt)
 	again := publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "tester", Session: "ses-a"}})
 	if len(again.Holders) != 1 || !again.Holders[0].RecordedAt.Equal(first.Holders[0].RecordedAt) {
@@ -150,8 +135,6 @@ func TestAnUnchangedHolderKeepsItsTime(t *testing.T) {
 	}
 }
 
-// roleHolderEvent is one issue.role_holders_changed entry of an issue's event log, as GET
-// /api/v1/issues/{key}/events serves it.
 type roleHolderEvent struct {
 	Seq   int `json:"seq"`
 	Actor struct {
@@ -163,8 +146,6 @@ type roleHolderEvent struct {
 	Payload   issueRoleHoldersChange `json:"payload"`
 }
 
-// roleHolderEvents reads the issue's issue.role_holders_changed events off its event log, oldest
-// first.
 func roleHolderEvents(t *testing.T, handler http.Handler, issueKey string) []roleHolderEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
@@ -306,8 +287,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		"the daemon of another project": putRoleHoldersAs(t, handler, issue, map[string]any{
 			"holders": holders, "actor": daemonSessionOf("OTHER"),
 		}),
-		// A person's own credential decides the actor, so a body that names the daemon does not
-		// make the person the daemon.
 		"a person": dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/role-holders", map[string]any{
 			"holders": holders, "actor": daemonSessionOf("ACME"),
 		}, "alice"),
@@ -329,8 +308,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 		t.Fatalf("the daemon's publication of %v stored no pair", holders)
 	}
 	requireNoRoleHolderMark(t, database, "ACME")
-	// Wait until the database's clock has passed the first publication's, so a pair written again
-	// would take a later time: a kept pair then shows by its unchanged time.
 	awaitDatabasePast(t, database, stored[0].RecordedAt)
 	unchanged := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", map[string]any{
 		"holders": holders, "actor": daemonSessionOf("ACME"),
@@ -342,8 +319,6 @@ func TestUnderACredentialThatProvesNoSessionOnlyTheIssuesDaemonNamesTheRoleHolde
 	requireNoRoleHolderMark(t, database, "ACME")
 }
 
-// requireNoRoleHolderMark fails unless project_role_holder_marks holds no row of project: no
-// publication marks its project.
 func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	if marks := countRows(t, database, `select count(*) from project_role_holder_marks where project_key = $1`, project); marks != 0 {
@@ -351,8 +326,6 @@ func requireNoRoleHolderMark(t *testing.T, database *store.Store, project string
 	}
 }
 
-// storedRoleHolder is one row of issue_role_holders, with its daemon_proven, which no answer of
-// the route carries and no publication sets.
 type storedRoleHolder struct {
 	Role         string
 	Session      string
@@ -360,7 +333,6 @@ type storedRoleHolder struct {
 	DaemonProven bool
 }
 
-// readStoredRoleHolders reads each row of issueKey from issue_role_holders, in role order.
 func readStoredRoleHolders(t *testing.T, database *store.Store, issueKey string) []storedRoleHolder {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -380,16 +352,12 @@ func readStoredRoleHolders(t *testing.T, database *store.Store, issueKey string)
 	return stored
 }
 
-// sameStoredRoleHolders says whether two reads of the table are the same rows: the same pairs,
-// times and daemon_proven.
 func sameStoredRoleHolders(a, b []storedRoleHolder) bool {
 	return slices.EqualFunc(a, b, func(x, y storedRoleHolder) bool {
 		return x.Role == y.Role && x.Session == y.Session && x.RecordedAt.Equal(y.RecordedAt) && x.DaemonProven == y.DaemonProven
 	})
 }
 
-// requireStoredRoleHolders fails unless stored is the set want, each pair with daemon_proven
-// false, its default, which no publication changes.
 func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []issueRoleHolder) {
 	t.Helper()
 	matches := len(stored) == len(want)
@@ -402,8 +370,6 @@ func requireStoredRoleHolders(t *testing.T, stored []storedRoleHolder, want []is
 	}
 }
 
-// requireStoredRoleHolderTimes fails unless stored has exactly want's roles, each with recorded_at
-// equal to that role's wanted time, regardless of row order.
 func requireStoredRoleHolderTimes(t *testing.T, stored []storedRoleHolder, want map[string]time.Time, state string) {
 	t.Helper()
 	matches := len(stored) == len(want)
@@ -441,8 +407,6 @@ func TestOnlyTheDaemonsSessionPublishesRoleHolders(t *testing.T) {
 	if len(first) == 0 {
 		t.Fatalf("the shared token's publication of %v stored no pair", set)
 	}
-	// Wait until the database's clock has passed the first publication's, so a pair written again
-	// would take a later time: a kept pair then shows by its unchanged time.
 	awaitDatabasePast(t, rig.database, first[0].RecordedAt)
 	rig.publishRoles(t, issue, set...)
 	kept := readStoredRoleHolders(t, rig.database, issue)
@@ -713,7 +677,6 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	if got := pairs(readRoleHolders(t, handler, issue)); !slices.Equal(got, want) {
 		t.Fatalf("the read answered %#v, want %#v", got, want)
 	}
-	// The deployment's bearer reads it too: the daemon and every pane hold that credential.
 	bearer := bearerRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/role-holders", nil)
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("the bearer's read: status=%d body=%s", bearer.Code, bearer.Body.String())
@@ -728,7 +691,6 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	}
 }
 
-// sortedPairs is the set an answer names, as role and session pairs in role order.
 func sortedPairs(holders []issueRoleHolderRecord) []issueRoleHolder {
 	pairs := []issueRoleHolder{}
 	for _, holder := range holders {
@@ -804,7 +766,6 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 	handler, _, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)
 	before := []issueRoleHolder{{Role: "tester", Session: "ses-t"}}
-	// Characters that do not compress, so Postgres stores the session as long as it is.
 	random := rand.New(rand.NewPCG(7, 7))
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	long := make([]byte, 3000)
@@ -828,8 +789,6 @@ func TestASessionThatIsNoSessionIDIsRefused(t *testing.T) {
 		}
 	}
 
-	// The bound itself: a session of exactly maxRoleHolderSessionBytes is stored, and one byte more
-	// is refused. Both are well inside what the unique index holds.
 	atBound := string(long[:maxRoleHolderSessionBytes])
 	publishRoleHolders(t, handler, issue, []issueRoleHolder{{Role: "reviewer", Session: atBound}})
 	if stored := sortedPairs(readRoleHolders(t, handler, issue).Holders); len(stored) != 1 || stored[0].Session != atBound {

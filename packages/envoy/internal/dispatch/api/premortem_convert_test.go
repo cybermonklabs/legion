@@ -17,12 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// premortemCapturePath is the capture of the graph pre-mortem of cybermonklabs/legion#3142, copied
-// unchanged from that pull request's branch, from the repository root.
 const premortemCapturePath = "packages/dispatch/e2e/fixtures/acme-1098-premortem.json"
 
-// premortemCapture is what the capture records: the document's markdown, and the verdict and each
-// risk's heading and section as its own capture read them.
 type premortemCapture struct {
 	Document struct {
 		Markdown string `json:"markdown"`
@@ -157,21 +153,11 @@ func TestTheParserReadsAPremortemBehindAByteOrderMark(t *testing.T) {
 	}
 }
 
-// premortemRig is the reasoning routes' issue (reasoningRig), its requirement r1 and its
-// Verification document's checks k1 and k2, with a second issue of its project holding a
-// Verification document of its own, and a pre-mortem document holding the capture's markdown on
-// the first: what the conversion reads and points at.
 type premortemRig struct {
 	reasoningRig
-	capture premortemCapture
-	// otherIssue is the second issue's key.
-	otherIssue string
-	// slug is the pre-mortem's slug, refKey its store address, address its dispatch:// one and
-	// documentID the id of its artifacts row.
-	slug, refKey, address, documentID string
-	// otherIssueCheck is a check of the second issue, a dispatch:// address, and each node id the
-	// id a prevented_by tuple names its check by; otherIssueDocumentID is the id of the artifacts
-	// row of the second issue's Verification document, which holds that check.
+	capture                                         premortemCapture
+	otherIssue                                      string
+	slug, refKey, address, documentID               string
 	otherIssueCheck, otherIssueDocumentID           string
 	checkNode, secondCheckNode, otherIssueCheckNode string
 }
@@ -202,8 +188,6 @@ func newPremortemRig(t *testing.T) premortemRig {
 	return rig
 }
 
-// otherProjectCheck is a check of an issue of a second project, FAR, in a Verification document
-// of its own: its dispatch:// address, and the id a prevented_by tuple would name it by.
 func (r premortemRig) otherProjectCheck() (address, node string) {
 	r.t.Helper()
 	issue := createInteractionIssue(r.t, r.handler, "FAR", "Another project's work",
@@ -213,8 +197,6 @@ func (r premortemRig) otherProjectCheck() (address, node string) {
 	return refs.BlockRef("dispatch://"+issue.Key+"/artifact/"+verification.Artifact.Slug, "k7"), verification.Artifact.RefKey + "#k7"
 }
 
-// premortemMap is a map of each of the document's eleven risks: risk 0 to both checks of the
-// issue, risk 8 to the check of the second issue, and every other risk, risk 3 among them, to none.
 func (r premortemRig) premortemMap() []PremortemEntry {
 	entries := make([]PremortemEntry, 0, 11)
 	for risk := range 11 {
@@ -230,8 +212,6 @@ func (r premortemRig) premortemMap() []PremortemEntry {
 	return entries
 }
 
-// convert runs ConvertPremortem in a transaction of its own as the server's own credential, and
-// commits it where it answered no error.
 func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemReport, error) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -255,8 +235,6 @@ func (r premortemRig) convert(entries []PremortemEntry, dryRun bool) (PremortemR
 	return report, nil
 }
 
-// storeCounts is every node and every tuple the store holds, which a conversion that writes nothing
-// leaves as it found them.
 func (r premortemRig) storeCounts() [2]int {
 	r.t.Helper()
 	var counts [2]int
@@ -267,7 +245,6 @@ func (r premortemRig) storeCounts() [2]int {
 	return counts
 }
 
-// retirements is the reason of each document.retired event of the document artifactID, in order.
 func (r premortemRig) retirements(artifactID string) []string {
 	r.t.Helper()
 	reasons, err := readStrings(context.Background(), r.database.Pool, `
@@ -306,9 +283,6 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 			return change(rig.premortemMap())
 		}
 		unheld := "dispatch://" + rig.issue + "/artifact/verification-md#b-k404"
-		// Each refusal is told by its entry and risk, and by what it names: the risks the document
-		// holds, the entry that named a risk first, the check, the field. The refusal of a risk no
-		// entry names is entry 0.
 		for _, refused := range []struct {
 			name        string
 			entries     []PremortemEntry
@@ -524,8 +498,6 @@ func TestThePremortemRouteRefusesAnEntryNamingItsPosition(t *testing.T) {
 	requireRefusedNaming(t, "an entry whose risk is no number", dispatchRequest(t, rig.handler, http.MethodPost, path,
 		map[string]any{"prevented_by": mistyped}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "2", "risk")
-	// An entry without its checks is refused naming the entry by its position and its risk, and the
-	// member it leaves out.
 	requireRefusedNaming(t, "an entry without its checks", dispatchRequest(t, rig.handler, http.MethodPost, path,
 		map[string]any{"prevented_by": []any{map[string]any{"risk": 3, "reason": "None."}}}, "alice"),
 		http.StatusBadRequest, "ARTIFACT_INPUT", "prevented_by", "1", "3", "checks")

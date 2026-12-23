@@ -1,13 +1,5 @@
 package api
 
-// document_socket_test.go holds the document socket's admission by the api package
-// (document_socket.go): a broker-issued token opens a socket as the session it names, recorded as
-// an API write with the same token records it, and that socket is read-only, since a program
-// writes a document through the edits route; a cookie that resolves opens one whatever bearer
-// rides beside it, and that bearer is never read. Each row runs on newDocumentSocketTokenRig, the
-// one server where a request carries a cookie and a token side by side. Every credential the
-// socket refuses is document_socket_door_test.go's.
-
 import (
 	"context"
 	"encoding/json"
@@ -44,16 +36,12 @@ func (v *countedServiceVerifier) Verify(ctx context.Context, raw string) (string
 	return v.ServiceTokenVerifier.Verify(ctx, raw)
 }
 
-// serve carries one request through the rig's own server in process: the server its sockets are
-// opened on, whose document service holds their rooms.
 func (rig *documentSocketTokenRig) serve(request *http.Request) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	rig.server.Config.Handler.ServeHTTP(response, request)
 	return response
 }
 
-// asPerson sends method and path, with body as JSON, to the rig's server, signed in as the rig's
-// person by her cookie.
 func (rig *documentSocketTokenRig) asPerson(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := brokerRequest(t, method, path, body, "", "")
@@ -61,8 +49,6 @@ func (rig *documentSocketTokenRig) asPerson(t *testing.T, method, path string, b
 	return rig.serve(request)
 }
 
-// issueSpec files an issue of project, titled title, with spec as its spec, as the rig's person on
-// the rig's own server, and answers the spec's id.
 func (rig *documentSocketTokenRig) issueSpec(t *testing.T, project, title, spec string) string {
 	t.Helper()
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]string{"project": project, "title": title, "spec": spec})
@@ -74,17 +60,11 @@ func (rig *documentSocketTokenRig) issueSpec(t *testing.T, project, title, spec 
 	}](t, created).PrimaryArtifactID
 }
 
-// presentingAt is what caller sends to open room's socket with token under the DPoP scheme: the
-// token and a fresh proof of caller's key for the socket's own target.
 func presentingAt(t *testing.T, caller *brokerCaller, room, token string) http.Header {
 	t.Helper()
 	return presentedHeaders(caller.presenting(t, http.MethodGet, "/ws/doc/"+room, token, nil))
 }
 
-// tokenMessageScope sends peer's room the token message the dashboard's editor sends once its
-// socket opens, and answers the scope the room grants it: read-write or readonly. docstest's
-// Authenticate waits under a bound of its own, so it is handed one no run reaches, and the answer
-// is waited for here instead, whose one bound is the test binary's deadline (testwait.Returns).
 func tokenMessageScope(t *testing.T, peer *syncedPeer) string {
 	t.Helper()
 	var scope string
@@ -98,9 +78,6 @@ func tokenMessageScope(t *testing.T, peer *syncedPeer) string {
 	return scope
 }
 
-// requireEditStored types text into peer's document, as a keystroke does, and waits until the
-// store holds it in room's stored updates. Its one bound is the test binary's deadline
-// (testwait.UntilPolling).
 func requireEditStored(t *testing.T, database *store.Store, peer *syncedPeer, room, text string) {
 	t.Helper()
 	peer.appendParagraph(t, text)
@@ -110,11 +87,6 @@ func requireEditStored(t *testing.T, database *store.Store, peer *syncedPeer, ro
 	})
 }
 
-// requireEditDropped types text into peer's document, as a keystroke does, and fails t unless the
-// room dropped it: the room answers one connection's frames in order, so its whole document, asked
-// for on the same connection after the edit, is answered once the room has handled that edit, and
-// the document that answer leaves a client holding (docspeer.AnswerDoc) must not hold the text.
-// Nor may room's stored updates.
 func requireEditDropped(t *testing.T, database *store.Store, peer *syncedPeer, room, text string) {
 	t.Helper()
 	connection := peer.connection()
@@ -138,9 +110,6 @@ func requireEditDropped(t *testing.T, database *store.Store, peer *syncedPeer, r
 	}
 }
 
-// pendingAuthorsOf is the author the document service recorded for each edit of room no version
-// holds yet (doc_pending_authors), in the order the edits were stored: who it credits with what its
-// connections sent.
 func pendingAuthorsOf(t *testing.T, database *store.Store, room string) []model.Actor {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -164,9 +133,6 @@ func pendingAuthorsOf(t *testing.T, database *store.Store, room string) []model.
 	return authors
 }
 
-// asStored is actor as a row stores it, encoded as JSON and decoded again, so it compares with an
-// actor read from the store: a field JSON leaves out, an empty list among them, reads alike on
-// both sides.
 func asStored(t *testing.T, actor model.Actor) model.Actor {
 	t.Helper()
 	encoded, err := json.Marshal(actor)
@@ -202,8 +168,6 @@ func TestADocumentSocketAdmitsABrokerTokenAsItsSession(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": brokerTestProject, "name": "Broker"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", brokerTestProject, created.Code, created.Body.String())
 	}
-	// Each case's issue is written in words no other case's shares, so the near-copy gate on
-	// POST /api/v1/issues reads no case's issue as a copy of an earlier one's.
 	for index, token := range []struct {
 		name                 string
 		title, first, second string
@@ -462,7 +426,6 @@ func TestATokensDocumentSocketTakesNoEdit(t *testing.T) {
 	caller := newBrokerCaller(t)
 	const token = "a-person-scoped-token-whose-socket-writes-nothing"
 	answer := personScopedTokenAnswer(caller.jkt)
-	// A session no other row's token names, so this row's negative control can be limited to it.
 	answer.Session = "ses_takesnoedit"
 	rig.broker.Says(token, answer)
 

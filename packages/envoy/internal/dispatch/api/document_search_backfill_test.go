@@ -15,18 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The two migrations the fill runs behind, read from the store's own directory rather than
-// copied here, so this test applies the text that ships. The fill itself is no migration:
-// 20261101182501 creates the one row that records how far it has got, and
-// store.FillDocumentSearch runs it in committed batches at boot, after every migration and
-// before the server serves (cmd/dispatch/startup_database.go).
 const (
 	documentSearchTableMigration   = "20261101182447_document_search.up.sql"
 	documentSearchTriggerMigration = "20261101182454_artifact_versions_document_search_trigger.up.sql"
 )
 
-// applyStoreMigration applies one migration of the store's set, as the runner applies it: the
-// whole file in one statement batch.
 func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	sql, err := os.ReadFile("../store/migrations/" + name)
@@ -38,11 +31,6 @@ func applyStoreMigration(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// undoDocumentSearch drops 20261101182447's table and 20261101182454's function and trigger,
-// which leaves the schema the one before 20261101182447 and lets a test write documents as a
-// build without this change writes them, with no table to fill. 20261101182501's progress row
-// stands: a database that has never run a pass holds it as the migration wrote it, which is the
-// state the fill starts from.
 func undoDocumentSearch(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -56,7 +44,6 @@ func undoDocumentSearch(t *testing.T, database *store.Store) {
 	}
 }
 
-// fillDocumentSearch runs the boot's fill and answers the rows it wrote.
 func fillDocumentSearch(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	written, err := database.FillDocumentSearch(context.Background(), versions.HeadForm)
@@ -66,8 +53,6 @@ func fillDocumentSearch(t *testing.T, database *store.Store) int64 {
 	return written
 }
 
-// documentsWithMarkdown counts the documents the fill covers: an artifact with at least one
-// version carrying markdown.
 func documentsWithMarkdown(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var documents int64
@@ -78,8 +63,6 @@ func documentsWithMarkdown(t *testing.T, database *store.Store) int64 {
 	return documents
 }
 
-// countRows answers the one count statement asks of the test's database, with the arguments it
-// names.
 func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
 	t.Helper()
 	var count int64
@@ -103,13 +86,9 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database := newTestHandlerWithStore(t)
-	// The issue is created first: creating one runs the related-item check, which reads the
-	// table undoDocumentSearch drops.
 	issue := createInteractionIssue(t, handler, "FILL", "Range survey", "The herd crosses the plateau in spring.")
 	undoDocumentSearch(t, database)
 
-	// Documents with several versions, written while no table and no trigger exist, one of them
-	// holding a word in its first version alone.
 	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
 	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings in the north.\n")
 	uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nZebra sightings on the plateau.\n")
@@ -121,8 +100,6 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 		t.Fatal("document_search holds the field notes before the fill ran")
 	}
 
-	// The window between the trigger and the fill: this version is in the table through the
-	// trigger, and the fill must not replace it with an older one.
 	uploadIssueDocument(t, handler, issue.Key, "atlas.md", "# Atlas\n\nZebra ranges of the plateau.\n")
 	requireDocumentSearchRow(t, database, atlas.ID, 2, "zebra", "oryx")
 
@@ -140,10 +117,7 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			subject := searchParameters{text: word, project: "FILL", limit: searchDefaultLimit, viewer: everyProjectViewer}
 			arguments := searchQueryArguments(ctx, subject)
-			// main's text takes the eight parameters it knew, the first eight of this build's.
 			want := readStatementAnswer(t, ctx, database, mainSearchQuery, arguments[:8], nil).rows
-			// This build's page carries total_capped last (searchPageAndTailReading), which main's
-			// text predates, so the rows are compared without it.
 			got := readStatementAnswer(t, ctx, database, weighted, arguments, nil).uncapped
 			if !slices.Equal(got, want) {
 				t.Fatalf("search for %q over the filled table answered\n%v\nwant main's rows\n%v", word, got, want)
@@ -231,22 +205,12 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The version write below is this document's only writer. An upload schedules the document
-	// service's settlement of what it uploaded (artifacts.go, Docs.ScheduleSettlement), and a
-	// settlement that comes due after that write finds the stored latest version is not the one its
-	// room holds and writes the room's text as a further version (docs' writeVersionTx), which
-	// 20261101182454's trigger puts in document_search in place of the row this test reads. The
-	// settlement must not come due in the test, so the document service runs on a fake clock that
-	// nothing moves: its settlement never runs inside the test, so however slow the machine, no
-	// settlement writes over that row before the test reads it.
 	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	issue := createInteractionIssue(t, handler, "RACE", "Range survey", "The herd crosses the plateau in spring.")
 	undoDocumentSearch(t, database)
 	notes := uploadIssueDocument(t, handler, issue.Key, "field-notes.md", "# Field notes\n\nQuagga sightings in the north.\n")
 	applyStoreMigration(t, database, documentSearchTableMigration)
 	applyStoreMigration(t, database, documentSearchTriggerMigration)
-	// Every document with markdown, the raced one and the issue's own spec document included;
-	// the fill writes a row for each but the raced one, whose row it must leave alone.
 	documents := documentsWithMarkdown(t, database)
 
 	writing, err := database.Pool.Begin(ctx)
@@ -286,11 +250,6 @@ func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *te
 	requireDocumentSearchRow(t, database, notes.ID, 2, "zebra", "quagga")
 }
 
-// awaitFillQueued waits for the fill's batch statement to queue behind a lock, which is what
-// says the batch has read artifact_versions and reached its own insert. The statement's text
-// names it, so no other session queued on the same lock is taken for it. Its one bound is the
-// test binary's deadline (testwait.Until): a batch a loaded machine starts late still ends the
-// wait, and one that never queues fails it by name, with the count of sessions waiting last read.
 func awaitFillQueued(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "the fill's batch to queue behind the open version write (the sessions its statement has waiting on a lock)", func() (int, bool) {

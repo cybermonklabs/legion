@@ -19,8 +19,8 @@ import (
 
 type gateSeed struct {
 	project, parent    string
-	gated              bool   // the issue is a root of a project with both steps
-	spec, verification string // empty means no document (except the spec, always present)
+	gated              bool
+	spec, verification string
 }
 
 type gateSeededLine struct {
@@ -33,8 +33,6 @@ type gateSeeded struct {
 	lines []gateSeededLine
 }
 
-// seedGateIssue puts one open ask of the issue in the Inbox. When the spec awaits approval,
-// that request is the ask; otherwise it is a separate question.
 func seedGateIssue(t *testing.T, handler http.Handler, seed gateSeed, title string) gateSeeded {
 	t.Helper()
 	input := map[string]any{"project": seed.project, "title": title, "spec": "# Spec\n\n" + title + ".\n"}
@@ -172,14 +170,11 @@ func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate jso
 	}
 }
 
-// gateVersionProbe holds reads of artifact_versions to a max(number) of one document's rows,
-// served by the (artifact_id, number) index, not a scan of versions to choose the latest in Go.
 var gateVersionProbe = regexp.MustCompile(`\(select max\((\w+)\.number\) from artifact_versions (\w+) where (\w+)\.artifact_id = \w+\.id\)`)
 
 func createGateProjects(t *testing.T, handler http.Handler) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "GATE")
-	// Deliberately differ from GatedStepsKnown so the reads must keep the stored order.
 	publishGatedSteps(t, handler, "GATE", []string{model.GatedStepSpec, model.GatedStepCriteria})
 	createReferenceAPIProject(t, handler, "FREE")
 }
@@ -348,7 +343,6 @@ func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
 	check(t, "custom plan", custom)
 	check(t, "generic plan", generic("gate_reviews", inboxsql.GateReviews))
 
-	// The old query also returned one review per document, but it read the histories first.
 	control := generic("gate_reviews_control", inboxsql.GateArtifactsTerms+latestReviewsSelect+
 		`array(select id from gate_artifacts where kind = 'doc')`+latestReviewsOrder)
 	top := explaintest.Nodes(t, control)[0]
@@ -404,7 +398,7 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 		}
 		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
 	}
-	mixed("s1") // A session that never stamped a title is shown by its ID.
+	mixed("s1")
 	const title = "The canary checker"
 	seedExec(t, database, "the Agent session's stored title",
 		`insert into session_titles (session_id, title, titled_at) values ('s1', $1, now())`, title)

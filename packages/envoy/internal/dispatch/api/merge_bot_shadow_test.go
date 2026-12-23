@@ -23,18 +23,14 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// shadowDay is the day the shadow tests read, and shadowRepo the repository.
 var shadowDay = time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
 
 const shadowRepo = "cybermonklabs/legion"
 
-// shadowAt is a moment of shadowDay, hh:mm, or of the day after for an hour past 24.
 func shadowAt(hour, minute int) time.Time {
 	return shadowDay.Add(time.Duration(hour)*time.Hour + time.Duration(minute)*time.Minute)
 }
 
-// shadowRecords seeds the report's historical groups, outcomes and causes through the Store.
-// Queue snapshots and GitHub base evidence are explicit database fixtures.
 type shadowRecords struct {
 	groups   []mergebot.Group
 	reads    []mergebot.QueueRead
@@ -43,7 +39,6 @@ type shadowRecords struct {
 	bases    map[string]string
 }
 
-// seed writes the records into database.
 func (records shadowRecords) seed(t *testing.T, database *store.Store) {
 	t.Helper()
 	bot := mergebotstore.New(database.Pool)
@@ -91,8 +86,6 @@ func (records shadowRecords) seed(t *testing.T, database *store.Store) {
 	}
 }
 
-// shadowRun is one run the fake GitHub lists: its id, merge group commit (or branch for a push
-// run), creation and conclusion, empty for one still running.
 type shadowRun struct {
 	id         int64
 	sha        string
@@ -125,8 +118,6 @@ func (run shadowRun) item() map[string]any {
 	return item
 }
 
-// shadowServer lists the CI workflow's runs by event and creation range, newest first.
-// otherRuns holds non-merge-group events, defaulting to push where a test specifies none.
 func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []shadowRun) (http.Handler, *store.Store) {
 	t.Helper()
 	available := slices.Clone(groupRuns)
@@ -185,7 +176,6 @@ func shadowServer(t *testing.T, records *shadowRecords, groupRuns, otherRuns []s
 	return handler, database
 }
 
-// shadowOf reads the shadow report of shadowDay through the route, as login.
 func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2 {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/shadow?repo="+shadowRepo+"&day="+shadowDay.Format(time.DateOnly), nil, login)
@@ -195,8 +185,6 @@ func shadowOf(t *testing.T, handler http.Handler, login string) mergeBotShadowV2
 	return decodeStrict[mergeBotShadowV2](t, response)
 }
 
-// shadowQueueRead is a queue read at at holding one merge group, sha, of the entries numbers, each
-// at head h<number>, front first.
 func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRead {
 	group := mergebot.QueueGroup{GroupSHA: sha}
 	for i, number := range numbers {
@@ -205,12 +193,10 @@ func shadowQueueRead(at time.Time, sha string, numbers ...int) mergebot.QueueRea
 	return mergebot.QueueRead{Repo: shadowRepo, ReadAt: at, Groups: []mergebot.QueueGroup{group}}
 }
 
-// shadowOutcome is the outcome of #number at head h<number>, decided by run, ended at at.
 func shadowOutcome(number int, kind string, at time.Time, run int64, test string) mergebot.Outcome {
 	return mergebot.Outcome{Repo: shadowRepo, Number: number, Head: fmt.Sprintf("h%d", number), Kind: kind, At: at, Run: run, Test: test}
 }
 
-// shadowRunOf is the run id the report answers, failing t where it answers none.
 func shadowRunOf(t *testing.T, report mergeBotShadowV2, id int64) mergeBotShadowRunV2 {
 	t.Helper()
 	for _, run := range report.Runs {
@@ -222,7 +208,6 @@ func shadowRunOf(t *testing.T, report mergeBotShadowV2, id int64) mergeBotShadow
 	return mergeBotShadowRunV2{}
 }
 
-// memberNumbers is the pull requests a run's members name, in order, and nil for unknown members.
 func memberNumbers(run mergeBotShadowRunV2) []int {
 	if run.Members == nil {
 		return nil

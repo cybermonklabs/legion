@@ -33,7 +33,6 @@ func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 	}, "alice")
 
 	ownerKey := refs.ItemComment.WindowOwnerKey(comment.ID)
-	// Its blocks are indexed, so it is this arm's to window and not the block arm's to index.
 	blocks := commentBlockIDs(t, database, comment.ID)
 	if len(blocks) != 2 {
 		t.Fatalf("the write of comment %s indexed the blocks %v, want its two paragraphs", comment.ID, blocks)
@@ -57,11 +56,6 @@ func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 	}
 }
 
-// countedRequest sends one write through the handler on a request the traced pool counts
-// (countedRead, issue_read_batch_test.go) and answers what the route returned: path is the
-// route, payload the JSON body it is sent, and subject names the write in a failure. Every
-// route this is used for answers 201, so any other status is a request the caller did not mean
-// to make.
 func countedRequest[T any](t *testing.T, handler http.Handler, subject, path string, payload any) T {
 	t.Helper()
 	body, err := json.Marshal(payload)
@@ -80,12 +74,6 @@ func countedRequest[T any](t *testing.T, handler http.Handler, subject, path str
 	return decodeBody[T](t, response)
 }
 
-// sentStatements records every statement a counted request sends, the statements inside a
-// pipelined batch included: roundTrips counts a batch as one round trip and never names what it
-// holds (issue_read_batch_test.go), and a write hidden in one would be a write a test must see.
-// It is that counter with its two batch calls answered otherwise: the batch itself is no
-// statement, and each statement inside it is one. take, record and what a request runs outside
-// a batch are the counter's own.
 type sentStatements struct{ roundTrips }
 
 func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
@@ -96,7 +84,6 @@ func (s *sentStatements) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 	s.record(ctx, data.SQL)
 }
 
-// itemWindowIDs is the id suffix of each embedding window the item holds, in id order.
 func itemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, itemID string) []string {
 	t.Helper()
 	ownerKey := kind.WindowOwnerKey(itemID)
@@ -116,8 +103,6 @@ func itemWindowIDs(t *testing.T, database *store.Store, kind refs.ItemKind, item
 	return windows
 }
 
-// commentBlockIDs is the block id of each current block the index holds for the comment, in
-// body order.
 func commentBlockIDs(t *testing.T, database *store.Store, commentID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

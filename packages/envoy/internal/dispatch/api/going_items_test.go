@@ -29,16 +29,11 @@ func addItemTextVersion(t *testing.T, pool *store.Pool, artifactID string, numbe
 		artifactID, number, markdown)
 }
 
-// seededPassage is a document seedBlockDocument wrote: its id, its latest markdown, and the block of
-// it a search matched, with the block's text and where it starts in the markdown, in characters.
 type seededPassage struct {
 	document, markdown, block, blockText string
 	start                                int
 }
 
-// seedBlockDocument writes, in project ITEM with issue ITEM-1, a document whose latest version is
-// markdown, and a block of it, block, whose text starts at the character start of that markdown and
-// runs length characters, as the block index stores a block (document_blocks, document_block_texts).
 func seedBlockDocument(t *testing.T, pool *store.Pool, markdown string, start, length int) seededPassage {
 	t.Helper()
 	mustExecItemText(t, pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice') on conflict do nothing`)
@@ -64,7 +59,6 @@ func seedBlockDocument(t *testing.T, pool *store.Pool, markdown string, start, l
 	return seeded
 }
 
-// blockHit is a search's hit on seeded's block: its href names the block, as search writes it.
 func (seeded seededPassage) blockHit(snippet string) going.Hit {
 	return going.Hit{Kind: "document", ID: seeded.document, Title: "notes.md", Snippet: snippet, Block: seeded.block,
 		Href: "/issues/ITEM-1/artifacts/notes?q=marker#b-" + text.EncodeBlockID(seeded.block)}
@@ -121,7 +115,6 @@ func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 func TestThePassageIsCutToRunes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	// Numbered sentences, so the matched block's text stands once in the document.
 	var sentences []string
 	for i := range 30 {
 		sentences = append(sentences, fmt.Sprintf("Déjà vu %02d — 🛰🛰 two satellites. ", i))

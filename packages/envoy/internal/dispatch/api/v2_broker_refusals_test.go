@@ -1,11 +1,5 @@
 package api
 
-// v2_broker_refusals_test.go holds the refusals the /api/v2 credential routes declare for the
-// secrets broker (brokerCall) to the refusals the broker's own source answers on the routes they
-// call, and drives a refusal through both versions: /api/v2 answers it under the code it
-// declares, with the broker's message and the members its refusal carries beside it, and /api/v1
-// relays the broker's bytes.
-
 import (
 	"encoding/json"
 	"errors"
@@ -27,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// v2BrokerCalls is each /api/v2 credential route, "<method> <pattern>", with the calls of the
-// secrets broker its handler makes.
 var v2BrokerCalls = map[string][]brokerCall{
 	"GET /api/v2/credential-grants":              {brokerGrantsCall},
 	"DELETE /api/v2/credential-grants/{id}":      {brokerRevokeGrantCall},
@@ -84,9 +76,6 @@ func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	}
 }
 
-// brokerCallMismatches names each refusal answered holds for a route of calls that its call does
-// not declare, and each refusal a call declares that answered does not hold for its route.
-// answered is the broker's refusals by route and then "<status> <code>" (readBrokerReference).
 func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCall) []string {
 	var mismatches []string
 	for _, call := range calls {
@@ -121,9 +110,6 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCal
 	return mismatches
 }
 
-// brokerMemberMismatches names each member a refusal's body carries on a route of calls, beside
-// code and error, that kept does not hold. members is each route's "<code> <member>"
-// (readBrokerReference); kept is brokerRefusalMembers.
 func brokerMemberMismatches(members map[string]map[string]bool, calls []brokerCall, kept map[string]bool) []string {
 	var mismatches []string
 	for _, call := range calls {
@@ -139,8 +125,6 @@ func brokerMemberMismatches(members map[string]map[string]bool, calls []brokerCa
 	return mismatches
 }
 
-// brokerRefusalMembers are the members brokerRefusalV2 carries beside code and error, by their
-// JSON names.
 func brokerRefusalMembers() map[string]bool {
 	members := map[string]bool{}
 	typ := reflect.TypeFor[brokerRefusalV2]()
@@ -153,25 +137,13 @@ func brokerRefusalMembers() map[string]bool {
 	return members
 }
 
-// brokerReference is what the secrets broker's generated HTTP reference says its routes refuse, by
-// route, "<method> <pattern>" as its route table writes them: Refusals each "<status> <code>" it
-// answers there, those its route lists and those its credential's class lists, which the broker
-// answers before the route runs; and Members each "<code> <member>" of a refusal whose body
-// carries more than code and error, by each member beyond those two.
 type brokerReference struct {
 	Refusals map[string]map[string]bool
 	Members  map[string]map[string]bool
 }
 
-// brokerRefusalsFile is the broker's coded refusals and the members of their bodies as its
-// reference generator prints them from the broker's source (cipher-refgen --refusals), committed
-// beside the generator, whose TestTheCommittedRefusalsAreWhatTheSourcePrints fails while the file
-// is stale. Reading the file, not the source, keeps every Go file the generator parses out of
-// this package's test inputs. The Bazel target holds it in its data.
 const brokerRefusalsFile = "packages/envoy/cmd/cipher-refgen/testdata/refusals.json"
 
-// readBrokerReference reads the refusals and their bodies from brokerRefusalsFile, at the
-// repository's root (repositoryRoot).
 func readBrokerReference(t *testing.T) brokerReference {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), filepath.FromSlash(brokerRefusalsFile)))
@@ -225,8 +197,6 @@ func decodeBrokerReference(data []byte) (brokerReference, error) {
 	return reference, nil
 }
 
-// refusingBroker is a secrets broker that answers every call with the one refusal it was last
-// told to, and records the route of each call it was sent since.
 type refusingBroker struct {
 	server     *httptest.Server
 	mu         sync.Mutex
@@ -255,23 +225,18 @@ func newRefusingBroker(t *testing.T) *refusingBroker {
 	return broker
 }
 
-// refuse makes the broker answer every later call status and body, with retryAfter in its
-// Retry-After where it is not empty, and forgets the calls it was sent so far.
 func (b *refusingBroker) refuse(status int, body, retryAfter string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.status, b.body, b.retryAfter, b.called = status, body, retryAfter, nil
 }
 
-// calls is the route of each call the broker was sent since refuse, in order.
 func (b *refusingBroker) calls() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.called)
 }
 
-// brokerRouteOf reports whether called, "<method> <path>", is a call of one of patterns, the
-// broker's routes as its route table writes them, where a {wildcard} is any one segment.
 func brokerRouteOf(patterns []string, called string) bool {
 	method, path, _ := strings.Cut(called, " ")
 	segments := strings.Split(path, "/")
@@ -535,8 +500,6 @@ func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *tes
 	}
 }
 
-// bodyOrEmpty is body, or the empty JSON object where it is nil, which the credential routes
-// take (featureOffRoutes).
 func bodyOrEmpty(body any) any {
 	if body == nil {
 		return map[string]any{}

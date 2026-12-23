@@ -64,8 +64,6 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			parentKind: graphstore.KindLens, parentID: lens, attributes: graphstore.RiskAttributes{Heading: "A risk she keeps."}},
 	)
 	writeReasoning(other.Key, reasoningNode{kind: graphstore.KindLens, id: otherLens, parentKind: graphstore.KindIssue, parentID: other.Key})
-	// A run of the command bar the reader asked, which the reader may read and which stands under
-	// no issue.
 	run, err := directServer(Deps{Store: fixture.database}).recordGoingRequest(ctx, reader, "PRIV", "What stands under this issue?")
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)
@@ -150,8 +148,6 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
 			}
-			// Each case answers the one 404 nodeNotFound makes for its id, so a private node's
-			// answer is a missing node's, and says nothing of whether the node exists.
 			var want *apiError
 			if !errors.As(nodeNotFound(test.key, test.id), &want) {
 				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
@@ -163,13 +159,9 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		})
 	}
 
-	// The other issue's lens is found under that issue, so its 404 under this one is where it
-	// stands and not a lens no read answers.
 	if node, err := FindNodeUnderIssue(ctx, pool, reader, other.Key, "lens/"+otherLens); err != nil || node.ID != otherLens {
 		t.Errorf("FindNodeUnderIssue(%q, the lens on it) = %s %s, %v; want that lens", other.Key, node.Kind, node.ID, err)
 	}
-	// Each node answers the text and the parent its loader reads: the finding its text, under its
-	// lens; the risk its heading; the lens the block it was invoked on.
 	for _, test := range []struct{ id, text, parentKind, parentID string }{
 		{"lens/" + lens, "", refs.BlockNodeKind, fixture.first},
 		{finding, "A finding of the pre-mortem.", graphstore.KindLens, lens},
@@ -201,9 +193,6 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	}
 }
 
-// writeReasoningAs writes nodes under issue through the one write path of the reasoning kinds
-// (writeReasoningNodes), in a transaction of its own, as author, a credential that proves the actor
-// it records, failing the test on a refusal.
 func writeReasoningAs(t *testing.T, database *store.Store, issue string, author model.Actor, nodes ...reasoningNode) {
 	t.Helper()
 	ctx := context.Background()

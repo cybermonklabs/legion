@@ -92,9 +92,6 @@ func TestTheControllerRuleStandsInOnlyForSettingsOnAProjectsWrite(t *testing.T) 
 	}
 }
 
-// projectFixture is one project with an object of every addressing kind the check resolves. A
-// check result is recorded only by seedCheckResult, since recording one takes a Verification
-// document that no other test of a fixture needs, so result is empty until then.
 type projectFixture struct {
 	key      string
 	issue    string
@@ -105,16 +102,11 @@ type projectFixture struct {
 	result   string
 }
 
-// asPerson serves a request signed in as the test's person, the credential that carries no
-// project.
 func (r *brokerTokenRig) asPerson(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.serve(withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
 }
 
-// seedProject builds a project and, in it, an issue, a project document, an ask, a comment and
-// an issue message: one object of each kind a resolver reads. A person writes them all, since a
-// person's cookie carries no project and this check is a no-op for it.
 func seedProject(t *testing.T, rig *brokerTokenRig, key, name string) projectFixture {
 	t.Helper()
 	created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": name})
@@ -173,12 +165,7 @@ func seededID(t *testing.T, rig *brokerTokenRig, kind, path string, body any) st
 	return id
 }
 
-// seedCheckResult records one check result on the fixture's issue, against a Verification
-// document a person uploads, and answers the fixture holding that result. The result is recorded
-// as the broker's test session over the shared token, which proves no session and so records the
-// one its body names: the session that recorded a result is one of the three callers its
 // retraction admits (refuseRetractionBy), so a retraction by a token proving that session is the
-// handler's to take.
 func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) projectFixture {
 	t.Helper()
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+fixture.issue, "verification.md", twoChecks)
@@ -187,19 +174,12 @@ func seedCheckResult(t *testing.T, rig *brokerTokenRig, fixture projectFixture) 
 	return fixture
 }
 
-// addressedWrite is one write of one addressing kind, built against whichever project's objects
-// it is pointed at, each id written in whichever spelling the matrix is running.
 type addressedWrite struct {
-	kind   string
-	method string
-	path   func(p projectFixture, spell func(string) string) string
-	body   any
-	// handlerAnswer is the status the handler itself answers where this check lets the request
-	// through, in the token's own project and in any other. 0 means any answer that is not this
-	// check's refusal.
+	kind          string
+	method        string
+	path          func(p projectFixture, spell func(string) string) string
+	body          any
 	handlerAnswer int
-	// uuidAddressed is whether the path names its object by uuid, which is what gives the
-	// matrix a second spelling to run (uuidSpellings).
 	uuidAddressed bool
 }
 
@@ -246,8 +226,6 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			// A message on an issue that targets nobody: the handler's own 404 proves the request
-			// reached it, where the project check's refusal is a 403.
 			kind: "message id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/messages/" + spell(p.message) + "/deliveries"
@@ -257,8 +235,6 @@ func addressedWrites() []addressedWrite {
 			uuidAddressed: true,
 		},
 		{
-			// The retraction of a result the token's own session recorded (seedCheckResult), one
-			// of the three callers the route admits, so the handler takes it.
 			kind: "check result id", method: http.MethodPost,
 			path: func(p projectFixture, spell func(string) string) string {
 				return "/api/v1/results/" + spell(p.result) + "/retract"
@@ -270,28 +246,12 @@ func addressedWrites() []addressedWrite {
 	}
 }
 
-// uuidSpelling is one way of writing a uuid in a path, and what the handler behind the check
-// answers for it where the write is the caller's own to make.
 type uuidSpelling struct {
-	name string
-	// spell writes the id as this spelling.
-	spell func(string) string
-	// handlerAnswered is whether the handler's own answer is the one the write declares. Only
-	// the canonical spelling is every handler's: a route that parses its id in Go before it
-	// reads the row (requireUUIDPath) refuses an alternate spelling 400, which is its answer to
-	// make and not this check's.
+	name            string
+	spell           func(string) string
 	handlerAnswered bool
 }
 
-// uuidSpellings are the spellings of one uuid a path may carry, which this check and the
-// handler behind it must read the same way: both read the value the prefix layer resolved
-// (resolveIDPrefixes), which for a spelling that is no id written short - every spelling here -
-// is the path value as written. Postgres's uuid parser takes a hyphen after any group of four
-// digits, so `a061-e3f2-…` is the same id as `a061e3f2-…` to every query a handler makes, while
-// Go's uuid.Parse refuses it: a check that read ids with the second admitted a write to an
-// object it had resolved to nothing (INFRA-264). The prefix layer reads neither parser and
-// resolves nothing for such a spelling - no uuid starts with a hyphen after four digits - so it
-// leaves the two reading one value, exactly as they did.
 func uuidSpellings(write addressedWrite) []uuidSpelling {
 	canonical := uuidSpelling{name: "canonical", spell: func(id string) string { return id }, handlerAnswered: true}
 	if !write.uuidAddressed {
@@ -300,8 +260,6 @@ func uuidSpellings(write addressedWrite) []uuidSpelling {
 	return []uuidSpelling{canonical, {name: "hyphens every four digits", spell: hyphenatedEveryFour}}
 }
 
-// hyphenatedEveryFour writes a uuid with a hyphen after each group of four digits, one of the
-// spellings Postgres reads as that uuid and Go's parser does not.
 func hyphenatedEveryFour(id string) string {
 	digits := strings.ReplaceAll(id, "-", "")
 	var spelled strings.Builder
@@ -398,8 +356,6 @@ func TestATargetThatResolvesToNoProjectIsRefusedToAProjectScopedToken(t *testing
 				t.Fatalf("the refusal repeats the token: %q", refusal.Error)
 			}
 
-			// A caller that names no project is untouched: the handler answers for itself, as it
-			// always has.
 			answered := rig.asPerson(t, request.method, request.path, request.body)
 			if answered.Code < http.StatusBadRequest {
 				t.Fatalf("a person's same call: status=%d body=%s, want the handler's own refusal",
@@ -511,9 +467,6 @@ func TestAProjectScopedTokenCreatesAnIssueInAnotherProject(t *testing.T) {
 		}
 	}
 
-	// A project-scoped token's import that names no project is refused 400 INVALID_ISSUE, as a
-	// person's is (TestExternalIssueRejectsAMissingProject): the create refuses it before the
-	// scope check runs.
 	unnamed := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues", token, map[string]any{
 		"external": "owner/repo#1",
 	}))

@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The tests of this file hold the rule of dispatch://INFRA-3994: a result's stored role is the
-// role its session holds on the recording issue (issue_role_session_holders, which the Legion daemon
-// publishes), never the role the request names, and the empty string for a session or a person
-// that holds none.
-
-// roleAnswer is the answer of POST /api/v1/issues/{key}/results with the members that say what
-// became of a named role.
 type roleAnswer struct {
 	Result       displaymodel.CheckResult `json:"result"`
 	Line         string                   `json:"line"`
@@ -28,8 +21,6 @@ type roleAnswer struct {
 	RoleNotTaken string                   `json:"role_not_taken"`
 }
 
-// roleIssue makes project ACME and one issue in it whose Verification document is twoChecks,
-// with holders as the issue's role holders, and answers the issue's key.
 func roleIssue(t *testing.T, handler http.Handler, holders []issueRoleHolder) string {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, "ACME", "Role of a result", "A spec\n")
@@ -38,8 +29,6 @@ func roleIssue(t *testing.T, handler http.Handler, holders []issueRoleHolder) st
 	return issue.Key
 }
 
-// recordAs records one result on issue as session, or as person alice where session is "", and
-// answers what the route answered, fatal unless it is 201.
 func recordAs(t *testing.T, handler http.Handler, issue, session string, body map[string]any) roleAnswer {
 	t.Helper()
 	var response *httptest.ResponseRecorder
@@ -55,22 +44,18 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 	return decodeBody[roleAnswer](t, response)
 }
 
-// unnamed is resultBody with no role.
 func unnamed(check, verdict, commit string) map[string]any {
 	body := resultBody(check, verdict, commit, nil)
 	delete(body, "role")
 	return body
 }
 
-// named is a result body that names role.
 func named(check, verdict, commit, role string) map[string]any {
 	body := unnamed(check, verdict, commit)
 	body["role"] = role
 	return body
 }
 
-// noRoleLine is the part of the pull-request body line of a result stored with no role. The line
-// is public, so it names neither the session nor the issue.
 const noRoleLine = "recorded with no role of the issue."
 
 // A session that holds a role records with no role named, and the stored role is its own. It

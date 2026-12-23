@@ -24,9 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// interactionCredential is one credential a run is written or read with: how a failure names it,
-// a bearer's plaintext (a person's personal token, or the deployment's shared token) or the login
-// a cookie proves, and the actor the server resolves it to (server.optionalActor).
 type interactionCredential struct {
 	name  string
 	token string
@@ -34,8 +31,6 @@ type interactionCredential struct {
 	actor model.Actor
 }
 
-// newRequest is one request under the credential, naming run in contracts.GoingRunHeader where
-// run is not empty, as a write made for that run sends it (GoingCaller.Do).
 func (c interactionCredential) newRequest(t *testing.T, method, target string, body any, run string) *http.Request {
 	t.Helper()
 	var reader io.Reader = http.NoBody
@@ -61,7 +56,6 @@ func (c interactionCredential) newRequest(t *testing.T, method, target string, b
 	return request
 }
 
-// request carries one request under the credential (newRequest) through handler.
 func (c interactionCredential) request(t *testing.T, handler http.Handler, method, target string, body any, run string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -69,8 +63,6 @@ func (c interactionCredential) request(t *testing.T, handler http.Handler, metho
 	return response
 }
 
-// references reads one address through GET /api/v1/references under the credential, in one
-// direction: `to`, the edges into it, or `from`, the edges out of it.
 func (c interactionCredential) references(t *testing.T, handler http.Handler, direction, address string) *httptest.ResponseRecorder {
 	t.Helper()
 	return c.request(t, handler, http.MethodGet, "/api/v1/references?"+direction+"="+url.QueryEscape(address), nil, "")
@@ -110,8 +102,6 @@ func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	requireTwoFrameWritersQueueAtTheRunsNode(t, server, database)
 }
 
-// requireInteractionDeclared holds that refs.BacklinkCounts answers a count of an interaction
-// where it refuses a kind with no arms.
 func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	counted, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, graphstore.KindInteraction, []string{uuid.NewString()}, nil)
@@ -119,8 +109,6 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	if err != nil {
 		t.Errorf("a count of an interaction is refused: %v", err)
 	}
-	// The refusal a kind with no arms meets, so the answer above is read as the count's own. It
-	// carries no sentinel, so it is read by the kind it names.
 	const undeclared = "no_such_node_kind"
 	if _, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{}, undeclared, []string{"x"}, nil); err == nil ||
 		!graphstoretest.NamesAsAWord(err.Error(), undeclared) {
@@ -128,11 +116,6 @@ func requireInteractionDeclared(t *testing.T, database *store.Store) {
 	}
 }
 
-// requireARunIsReadByTheCredentialThatRecordedIt records a run with alice's personal token through
-// the going POST and writes one comment on an issue under it with the same token, naming the run in
-// the request header, and reads both as each credential, keeping alice's token's reads beside the
-// others so each absence stands beside the same read finding the run. Each credential is the actor
-// the server resolves it to. It answers the run's id and the comment's.
 func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.Handler, server *server, database *store.Store) (string, string) {
 	ctx := context.Background()
 	pool := database.Pool
@@ -154,15 +137,11 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	if cookie.actor.Kind != "user" || cookie.actor.ID != "alice" || shared.actor.Kind != "" || shared.actor.ID != "" || shared.actor.Owner != nil {
 		t.Fatalf("alice's cookie resolves as %+v and the shared bearer as %+v: want alice, and nobody", cookie.actor, shared.actor)
 	}
-	// The premise: SameAs, which compares kind and id alone, calls the two tokens one writer, and
-	// only the whole credential tells them apart.
 	if !alice.actor.SameAs(bob.actor) || alice.actor.SameCredential(bob.actor) {
 		t.Fatalf("alice's token resolves as %+v and bob's as %+v: want two credentials SameAs calls one writer and SameCredential two",
 			alice.actor, bob.actor)
 	}
 
-	// What each token reads of alice's person node, where the run's authored_by points: the count,
-	// and the tuples into it behind that count.
 	personNode := func(who interactionCredential) (int, []string) {
 		t.Helper()
 		counts, err := refs.BacklinkCounts(ctx, pool, who.actor, graphstore.KindPerson, []string{"alice"}, nil)
@@ -190,8 +169,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	goingRoutesRig{handler: handler, server: server, database: database}.awaitTerminal(t, run)
 	runWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
-	// A personal token proves no session, so a bearer's write names the one it acts for in its body
-	// (bearerSessionActor); the run is read off the header by the whole credential all the same.
 	written := alice.request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
 		"body": "The comment alice's token wrote for its run.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
@@ -205,7 +182,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("comment %s holds %d changed_by_run tuples to run %s, want the one its write appended", comment, held, run)
 	}
 
-	// Alice's token reads the run at its address and the comment's changed_by_run to it.
 	own := alice.references(t, handler, "from", interactionRef)
 	t.Logf("%s's ?from=%s: status=%d body=%s", alice.name, interactionRef, own.Code, own.Body.String())
 	if own.Code != http.StatusOK || decodeBody[model.GraphReferences](t, own).Node.Ref != interactionRef {
@@ -229,9 +205,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Fatalf("%s reads the comment's run edges %+v, want its one changed_by_run to %s with the run's words", alice.name, aliceEdges, interactionRef)
 	}
 
-	// Bob's token, and alice's cookie, read the run at its address as an address nobody holds, in
-	// both directions, and the comment with no changed_by_run; the words of the run are in nothing
-	// either read.
 	var bodies []string
 	for _, reader := range []interactionCredential{bob, cookie} {
 		edges, body := byRun(reader)
@@ -260,9 +233,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 			t.Errorf("%s reads the run alice's token recorded: found %t (%+v), %v; want what an address nobody holds answers", reader.name, found, node, err)
 		}
 	}
-	// The read that answers a node with its words, cut as an edge at it shows them
-	// (refs.ExcerptedNodes): alice's token reads the run's words in it, and no other credential
-	// reads the run there at all.
 	target := refs.Target{Kind: graphstore.KindInteraction, ID: run}
 	for _, reader := range []interactionCredential{alice, bob, cookie, shared} {
 		excerpted, err := refs.ExcerptedNodes(ctx, pool, reader.actor, []refs.Target{target}, text.Origins{})
@@ -282,14 +252,10 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 			t.Errorf("%s reads the run's words %q through refs.ExcerptedNodes (found %t): the run is alice's token's alone", reader.name, read, found)
 		}
 	}
-	// A count of the run is answered, not refused: the comment's changed_by_run points at it.
 	if counts, err := refs.BacklinkCounts(ctx, pool, alice.actor, graphstore.KindInteraction, []string{run}, nil); err != nil || counts[run] != 1 {
 		t.Errorf("%s counts the backlinks of its run as %v (%v), want the comment's one changed_by_run", alice.name, counts, err)
 	}
 
-	// The run's authored_by raises the count of alice's person node for the credential that
-	// recorded it, and for bob's token and alice's own cookie the count is unmoved and is the
-	// tuples each is given.
 	if count, tuples := personNode(alice); count != countBefore[alice.name]+1 || count != len(tuples) {
 		t.Errorf("%s reads a backlink count of %d on alice's person node, %d before the run, over the tuples %v: want one more, the run's authored_by",
 			alice.name, count, countBefore[alice.name], tuples)
@@ -306,8 +272,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		}
 	}
 
-	// Bob's comment under alice's run is answered what the stream answers for a run nobody holds,
-	// and stores nothing.
 	comments := func() int {
 		t.Helper()
 		var count int
@@ -342,8 +306,6 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		t.Errorf("%s's refused comment left %d tuples into alice's run, want the %d it held", bob.name, tuples, heldTuples)
 	}
 
-	// A second write that changes alice's comment under the same run, its state moved to proposed,
-	// marks the comment changed again and appends no second tuple.
 	changed := alice.request(t, handler, http.MethodPost, statePath(issue, graphstore.KindComment+"/"+comment, "state"), map[string]any{
 		"state": graphstore.StateProposed, "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
@@ -362,15 +324,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	return run, comment
 }
 
-// requireARepeatAfterItsRunEndedReadsTheWrite writes a comment under alice's live run with an
-// Idempotency-Key, ends the run, and sends the same request again under the same key and the same
-// run header. The key layer answers it the comment the first request made, its 201 replayed,
 // before the run is checked (withinGoingRun, answerRefusedRun), and the issue holds that one
-// comment with its one changed_by_run to the run. The same key sent with no run header is another
-// request, since the key's digest holds the header (writeRequestFields): 422 KEY_REUSED, and
-// nothing more is stored. Ending the run moves its going_requests.ends_at into the past, as
-// runWindowAhead moved it ahead: that row is what the run check reads (readLiveGoingRun). A fresh
-// comment under the ended run is refused first, so the replay is read off a run the check refuses.
 func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Handler, database *store.Store, alice interactionCredential, issue, run string) {
 	ctx := context.Background()
 	const key = "a-comment-repeated-after-its-run-ended"
@@ -436,8 +390,6 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	}
 }
 
-// requireARunOfNobodyIsReadByNobody records a run for model.Actor{}, which only a direct call writes,
-// and reads it as each credential: the store holds its node, and no credential reads it.
 func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, server *server, database *store.Store, readers []interactionCredential) {
 	ctx := context.Background()
 	nobodys, err := server.recordGoingRequest(ctx, model.Actor{}, "", "Whose run is this one?")
@@ -461,10 +413,6 @@ func requireARunOfNobodyIsReadByNobody(t *testing.T, handler http.Handler, serve
 	}
 }
 
-// requireTheRowProjectsTheNode holds a run's going_requests row to its interaction node: the
-// row's author is the node's made_by, compared as jsonb in the one select that reads both, so
-// the column is a projection of the node and not a second record of the asker; and that made_by
-// is the credential that recorded the run, compared as model.Actor.SameCredential compares one.
 func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run string, recorder model.Actor) {
 	t.Helper()
 	var madeBy, author []byte
@@ -486,8 +434,6 @@ func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run
 	}
 }
 
-// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone holds that graph_edges answers the
-// comment's changed_by_run and the run's authored_by, once each.
 func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database *store.Store, run, comment string) {
 	ctx := context.Background()
 	for _, edge := range []struct {

@@ -35,23 +35,14 @@ import (
 )
 
 const (
-	// specResultsProject is the project the CI job's results token writes the results of.
-	specResultsProject = "ACME"
-	// specResultsRepository is the repository of the job's run, the project's default repository.
-	specResultsRepository = "example-org/example-repo"
-	// specResultsCommit is the commit of the job's run, whose files hold the probe checks.
-	specResultsCommit = "0123456789abcdef0123456789abcdef01234567"
-	// specResultsOtherCommit is a commit the token does not name.
-	specResultsOtherCommit = "89abcdef0123456789abcdef0123456789abcdef"
-	// specResultsWorkflowCommit is a commit of the workflow file other than the run's own: the
-	// default branch's commit whose file a run of another branch called, and whose jobs it ran.
+	specResultsProject        = "ACME"
+	specResultsRepository     = "example-org/example-repo"
+	specResultsCommit         = "0123456789abcdef0123456789abcdef01234567"
+	specResultsOtherCommit    = "89abcdef0123456789abcdef0123456789abcdef"
 	specResultsWorkflowCommit = "fedcba9876543210fedcba9876543210fedcba98"
-	// specResultsCheckRun is the check run of the job the default token was minted in.
-	specResultsCheckRun = 97
+	specResultsCheckRun       = 97
 )
 
-// The checks of specResultsFiles: one of job go-checks, one of job envoy-go, one of the matrix job
-// m, one of the job named `foo (bar)`, which has no matrix, and one of the matrix job build.
 const (
 	probeCheck         = "probe-passes"
 	otherJobsCheck     = "second-probe-passes"
@@ -60,10 +51,6 @@ const (
 	buildCheck         = "build-probe-passes"
 )
 
-// specResultsFiles is .dispatch/spec at specResultsCommit: one statement and its five program
-// checks, probeCheck, otherJobsCheck, matrixCheck, parenthesizedCheck and buildCheck. It is a tree
-// the graph logic takes (specgraph.Judge finds no problem in it), as the files of a commit a job
-// reports on must be.
 var specResultsFiles = map[string]string{
 	"probe.yaml": `---
 type: requirement
@@ -149,10 +136,6 @@ failing_example:
 `,
 }
 
-// specPaddingFile is a spec file of size bytes that the graph logic takes (specgraph.Judge finds
-// no problem in it): one term, padding-term<n>, as print writes it, whose definition is a run of
-// letters as long as the size needs. A size below the shortest such file is an error, as is a
-// printed file of another size.
 func specPaddingFile(n, size int) (string, error) {
 	term := specgraph.Term{ID: fmt.Sprintf("padding-term%04d", n), Name: "padding", Definition: "a"}
 	shortest, err := term.Print()
@@ -167,12 +150,8 @@ func specPaddingFile(n, size int) (string, error) {
 	return printed, nil
 }
 
-// specResultsWorkflowPath is the workflow file of the default run, the path its workflow_ref names.
 const specResultsWorkflowPath = ".github/workflows/ci-results.yaml"
 
-// specResultsWorkflow is the workflow file at specResultsCommit: the jobs go-checks and envoy-go
-// with no matrix, the matrix job m, the job foo named `foo (bar)` with no matrix, and the matrix
-// job build, one of whose matrix values holds parentheses of its own.
 const specResultsWorkflow = `name: ci-results
 on: push
 jobs:
@@ -205,8 +184,6 @@ jobs:
       - run: go test ./...
 `
 
-// specCheckDigest is the procedure digest the files give check id, read with the graph logic's
-// one reading of spec files, as the route must, which finds no problem in them.
 func specCheckDigest(t *testing.T, id string) string {
 	t.Helper()
 	files := map[string][]byte{}
@@ -224,18 +201,10 @@ func specCheckDigest(t *testing.T, id string) string {
 	return check.Digest()
 }
 
-// specCheckRunAnswer is one check run as the stand-in GitHub serves it.
 type specCheckRunAnswer struct {
 	name, headSHA string
 }
 
-// specGitHub is the GitHub the route reads: the installation of the repository, its check runs by
-// id, the tree and blobs of .dispatch/spec at a commit, and workflow files by commit and path. A
-// status set in checkRunStatus, filesStatus or workflowStatus answers every read of that kind with
-// it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
-// padding lists that many entries beside the files that are no spec files (nested directories). It
-// counts each read, so a test can see a cached read made once, and a file read that never
-// happened, and keeps each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
 	mu             sync.Mutex
 	checkRuns      map[int64]specCheckRunAnswer
@@ -297,7 +266,6 @@ func (g *specGitHub) serve(t *testing.T) string {
 			fmt.Fprint(w, `{"message":"Not Found"}`)
 			return
 		}
-		// GitHub lists a tree's entries in name order, as a checkout's directory reads.
 		var entries []map[string]any
 		for _, name := range slices.Sorted(maps.Keys(files)) {
 			entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + commit + "-" + name, "size": len(files[name])})
@@ -320,8 +288,6 @@ func (g *specGitHub) serve(t *testing.T) string {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64"})
 	})
-	// The contents read as GitHub answers it under the object media type: a file of over 1 MB is
-	// served with its size, no content and the encoding "none".
 	mux.HandleFunc("GET /repos/{owner}/{repo}/contents/{path...}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -347,9 +313,6 @@ func (g *specGitHub) serve(t *testing.T) string {
 	return githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
 
-// specResultsRig is a Dispatch whose verifier serves results tokens as cmd/dispatch's does, a
-// GitHub that holds the run's check run and files, and project ACME whose default repository is
-// the run's repository.
 type specResultsRig struct {
 	*brokerTokenRig
 	github *specGitHub
@@ -357,16 +320,11 @@ type specResultsRig struct {
 	tokens int
 }
 
-// newSpecResultsRig is a server whose GitHub App answers specGitHub's run, files and workflow. The
-// project's default repository is set as a person sets it, through PUT
-// /api/v1/projects/{key}/default-repository.
 func newSpecResultsRig(t *testing.T) *specResultsRig {
 	t.Helper()
 	return newSpecResultsRigOn(t, testServerOptions{})
 }
 
-// newSpecResultsRigOn is newSpecResultsRig on a server built from serving, for a test that reads
-// the server's own log lines (serverLog).
 func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
@@ -389,8 +347,6 @@ func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRi
 	return &specResultsRig{brokerTokenRig: rig, github: github, caller: newBrokerCaller(t)}
 }
 
-// token has the broker answer a results token of project ACME for the default run, with change
-// applied to the answer, and answers the token.
 func (r *specResultsRig) token(change func(*ciphertoken.Introspection)) string {
 	r.tokens++
 	token := fmt.Sprintf("a-results-token-%d", r.tokens)
@@ -402,19 +358,15 @@ func (r *specResultsRig) token(change func(*ciphertoken.Introspection)) string {
 	return token
 }
 
-// post writes body to project's results route under token.
 func (r *specResultsRig) post(t *testing.T, project, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return r.serve(r.caller.presenting(t, http.MethodPost, "/api/v1/projects/"+project+"/results", token, body))
 }
 
-// passOf is the body a job writes for check: a pass at the default commit.
 func passOf(check string) map[string]any {
 	return map[string]any{"commit": specResultsCommit, "check": check, "verdict": "pass", "observed": "ok  \texample.com/m/p\t0.01s"}
 }
 
-// getResults is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
-// empty, as a person reads it, failing the test unless the status is 200.
 func (r *specResultsRig) getResults(t *testing.T, project, commit, check string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
 	path := "/api/v1/projects/" + project + "/results?commit=" + commit
@@ -428,8 +380,6 @@ func (r *specResultsRig) getResults(t *testing.T, project, commit, check string)
 	return path, response
 }
 
-// read is every stored result of project ACME at commit, of check when it is not empty, as the
-// route answers a person.
 func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCheckResult {
 	t.Helper()
 	_, response := r.getResults(t, specResultsProject, commit, check)
@@ -438,7 +388,6 @@ func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCh
 	}](t, response).Results
 }
 
-// stored is how many rows spec_check_results holds.
 func (r *specResultsRig) stored(t *testing.T) int {
 	t.Helper()
 	var count int
@@ -448,7 +397,6 @@ func (r *specResultsRig) stored(t *testing.T) int {
 	return count
 }
 
-// refusedWith fails the test unless response is status with code and nothing was stored.
 func (r *specResultsRig) refusedWith(t *testing.T, response *httptest.ResponseRecorder, status int, code string) refusalAnswer {
 	t.Helper()
 	refusal := decodeBody[refusalAnswer](t, response)
@@ -461,7 +409,6 @@ func (r *specResultsRig) refusedWith(t *testing.T, response *httptest.ResponseRe
 	return refusal
 }
 
-// stored201 decodes a 201 answer, failing the test on any other.
 func stored201(t *testing.T, response *httptest.ResponseRecorder) model.SpecCheckResult {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -750,13 +697,6 @@ func TestEachFileOverTheBoundIsAProblem(t *testing.T) {
 // write their result.
 func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 	t.Parallel()
-	// Each row builds the files it hands GitHub in its own subtest, so the four rows build theirs
-	// at the same time. The two rows at each bound hand GitHub the same padding files but the last
-	// (the 999 small files the padded sets share, and the fifteen files of notes.MaxFileSize the
-	// summed sets share). Printing those files is most of what building a set costs, and nearly
-	// all of what a row whose set the listing refuses costs, so each padding file is printed once,
-	// by the first row that asks for it: a row that asks for a file another row is printing waits
-	// for that print, and takes it.
 	type paddingKey struct{ n, size int }
 	var mu sync.Mutex
 	prints := map[paddingKey]func() (string, error){}
@@ -775,7 +715,6 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		}
 		return file
 	}
-	// The probe spec and padding files up to count files in all, each a file the graph logic takes.
 	padded := func(t *testing.T, count int) map[string]string {
 		files := maps.Clone(specResultsFiles)
 		for i := 0; len(files) < count; i++ {
@@ -783,7 +722,6 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		}
 		return files
 	}
-	// The probe spec and padding files, each within notes.MaxFileSize, summing to total.
 	summing := func(t *testing.T, total int) map[string]string {
 		files := maps.Clone(specResultsFiles)
 		left := total - len(files["probe.yaml"])
@@ -866,14 +804,11 @@ func TestACheckOfAnotherJobIsRefused(t *testing.T) {
 	rig.refusedWith(t, rig.post(t, specResultsProject, rig.token(nil), passOf(otherJobsCheck)), http.StatusConflict, "CHECK_NOT_THIS_JOBS")
 }
 
-// checkRunNamed has the stand-in GitHub hold check run id at the default commit, named name, and
-// answers a results token of that check run.
 func (r *specResultsRig) checkRunNamed(id int64, name string) string {
 	r.github.checkRuns[id] = specCheckRunAnswer{name: name, headSHA: specResultsCommit}
 	return r.token(func(answer *ciphertoken.Introspection) { answer.CI.CheckRunID = fmt.Sprint(id) })
 }
 
-// workflowsAsked is each workflow file the stand-in GitHub was asked for, as "<commit> <path>".
 func (r *specResultsRig) workflowsAsked() []string {
 	r.github.mu.Lock()
 	defer r.github.mu.Unlock()
@@ -907,8 +842,6 @@ func TestAJobWhoseNameEndsInParenthesesWritesItsOwnCheck(t *testing.T) {
 func TestAnExactNameThatALegOfAMatrixJobMakesSaysNoJob(t *testing.T) {
 	t.Parallel()
 	const check = "unit-probe-passes"
-	// files is the probe spec with a check of the job `test (unit)` added, which the GitHubs of
-	// both rows serve and neither writes.
 	files := maps.Clone(specResultsFiles)
 	files["probe.yaml"] += "---\ntype: check\nid: " + check + "\nserves: the-probe-holds\nsubject: code\nprocedure: program\n" +
 		"test:\n  runner: go\n  selector: example.com/m/p TestU\n  job: test (unit)\n" +
@@ -972,15 +905,10 @@ func TestALegOfAMatrixJobWritesItsJobsCheck(t *testing.T) {
 	})
 }
 
-// job is one job of a workflow file, as the rows of this file write one: its id, whatever body
-// the row gives it (a name, a matrix, or neither), and the runner and the one step every such
-// job has.
 func job(id, body string) string {
 	return "  " + id + ":\n" + body + "    runs-on: ubuntu-latest\n    steps:\n      - run: go test ./...\n"
 }
 
-// linuxMatrix is the matrix body the rows below give a job: one value of one name, which is all a
-// job needs to be a matrix job, the one thing the route reads of a matrix.
 const linuxMatrix = "    strategy:\n      matrix:\n        os: [linux]\n"
 
 // TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt: GitHub does not keep a name that ends in
@@ -1323,7 +1251,6 @@ func TestGitHubUnreadableIsAServiceError(t *testing.T) {
 	}
 }
 
-// storedRow is one row of spec_check_results as Postgres holds it, as text.
 func storedRow(t *testing.T, rig *specResultsRig, id string) string {
 	t.Helper()
 	var row string
@@ -1414,7 +1341,6 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 }
 
-// wireRunRead is one entry of run_reads as the route writes it, read_at as its text.
 type wireRunRead struct {
 	Repository   string `json:"repository"`
 	RunID        string `json:"run_id"`
@@ -1428,8 +1354,6 @@ type wireRunRead struct {
 	ReadAt       string `json:"read_at"`
 }
 
-// readWhole is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
-// empty, as a person reads it: the answer's members as written, its results and its run_reads.
 func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []wireRunRead) {
 	t.Helper()
 	path, response := r.getResults(t, project, commit, check)

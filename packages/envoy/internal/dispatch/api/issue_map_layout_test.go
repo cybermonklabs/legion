@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mapSeedTime is the moment from which the test nodes' updated_at count.
 var mapSeedTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 
-// mapAt is mapSeedTime plus minutes.
 func mapAt(minutes int) time.Time { return mapSeedTime.Add(time.Duration(minutes) * time.Minute) }
 
-// mapLaneShapes writes each lane as its head's key ("-" for none), a colon, then each card as
-// key@column, with the card's group in braces.
 func mapLaneShapes(lanes []issueMapLane) []string {
 	shapes := make([]string, 0, len(lanes))
 	for _, lane := range lanes {
@@ -41,8 +37,6 @@ func mapLaneShapes(lanes []issueMapLane) []string {
 	return shapes
 }
 
-// mapCard is the drawn card of key, a head or a lane's card, and fails the test when the map
-// draws none.
 func mapCard(t *testing.T, answer issueMapResponse, key string) issueMapCard {
 	t.Helper()
 	for _, lane := range answer.Lanes {
@@ -87,11 +81,6 @@ func requireMapJSON(t *testing.T, what string, value any, want string) {
 	}
 }
 
-// mapSeed is the seed below R. R's children are A in todo, B in in_progress and C
-// in backlog; B's are B1 in done and B2 in in_progress; B2 has B2a, and C has C1 in todo. B2
-// waits on B1, C1 on B2a, and A on X, an issue of another tree. The nodes come grandchildren
-// first, so a layout that leans on their order reads them wrongly. B2a changed last, so it
-// decides the active_at of B2 and of B. B2 is claimed and carries a priority of its own.
 func mapSeed() ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue, *model.IssueClaim) {
 	claim := &model.IssueClaim{Actor: model.Actor{Kind: "agent", ID: "worker"}, At: mapAt(5)}
 	nodes := []issueMapNode{
@@ -150,9 +139,6 @@ func TestLayoutIssueMapSeed(t *testing.T) {
 	requireMapJSON(t, "the outside issue X", answer.Outside[0], `{"key":"X","title":"Another tree","status":"in_progress","waited_on_by":["A"]}`)
 }
 
-// mapLoopSeed is the loop seed below R2: R2's one child L, L's children P, Q and
-// S, each with two children. p1 waits on q1, q2 on s1, s2 on p2 and q2 on p1, so the lifted
-// arrows run from Q to P, from P to Q, from S to Q and from P to S.
 func mapLoopSeed() ([]issueMapNode, []issueMapLink) {
 	nodes := []issueMapNode{{Key: "L", Parent: "R2", Title: "L", Status: "in_progress", Rank: "l", UpdatedAt: mapAt(1)}}
 	for _, card := range []string{"P", "Q", "S"} {

@@ -12,30 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// The models of a step record. set_model is the model its role set its agent to. answers is each
-// model that answered the agent's calls during the step, with its count of calls. model stays the
-// model that answered last. The Legion daemon writes both at the step's end. The read gives "" for
-// no set model, null for counts the record does not know, and [] for a step with no call. The rows
-// below read each record's members as the bytes the route sent.
-
-// The models the rows below name: A is the set model, B another model that answered, and X the
-// last model of a record that names neither a set model nor its answers.
 const (
 	modelA = "anthropic/claude-opus-5-5"
 	modelB = "anthropic/claude-opus-5"
 	modelX = "anthropic/claude-sonnet-4-5"
 )
 
-// modelsAgent is the agent of each run the rows below write.
 const modelsAgent = "legion-acme-acme-1-implementer"
 
-// modelCalls is one entry of a step write's answers: a model and its count of calls.
 func modelCalls(model string, calls int) map[string]any {
 	return map[string]any{"model": model, "calls": calls}
 }
 
-// rawStepRecords reads the steps of issue as a person reads them and answers each record by its
-// id, each member as the bytes the route sent.
 func rawStepRecords(t *testing.T, handler http.Handler, issue string) map[string]map[string]json.RawMessage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
@@ -79,8 +67,6 @@ func TestAStepRecordHoldsItsSetModelAndAnswers(t *testing.T) {
 
 	type written struct {
 		name string
-		// end is what the run's end states beside its identity, its result and its moment. It is
-		// nil for a run that has not ended.
 		end  map[string]any
 		want map[string]string
 	}

@@ -71,8 +71,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(r.Context())
-		// The first run inserts one value twice, which the deferred constraint refuses only at
-		// COMMIT, after the commit step has marked the key in this very transaction.
 		values := []int32{run}
 		if run == 1 {
 			values = []int32{7, 7}
@@ -118,6 +116,8 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
@@ -134,12 +134,8 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	// The loop runs at the production interval on a fake, which the test moves to the loop's
-	// first tick, one interval after it starts, once the loop has armed it.
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(MaintenanceSweepInterval)
-	// The lease pool is opened here, on the test goroutine, where a failure to open it may stop
-	// the test.
 	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})

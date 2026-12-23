@@ -28,7 +28,6 @@ func childStatusRig(t *testing.T) *legionStatusRig {
 	return childStatusRigOn(t, testServerOptions{})
 }
 
-// childStatusRigOn is childStatusRig on a server that also takes serving's other options.
 func childStatusRigOn(t *testing.T, serving testServerOptions) *legionStatusRig {
 	t.Helper()
 	serving.parentStatusRuleProjects, serving.settle = []string{brokerTestProject}, time.Hour
@@ -167,7 +166,6 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	rig := childStatusRig(t)
 	root := rig.issue(t, []string{"legion"}, "", "in_progress")
 	rig.publishRoles(t, root, issueRoleHolder{Role: "reviewer", Session: childStatusArchitect})
-	// The legacy table's trigger must not carry a by-session row's proof to a role it mirrors.
 	tag, err := rig.database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
 		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, childStatusArchitect)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -469,7 +467,6 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	rig := childStatusRig(t)
 	child := rig.issue(t, nil, "", "triage")
 	parent := rig.issue(t, nil, "", "triage")
-	// The waiting writer must queue on the child before it can lock the parent.
 	var order int
 	if err := rig.database.Pool.QueryRow(t.Context(), `select sign(hashtext($1)::bigint - hashtext($2)::bigint)::integer`,
 		store.IssueOwner(child).LockKey(), store.IssueOwner(parent).LockKey()).Scan(&order); err != nil {

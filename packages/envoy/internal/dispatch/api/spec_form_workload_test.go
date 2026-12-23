@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// countingQueryer is q with a count of the statements a judgment sends through it, each statement
-// of a batch among them.
 type countingQueryer struct {
 	q          queryer
 	statements int
@@ -35,9 +33,6 @@ func (c *countingQueryer) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.B
 	return c.q.SendBatch(ctx, batch)
 }
 
-// levelTwoWorkGrowth is how many times the work of a judgment may grow when its document grows
-// four times: work in proportion to the statements grows about four times, and work for each pair
-// of texts about sixteen.
 const levelTwoWorkGrowth = 6
 
 // A document of the size of level two, 301 statements that all break the form, and the same

@@ -19,13 +19,6 @@ import (
 
 func init() { addTourSteps("projects", projectsTourSteps) }
 
-// projectsTourSteps are the route tour's steps of the project, architecture, repository,
-// near-copy check, priority, settings and related-search routes: each route, the project list with
-// its default assignees, the project patch of its gated steps alone by the deployment's daemon, of
-// its default repository alone, and of its proven-sessions setting on and off by a person, whose
-// browser credential holds the settings scope those writes need, the sync of one named source and
-// of every source, the related search with the other projects' questions, and the priorities'
-// count alone at limit 0.
 func projectsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	projectMissing := []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}}
@@ -226,16 +219,12 @@ func projectsTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NearCopyCheckNotFound}},
 		},
 		{
-			// GitHub answers 404 for a repository it does not show the App, which is {installed:
-			// false} and no 404 of Dispatch's (ruling A), so the step names no missing object.
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/app-installation", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{Path: map[string]string{"owner": "tour", "repo": "not-installed"}, As: alice}
 			},
 		},
 		{
-			// The tour's server runs no conflict worker, so a valid request answers 200 read=false,
-			// and an unknown repository keeps that answer rather than 404 (ruling A).
 			Method: http.MethodGet, Pattern: "/repositories/{owner}/{repo}/forward-merge", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest {
 				return tourRequest{
@@ -325,14 +314,8 @@ func projectsTourSteps() []tourStep {
 	}
 }
 
-// tourInstallation is the App installation the tour's GitHub answers every architecture
-// repository with (architectureRepo).
 const tourInstallation = 77
 
-// architectureRepo tells the tour's GitHub to answer a repository of its own as one the App reads
-// with Contents: read and whose main branch exists, which is what a save of an architecture source
-// proves (checkSourceAccess), answering it as owner/name. Its commits and its tree GitHub
-// does not answer, so a sync of it fails, and records the failure on its row.
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()
 	repo := "tour/arch-" + uuid.NewString()[:8]
@@ -357,9 +340,6 @@ func (tour *routeTour) architectureRepo(t *testing.T) string {
 	return repo
 }
 
-// architectureSource makes a project of its own with one architecture source, saved through
-// /api/v1 as alice on a repository of architectureRepo's, answering the project and the source's
-// owner/name.
 func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.project(t), tour.architectureRepo(t)
@@ -371,7 +351,6 @@ func (tour *routeTour) architectureSource(t *testing.T) (project, repo string) {
 	return project, repo
 }
 
-// priority writes a priority of its own through /api/v1 as alice, answering its id.
 func (tour *routeTour) priority(t *testing.T) string {
 	t.Helper()
 	id := fmt.Sprintf("tour-priority-%d", tour.keys.Add(1))
@@ -383,8 +362,6 @@ func (tour *routeTour) priority(t *testing.T) string {
 	return id
 }
 
-// nearCopyCheck makes an issue in a project of its own, whose create the near-copy gate answers
-// and records, answering the project and the id of that record.
 func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 	t.Helper()
 	project = tour.projectOf(t, tour.issue(t))
@@ -396,9 +373,6 @@ func (tour *routeTour) nearCopyCheck(t *testing.T) (project, id string) {
 	return project, id
 }
 
-// repository stores a mapping of a repository of its own to a project of its own, as the last
-// release left the rows (#4457), answering the project and the
-// repository's owner/name.
 func (tour *routeTour) repository(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.project(t), "tour/mapped-"+uuid.NewString()[:8]
@@ -420,7 +394,7 @@ func TestV2NearCopyChecksPageAProjectsRowsWithinTheWindow(t *testing.T) {
 	tour := newRouteTour(t)
 	route := tour.requireMounted(t, http.MethodGet, "/projects/{key}/near-copy-checks")
 	project := tour.project(t)
-	tour.nearCopyCheck(t) // another project's row, which no page of this project's holds
+	tour.nearCopyCheck(t)
 	start := time.Date(2026, time.March, 1, 9, 0, 0, 0, time.UTC)
 	var ids []string
 	for index, title := range []string{

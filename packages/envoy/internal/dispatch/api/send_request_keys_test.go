@@ -22,12 +22,6 @@ func TestTheSendRequestKeyIsKeptOnANewDatabaseAndOnOneThatRanTheColumn(t *testin
 	requireSendRequestKeysKept(t, storetest.Open(t))
 }
 
-// requireSendRequestKeysKept starts the server on database, makes alice's direct Send to s1 under
-// the key press-1 and her reply to it under the key press-reply, and fails t unless those two
-// messages give back their key: each is in message_send_request_keys, alice's v1 and v2 agent
-// conversation reads give it as send_request_key, on a root or on a reply, and bob's give none,
-// and the read of the message at a cut of now, the messages shadow joined to the key table, gives
-// it.
 func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -65,7 +59,6 @@ func requireSendRequestKeysKept(t *testing.T, database *store.Store) {
 		t.Fatalf("message_send_request_keys holds %v, want %v", inTable, want)
 	}
 
-	// gives is the key a read gives a message: the key quoted, or "no key".
 	gives := func(key *string) string {
 		if key == nil {
 			return "no key"

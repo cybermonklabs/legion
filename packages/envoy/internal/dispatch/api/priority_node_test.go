@@ -27,8 +27,6 @@ func TestPriorityNode(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	ctx := context.Background()
 
-	// A priority is written, and read back with everything the write said and the three the
-	// store decides: its place in the one order, its state and who made it when.
 	made := createTestPriority(t, handler, map[string]any{
 		"id":          "ship-the-daemon",
 		"title":       "Ship the daemon",
@@ -57,8 +55,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the priority read back = %+v, want the one written %+v", read, made)
 	}
 
-	// A second priority takes the last place of the one order, so the two read back in the
-	// order they were written.
 	second := createTestPriority(t, handler, map[string]any{
 		"id": "cut-the-queue", "title": "Cut the queue", "owner": "bob",
 	}, "alice")
@@ -69,8 +65,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the order = %v, want the two in the order they were written", order)
 	}
 
-	// A rename writes the title and leaves every other attribute, and the row's own first
-	// write, as they were.
 	renamed := patchTestPriority(t, handler, "ship-the-daemon", map[string]any{"title": "Ship the daemon everywhere"}, "bob")
 	if renamed.Title != "Ship the daemon everywhere" {
 		t.Fatalf("renamed title = %q, want the new one", renamed.Title)
@@ -86,7 +80,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the renamed priority reads back as %q", got.Title)
 	}
 
-	// A move writes a new place in the order, and the list is drawn in it.
 	moved := patchTestPriority(t, handler, "cut-the-queue", map[string]any{
 		"rank": map[string]any{"before": "ship-the-daemon"},
 	}, "alice")
@@ -103,8 +96,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the moved priority reads its order back as %q, want %q", got.Rank, moved.Rank)
 	}
 
-	// A delete writes the state gone and removes no row: the listing answers without it, and
-	// the row still says who made it and when.
 	deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/cut-the-queue", nil, "bob")
 	if deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete a priority: status=%d body=%s", deleted.Code, deleted.Body.String())
@@ -133,7 +124,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the state history = %+v, want live then gone", states)
 	}
 
-	// The refusals a write is answered with.
 	duplicate := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{
 		"id": "ship-the-daemon", "title": "Ship it again",
 	}, "alice")
@@ -155,8 +145,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("a rename to an empty title: status=%d code=%s error=%q, want 400 %s",
 			renamedBlank.Code, code, text, apicode.PriorityInput.V1Name())
 	}
-	// An order write that names no priority: one that names neither neighbour, and one whose
-	// neighbour is an id no priority carries. Each is a move to a place the order does not have.
 	for name, body := range map[string]map[string]any{
 		"naming neither neighbour":  {"rank": map[string]any{}},
 		"naming no priority it has": {"rank": map[string]any{"before": "no-such-priority"}},
@@ -171,8 +159,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("a refused order write moved the priority to %q, want it left at %q", got.Rank, renamed.Rank)
 	}
 
-	// The shared token every pod carries reads the route and writes a priority: it names no
-	// project, and it names a session rather than a service with no person behind it.
 	shared := agentRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "agent-token")
 	if shared.Code != http.StatusOK {
 		t.Fatalf("the shared token reading the priorities: status=%d body=%s", shared.Code, shared.Body.String())
@@ -191,9 +177,6 @@ func TestPriorityNode(t *testing.T) {
 		t.Fatalf("the priority the shared token wrote is not listed: %v", order)
 	}
 
-	// The two credential refusals the write class brings: a credential that names one project may
-	// not write a priority, which belongs to no project and is the deployment's, and the token of a
-	// machine nobody signed in on, which names a service and no person, may write nothing at all.
 	refuseScopedCredentials(t)
 }
 
@@ -247,7 +230,6 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&cursor); err != nil {
 		t.Fatalf("read the last event id: %v", err)
 	}
-	// appended answers the priority.updated events written since the last call, oldest first.
 	appended := func(what string) []model.PriorityEventPayload {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, `
@@ -357,10 +339,6 @@ func TestPriorityIDRefusesTheAnyKeyword(t *testing.T) {
 	}, "Any other business", "any-other-business")
 }
 
-// assertPriorityKeywordID holds the create to one keyword of the issue listing: a body naming it
-// in id is 400 PRIORITY_INPUT naming the filter keyword and writes nothing; each title of hashed
-// is written under the id beside it, the rule's hash of the trimmed title; and the title begun
-// with the word is written under its own slug.
 func assertPriorityKeywordID(t *testing.T, keyword, namedTitle string, hashed map[string]string, begunTitle, begunID string) {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)
@@ -411,7 +389,6 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 		}
 	}
 
-	// A title at the bound is written, and one past it is refused on a create and a rename.
 	atLimit := strings.Repeat("a", contracts.IssueTitleMax)
 	made := createTestPriority(t, handler, map[string]any{"id": "long-title", "title": "  " + atLimit + "  "}, "alice")
 	if made.Title != atLimit {
@@ -426,8 +403,6 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 		t.Fatalf("the refused rename left a title of %d characters, want the %d it had", len(got.Title), contracts.IssueTitleMax)
 	}
 
-	// An id at the bound is written. One past it and one far past the btree's own bound are each
-	// refused, and neither is a 500. A title past it derives an id cut to the bound and is written.
 	if atBound := strings.Repeat("b", priorityIDMax); createTestPriority(t, handler,
 		map[string]any{"id": atBound, "title": "At the bound"}, "alice").ID != atBound {
 		t.Fatalf("the id of %d characters was not written as it was sent", priorityIDMax)
@@ -456,8 +431,6 @@ func TestPriorityTitleAndIDAreBounded(t *testing.T) {
 }
 
 // refuseScopedCredentials reads the two refusals a priority write answers a broker-issued
-// credential with, on a rig of its own, since each needs a broker the package's plain test
-// server has none of (broker_token_test.go).
 func refuseScopedCredentials(t *testing.T) {
 	t.Helper()
 	rig := newBrokerTokenRig(t)
@@ -499,8 +472,6 @@ func refuseScopedCredentials(t *testing.T) {
 	}
 }
 
-// createTestPriority writes one priority through POST /api/v1/priorities and answers the row the
-// route hands back.
 func createTestPriority(t *testing.T, handler http.Handler, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities", body, login)
@@ -510,7 +481,6 @@ func createTestPriority(t *testing.T, handler http.Handler, body map[string]any,
 	return decodeBody[displaymodel.Priority](t, response)
 }
 
-// patchTestPriority writes one priority through PATCH /api/v1/priorities/{id}.
 func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[string]any, login string) displaymodel.Priority {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/"+id, body, login)
@@ -520,7 +490,6 @@ func patchTestPriority(t *testing.T, handler http.Handler, id string, body map[s
 	return decodeBody[displaymodel.Priority](t, response)
 }
 
-// listTestPriorities reads GET /api/v1/priorities: every live priority, in the one order.
 func listTestPriorities(t *testing.T, handler http.Handler) []displaymodel.PriorityRow {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities", nil, "alice")
@@ -530,7 +499,6 @@ func listTestPriorities(t *testing.T, handler http.Handler) []displaymodel.Prior
 	return decodeBody[displaymodel.Priorities](t, response).Priorities
 }
 
-// listedPriorityIDs is the ids of the live priorities, in the order they are drawn.
 func listedPriorityIDs(t *testing.T, handler http.Handler) []string {
 	t.Helper()
 	rows := listTestPriorities(t, handler)
@@ -541,7 +509,6 @@ func listedPriorityIDs(t *testing.T, handler http.Handler) []string {
 	return ids
 }
 
-// readTestPriority answers one live priority as the listing draws it.
 func readTestPriority(t *testing.T, handler http.Handler, id string) displaymodel.Priority {
 	t.Helper()
 	for _, row := range listTestPriorities(t, handler) {
@@ -553,9 +520,6 @@ func readTestPriority(t *testing.T, handler http.Handler, id string) displaymode
 	return displaymodel.Priority{}
 }
 
-// sameStoredMoment answers whether two readings of one write's moment are the same moment. The
-// create answers the time it wrote, to the nanosecond, and every later read answers the column
-// Postgres stored, whose precision is the microsecond, so the two are compared within one.
 func sameStoredMoment(left, right time.Time) bool {
 	return left.Sub(right).Abs() < time.Microsecond
 }

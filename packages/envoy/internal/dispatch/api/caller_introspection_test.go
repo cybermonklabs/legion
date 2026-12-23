@@ -316,8 +316,6 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		// This future route still has the normal POST keyed-write and person checks after the gate.
-		// Run the outer layers in their order, stopping at this gate rather than those checks.
 		admitted := served.refuseLimitedToken(name, route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
 		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))

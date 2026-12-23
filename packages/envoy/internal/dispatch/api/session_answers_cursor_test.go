@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 )
 
-// The tests of GET /api/v1/agents/{session_id}/answers?after=: a read of the present that names
-// no max_chars carries a cursor at the event log's horizon, and a read after that cursor answers
-// what changed since it (sessionanswers.Changes), each item as the full read renders it.
-
-// newestEvent is the id and the created_at of the newest event the fixture's database holds.
 func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
 	t.Helper()
 	var id int64
@@ -31,13 +26,11 @@ func (f *answersFixture) newestEvent(t *testing.T) (int64, time.Time) {
 	return id, createdAt
 }
 
-// answersRead is session's answers read with query (a leading "?..." or ""), as alice.
 func (f *answersFixture) answersRead(t *testing.T, session, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+session+"/answers"+query, nil, "alice")
 }
 
-// changesAfter is session's read after cursor, which must answer 200.
 func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) displaymodel.SessionAnswersChanges {
 	t.Helper()
 	response := f.answersRead(t, session, "?after="+url.QueryEscape(cursor))
@@ -47,7 +40,6 @@ func (f *answersFixture) changesAfter(t *testing.T, session, cursor string) disp
 	return decodeBody[displaymodel.SessionAnswersChanges](t, response)
 }
 
-// requireAnswersRefusal fails unless response is status with code.
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
 	t.Helper()
 	if response.Code != status {
@@ -126,7 +118,6 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 		t.Fatalf("the full read lists %+v with cursor %q, want the comment and a cursor", full.Items, full.Cursor)
 	}
 
-	// requireOnly fails unless changes names exactly the one item want, as a full read lists it.
 	requireOnly := func(changes displaymodel.SessionAnswersChanges, kind, id string) {
 		t.Helper()
 		var listed *displaymodel.SessionAnswerWithTrees
@@ -263,12 +254,6 @@ func TestAnAfterReadAtACutAnswersNoChange(t *testing.T) {
 	}
 }
 
-// outcomeAfterFollowUp: a person's /cost command, accepted by s1, which posts the waiting notice as
-// its first reply; a full read with command outcomes, which takes a cursor; then s1's follow-up
-// under that notice, with outcome (none for the legacy classification of its body). The full read
-// then renders the command ran (the control), and the read after the cursor must name the command
-// as ran too: the follow-up's event names the follow-up and the notice alone, and the command
-// only through the notice's row (sessionanswers' touchedQuery).
 func outcomeAfterFollowUp(t *testing.T, followUp, outcome string) {
 	t.Helper()
 	f := newCommandReplyFixture(t, 1)
@@ -310,7 +295,6 @@ func TestAnAfterReadCarriesTheOutcomeALegacyFollowUpShows(t *testing.T) {
 	outcomeAfterFollowUp(t, "/cost ran in this session and printed nothing.", "")
 }
 
-// itemOf is the item of kind and id in items, failing unless there is one.
 func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id string) displaymodel.SessionAnswerWithTrees {
 	t.Helper()
 	for _, item := range items {

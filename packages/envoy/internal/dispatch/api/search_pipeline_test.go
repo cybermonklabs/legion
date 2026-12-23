@@ -8,15 +8,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// searchPipelineBase is the fixed inputs the version tests change one field of at a time.
 var searchPipelineBase = searchPipelineInputs{
 	BuildCommit:         "0123456789abcdef0123456789abcdef01234567",
 	EmbedderIdentity:    embed.BedrockModel,
 	EmbeddedTextVersion: refs.EmbeddedTextVersion,
 }
 
-// searchPipelineChanges is one change of each input of the pipeline version, by the field it
-// changes: the build's commit and each setting search reads.
 var searchPipelineChanges = map[string]func(*searchPipelineInputs){
 	"BuildCommit": func(inputs *searchPipelineInputs) { inputs.BuildCommit = "fedcba9876543210fedcba9876543210fedcba98" },
 	"EmbedderIdentity": func(inputs *searchPipelineInputs) {

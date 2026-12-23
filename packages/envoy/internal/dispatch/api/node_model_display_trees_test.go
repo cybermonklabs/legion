@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// nodeModelNodes is a lens with a verdict and a finding, a pre-mortem with a risk under it, a
-// constraint and a run of the command bar, written as alice through the routes, each holding
-// markdown in its text, beside one comment of hers whose first line holds an HTML comment, which
-// the body mode a comment is read in draws as nothing and the latest mode keeps.
 type nodeModelNodes struct {
 	comment         model.Comment
 	lens, premortem lensInvoked
@@ -28,7 +24,6 @@ type nodeModelNodes struct {
 	run             goingRequest
 }
 
-// writeNodeModelNodes writes the nodes nodeModelNodes names under the rig's issue, as alice.
 func writeNodeModelNodes(t *testing.T, rig reasoningRig) nodeModelNodes {
 	t.Helper()
 	linked := "dispatch://" + rig.issue
@@ -50,7 +45,6 @@ func writeNodeModelNodes(t *testing.T, rig reasoningRig) nodeModelNodes {
 	return nodes
 }
 
-// requireTreeOf fails unless tree is the tree pmdoc.ReadForDisplay makes of exactly text in mode.
 func requireTreeOf(t *testing.T, what string, tree json.RawMessage, text string, mode pmdoc.DisplayMode) {
 	t.Helper()
 	if text == "" {
@@ -147,8 +141,6 @@ func TestANodeModelReferenceTargetCarriesItsNameTreeOnlyUnderTheHeader(t *testin
 			t.Errorf("GET %s answers the finding %s as %+v, want its text_tree and no name_tree", target, nodes.finding.Address, finding)
 		}
 		requireNoTrees(t, "GET "+target, treesRequest(t, rig.handler, target, false))
-		// The finding's text_tree alone sets apart the tags of a read that names it, so the name's
-		// tree is what must set apart the tags of a read of the named members alone.
 		alone := route.target(named...)
 		withTrees := treesRequest(t, rig.handler, alone, true).Header().Get("ETag")
 		withoutTrees := treesRequest(t, rig.handler, alone, false).Header().Get("ETag")

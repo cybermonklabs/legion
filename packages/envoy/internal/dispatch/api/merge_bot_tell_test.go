@@ -28,8 +28,6 @@ func newTellerCase(t *testing.T, mode string) (*MergeBotTeller, *store.Store, me
 	return newTellerCaseLeaving(t, mode, nil)
 }
 
-// newTellerCaseLeaving is newTellerCase whose staging ends with the departure that leave makes of
-// its conflict, a staging that left members (StagingLeaves); a nil leave keeps the conflict.
 func newTellerCaseLeaving(t *testing.T, mode string, leave func(*mergebot.StagingLeft)) (*MergeBotTeller, *store.Store, mergebot.StagingLeft) {
 	t.Helper()
 	database := storetest.Open(t)

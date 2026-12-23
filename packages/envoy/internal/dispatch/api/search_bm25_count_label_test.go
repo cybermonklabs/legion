@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withoutCountLabel is count, a capped count of scope (the count statement, or the counted CTE of
-// a page statement that counts inside itself), with its test of its row's project label taken
-// out (searchBM25Label, searchBM25Counted), as the count was before it tested the label: the
-// control the count's label tests compare against. It fails t unless count tests the label once.
 func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) string {
 	t.Helper()
 	label := searchBM25Label(scope) + " and "
@@ -23,14 +19,6 @@ func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) str
 	return strings.Replace(count, label, "", 1)
 }
 
-// countLabelAnswer is the answer of the page statement a search of parameters runs, keyword or
-// meaning (presentPageStatement), for read, the answer of a bm25 read, with its capped count as a
-// search counts, or without the count's project label where unlabel: through the count statement
-// (countBM25's), whose answer the page binds, or, while the count's GIN index is missing, inside
-// the page statement, whose counted CTE (countedCTE) holds the count. It fails t unless the page
-// statement tests the label in the one form and not in the other: the rest of a statement of the
-// present takes its keyword candidates from the bm25 read's answer and scans search_items for no
-// match.
 func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, meaning bool,
 	read searchBM25Read, unlabel bool) statementAnswer {
 	t.Helper()

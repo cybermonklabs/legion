@@ -25,15 +25,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// fakeAnswerer is the model of these tests: it answers with the frames the test named, and, when
-// the test asks it to, makes the one search and the one body read a real answer makes first, so
-// the closures the route hands the answerer are exercised rather than described. It calls no
-// service and holds no credential.
 type fakeAnswerer struct {
-	// frames are emitted in order, the last of them ending the stream.
-	frames []going.Event
-	// searches, when set, is what the run searches for before it emits anything; the hits and
-	// their bodies are kept for the test to read.
+	frames   []going.Event
 	searches string
 
 	mu     sync.Mutex
@@ -67,43 +60,29 @@ func (f *fakeAnswerer) Run(ctx context.Context, request going.Request, emit func
 	return nil
 }
 
-// read answers what the run was asked, the hits it was given and their bodies.
 func (f *fakeAnswerer) read() ([]string, []going.Hit, map[string]going.Body) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.asked, f.hits, f.bodies
 }
 
-// goingRoutesRig is the server the route tests drive: the mux, the record behind it (read
-// directly, as the run's own writes reach it) and the store both run on.
 type goingRoutesRig struct {
 	handler  http.Handler
 	server   *server
 	database *store.Store
 }
 
-// newGoingRoutesRig is the server on answerer, whose clock (Deps.Clock) is a held fake
-// (clocktest.Held): the wall clock plus what a test adds, so the server's moments and the
-// database's now() that stamps a run's created_at and ends_at still agree, and a timer armed on it
-// fires only when a test moves it. A run's window and its writes' deadline (startGoingRun) and a
-// stream's deadline (streamGoingAnswer) are armed on that clock, so none of them ends inside a
-// test's steps however long a loaded machine takes over them. Whether a run is past its ends_at is
-// the database's own reading (goingRunStateOf), which no clock of the server's holds. A stream's
-// wait between two reads (goingStreamPoll) runs on the wall clock (Deps.GoingStreamPollClock nil),
-// so a stream still polls while nothing moves the held fake.
 func newGoingRoutesRig(t *testing.T, answerer Answerer) goingRoutesRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{answerer: answerer, clock: clocktest.Held()})
 	return goingRoutesRig{handler: handler, server: directServer(deps), database: database}
 }
 
-// ask asks one question as login, answering the route's response.
 func (rig goingRoutesRig) ask(t *testing.T, login string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, login)
 }
 
-// askedRun is the run a POST answers, which is the row the record stored.
 type askedRun struct {
 	ID        string    `json:"id"`
 	Project   string    `json:"project"`
@@ -112,7 +91,6 @@ type askedRun struct {
 	EndsAt    time.Time `json:"ends_at"`
 }
 
-// stream reads one run's stream as login, resuming after lastEventID when it is not empty.
 func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
@@ -127,14 +105,11 @@ func (rig goingRoutesRig) stream(t *testing.T, id, login, lastEventID string) *h
 	return response
 }
 
-// askUnder asks one question under a bearer token, which is how every credential with no cookie
-// behind it asks one: a person's own dsp_ token, and the deployment's shared token.
 func (rig goingRoutesRig) askUnder(t *testing.T, token string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return agentRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", body, token)
 }
 
-// streamUnder reads one run's stream under a bearer token.
 func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+id+"/stream", nil)
@@ -144,10 +119,6 @@ func (rig goingRoutesRig) streamUnder(t *testing.T, id, token string) *httptest.
 	return response
 }
 
-// awaitTerminal waits for the run to have stored its ending and answers every frame it holds,
-// rendered "<sequence> <name> <data>" as going_test.go renders them. It reads the run's frames at
-// the shared wait's pace and gives up at its bound, the test binary's deadline less testwait's
-// margin (testwait.Until); a run that never ends fails naming how many frames it held.
 func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	t.Helper()
 	var stored []goingEvent
@@ -170,8 +141,6 @@ func (rig goingRoutesRig) awaitTerminal(t *testing.T, id string) []string {
 	return rendered
 }
 
-// seedGoingProject records a project and an issue the answer's search can find, and answers the
-// issue's key and title.
 func seedGoingProject(t *testing.T, handler http.Handler, project string) (string, string) {
 	t.Helper()
 	if created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
@@ -229,8 +198,6 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	}
 
 	frames := rig.awaitTerminal(t, run.ID)
-	// The payloads read back in the key order jsonb stores them in, which is what the stream
-	// writes: the frame a reader is written is the frame that was stored, byte for byte.
 	want := []string{
 		`1 text {"text":"The pelicans "}`,
 		`2 text {"text":"arrive in spring."}`,
@@ -257,8 +224,6 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	// An issue hit's body is search's snippet of it as its passage and its fields apart
-	// (goingItemText).
 	if body := bodies[found.Key()]; !strings.Contains(body.Passage, "pelican") || !strings.HasPrefix(body.Fields, "status: ") {
 		t.Errorf("the hit's body is %+v, want its snippet as its passage and its fields apart", body)
 	}
@@ -360,8 +325,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	if cache := whole.Header().Get("Cache-Control"); cache != "no-cache" {
 		t.Errorf("Cache-Control = %q, want no-cache", cache)
 	}
-	// The ending's payload in the key order the record stored it in (jsonb's), since the stream
-	// writes the frame that was stored and not one it marshals again.
 	const ending = "id: 3\nevent: end\ndata: {\"items\":0,\"words\":2}\n\n"
 	want := "id: 1\nevent: text\ndata: {\"text\":\"Nobody \"}\n\n" +
 		"id: 2\nevent: text\ndata: {\"text\":\"has.\"}\n\n" + ending
@@ -381,10 +344,6 @@ func TestGoingStreamReplaysStoredFramesAndResumes(t *testing.T) {
 	}
 }
 
-// goingStreamSink is one reader of an open stream: it keeps what the handler wrote and says when
-// the handler flushed, so a test acts at a point the handler has reached rather than after a
-// sleep. The body is held behind a mutex because the handler writes it on a goroutine of its own
-// while the test reads it.
 type goingStreamSink struct {
 	header  http.Header
 	flushed chan struct{}
@@ -412,7 +371,6 @@ func (s *goingStreamSink) Flush() {
 	}
 }
 
-// text is what the handler has written so far.
 func (s *goingStreamSink) text() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -464,12 +422,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	t.Parallel()
 	polls := clocktest.New(time.Now())
 	start := polls.Now()
-	// The row proves its subject only where the stream's second frames read misses the ending
-	// and its state read answers it, so the stream reads its frames a third time: the server's
-	// store counts the stream's frames reads (goingFramesReads). That store is one connection
-	// (storetest.SingleConnection, which storetest.Traced reopens at one), so every poll of the
-	// stream runs on the connection its first poll prepared both statements on. base, the pool it
-	// is opened from, is the row's own, and the server never takes a connection of it.
 	reads := &goingFramesReads{}
 	base := storetest.Open(t)
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{store: storetest.SingleConnection(t, base), clock: clocktest.Held(), goingStreamPollClock: polls, tracer: reads})
@@ -490,7 +442,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 	}
 
-	// A reader holding frame 2, polling for whatever comes after it.
 	sink := &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 4)}
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/going/requests/"+run.ID+"/stream", nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -502,10 +453,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}()
 	polls.AwaitArmedAt(t, "the stream's wait after its first poll, which read nothing past frame 2", start.Add(goingStreamPoll))
 
-	// Between its two polls the stream holds no connection, so the server's one connection is
-	// read here as the second poll will find it: its backend, which the row looks for among the
-	// lock's waiters below, and the frames read and the state read both prepared on it, which is
-	// what leaves the state read's lock to its bind, after the frames read has run.
 	var backend uint32
 	var prepared int
 	if err := rig.database.Pool.QueryRow(ctx, `
@@ -531,10 +478,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	`, run.ID, contracts.GoingEventEnd); err != nil {
 		t.Fatalf("store the ending: %v", err)
 	}
-	// The stream's second poll, on that one connection: its batch runs the frames read, which
-	// answers nothing past frame 2 while the ending is uncommitted, and then binds the state read,
-	// whose lock on going_requests waits on the ending's. The row reads pg_locks on base, so its
-	// wait never asks for the connection the stream holds.
 	polls.Advance(goingStreamPoll)
 	testwait.Until(t, "the stream's state read waiting on going_requests (the waiters pg_locks holds)", func() (int, bool) {
 		var waiting int
@@ -546,8 +489,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 		}
 		return waiting, waiting > 0
 	})
-	// The waiter is the stream's backend, at its state read: pg_stat_activity names the statement
-	// a backend waits at.
 	var waitingAt string
 	if err := base.Pool.QueryRow(ctx, `
 		select coalesce((select a.query from pg_stat_activity a where a.pid = $1 and exists (
@@ -586,8 +527,6 @@ func TestGoingStreamCarriesAnEndingStoredBetweenItsTwoReads(t *testing.T) {
 	}
 }
 
-// goingFramesReads counts the frames reads (goingEventsAfter) a going stream sends inside its
-// polls' pipelined batches (readGoingStream).
 type goingFramesReads struct{ n atomic.Int64 }
 
 func (r *goingFramesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
@@ -895,16 +834,11 @@ func TestGoingStreamReadsAResumePointPastTheSequenceColumnAsNone(t *testing.T) {
 	}
 }
 
-// cursorAnswerer is a run that holds one of the shared pool's connections while it answers, as
-// every real run does the moment it searches: store.Pool.Query holds its connection until the
-// rows close, and marks the context it was given as holding one. It opens that cursor on the
-// context the route detached it with, says so, and holds it until the test lets go.
 type cursorAnswerer struct {
 	pool    *store.Pool
 	opened  chan struct{}
 	release chan struct{}
-	// failed is what opening the cursor answered, read once opened is closed.
-	failed error
+	failed  error
 }
 
 func (c *cursorAnswerer) Run(ctx context.Context, _ going.Request, emit func(going.Event) error) error {
@@ -933,13 +867,9 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	answerer := &cursorAnswerer{opened: make(chan struct{}), release: make(chan struct{})}
 	rig := newGoingRoutesRig(t, answerer)
 	answerer.pool = rig.database.Pool
-	// The run's cursor is let go however this test ends: a failure that left it open would hold
-	// a connection of the pool past the test, and the store's own cleanup would wait on it.
 	release := sync.OnceFunc(func() { close(answerer.release) })
 	defer release()
 
-	// The mark every route's handler runs under (server.Register), held here so the test can
-	// run the settle's statement on it.
 	marked := poolguard.WithTransactionTracking(context.Background())
 	request := httptest.NewRequestWithContext(marked, http.MethodPost, "/api/v1/going/requests",
 		strings.NewReader(`{"words":"who holds the connection?"}`))
@@ -956,7 +886,6 @@ func TestGoingRequestGivesItsRunAConnectionMarkOfItsOwn(t *testing.T) {
 	if answerer.failed != nil {
 		t.Fatalf("the detached run could not open a cursor: %v", answerer.failed)
 	}
-	// What settleRequestKey runs on the request's mark once the handler has returned.
 	if _, err := rig.database.Pool.Exec(marked, `select 1`); err != nil {
 		t.Fatalf("the key's settle was refused while the run held a cursor: %v", err)
 	}

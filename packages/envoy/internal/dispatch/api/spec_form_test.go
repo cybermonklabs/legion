@@ -36,10 +36,6 @@ func TestParseSpecRoots(t *testing.T) {
 			t.Errorf("parseSpecRoots(%q) = %q, %v; want a refusal", raw, got, err)
 		}
 	}
-	// The server reads it as it reads the other settings: main builds the form of The Spec from it
-	// (NewSpecForm), which refuses startup on a value that is no list of issue keys, and builds its
-	// API with that form. NewDeps with no form builds one that names no root. Each asks for a
-	// document service: one over no store serves, as this test opens no document.
 	documents := docs.New(docs.Deps{})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	if _, err := NewSpecForm("ACME-1,,ACME-2", text.Origins{}, documents); err == nil {
@@ -58,8 +54,6 @@ func TestParseSpecRoots(t *testing.T) {
 	}
 }
 
-// specFormOn is the form of The Spec that specRoots names, with its gate set on documents, as main
-// builds the server's (NewSpecForm).
 func specFormOn(t testing.TB, specRoots string, origins text.Origins, documents docs.API) *SpecForm {
 	t.Helper()
 	form, err := NewSpecForm(specRoots, origins, documents)
@@ -69,8 +63,6 @@ func specFormOn(t testing.TB, specRoots string, origins text.Origins, documents 
 	return &form
 }
 
-// specFormResultOf is the judgment of one spec, spec.md version 3 of ACME-2 under the root ACME-1,
-// that holds findings.
 func specFormResultOf(findings []specFormFinding) specFormResult {
 	issue, root := "ACME-2", "ACME-1"
 	return specFormResult{documents: []specFormDocument{{

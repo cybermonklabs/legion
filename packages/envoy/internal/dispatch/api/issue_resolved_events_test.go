@@ -43,14 +43,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// resolvedFields are the two fields J1 adds beside an issue's own priority, in the order an
-// event's changed names them.
 var resolvedFields = []string{"resolved_priority", "priority_from"}
 
-// namesOnlyResolvedFields is whether changed names resolved_priority, priority_from or both, and
-// nothing else: the changed of a J3 event, as the Legion daemon reads one (resolvedOnly in
-// packages/daemon/internal/intake/decode.go). The written issue's own event names at least the
-// field its write moved, so it never reads as one.
 func namesOnlyResolvedFields(changed []string) bool {
 	if len(changed) == 0 {
 		return false
@@ -63,7 +57,6 @@ func namesOnlyResolvedFields(changed []string) bool {
 	return true
 }
 
-// keysNamed is keys as a failure line prints them, each with its name.
 func (n issueNames) keysNamed(keys []string) string {
 	named := make([]string, len(keys))
 	for index, key := range keys {
@@ -72,18 +65,11 @@ func (n issueNames) keysNamed(keys []string) string {
 	return "[" + strings.Join(named, ", ") + "]"
 }
 
-// resolvedEventSeed is j-c-events' seed, by the names the plan's "The test rows" gives its
-// issues: in one project, a root R at P2 with a child C (none), a grandchild G under C (none), a
-// middle M1 (its own P1) with a child M1c (none), and a child O (none) of a second project under
-// R; and a root B at P1 with a middle M0 (its own P0) with a child M0c (none).
 type resolvedEventSeed struct {
 	issueNames
 	r, c, g, m1, m1c, o, b, m0, m0c string
 }
 
-// fileNamed files, as a person at a browser, who holds p0, an issue of project under parent (a
-// root where parent is "") with priority as its own (none where it is nil), and names it name in
-// names.
 func fileNamed(t *testing.T, handler http.Handler, names issueNames, name, project, parent string, priority *int) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": "The seed's " + name, "force": true}
@@ -98,8 +84,6 @@ func fileNamed(t *testing.T, handler http.Handler, names issueNames, name, proje
 	return key
 }
 
-// seedResolvedEvents makes project and other and files the event seed in them through handler:
-// every issue in project but O, which is other's.
 func seedResolvedEvents(t *testing.T, handler http.Handler, project, other string) resolvedEventSeed {
 	t.Helper()
 	createTestProject(t, handler, project, other)
@@ -120,8 +104,6 @@ func seedResolvedEvents(t *testing.T, handler http.Handler, project, other strin
 	return seed
 }
 
-// resolvedEventPayload is what the rows read of the payload of an issue event: the issue as the
-// write left it, what the write changed, and the issue's ancestors.
 type resolvedEventPayload struct {
 	Key              string   `json:"key"`
 	Title            string   `json:"title"`
@@ -133,9 +115,6 @@ type resolvedEventPayload struct {
 	Ancestors        []string `json:"ancestors"`
 }
 
-// resolvedLogEvent is an issue.created, issue.updated or issue.closed as the event log stores it,
-// with fields, each key its payload holds, so a field the payload leaves out reads apart from one
-// it carries as null.
 type resolvedLogEvent struct {
 	id        int64
 	key       string
@@ -147,8 +126,6 @@ type resolvedLogEvent struct {
 	fields    map[string]json.RawMessage
 }
 
-// resolvedLogEventsAfter is every issue.created, issue.updated and issue.closed event of the log
-// above the event id after, oldest first, as the store holds them.
 func resolvedLogEventsAfter(t *testing.T, database *store.Store, after int64) []resolvedLogEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -184,8 +161,6 @@ func resolvedLogEventsAfter(t *testing.T, database *store.Store, after int64) []
 	return logged
 }
 
-// ancestorsOf is key's parent chain as the issue read answers it, parent first up to the root:
-// what an event of key carries as its ancestors.
 func ancestorsOf(t *testing.T, handler http.Handler, key string) []string {
 	t.Helper()
 	ancestors := []string{}
@@ -198,10 +173,6 @@ func ancestorsOf(t *testing.T, handler http.Handler, key string) []string {
 	return ancestors
 }
 
-// requireCarries fails unless event, an event of the issue want names and called what, carries
-// that issue whole as its read answers it after the write: its key, title, status and own
-// priority, the priority it resolves to and its source as want says, each of those two present in
-// the payload, null included, and its parent chain as its ancestors.
 func (n issueNames) requireCarries(t *testing.T, handler http.Handler, what string, event resolvedLogEvent, want resolvedWant) {
 	t.Helper()
 	read := readResolved(t, handler, want.key)
@@ -222,34 +193,18 @@ func (n issueNames) requireCarries(t *testing.T, handler http.Handler, what stri
 	}
 }
 
-// writtenWant is what the own event of an issue a write writes says of the priority it resolves
-// to: that priority after the write and the key of the issue it comes from ("" for none), and
-// moved, which of resolvedFields the write moved, which its changed names and no other of them.
 type writtenWant struct {
 	key, from string
 	resolved  *int
 	moved     []string
 }
 
-// resolvedEventWant is the J3 event a write owes an issue other than the ones it writes: the
-// issue, the priority it resolves to after the write and the key of the issue that one comes from
-// ("" for none), what its changed names, and under, the written issue whose own event it shares
-// its transaction and its actor with.
 type resolvedEventWant struct {
 	key, from, under string
 	resolved         *int
 	changed          []string
 }
 
-// requireResolvedEvents fails unless the issue events appended above the event id head are what
-// quiet and written say. The issues other than the written ones that gained an issue.updated whose
-// changed names only resolved fields (namesOnlyResolvedFields) are exactly quiet's, each with one
-// such event: its changed is want's, it carries the issue whole with want's resolved priority, and
-// its actor and created_at are those of the own event of the written issue it is under, as one
-// transaction appends both. Each written issue's own event, its newest issue.updated or
-// issue.closed whose changed names more than the resolved fields, carries the issue whole with the
-// priority it now resolves to, and names in changed each of resolvedFields the write moved and
-// neither it kept.
 func (n issueNames) requireResolvedEvents(t *testing.T, handler http.Handler, database *store.Store, head int64, written []writtenWant, quiet []resolvedEventWant) {
 	t.Helper()
 	writes := func(key string) bool {
@@ -409,8 +364,6 @@ func TestAWriteAppendsAQuietEventOnEachIssueWhoseResolvedPriorityItChanged(t *te
 	}
 }
 
-// quietOf is the quiet each envelope the outbox handed p for the event id said, by the topic it
-// was handed on.
 func (p *recordingOutboxPublisher) quietOf(t *testing.T, id int64) map[string]bool {
 	t.Helper()
 	p.mu.Lock()
@@ -431,7 +384,6 @@ func (p *recordingOutboxPublisher) quietOf(t *testing.T, id int64) map[string]bo
 	return quiet
 }
 
-// publishedDestinations is every topic the outbox published the event id to.
 func publishedDestinations(t *testing.T, database *store.Store, id int64) []string {
 	t.Helper()
 	var topics []string
@@ -441,8 +393,6 @@ func publishedDestinations(t *testing.T, database *store.Store, id int64) []stri
 	return topics
 }
 
-// issueLogHolds is whether GET /api/v1/issues/{key}/events, the issue's event log as a person
-// reads it, carries the event id.
 func issueLogHolds(t *testing.T, handler http.Handler, key string, id int64) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?ids=%d", key, id), nil, "alice")
@@ -464,9 +414,6 @@ func issueLogHolds(t *testing.T, handler http.Handler, key string, id int64) boo
 // the logs. R's own issue.updated is not quiet.
 func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	t.Parallel()
-	// The outbox beside the server is the one outbox of this database - a second would stand by
-	// while it holds the publisher hold - so the row reads what it published
-	// (testServerOptions.outboxPublisher, dispatch://INFRA-7343).
 	published := &recordingOutboxPublisher{}
 	rig := newLiveSocketRig(t, testServerOptions{outboxPublisher: published, relay: true}, nil)
 	seed := seedResolvedEvents(t, rig.handler, "ACME", "OTHER")
@@ -512,8 +459,6 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 		}
 	}
 
-	// The feed sends the events above head in id order, so it has carried every event of the
-	// write once it has sent the last of them.
 	carried := map[int64]bool{}
 	var last int64
 	for _, event := range quiet {
@@ -563,9 +508,6 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	}
 }
 
-// issueEventsWithTheIssue are the issue.* event types whose payload is the issue itself
-// (model.IssueEventPayload, which embeds model.Issue), and so carries resolved_priority and
-// priority_from beside the issue's own priority (the plan's decision 13).
 var issueEventsWithTheIssue = []string{"issue.closed", "issue.created", "issue.updated"}
 
 // TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority (E3): issue.created,
@@ -589,7 +531,6 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues/%s/events: status=%d body=%s", child, response.Code, response.Body.String())
 	}
-	// The newest event of each type in the child's log.
 	logged := map[string]json.RawMessage{}
 	for _, event := range decodeBody[[]struct {
 		Type    string          `json:"type"`
@@ -666,9 +607,6 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 	if want := fmt.Sprintf("WIDE-%d", root.Number); root.Key != want {
 		t.Fatalf("the root's key is %s, want %s: the statement below names each issue by its number", root.Key, want)
 	}
-	// The tree is a binary heap under the root: the issue at place i, the root's being 1, is
-	// numbered root.Number+i-1 and stands under the one at place i/2, so the 2,600 issues stand at
-	// most 11 links under the root, inside the walk's cap.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'WIDE-' || ($1::int + i - 1), 'WIDE', $1::int + i - 1, 'Under the root ' || i,
@@ -748,9 +686,6 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 	}
 }
 
-// secondWrite is what TestTwoPriorityWritesOnOneTreeEndWithRightEvents last read of its second
-// write while the first is held: the write's answer, once it has one, or whether a backend of the
-// test's own database waits on a lock it has not been granted.
 type secondWrite struct {
 	answer  *httptest.ResponseRecorder
 	waiting bool
@@ -797,8 +732,6 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	r := fileNamed(t, handler, names, "R", "ACME", "", new(1))
 	m := fileNamed(t, handler, names, "M", "ACME", r, new(2))
 	mc := fileNamed(t, handler, names, "Mc", "ACME", m, nil)
-	// Both writes run on goroutines of their own. The cleanup lets the held one go and waits for
-	// both, before the server's cleanups close its database under them.
 	var running sync.WaitGroup
 	testcleanup.Add(t, func() {
 		let()

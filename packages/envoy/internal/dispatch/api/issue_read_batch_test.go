@@ -23,18 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// fullIssueRead is an issue holding one of everything GET /api/v1/issues/{key} answers, so a
-// test of the read exercises every statement its batches queue.
 type fullIssueRead struct {
 	key     string
 	openAsk string
 }
 
-// buildFullIssueRead writes, through the API alone, an issue with two documents of several
-// versions each - one approved at its latest version, one with an open approval request - a
-// file, an open ask with a reply and one without, an answered ask, a child with a grandchild and
-// a link of its own, an external link, a blocker and an issue it blocks, and another issue's
-// mention of both the issue and one of its asks, so its backlink counts are not zero.
 func buildFullIssueRead(t *testing.T, handler http.Handler) fullIssueRead {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "BATCH")
@@ -124,7 +117,6 @@ func buildFullIssueRead(t *testing.T, handler http.Handler) fullIssueRead {
 	return fullIssueRead{key: issue.Key, openAsk: replied}
 }
 
-// createIssueAsk opens one question on the issue and returns its id.
 func createIssueAsk(t *testing.T, handler http.Handler, key, question string) string {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
@@ -269,7 +261,6 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 			t.Fatalf("set %s's blocked_by to %v: status=%d body=%s", waiting, keys, patched.Code, patched.Body.String())
 		}
 	}
-	// read answers the body of the blocker's read and its blocks, and whether it carries them.
 	read := func() (string, []any, bool) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+blocker, nil, "alice")
@@ -313,19 +304,13 @@ func TestIssueReadNamesTheIssuesItBlocks(t *testing.T) {
 	}
 }
 
-// countedRead marks the context of the one request a roundTrips counts. Every statement the
-// handler runs is run on a context derived from the request's, which pgx hands the tracer
-// (TraceQueryStart, TraceBatchStart), so the count is that request's own statements and not a
-// settlement's or another request's on the same traced pool.
 type countedRead struct{}
 
-// countedIssueRead reads the issue through the handler on a request a roundTrips counts.
 func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return countedGet(t, handler, "/api/v1/issues/"+key)
 }
 
-// countedGet reads target through the handler as alice, on a request a roundTrips counts.
 func countedGet(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	ctx := context.WithValue(context.Background(), countedRead{}, true)
@@ -336,11 +321,6 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 	return response
 }
 
-// roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
-// statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
-// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
-// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
 	mu            sync.Mutex
 	statements    []string
@@ -349,14 +329,11 @@ type roundTrips struct {
 	setTags       int
 }
 
-// take returns the statements counted since the last take, a batch as one "batch" entry.
 func (r *roundTrips) take() []string {
 	trips, _ := r.takeBatched()
 	return trips
 }
 
-// takeBatched is take, and the SQL of each statement of the batches it counted, in the order pgx
-// read their results.
 func (r *roundTrips) takeBatched() (trips, batched []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -406,29 +383,16 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 
 func (r *roundTrips) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// tracedIssueReadOptions are the options of a server whose statements counter counts, on a
-// database of its own, which it answers untraced for the work a test does outside the count.
 func tracedIssueReadOptions(t *testing.T, counter *roundTrips) (testServerOptions, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	return testServerOptions{
-		store: &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
-		// The caller's identity is resolved on the untraced pool, so the count is the read's
-		// own statements and not the sign-in lookup every request makes, which runs on the
-		// request's own context and would otherwise be one of the statements it marks.
+		store:    &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)},
 		identity: headerIdentity(database),
-		// A settlement of one of the issue's documents is database work of its own, on the same
-		// pool; a delay no test run reaches keeps it off the issue's rows, and the server's
-		// shutdown settles the documents after the counts.
-		settle: time.Hour,
+		settle:   time.Hour,
 	}, database
 }
 
-// bareIssue files an issue in buildFullIssueRead's project and takes its artifacts out, so it
-// holds nothing the issue read's second batch is for, and returns its key. Every issue is created
-// with its empty spec, and the route that removes a document is not one the API serves, so the
-// artifacts are taken out from under it - once the document service has closed its rooms, so
-// nothing settles what is no longer there. The delete runs on database, outside any count.
 func bareIssue(t *testing.T, handler http.Handler, database *store.Store, deps Deps) string {
 	t.Helper()
 	bare := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -489,15 +453,10 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	}
 }
 
-// issueRowReadPath is the read of one issue's row alone: GET /api/v2/issues/{key} with
-// exclude=artifacts and no include, the read the Legion daemon makes of one issue.
 func issueRowReadPath(key string) string {
 	return "/api/v2/issues/" + key + "?exclude=artifacts"
 }
 
-// issueReadStatementNames names each statement of statements by the constant that holds it, and
-// any other by the start of its text, for a failure's message: the row statement alone is
-// thousands of bytes.
 func issueReadStatementNames(statements []string) []string {
 	known := map[string]string{
 		issueRowStatement:           "issueRowStatement",
@@ -523,21 +482,10 @@ func issueReadStatementNames(statements []string) []string {
 	return names
 }
 
-// isViewerResolve is whether statement is the one that resolves what the caller sees
-// (access.Resolve, which sends access.VisibleProjectsSQL as the whole of one statement): the
-// statement the sight gate sends, on the server's own pool, for every route it judges before the
-// route's handler runs (holdToSight through requestViewer), and which every reader behind it takes
-// from the request rather than read again (viewerFrom). It is the gate's cost of a request, the
-// same for every route, and no read's own, as the sign-in lookup is.
 func isViewerResolve(statement string) bool {
 	return statement == access.VisibleProjectsSQL
 }
 
-// withoutViewerResolve is statements without the sight gate's resolve of the caller's viewer
-// (isViewerResolve), which it requires among them exactly once: a counted request of a route the
-// gate judges sends it before the handler, and a read's own cost is what is left. A request that
-// sent none, or a second (a reader behind the gate resolving again), fails here, so the resolve is
-// counted as one known statement and never dropped unseen.
 func withoutViewerResolve(t *testing.T, statements []string) []string {
 	t.Helper()
 	resolves := 0
@@ -726,9 +674,6 @@ func TestMissingIssueReadKeepsTheConnectionsPreparedStatements(t *testing.T) {
 	}
 }
 
-// preparedStatementNames is what the pool's connection has prepared, which a statement pgx
-// invalidated is deallocated from before this very read runs
-// (Conn.deallocateInvalidatedCachedStatements).
 func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select name from pg_prepared_statements order by name`)

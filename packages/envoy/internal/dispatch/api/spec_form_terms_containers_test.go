@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// termContainers is each place of formContainers, and a decision block, whose options are the
-// items of a bullet list.
 var termContainers = append(formContainers[:len(formContainers):len(formContainers)], struct {
 	name  string
 	place func(block string) string
@@ -25,11 +23,6 @@ var termContainers = append(formContainers[:len(formContainers):len(formContaine
 	return ":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich definition does the document keep?\n\n" + block + "\n:::"
 }, true})
 
-// clonedSpecFormTree is newSpecFormTree on a clone of the template of key, which holds the tree
-// under ACME-1 and what extend wrote on it, written once in the test binary by a server of the
-// template's own whose setting names ACME-1. That server's stop settles each document its writes
-// left owed, so the template holds no session. options names the row's own server, whose
-// specRoots is ACME-1.
 func clonedSpecFormTree(t *testing.T, key string, options testServerOptions, extend func(t *testing.T, tree specFormTree)) specFormTree {
 	t.Helper()
 	const root, outside = "ACME-1", "ACME-2"
@@ -52,12 +45,8 @@ func clonedSpecFormTree(t *testing.T, key string, options testServerOptions, ext
 	return specFormTree{handler: handler, database: database, deps: deps, root: root, outside: outside}
 }
 
-// leaseListedKey is the issue under the root whose approved spec defines lease in the tree each
-// row of TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest clones.
 const leaseListedKey = "ACME-3"
 
-// leaseListedTree is the tree each row of TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest
-// clones: leaseListedKey, approved, under the root.
 func leaseListedTree(t *testing.T) specFormTree {
 	t.Helper()
 	return clonedSpecFormTree(t, "api spec form tree under ACME-1 whose list holds lease (leaseListedTree)", testServerOptions{specRoots: "ACME-1"}, func(t *testing.T, tree specFormTree) {
@@ -137,7 +126,6 @@ func TestASecondDefinitionIsRefusedInEachPlaceOfEachDocumentOfARequest(t *testin
 						}
 						continue
 					}
-					// A heading of the place's own at its top closes a Terms part of its level.
 					closed := strings.HasPrefix(placed, "## ") && document != "terms.md"
 					want := termLineFinding(document, artifactID, 1, "lease", otherLease, where)
 					if part.underTerms && !closed {
@@ -271,8 +259,6 @@ func TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition(t *t
 	})
 }
 
-// olderUnreadLine is the line that names an older approved version that Dispatch cannot read: it
-// is no source of the list, and it only orders the definitions of its document.
 func olderUnreadLine(document string, version int, issue string) string {
 	return fmt.Sprintf("Dispatch cannot read %s version %d of %s, an older approved version of a document under the root. "+
 		"So the list orders the definitions of that document as if that version held no term.", document, version, issue)
@@ -363,7 +349,6 @@ func TestAnUnreadableOlderApprovedVersionOnlyOrdersTheList(t *testing.T) {
 				}
 				return
 			}
-			// The next version of A: the way out of a latest approved version, which changes nothing here.
 			approveRevisionThrough(t, tree, tree.handler, a, termLine("lease", second), termLine("lease", third), 3)
 			requireNewTermOpens("D defines sirocco", "sirocco")
 		})
@@ -408,16 +393,11 @@ func TestTheWayOutOfTwoUnreadableDocumentsIsAVersionWithNoDefinition(t *testing.
 	requireFormRequestOpened(t, requestFormApproval(t, tree.handler, x.PrimaryArtifactID, nil))
 }
 
-// latestUnreadLine is the whole line that names the latest approved version of a document that
-// Dispatch cannot read: no rule compared its texts, the list of terms can lack its terms, and the
-// way out.
 func latestUnreadLine(document string, version int, issue string) string {
 	return unreadLine(document, version, issue) + " The list of terms can lack the terms of that version. " +
 		"To change that, write a new version of that document and request its approval."
 }
 
-// namesUnread reports whether unread names version of the document whose id is artifactID, with
-// line.
 func namesUnread(unread []specFormUnread, artifactID string, version int, line string) bool {
 	return slices.ContainsFunc(unread, func(each specFormUnread) bool {
 		return each.ArtifactID == artifactID && each.Version == version && each.Line == line
@@ -521,8 +501,8 @@ func TestEachCandidateInputOfTheSecondReaderOnTheRoute(t *testing.T) {
 	approveTermsMd(t, tree, tree.root, termsMd(termLine("session", "One conversation of an agent.")))
 	for _, row := range []struct {
 		name, markdown string
-		want           []string // each finding as "<kind> <node> <rule>"; none: the request opens
-		definitions    int      // the definitions that an opened request read
+		want           []string
+		definitions    int
 	}{
 		{name: "a quote", markdown: "# Spec\n\n> - **session**: One saved process.\n",
 			want: []string{"term_line session term-second-definition"}},

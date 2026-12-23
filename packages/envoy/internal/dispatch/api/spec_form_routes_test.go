@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Dispatch refuses an approval request, and a person's approval, of a covered document whose text
-// breaks the form of The Spec (R49), on every route that opens an approval request or answers one,
-// and a reopen and the repair pass leave such a request resolved rather than open it again. The
-// server's setting names the roots of The Spec (DISPATCH_SPEC_ROOTS); these tests name ACME-1.
-
 // Each of the seven fixture texts of v-form, and each of the two texts of a procedure, on each of
 // the six paths to a person's approval, is refused with its node and rule, and leaves nothing
 // written (requireEveryApprovalRouteRefuses).
@@ -33,8 +28,6 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	for _, fault := range append(slices.Clone(formFaults), procedureFaults...) {
 		t.Run(fault.name, func(t *testing.T) { requireEveryApprovalRouteRefuses(t, tree, fault) })
 	}
-	// The controls of path 6: a reopen opens the broken request again where the form does not
-	// cover it, so a build that left every approval request resolved fails here.
 	fault := formFaults[0]
 	t.Run("path 6 control: the issue stays outside the root", func(t *testing.T) {
 		outside := createFormIssue(t, tree.handler, tree.outside, "Reopened outside the root", fault.document(fault.broken))
@@ -52,16 +45,8 @@ func TestEveryApprovalRouteRefusesABreakOfTheForm(t *testing.T) {
 	})
 }
 
-// requireEveryApprovalRouteRefuses fails t unless the broken text of fault, under the root of
-// tree, is refused with its node and rule on each of the six paths to a person's approval, and
-// leaves nothing written: (1) open a request; (2) hand a moved request back; (3) approve from the
-// header and (4) approve a named version, each with no request open and on a request a new version
-// moved to the broken text; (5) approve from the Inbox, on that moved request and on one opened
-// outside the root and then moved under it; and (6) reopen the issue, which leaves the request
-// resolved with the findings and opens every other ask.
 func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault formFault) {
 	t.Helper()
-	// The broken text in the spec's first version, with no request open: paths 1, 3 and 4.
 	first := createFormIssue(t, tree.handler, tree.root, "Broken at first: "+fault.name, fault.document(fault.broken))
 	awaitSettled(t, tree.database, first.PrimaryArtifactID)
 	before := readFormState(t, tree.database, first.Key)
@@ -72,8 +57,6 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		t.Fatalf("the refused writes on the first version changed %+v to %+v", before, after)
 	}
 
-	// A request on a clean first version, which a new version moves to the broken second: paths 2,
-	// 3, 4 and 5.
 	moved := createFormIssue(t, tree.handler, tree.root, "Broken by an edit: "+fault.name, fault.document(fault.clean))
 	ask := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, moved.PrimaryArtifactID, nil)).Ask.ID
 	fault.revise(t, tree.handler, moved)
@@ -90,7 +73,6 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		t.Fatalf("the moved request = %s, want it still open", got.State)
 	}
 
-	// A request opened while the issue stood outside the root, then moved under it: path 5.
 	reparented := createFormIssue(t, tree.handler, tree.outside, "Moved under the root: "+fault.name, fault.document(fault.broken))
 	opened := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, reparented.PrimaryArtifactID, nil))
 	if opened.SpecForm != nil {
@@ -104,7 +86,6 @@ func requireEveryApprovalRouteRefuses(t *testing.T, tree specFormTree, fault for
 		t.Fatalf("the refused answer changed %+v to %+v", before, after)
 	}
 
-	// The same on a copy that also holds a question, closed and reopened: path 6.
 	reopened := createFormIssue(t, tree.handler, tree.outside, "Reopened under the root: "+fault.name, fault.document(fault.broken))
 	request := requireFormRequestOpened(t, requestFormApproval(t, tree.handler, reopened.PrimaryArtifactID, nil)).Ask.ID
 	question := createSessionAsk(t, tree.handler, reopened.Key, "Which region takes the first wave?")
@@ -137,8 +118,6 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	f := newRepairFixtureFrom(t, 20*time.Millisecond, "ACME-1")
 	tree := seedSpecFormTree(t, f.handler, f.database, f.deps)
 	reopener := repairActor("session-reopener")
-	// repaired opens a request of document under the root, closes the issue, reopens it as a
-	// release older than the restore does, and runs the repair pass once.
 	repaired := func(t *testing.T, name, document string) (formIssue, string, int, IssueAskRepair) {
 		t.Helper()
 		issue := createFormIssue(t, f.handler, tree.outside, "Reopened by an older release: "+name, document)
@@ -185,18 +164,12 @@ func TestTheRepairPassDoesNotOpenABrokenRequestAgain(t *testing.T) {
 	})
 }
 
-// withdrawnRequest is an approval request that a close withdrew and that a reopen of an older
-// release did not restore: its issue, the ask, the sequence of the issue's newest event before
-// the repair, and the actor of the reopen.
 type withdrawnRequest struct {
 	issue, request string
 	seq            int
 	reopener       model.Actor
 }
 
-// withdrawnByAnOlderRelease opens an approval request of a new issue whose spec is document,
-// while the issue stands outside the root of tree, moves the issue under the root, closes it and
-// reopens it as an older release did, without restoring its asks.
 func withdrawnByAnOlderRelease(t *testing.T, f repairFixture, tree specFormTree, document string) withdrawnRequest {
 	t.Helper()
 	issue := createFormIssue(t, f.handler, tree.outside, "Reopened by an older release", document)
@@ -234,7 +207,6 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 			} else if sent = answerFormApproval(t, tree.handler, ask, docs.ApprovalOptionRequestChanges, reason); sent.Code != http.StatusOK {
 				t.Fatalf("answer Request changes: status=%d body=%s, want 200", sent.Code, sent.Body.String())
 			}
-			// The author reads the request's answer.
 			read := readAuthorAsk(t, tree.handler, ask)
 			if read.Answer == nil || !reflect.DeepEqual(read.Answer.Selected, []string{docs.ApprovalOptionRequestChanges}) ||
 				read.Answer.Text == nil || *read.Answer.Text != reason {
@@ -269,7 +241,6 @@ func TestARequestForChangesIsNotGated(t *testing.T) {
 	})
 }
 
-// readAuthorAsk is the ask as its author, the asking agent, reads it.
 func readAuthorAsk(t *testing.T, handler http.Handler, ask string) model.Ask {
 	t.Helper()
 	read := sessionRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask, nil)
@@ -281,7 +252,6 @@ func readAuthorAsk(t *testing.T, handler http.Handler, ask string) model.Ask {
 	}](t, read).Ask
 }
 
-// jsonString is value as a JSON string literal, without its quotes, as a body carries it.
 func jsonString(t *testing.T, value string) string {
 	t.Helper()
 	encoded, err := encodeJSON(value)
@@ -291,8 +261,6 @@ func jsonString(t *testing.T, value string) string {
 	return strings.Trim(string(encoded), `"`)
 }
 
-// twentyFiveWords is the control of v-form: two sentences of 25 words each, on what Dispatch shows
-// the person, which no rule refuses.
 const twentyFiveWords = "Dispatch shows the person each question of each issue that the person follows, with the time of the question and the name of its project. " +
 	"Dispatch shows the person each approval request that waits on the person, with the document, its version and the short summary that its agent wrote."
 
@@ -338,7 +306,6 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 	}
 }
 
-// specFormReadOf is GET /api/v1/artifacts/{id}/spec-form as alice reads it.
 func specFormReadOf(t *testing.T, handler http.Handler, artifactID string) specFormRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/spec-form", nil, "alice")
@@ -348,7 +315,6 @@ func specFormReadOf(t *testing.T, handler http.Handler, artifactID string) specF
 	return decodeBody[specFormRead](t, response)
 }
 
-// requireScope fails t unless read answers scope and root (nil for none).
 func requireScope(t *testing.T, read specFormRead, scope string, root *string) {
 	t.Helper()
 	if read.Scope != scope || !reflect.DeepEqual(read.Root, root) {
@@ -635,10 +601,6 @@ func TestTheGateReadsTheIssuesUnderItsRootAsEveryReader(t *testing.T) {
 	}
 }
 
-// reserveIssueForAuthor seeds the store's node of the issue key reserved for its author, alice
-// (privateNodeAuthor), who approves the documents of the form tests (reviewFormDocument): the rows
-// a write that asked for `author` would store, written straight into the store
-// (graphseedtest.SeedAuthorOnly), since the store's writers take no issue reserved for its author.
 func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	ctx := context.Background()

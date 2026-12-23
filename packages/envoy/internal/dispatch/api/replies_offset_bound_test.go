@@ -18,8 +18,6 @@ import (
 func TestAnOffsetNearTheLargestIntIsNoFaultOfTheRepliesRoute(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// GET /api/v2/me/threads reads the same rows by the same read (readMyReplies), so it takes the
-	// same offsets and answers each the same way.
 	for _, route := range []string{"/api/v1/me/replies", "/api/v2/me/threads"} {
 		for _, offset := range []string{strconv.Itoa(int(^uint(0) >> 1)), "9223372036854775800"} {
 			response := dispatchRequest(t, handler, http.MethodGet, route+"?limit=10&offset="+offset, nil, "alice")

@@ -14,17 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// creatableSpec is the spec both tests below start from: a paragraph of prose, the requirement r1
-// a shaped names, and the ask block a1, which gives no shaped yet. creatableAskOpener is a1's
-// opening line as the spec's markdown reads back, which a write extends with a shaped.
 const (
 	creatableSpec = "The spec opens with prose.\n\n:::requirement{#r1}\nOne.\n:::\n\n" +
 		":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n"
 	creatableAskOpener = `:::ask{#a1 urgency="med" multiple="false"`
 )
 
-// openCreatableSpec creates an issue whose spec is creatableSpec and settles it, which opens the
-// ask a1, and answers the issue, its spec and the ask's id.
 func openCreatableSpec(t *testing.T, handler http.Handler, database *store.Store, documents *docs.Service) (model.Issue, decisionDocument, string) {
 	t.Helper()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -33,8 +28,6 @@ func openCreatableSpec(t *testing.T, handler http.Handler, database *store.Store
 	return issue, readDecisionDocument(t, database, issue.Key, "spec"), blockAskID(t, handler, issue.Key, "a1")
 }
 
-// withAskShaped is the spec's markdown as it reads now, with the ask a1 giving the attribute text
-// shaped.
 func withAskShaped(t *testing.T, handler http.Handler, artifactID, shaped string) string {
 	t.Helper()
 	markdown := documentMarkdown(t, handler, artifactID)
@@ -44,8 +37,6 @@ func withAskShaped(t *testing.T, handler http.Handler, artifactID, shaped string
 	return strings.Replace(markdown, creatableAskOpener, creatableAskOpener+shaped, 1)
 }
 
-// requireTypeSupertag fails unless the node of the block at address, of the type typ, carries
-// typ's own supertag, naming the block and the supertag it found.
 func requireTypeSupertag(t *testing.T, database *store.Store, typ, address string) {
 	t.Helper()
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, address)
@@ -60,8 +51,6 @@ func requireTypeSupertag(t *testing.T, database *store.Store, typ, address strin
 	}
 }
 
-// shapedRowNode is the node the block_refs row of the ask block a1's shaped to the block target
-// names, "" for a column that names none.
 func shapedRowNode(t *testing.T, database *store.Store, artifactID, target string) (kind, address string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -89,8 +78,6 @@ func TestTheNewTypesAreWrittenWithTheirNodesInOneWrite(t *testing.T) {
 	issue, spec, askID := openCreatableSpec(t, handler, database, deps.Docs.(*docs.Service))
 	answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "", nil)
 
-	// One upload by an agent's session: the answered ask gives shaped to r1, and the decision d1,
-	// which shapes r1 too, holds the reading g1.
 	shaped := ` shaped="dispatch://` + issue.Key + `/spec#b-r1"`
 	content := strings.TrimRight(withAskShaped(t, handler, spec.id, shaped), "\n") + "\n\n" +
 		"::::decision{#d1" + shaped + "}\nREST for every service.\n\n" +
@@ -138,10 +125,6 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	askBlock, requirement := spec.address("a1"), spec.address("r1")
 	uploadAs(t, handler, issue.Key, "spec.md", withAskShaped(t, handler, spec.id, ` shaped="dispatch://`+issue.Key+`/spec#b-r1"`), "alice")
 
-	// That upload hung the tie on the ask's node, as this build does. The earlier build's insert
-	// names the block's own node in the row instead, and states the tuple out of that node with the
-	// same time, writer and event, so the seed renames both: the store then holds no shaped tuple
-	// from the ask's node.
 	seed, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the seed: %v", err)
@@ -190,7 +173,6 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 	}
 	event := versionEvent(t, database, spec.id, version.Number)
 
-	// The block node's tuple stands retracted, by the edit's event.
 	for _, tuple := range currentTies(t, database, askBlock, refs.TupleShaped) {
 		t.Fatalf("the shaped tuple from the ask's block node %s to %s still stands after this build's edit", askBlock, tuple.ToID)
 	}
@@ -203,7 +185,6 @@ func TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk(t *testing
 			askBlock, tuplesText(history), requirement, event, version.Number)
 	}
 
-	// The row names the ask's node, and the one tie into the requirement runs from it.
 	if kind, address := shapedRowNode(t, database, spec.id, requirement); kind != graphstore.KindAsk || address != askID {
 		t.Errorf("after this build's edit the block_refs row of a1's shaped names the node (%s, %s), want the ask's node (%s, %s)", kind, address, graphstore.KindAsk, askID)
 	}

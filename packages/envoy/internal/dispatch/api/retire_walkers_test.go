@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// No writer that walks an issue's documents writes into a retired one.
-// Each reads the document's retirement under the document owner's lock, the lock
-// docs.RetireDocument takes (docs' retiredUnderOwnerLock), and skips a document it reads retired:
-// it writes nothing into it, refuses nothing, and goes on with the issue's other documents.
-
 // The decisions step retires an issue's decisions.md once its sections are nodes of the spec
 // (docs.DecisionStep.RestoreAndConvert, docs.RetireDocument), and the issue then closes and
 // reopens. Two issues of the project are converted: one whose spec holds an open
@@ -69,8 +64,6 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 	for _, issue := range issues {
 		issue.version = latestVersion(t, database, issue.decisions).Number
 	}
-	// The closes' and reopens' lines are read from here on: the conversion before them is not
-	// what the test reads.
 	mark := logs.Len()
 
 	for _, issue := range issues {
@@ -99,8 +92,6 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 	}
 }
 
-// loggedSince is the lines of logs written after its first from bytes (logs.Len) that hold
-// substring.
 func loggedSince(logs *storetest.LockedLog, from int, substring string) string {
 	var said strings.Builder
 	for line := range strings.Lines(logs.String()[from:]) {

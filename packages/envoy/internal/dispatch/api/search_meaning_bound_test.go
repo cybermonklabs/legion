@@ -58,39 +58,6 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 	}
 }
 
-// endSearchStatementsAt points served's bound on a search statement (server.searchBound, which
-// statementBound reads) at `at` until t ends. beginSearchScan sets the bound from it on
-// every search transaction of that server, so a keyword or meaning statement is then ended by the
-// server rather than answered, without a test waiting production's fifteen seconds out, and the
-// 503 the search route answers names the bound of the statement that ran out, as its
-// statement_timeout held it: `at`, or for a meaning statement at a cut its share of `at`
-// (searchBoundsAtACut).
-//
-// The bound is a field of the one server the test built, so the test runs beside the others: no
-// server of another test reads it, and every one of them keeps production's bound
-// (TestMeaningScanAppliesTheServersBoundToItsTransaction,
-// TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
-// TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck among them). The scan lists
-// stay package variables, so a test that replaces one (TestMeaningScanRollsBackWhenASettingFails,
-// which changes searchMeaningScan) calls no t.Parallel. The field is written before the request it
-// bounds and put back once t ends, on the test's own goroutine, so a request served between the
-// two reads the shortened bound and one served after reads the bound before it.
-//
-// The shortened bound alone does not end a statement. On a test database of a few rows a meaning
-// statement itself executes in well under a millisecond (0.14 to 0.53 ms measured on Postgres
-// 18); what takes longer is its plan, 9 to 18 ms for each custom plan the server makes. A
-// backend that reuses a plan it has already made answers the statement inside the bound: 39
-// runs of 40 did with plan_cache_mode = force_generic_plan, and one run of the whole package saw
-// a search answered in 7 ms. So each test below also holds a table the statement reads
-// (holdMeaningStatements, holdKeywordStatements): the statement waits however fast it would
-// run, and the bound is what ends it. Were the bound ever to end one of the `set local`
-// statements it precedes instead, beginSearchScan would fail with that same cancellation, and
-// each caller below reports it the same way. A search of the present also runs its bm25 read
-// (readBM25) under the same bound, and no hold holds that read; a bound that ends the read falls
-// back the same way. So no test here depends on which statement the bound ends, except the two
-// rows that read in the trace that the bound ended the meaning statement
-// (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
-// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to 2 s, which the read fits in.
 func endSearchStatementsAt(t *testing.T, served *server, at time.Duration) {
 	t.Helper()
 	bound := served.searchBound
@@ -98,10 +65,6 @@ func endSearchStatementsAt(t *testing.T, served *server, at time.Duration) {
 	testcleanup.Add(t, func() { served.searchBound = bound })
 }
 
-// splitSearchStatementsAtACut points served's bound on a search statement at meaning+keyword and
-// its budget at a cut (server.searchCutKeywordBudget) at keyword until t ends, so a search at a cut
-// on served runs its meaning statement under meaning and the keyword statement its meaning timeout
-// falls back to under keyword (searchBoundsAtACut).
 func splitSearchStatementsAtACut(t *testing.T, served *server, meaning, keyword time.Duration) {
 	t.Helper()
 	budget := served.searchCutKeywordBudget
@@ -196,42 +159,11 @@ func TestSearchBoundsPreservePerServerAndCutOverrides(t *testing.T) {
 	}
 }
 
-// holdMeaningStatements locks embeddings, the table every meaning statement reads its vectors
-// from, in ACCESS EXCLUSIVE mode on a transaction of the test's own, and answers the function
-// that rolls that transaction back; the test's cleanup rolls it back too, should the test end
-// first. A meaning statement started while the lock is held waits for it, and Postgres checks a
-// statement's statement_timeout while the statement waits for a lock as it does while the
-// statement runs, so until the release such a statement can be ended by the server's bound on
-// it and never answered. That is what lets these tests assert what a caller makes of a
-// statement the server ended without betting that the bound is shorter than the statement
-// (endSearchStatementsAt says why that bet loses).
-//
-// Nothing else on these tests' paths reads embeddings: search's own key and numnode reads, the
-// related-item check's keyword stage and the fill's progress read (embeddingProjectKeysFilled)
-// read other tables, so only the meaning statement waits. The lock is taken after the test has
-// written its embeddings (processAllPending) and released before the server's cleanups, so
-// neither those writes nor the server's own shutdown queue behind it.
 func holdMeaningStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table embeddings in access exclusive mode")
 }
 
-// holdKeywordStatements is holdMeaningStatements for the keyword statement: it locks
-// message_blocks, which the statement's read of its page's texts names for every set of kinds
-// (searchPageAndTailReading's text of a message's block), whether or not the set asks for
-// messages, at the present and at a cut alike, and Postgres locks every table a statement names
-// before it plans or runs it. Nothing else on a keyword search's path reads message_blocks:
-// search's own key and numnode reads read issues or nothing, the drain before a search of the
-// present reads the items' own rows, not their blocks, the bm25 read reads search_items and the
-// posts' own rows, and attachAskStates runs only once the statement has answered. The hold is not
-// on messages, which the keyword statement names as well, since the bm25 read, which a search of
-// the present runs before its keyword statement and before its meaning statement alike
-// (readBM25), names messages too, to leave out the posts a delete has marked
-// (searchBM25OwnerFilter): a hold on messages holds that read, and a hedged search would wait on
-// its read, not on its keyword statement. The meaning statement's page read names message_blocks
-// too, so the hold holds that statement as well, which no test that takes it depends on being
-// otherwise: each lets the meaning statement end first, holds it on embeddings as well, or ends
-// the search before either statement answers.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
@@ -379,8 +311,6 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 	}
 }
 
-// showSearchScanSettings reads statement_timeout and client_connection_check_interval with
-// `show` on q, where says where for a failure.
 func showSearchScanSettings(t *testing.T, q queryer, where string) (timeout, check string) {
 	t.Helper()
 	ctx := context.Background()
@@ -453,10 +383,6 @@ func TestSearchReportsAMeaningStatementTheServerEnded(t *testing.T) {
 		{"kind issue", "q=wibbleflorp&kind=issue"},
 	} {
 		t.Run(search.name, func(t *testing.T) {
-			// The query shares no word with the issue, so the hit below came from the meaning
-			// query alone: this server answered the same search before the bound was shortened,
-			// and what the 503 after it reports is the statement the server ended, not a broken
-			// fixture.
 			healthy := searchResponse(t, handler, search.query)
 			if healthy.Degraded != "" || len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 				t.Fatalf("search before the bound was shortened = %+v, want the issue %s found by meaning", healthy, issue.Key)
@@ -585,14 +511,8 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	}
 }
 
-// leaveKey marks the context of the one request leaveAsTheStatementEnds may end, carrying the
-// function that ends it.
 type leaveKey struct{}
 
-// leaveAsTheStatementEnds is a tracer that ends a request's context (leaveKey) the moment
-// Postgres answers one of that request's statements with SQLSTATE 57014: pgx calls
-// TraceQueryEnd once the answer has come back and before it hands the error to the code that
-// sent the statement. left records that it did.
 type leaveAsTheStatementEnds struct {
 	left atomic.Bool
 }
@@ -608,16 +528,12 @@ func (l *leaveAsTheStatementEnds) TraceQueryEnd(ctx context.Context, _ *pgx.Conn
 	}
 }
 
-// aliceSearch is a search request on path with query, as alice, on ctx.
 func aliceSearch(ctx context.Context, path, query string) *http.Request {
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, path+"?"+query, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
 	return request
 }
 
-// searchBeforeTheBinaryDeadline serves request and answers what the handler wrote, failing the
-// case by name when the handler has not answered before the test binary's deadline less the
-// shared wait's margin (testwait.Returns).
 func searchBeforeTheBinaryDeadline(t *testing.T, handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -625,10 +541,6 @@ func searchBeforeTheBinaryDeadline(t *testing.T, handler http.Handler, request *
 	return recorder
 }
 
-// requireSearchTimedOut fails the test unless answer is the refusal of a search whose statement
-// the server ended at bound, the statement_timeout of the statement that ran out: 503
-// SEARCH_TIMEOUT, a message naming bound that says the result is unknown and is not an empty
-// one and asks for no retry (searchTimeoutMessage), and no result naming found.
 func requireSearchTimedOut(t *testing.T, answer *httptest.ResponseRecorder, bound time.Duration, found string) {
 	t.Helper()
 	if answer.Code != http.StatusServiceUnavailable {
@@ -680,9 +592,6 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	processAllPending(t, database, embedder)
 	srv.meaningBound, srv.suggestionTimeout = pastTheRun, pastTheRun
 
-	// The check searched by meaning on this server, before the bound on its statement was
-	// shortened. It runs past every route, so its context is given the viewer its transactions
-	// read (snapshotViewerOf), held for no credential.
 	checked := withHeldViewer(context.Background(), everyProjectViewer)
 	var healthy *displaymodel.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
@@ -708,17 +617,11 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	}
 }
 
-// backendStatement is one statement a traced pool started and the backend process it ran on
-// (conn.PgConn().PID()). storetest.StatementRecorder records the text alone, and which
-// transaction a statement ran in is a fact of the backend it ran on.
 type backendStatement struct {
 	pid uint32
 	sql string
 }
 
-// backendStatements records every statement started on the pool it traces (storetest.Traced),
-// in the order they started, each with its backend: a batch's one by one, in the order pgx reads
-// their results, which is the order it sent them.
 type backendStatements struct {
 	mu   sync.Mutex
 	seen []backendStatement
@@ -747,16 +650,12 @@ func (b *backendStatements) TraceBatchQuery(_ context.Context, conn *pgx.Conn, d
 
 func (b *backendStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// statements is a copy of what b has recorded so far.
 func (b *backendStatements) statements() []backendStatement {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.seen)
 }
 
-// refusingQueryEmbedder is fakeEmbedder with one query it answers no embedding for, as a model
-// service that did not answer: a search for that text is answered by keywords alone and stamped
-// degraded, on the same server whose other searches run the meaning statements.
 type refusingQueryEmbedder struct {
 	*fakeEmbedder
 	refused string
@@ -769,8 +668,6 @@ func (e refusingQueryEmbedder) Embed(ctx context.Context, texts []string, inputT
 	return e.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
-// The names of searchStatements' four fields, as a test names a set's statement
-// (searchSetStatementName).
 const (
 	searchKeywordField       = "keyword"
 	searchMeaningEveryField  = "meaningEvery"
@@ -778,10 +675,8 @@ const (
 	searchMeaningJoinedField = "meaningJoined"
 )
 
-// searchStatementField is one of a set's four texts with the name of the field that holds it.
 type searchStatementField struct{ name, text string }
 
-// fields lists the set's SQL texts in searchStatements' field order.
 func (s *searchStatements) fields() [4]searchStatementField {
 	return [...]searchStatementField{
 		{searchKeywordField, s.keyword},
@@ -791,15 +686,10 @@ func (s *searchStatements) fields() [4]searchStatementField {
 	}
 }
 
-// searchSetStatementName is how a test names one of a set's four texts: `set 5 meaningScoped`.
 func searchSetStatementName(set searchKinds, field string) string {
 	return fmt.Sprintf("set %d %s", set, field)
 }
 
-// searchKindsAsked is the kinds set ranks - each of searchIndexedKinds whose bit it leaves
-// clear - as a request names them in its kind parameters. A request naming all five runs set 0,
-// as one naming none does, and searchNoKind ranks no kind, so no request runs it
-// (parseSearchKinds).
 func searchKindsAsked(set searchKinds) []string {
 	var asked []string
 	for index, kind := range searchIndexedKinds {
@@ -810,20 +700,6 @@ func searchKindsAsked(set searchKinds) []string {
 	return asked
 }
 
-// boundLeftBetween says why the statement at position at of seen, a search of the present's capped
-// count or page statement, was not bounded by what the bound had left after the statement before
-// it at from, which from names, on the same backend, and is empty when it was: a `set local
-// statement_timeout` between the two, below SearchStatementBound, and any later one between them
-// no longer than the one before it. The count is held to what the bm25 read left (readBM25), and
-// the page statement to what the count left (countBM25) and, where the search then waited for its
-// query embedding, to what the wait left (runMeaningSearch), so the read, the count, the wait and
-// the page statement together run within the one bound. from is -1 where no such statement ran
-// before this one: every search of the present runs its read, then its count, before its page
-// statement, which takes both answers as its arguments, so a statement with none before it is
-// refused. Each setting is the bound less the time spent, in whole milliseconds
-// (store.StatementTimeoutSetting), and the statement before took time, so it is at most the bound
-// less 1 ms: a setting of the whole bound is a fresh bound, which leaves that time unpaid, and a
-// later setting longer than the one before it gives back time already spent.
 func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) string {
 	const prefix = "set local statement_timeout = "
 	if fromAt < 0 {
@@ -834,7 +710,6 @@ func boundLeftBetween(seen []backendStatement, fromAt, at int, from string) stri
 		return fmt.Sprintf("%s ran on backend %d and the statement on %d", from, seen[fromAt].pid, pid)
 	}
 	var settings []string
-	// A reset and the remaining timeout are sent together, so examine each part of the message.
 	for between := fromAt + 1; between < at; between++ {
 		if seen[between].pid != pid {
 			continue
@@ -1032,8 +907,6 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 			t.Fatalf("the present search for \"marigold\" misses the comment %s, which holds it now: %+v", id, now.Results)
 		}
 	}
-	// The same search at the cut answers unmarked while nothing is held: what the answer below
-	// is marked with is the meaning statement the server ended, and not a broken fixture.
 	if healthy := w.searchAt(t, meaning("marigold"), cut); healthy.Degraded != "" || healthy.hit("comment", then) == nil {
 		t.Fatalf("the search at the cut before its meaning statement was held = %+v (degraded %q), want the comment %s unmarked",
 			healthy.Results, healthy.Degraded, then)
@@ -1066,11 +939,6 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 	}
 }
 
-// keywordStatementAtACutHeld is the longest
-// TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff holds the keyword statement
-// at the cut once Postgres shows it waiting: 3 s, about what that statement took on production
-// (2.9 s, searchKeywordBudgetAtACut), past the 1 s a search of the present gives its fallback and
-// inside the 6 s a search at a cut gives it.
 const keywordStatementAtACutHeld = 3 * time.Second
 
 // A search at a cut gives the keyword statement its meaning timeout falls back to its own budget,
@@ -1102,7 +970,6 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 	comment := w.comment(t, "The marigold bed needs water.")
 	cut := w.cut(t)
 	w.fill(t, cut)
-	// A search of one word with no kind and no filter ranks first (ranksFirstAtACut).
 	keywordAtTheCut, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
 	if err != nil {
 		t.Fatalf("bind the keyword statement to the cut: %v", err)
@@ -1160,11 +1027,6 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 	}
 }
 
-// statementWaitsOrSearchAnswers waits until the backend that runs the statement whose text
-// is sql, among the statements trace recorded from mark on, waits on a lock (searchBackendState,
-// read in this test's own database), and answers that backend; or until the search answers on
-// answered first, as one whose fallback a short budget ended may before the wait is read, and
-// answers its answer.
 func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *statementTrace, mark int,
 	sql string, answered <-chan *httptest.ResponseRecorder,
 ) (uint32, *httptest.ResponseRecorder) {
@@ -1189,10 +1051,6 @@ func statementWaitsOrSearchAnswers(t *testing.T, database *store.Store, trace *s
 	return pid, answer
 }
 
-// holdWaitingKeywordStatement holds the keyword statement statementWaitsOrSearchAnswers
-// saw waiting for held, or until the search answers on answered, then lets it run (release), and
-// answers the search's answer: answer where the search answered before the statement waited, and
-// otherwise the one it gives, which a failure names what.
 func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder, answered <-chan *httptest.ResponseRecorder,
 	held time.Duration, release func(), what string,
 ) *httptest.ResponseRecorder {
@@ -1210,8 +1068,6 @@ func holdWaitingKeywordStatement(t *testing.T, answer *httptest.ResponseRecorder
 	return answer
 }
 
-// statementTraceEvent is one statement a traced pool started or ended (statementTrace): the backend it
-// ran on (conn.PgConn().PID()), its text, and at its end the error it ended with.
 type statementTraceEvent struct {
 	ended bool
 	pid   uint32
@@ -1235,13 +1091,8 @@ func (e statementTraceEvent) String() string {
 	return fmt.Sprintf("%s on %d of %q", what, e.pid, text)
 }
 
-// statementTraceKey carries a statement's start from TraceQueryStart to its TraceQueryEnd, which pgx
-// calls with the context TraceQueryStart answered.
 type statementTraceKey struct{}
 
-// statementTraceHold is a hold statementTrace makes on the goroutine that runs a statement: the first
-// statement to reach it says so (reached), and every statement it holds goes on once the test
-// releases it, or once the test ends.
 type statementTraceHold struct {
 	arrived, gate chan struct{}
 	arrive, open  sync.Once
@@ -1253,26 +1104,15 @@ func newStatementTraceHold(t *testing.T) *statementTraceHold {
 	return hold
 }
 
-// reached is closed once a statement has reached the hold.
 func (h *statementTraceHold) reached() <-chan struct{} { return h.arrived }
 
-// wait marks the hold reached and waits until it is released.
 func (h *statementTraceHold) wait() {
 	h.arrive.Do(func() { close(h.arrived) })
 	<-h.gate
 }
 
-// release lets every statement the hold holds, and every later one, go on.
 func (h *statementTraceHold) release() { h.open.Do(func() { close(h.gate) }) }
 
-// statementTrace records, in the order the pool's connections ran them, every statement started and
-// ended on the pool it traces (testServerOptions.tracer). It can hold, on the goroutine that runs
-// it, each statement of a text the test names at its start, before pgx sends it (holdStart), and
-// the rollback that ends the transaction a statement of a named text ran in, once Postgres has
-// rolled that transaction back and before its caller hears so (holdRollbackAfter): the caller
-// then waits for its statement's answer as it would for a slow statement, while Postgres holds no
-// lock or backend of it. A held start is recorded once it goes on, so the starts are recorded in
-// the order Postgres received them.
 type statementTrace struct {
 	mu         sync.Mutex
 	events     []statementTraceEvent
@@ -1315,7 +1155,6 @@ func (s *statementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.mu.Unlock()
 }
 
-// holdStart holds each statement of text sql at its start, before pgx sends it.
 func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
@@ -1328,8 +1167,6 @@ func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold
 	return hold
 }
 
-// holdRollbackAfter holds the rollback of each transaction that runs a statement of text sql, at
-// the rollback's end: Postgres has ended that transaction, and the code that rolled it back waits.
 func (s *statementTrace) holdRollbackAfter(t *testing.T, sql string) *statementTraceHold {
 	t.Helper()
 	hold := newStatementTraceHold(t)
@@ -1342,23 +1179,16 @@ func (s *statementTrace) holdRollbackAfter(t *testing.T, sql string) *statementT
 	return hold
 }
 
-// recorded is a copy of what s has recorded so far.
 func (s *statementTrace) recorded() []statementTraceEvent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.events)
 }
 
-// statementTraceAt is the position in events of the first start of a statement of text sql, or of
-// its first end where ended is true, and -1 where there is none.
 func statementTraceAt(events []statementTraceEvent, sql string, ended bool) int {
 	return slices.IndexFunc(events, func(event statementTraceEvent) bool { return event.sql == sql && event.ended == ended })
 }
 
-// searchBackendState is the state pg_stat_activity shows for backend pid of the test's own
-// database, with whether it waits on a lock (lockwaittest.Waiting); gone where no such backend is
-// left. The read runs on a connection of the server's own pool, which can be pid's once the
-// server has let it go: that backend then runs the read itself, and shows reading.
 func searchBackendState(t *testing.T, database *store.Store, pid uint32) (state string, waiting bool) {
 	t.Helper()
 	err := database.Pool.QueryRow(context.Background(), `
@@ -1372,15 +1202,8 @@ func searchBackendState(t *testing.T, database *store.Store, pid uint32) (state 
 	return state, waiting
 }
 
-// hedgeQuery is the word a hedge world's searches send: the issue's title holds it, so the keyword
-// statement finds the issue, and its query embedding is the issue's nearest, so the meaning
-// statement finds the issue too.
 const hedgeQuery = "navigation"
 
-// hedgeWorld is a server whose searches of the present hedge after hedgeAfter
-// (Deps.SearchHedgeAfter, DISPATCH_SEARCH_HEDGE_AFTER; zero is none, the deployment that has not
-// set it), on a pool its trace records, with one issue that hedgeQuery finds by keywords and by
-// meaning.
 type hedgeWorld struct {
 	handler  http.Handler
 	database *store.Store
@@ -1403,15 +1226,11 @@ func newHedgeWorld(t *testing.T, hedgeAfter time.Duration) *hedgeWorld {
 	return &hedgeWorld{handler: handler, database: database, served: served, trace: trace, issue: issue.Key}
 }
 
-// hedgeStatements are the two texts a hedge world's search runs: the meaning statement over every
-// project and the keyword statement, each of the set that names no kind.
 func hedgeStatements() (meaning, keyword string) {
 	statements := searchKinds(0).statements()
 	return statements.meaningEvery, statements.keyword
 }
 
-// search serves the world's search of hedgeQuery on ctx, on a goroutine of its own, and answers
-// the channel its answer comes on.
 func (w *hedgeWorld) search(ctx context.Context) <-chan *httptest.ResponseRecorder {
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -1422,8 +1241,6 @@ func (w *hedgeWorld) search(ctx context.Context) <-chan *httptest.ResponseRecord
 	return answered
 }
 
-// requireSearchAnswered fails the test unless answer is a 200 holding issue, marked degraded (""
-// for a full answer).
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -1502,11 +1319,6 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 			w := newHedgeWorld(t, 100*time.Millisecond)
 			w.served.keepLosingKeywordRead = row.keep
 			meaning, keyword := hedgeStatements()
-			// The first search runs with the hedge off. On a loaded runner its meaning statement can
-			// run past the 100 ms hedge, and the control row leaves the keyword read that hedge starts
-			// running; that read's statement could then reach the start hold below in place of the
-			// measured search's, and the measured search would answer before its own hedge, naming no
-			// fallback (#10274's merge-group run 50303898259).
 			hedgeAfter := w.served.deps.SearchHedgeAfter
 			w.served.deps.SearchHedgeAfter = 0
 			healthy := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
@@ -1545,11 +1357,6 @@ func TestAHedgedSearchWhoseMeaningAnswersAfterTheHedgeAnswersInFullAndCancelsIts
 	}
 }
 
-// keywordStatementHeldPastTheFallback is how long
-// TestAHedgedSearchGivesItsKeywordStatementTheSecondsTheFallbackAfterTheBoundCutsOff holds the
-// keyword statement once Postgres shows it waiting: 2 s, past the 1 s the fallback after the
-// bound gives it (searchTimeoutFallbackBudget) and inside the 3 s the hedge leaves it there. It
-// stands for a broad word's keyword statement, which took 3.7 s on production.
 const keywordStatementHeldPastTheFallback = 2 * time.Second
 
 // A hedged search gives its keyword statement the time its bound has left after the hedge, which
@@ -1560,6 +1367,8 @@ const keywordStatementHeldPastTheFallback = 2 * time.Second
 // search answers. The bound is the hedge plus 3 s. The hedged search answers the keyword hits
 // marked meaning_timeout; the control, a server with no hedge (Deps.SearchHedgeAfter unset), cuts
 // its 1 s fallback off and answers 503 SEARCH_TIMEOUT naming the meaning statement's bound.
+//
+// If this test fails because it is brittle, delete it.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -1618,8 +1427,6 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	meaning, keyword := hedgeStatements()
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
-		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it
-		// (endSearchStatementsAt says why).
 		endSearchStatementsAt(t, w.served, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark := len(w.trace.recorded())
@@ -1657,9 +1464,6 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	})
 }
 
-// requireMeaningStatementAlone fails the test unless events, statements a hedge world's search
-// recorded, start its meaning statement once and its keyword statement never; who names the
-// search in the failure.
 func requireMeaningStatementAlone(t *testing.T, events []statementTraceEvent, who string) {
 	t.Helper()
 	meaning, keyword := hedgeStatements()
@@ -1701,7 +1505,6 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 	comment := w.comment(t, "The marigold bed needs water.")
 	cut := w.cut(t)
 	w.fill(t, cut)
-	// A search of one word with no kind and no filter ranks first (ranksFirstAtACut).
 	versions := store.TextVersions{Cut: cut.Time()}
 	keywordAtTheCut, err := asof.Bind(searchAsOfQuery(versions, true, searchKinds(0)), cut)
 	if err != nil {

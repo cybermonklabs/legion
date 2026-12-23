@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// issueLabels is the issue key's labels as stored.
 func issueLabels(t *testing.T, database *store.Store, key string) []string {
 	t.Helper()
 	var labels []string

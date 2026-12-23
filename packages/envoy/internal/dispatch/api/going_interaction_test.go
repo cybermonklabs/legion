@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// runWritesSeen installs, in the test's own database, a trigger on going_requests and on
-// going_events that records, as each row is inserted, what the store holds of that row's run at
-// that moment and the id of the transaction inserting it: for a run's row, whether its
-// interaction node, its authored_by tuple and that tuple's author node are there; for a frame's
-// row, whether the frame value of its sequence is there. So a row written before its node or its
-// value reads false, and one written in another transaction reads another id.
 func runWritesSeen(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -58,9 +52,6 @@ func runWritesSeen(t *testing.T, database *store.Store) {
 	}
 }
 
-// writtenBy is the 32-bit id of the transaction that wrote the one row of table that where
-// selects, as its xmin holds it, against which txid_current(), the epoch-extended id the trigger
-// records, is read modulo 2^32.
 func writtenBy(t *testing.T, database *store.Store, what, table, where string, args ...any) int64 {
 	t.Helper()
 	var xid int64
@@ -70,7 +61,6 @@ func writtenBy(t *testing.T, database *store.Store, what, table, where string, a
 	return xid
 }
 
-// frameValue is one frame value tuple of a run, decoded as graphstore.FrameValueSQL writes it.
 type frameValue struct {
 	Sequence int             `json:"sequence"`
 	Name     string          `json:"name"`
@@ -78,8 +68,6 @@ type frameValue struct {
 	who      model.Actor
 }
 
-// runFrameValues is every frame value of the run's interaction node, in the order they were
-// appended.
 func runFrameValues(t *testing.T, database *store.Store, run string) []frameValue {
 	t.Helper()
 	tuples, err := graphstore.History(context.Background(), database.Pool, graphstore.KindInteraction, run, graphstore.AttributeFrame)
@@ -98,9 +86,6 @@ func runFrameValues(t *testing.T, database *store.Store, run string) []frameValu
 	return values
 }
 
-// requireFramesHeldAsValues fails unless every going_events row of the run is held by exactly one
-// frame value of its interaction node at the same sequence, with the same name and the same data,
-// stated by the frame writer, and no value names a sequence no row holds.
 func requireFramesHeldAsValues(t *testing.T, database *store.Store, run string, want int) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -236,8 +221,6 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	}
 	requireFramesHeldAsValues(t, rig.database, run.ID, 3)
 
-	// The node is the run as its row holds it: its made_by the row's author, its words, its
-	// ends_at and its project, reserved for its author and live.
 	node, held, err := graphstore.ReadNode[graphstore.InteractionAttributes](ctx, rig.database.Pool, graphstore.KindInteraction, run.ID)
 	if err != nil || !held {
 		t.Fatalf("read the run's interaction node: held %t, %v", held, err)
@@ -424,7 +407,6 @@ func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 		t.Fatalf("the asker's person node: held %t, %v", held, err)
 	}
 	requireFramesHeldAsValues(t, rig.database, id, 2)
-	// The run is read as any run is: by the credential that asked it.
 	if _, found, err := refs.Node(ctx, pool, model.Actor{Kind: "user", ID: "older-pod-asker@example.com"}, graphstore.KindInteraction, id, true); err != nil || !found {
 		t.Fatalf("the asker reads the run the older pod recorded: found %t, %v", found, err)
 	}

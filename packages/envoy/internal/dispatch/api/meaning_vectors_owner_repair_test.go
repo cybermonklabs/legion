@@ -20,7 +20,6 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 		on conflict (kind,id) do update set embedding=excluded.embedding, model=excluded.model, embedded_at=excluded.embedded_at`)
 	seedExec(t, database, "clear creation repair", `delete from meaning_vectors_owner_repairs`)
 	seedExec(t, database, "move issue", `update issues set project_key='MVTO' where key='MVFROM-1'`)
-	// The queued move leaves the vector in the old project until the pass runs.
 	var oldRows, pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors where project_key='MVFROM' and kind='issue' and id='MVFROM-1'`).Scan(&oldRows); err != nil || oldRows != 1 {
 		t.Fatalf("control: stale vectors = %d, error %v; want 1", oldRows, err)

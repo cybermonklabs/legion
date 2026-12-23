@@ -226,7 +226,6 @@ func TestPutProjectDefaultAssigneeNamesTheMovedLogins(t *testing.T) {
 		return logins
 	}
 
-	// CORE defaults to alice, who created it, so this write moves her questions to bob.
 	putDefaultAssignee(t, handler, "CORE", "bob")
 	if want := []string{"alice", "bob"}; !slices.Equal(namedLogins(t), want) {
 		t.Fatalf("the move's thread_logins = %#v, want %#v", namedLogins(t), want)

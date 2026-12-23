@@ -1,34 +1,5 @@
 package api
 
-// The tests of INFRA-4799's R8 that walk Dispatch's whole route table. The cases of
-// private_project_writes_test.go name the write checks one by one. These walk every mutating route
-// whose declaration states the class scopeProject (routeDecl.WriteClass), whichever object its
-// path names (an issue, a project, a document, an ask, a comment, a message or a check result),
-// and send each as a broker token that names one project:
-//
-//   - at an object of another project that is public: the answer is never 403 PROJECT_SCOPE, which
-//     is what a credential that names no project gets at such an object too (R8's first sentence,
-//     for every route);
-//   - at an object of a private project that the token does not name: the answer is the answer to
-//     the same write at an object that does not exist, in status and code, never a 2xx, and nothing
-//     is written; and the same write by a token that names the private project is never 403
-//     PROJECT_SCOPE.
-//
-// Each route but a project route is sent objects of its own, of the one kind its path names, so a
-// write that deletes one leaves every other route its own. The project routes share one object,
-// the project, since its key is the object their path names: in the walk at a public project they
-// all write PUB, which holds every other route's objects too. The project check reads of a project
-// only whether it exists and whether it is private, and no route's write changes either: no route
-// deletes a project or calls access.SetVisibility, the only Go function that writes a project's
-// visibility, and each walk sends every route an empty JSON body. So the routes run beside each
-// other: in the walk at a public project, every route on the one server; in the walk at a private
-// project, whose check that nothing is written counts whole tables, each kind of object on a
-// server of its own, its routes one after another. A route that needs the person scope answers a
-// broker token OAUTH_SCOPE_REQUIRED before the project check reads anything, for a missing object
-// as for a held one. The walk at a private project counts those routes and holds them to one
-// answer all the same; the walk at a public project sends each route at a missing object first,
-// and files nothing for a route that answers so.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -48,11 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// sweepKinds are the kinds of object a route's path can name first, each as the path's first
-// segment after /api/v1/ spells it.
 var sweepKinds = []string{"issues", "projects", "artifacts", "asks", "comments", "messages", "results"}
 
-// sweepKind is the kind of object pattern names first, or "" for a kind the walk does not know.
 func sweepKind(pattern string) string {
 	kind, _, _ := strings.Cut(strings.TrimPrefix(pattern, "/api/v1/"), "/")
 	if !slices.Contains(sweepKinds, kind) {
@@ -63,14 +31,6 @@ func sweepKind(pattern string) string {
 
 var sweepCounter atomic.Int64
 
-// sweepMake files, with the person's own credential, the objects of project that a route whose
-// path names kind reads, and answers the ids of those of kind, each an object the route is sent
-// at. A route reads only the objects its path names, so each kind files what those rest on and
-// nothing more: an issue route an issue; a project route nothing, since the project's key is the
-// object; a document route an issue document and a project document; an ask route and a comment
-// route one on an issue and one anchored in a project document; a message route one on an issue;
-// and a results route two results, with the issues and the Verification documents they are
-// recorded on and against.
 func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []string {
 	t.Helper()
 	created := func(what string, response *httptest.ResponseRecorder) string {
@@ -94,8 +54,6 @@ func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []st
 		t.Helper()
 		return rig.issue(t, project, "A sweep issue", map[string]any{"spec": "# Spec"})
 	}
-	// Each project document takes a name of its own, so its slug is design-notes-<n>: none is
-	// design-notes, the slug every {slug} of the walk names.
 	projectDocument := func() model.Artifact {
 		t.Helper()
 		return createProjectDocument(t, rig.handler, project, fmt.Sprintf("Design notes %d", sweepCounter.Add(1)), "# Design notes\n")
@@ -127,9 +85,6 @@ func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []st
 		issue := fileIssue()
 		return []string{created("message on the issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note."}))}
 	case "results":
-		// A result recorded on the project's own issue, and a result recorded on an issue of the
-		// project against the check of an issue of the token's project above it, whose project is
-		// not the project of the issue that the result was recorded on.
 		issue := fileIssue()
 		uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 		holder := rig.issue(t, brokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
@@ -143,11 +98,6 @@ func (rig *privateProjectRig) sweepMake(t *testing.T, project, kind string) []st
 
 var sweepWildcard = regexp.MustCompile(`\{([a-z_]+)\}`)
 
-// sweepPath is pattern at the object id of the kind its path names. Its first wildcard is that
-// object. Each other wildcard takes a value of its own, which names no object the walk files but
-// for {number}, the first version every document has: no document's slug is design-notes
-// (projectDocument in sweepMake), and the documents an artifact route is sent at hold no block k1,
-// which only a Verification document of a results route holds.
 func sweepPath(pattern, id string) string {
 	first := true
 	return sweepWildcard.ReplaceAllStringFunc(pattern, func(wildcard string) string {
@@ -173,8 +123,6 @@ func sweepPath(pattern, id string) string {
 	})
 }
 
-// sweepMissing is the path of pattern at an object of kind, the kind its path names, that does not
-// exist. It needs no object filed, so a route can be sent there before the walk files its objects.
 func sweepMissing(pattern, kind string) string {
 	switch kind {
 	case "issues":
@@ -185,7 +133,6 @@ func sweepMissing(pattern, kind string) string {
 	return sweepPath(pattern, uuid.NewString())
 }
 
-// sweepHeld is the path of pattern at each object of ids.
 func sweepHeld(pattern string, ids []string) []string {
 	held := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -194,14 +141,11 @@ func sweepHeld(pattern string, ids []string) []string {
 	return held
 }
 
-// sweepAnswer is the status and the code of one answer.
 type sweepAnswer struct {
 	status int
 	code   string
 }
 
-// sweepSend is the answer to the write of method to path under token. A route that Dispatch does
-// not mount (a test hook of a build that mounts none) answers its router's plain 404.
 func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string) sweepAnswer {
 	t.Helper()
 	response := rig.send(t, token, method, path, map[string]any{})
@@ -219,8 +163,6 @@ func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string
 	return sweepAnswer{response.Code, code}
 }
 
-// projectWriteRoutes is every mutating route that writes an object belonging to one project, by "<method>
-// <pattern>".
 func projectWriteRoutes() []string {
 	var routes []string
 	for _, route := range routeRegistry {
@@ -243,8 +185,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PUB", "name": "PUB"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
-	// The routes run beside each other on the one server, each at objects of its own, so the
-	// counts are read once the group has returned, when every route has.
 	var reached, routes atomic.Int64
 	t.Run("each route", func(t *testing.T) {
 		for _, route := range projectWriteRoutes() {
@@ -255,8 +195,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 				if kind == "" {
 					return
 				}
-				// The object that does not exist needs nothing filed, so the walk sends it first
-				// and files no objects for a route that it leaves there.
 				absent := rig.sweepSend(t, scopedToken, method, sweepMissing(pattern, kind))
 				if absent.code == "OAUTH_SCOPE_REQUIRED" || absent.code == "NOT_JSON" {
 					return
@@ -297,9 +235,6 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 		byKind[kind] = append(byKind[kind], route)
 	}
 	storetest.SkipWithoutDatabase(t)
-	// written counts whole tables, so no two routes of one server may write at once: each kind of
-	// object has a server of its own, whose routes run one after another, and the kinds run beside
-	// each other. The counts are read once the group has returned, when every kind has.
 	var refused, routes atomic.Int64
 	t.Run("each kind", func(t *testing.T) {
 		for _, kind := range sweepKinds {
@@ -312,8 +247,6 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 					missing       string
 				}
 				var filed []objects
-				// The objects are filed while PRIV is public, so that each write below meets
-				// objects that exist, then PRIV is made private.
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
 					held := sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind))
@@ -344,9 +277,6 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 						t.Errorf("%s changed %s to %s for a token that does not name the private project", set.route, before, after)
 					}
 				}
-				// The token that names PRIV is sent at objects filed once PRIV is private, and
-				// sweepMake fails on any answer but 201, so this also holds that a person files
-				// each kind of object in a private project.
 				for _, route := range byKind[kind] {
 					method, pattern, _ := strings.Cut(route, " ")
 					for _, path := range sweepHeld(pattern, rig.sweepMake(t, privateTestProject, kind)) {
@@ -367,7 +297,6 @@ func TestEveryProjectRouteAnswersAPrivateProjectsObjectAsAMissingOne(t *testing.
 	}
 }
 
-// foreignKeys is the keys that an answer's issues list names.
 func foreignKeys[T any](issues []T, key func(T) string) []string {
 	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {

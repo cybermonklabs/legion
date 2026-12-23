@@ -19,13 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// roleDocumentSpec is the spec of an issue whose role documents the test stores: one requirement,
-// which the plan task of the plan's Markdown serves.
 const roleDocumentSpec = ":::requirement{#r1}\nA plan is always a document.\n:::\n"
 
-// roleArtifactRead is what the test reads of an artifact on either version: the upload's answer
-// carries it as its artifact, and GET /api/v1/artifacts/{id} and GET /api/v2/artifacts/{id} answer
-// it at the top level.
 type roleArtifactRead struct {
 	ID   string `json:"id"`
 	Kind string `json:"kind"`
@@ -49,9 +44,7 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			api := "/api/" + version
-			// With a file store the refusal is made before the object is written
 			// (refuseUploadBeforeItsObject), and with none by the upload's transaction
-			// (storeArtifact): the two refuse alike.
 			t.Run("a file or an image under a role's name is refused, with a file store", func(t *testing.T) {
 				refuseFilesUnderRoleNames(t, api, filestest.NewMemory())
 			})
@@ -69,10 +62,6 @@ func TestARolesDocumentIsAlwaysADocument(t *testing.T) {
 }
 
 // refuseFilesUnderRoleNames uploads a file or an image under names and slugs of an issue's role
-// documents, none of which exists yet, through api's upload, and holds each to 400
-// ARTIFACT_ROLE_NAME, with no artifact and no object left behind. The
-// controls are a file under another name on the issue and a file under plan.md on a project, whose
-// plan.md plays no role: both are stored as files.
 func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memory) {
 	t.Helper()
 	options := testServerOptions{}
@@ -125,10 +114,6 @@ func refuseFilesUnderRoleNames(t *testing.T, api string, memory *filestest.Memor
 	}
 }
 
-// convertAPlanStoredAsAFile seeds an issue's plan-md as BET-1328's was stored, refuses a plan
-// review of it, and then stores a Markdown upload under plan.md as its next version, which makes
-// it the issue's plan: its version 1 still reads as the file it was, its later writes and its plan
-// review are a document's, and the coverage read counts its plan task.
 func convertAPlanStoredAsAFile(t *testing.T, api string) {
 	t.Helper()
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -166,7 +151,6 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("the plan reads status=%d body=%s; want kind doc and role plan", read.Code, read.Body.String())
 	}
 	if api == "/api/v2" {
-		// The row's facts of its newest version are the Markdown's, and it counts the file's.
 		facts := newestVersionFactsOf(t, decodeBody[map[string]json.RawMessage](t, read))
 		if facts.Number == nil || *facts.Number != 2 || facts.Count == nil || *facts.Count != 2 || facts.Size == nil || answer.Version.Size == nil ||
 			*facts.Size != *answer.Version.Size || facts.At == nil || !facts.At.Equal(answer.Version.CreatedAt) {
@@ -184,17 +168,12 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		}
 	}
 
-	// A plan review naming version 1, the file the plan was, still records: R15 refuses a review
-	// of a plan that is not a document, and this plan is one now. It approved no text, so it
-	// carries nothing to the versions written after it (below).
 	fileReview := sessionRequest(t, handler, http.MethodPost, reviews, map[string]any{"actor": sessionActor(), "version": 1})
 	if fileReview.Code != http.StatusCreated || decodeBody[model.ArtifactReview](t, fileReview).Version != 1 {
 		t.Fatalf("a plan review of the converted plan's version 1: status=%d body=%s; want 201 a review of version 1",
 			fileReview.Code, fileReview.Body.String())
 	}
 
-	// The upload replaces the
-	// document the conversion made, so it names the token of the version it replaces (#3000).
 	if again := dispatchRequest(t, handler, http.MethodPost, uploads, map[string]any{
 		"name": "plan.md", "content": markdown + "\nThe plan's second draft.\n",
 		"precondition": uploadBase(t, handler, plan),
@@ -208,8 +187,6 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("an edit of the converted plan: status=%d body=%s; want 200", edited.Code, edited.Body.String())
 	}
 	waitForArtifactVersion(t, handler, plan, 4)
-	// Neither later write carried the approval of the file: the plan's reviews are the two of
-	// version 1, and its approval is stale at version 4.
 	if planReviews := listReviews(t, handler, plan); len(planReviews) != 2 ||
 		slices.ContainsFunc(planReviews, func(review model.ArtifactReview) bool { return review.Version != 1 }) {
 		t.Fatalf("the plan's reviews after the later writes = %+v; want the two of version 1, the approval of the file carrying nothing", planReviews)
@@ -231,17 +208,12 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 			coverage.HasPlan, requirement, coverage.Gaps)
 	}
 
-	// The plan is a document now, so a file under its name reads the refusal of a role's name and
-	// not that of a kind it does not have.
 	file := multipartRequest(t, handler, uploads, map[string]string{"name": "plan.md"}, "plan.txt", "text/plain", planText, "alice")
 	if code, _ := refusalOf(t, file); file.Code != http.StatusBadRequest || code != "ARTIFACT_ROLE_NAME" {
 		t.Fatalf("a text/plain file under plan.md once plan-md is a document: status=%d body=%s; want 400 ARTIFACT_ROLE_NAME", file.Code, file.Body.String())
 	}
 }
 
-// convertAVerificationDocumentStoredAsAPicture seeds an issue's verification-md as a picture, with
-// no review, and stores a Markdown upload under verification.md as its next version, which makes
-// it the issue's Verification document; its version 1 is still served as the picture it was.
 func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -264,8 +236,6 @@ func convertAVerificationDocumentStoredAsAPicture(t *testing.T, api string) {
 	requireEarlierFileVersion(t, handler, verification, issue.Key, "verification-md", "image/png", picture)
 }
 
-// requireEarlierFileVersion holds version 1 of the document artifactID, the slug of issueKey, to
-// the file it was stored as on the version routes of both versions: its bytes, under its own type.
 func requireEarlierFileVersion(t *testing.T, handler http.Handler, artifactID, issueKey, slug, contentType string, content []byte) {
 	t.Helper()
 	for _, route := range []string{"/api/v1/artifacts/" + artifactID, "/api/v2/artifacts/" + artifactID, "/api/v1/issues/" + issueKey + "/artifacts/" + slug} {
@@ -277,8 +247,6 @@ func requireEarlierFileVersion(t *testing.T, handler http.Handler, artifactID, i
 	}
 }
 
-// approveTheFileByPlanReview records a plan review approving version 1 of artifactID through
-// docs.QueueReview, as the plan review route did of BET-1328's plan while it was a file.
 func approveTheFileByPlanReview(t *testing.T, database *store.Store, deps Deps, artifactID string) {
 	t.Helper()
 	ctx := context.Background()

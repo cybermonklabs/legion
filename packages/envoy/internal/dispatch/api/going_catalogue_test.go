@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// withThrowawayToolRoutes gives one tool a set of rows for the length of a test, so a build is
-// shown failing on a row that is no write of the table. It writes those rows into goingToolRoutes,
-// the package's own map that every server reads at Register, and takes them out at the test's
-// end, so a test that calls it does not run in parallel.
 func withThrowawayToolRoutes(t *testing.T, tool string, rows ...goingtools.Route) {
 	t.Helper()
 	if _, held := goingToolRoutes[tool]; held {
@@ -113,8 +109,6 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 	}
 }
 
-// countingDoer is an HTTP client that records what it was asked to send, so a test can prove
-// nothing was sent at all.
 type countingDoer struct {
 	requests []*http.Request
 }
@@ -145,13 +139,11 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		t.Fatalf("the caller sent %d request(s) for an action the catalogue does not hold", len(doer.requests))
 	}
 
-	// A read tool is no action of the catalogue either: the catalogue is the tools that write.
 	_, err = caller.Do(context.Background(), "dispatch_search", map[string]any{"query": "astrolabe"})
 	if !errors.As(err, &unknown) || unknown.Action != "dispatch_search" {
 		t.Fatalf("the caller answered %v, want the read tool refused by name", err)
 	}
 
-	// A call the action's own schema refuses is the same: refused before anything is sent.
 	_, err = caller.Do(context.Background(), "dispatch_issue", map[string]any{"project": "INFRA"})
 	var refused GoingArgumentError
 	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, `argument "title" is required`) {
@@ -197,8 +189,6 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 		}
 	})
 
-	// Each option of the status change is the argument that picks its route: the PATCH takes no
-	// option and would drop it. A status change with no option still takes the PATCH.
 	t.Run("an option of the status change picks its route, and a call with none the PATCH", func(t *testing.T) {
 		for _, option := range []string{optionIncludeChildren, optionUnlinkChildren} {
 			doer := &countingDoer{}
@@ -242,8 +232,6 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 			t.Fatalf("the caller sent %s %s", sent.Method, sent.URL.Path)
 		}
 
-		// A caller that is no session fills no such row, and the refusal says what each row
-		// wanted rather than sending a request to a path with a hole in it.
 		doer = &countingDoer{}
 		caller = GoingCaller{Catalogue: catalogue, BaseURL: "https://dispatch.invalid", Doer: doer}
 		_, err := caller.Do(context.Background(), "dispatch_follow", arguments)
@@ -420,8 +408,6 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 			t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
 		}
 		body := decodeBody[page[goingActionV2]](t, response)
-		// A tool whose /api/v2 rows await their routes names none, and the catalogue serves no
-		// action for it.
 		actions := map[string]goingActionV2{}
 		for _, action := range body.Items {
 			actions[action.Action] = action
@@ -490,8 +476,6 @@ func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	})
 }
 
-// handlerDoer performs a caller's request against a handler as a person at a browser, recording
-// the body each request sent.
 type handlerDoer struct {
 	handler http.Handler
 	login   string
@@ -623,8 +607,6 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	}
 }
 
-// jsonMembersOf is every top-level JSON member a route's body declares, over its type or each of
-// its union's arms, an embedded struct's members included (membersDeclaredBy).
 func jsonMembersOf(body requestBody) map[string]bool {
 	members := map[string]bool{}
 	types := []any{body.Type}

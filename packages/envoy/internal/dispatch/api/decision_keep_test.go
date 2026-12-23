@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A Keep acts on the decision's own node: it is two appends on the
-// decision, in one write - a kept_by tuple to the person who kept it and a kept_text_sum value
-// holding the decision's text sum at the Keep - and decision_keeps is their projection, written in
-// the same transaction. The text sum covers the decision's own words and leaves the readings it
-// closes with out. An agent's decision waits for review unless it is marked replaced or its
-// kept_text_sum equals its current text sum; a Keep carrying a sum the decision no longer has is
-// 409 DECISION_CHANGED and writes nothing.
-
-// The agent's document the Keep test keeps a decision of: d1, which its reading g1 reads, and d2,
-// which it marks replaced. It is no decisions.md: a Keep acts on a decision of any document of the
-// issue.
 const (
 	keptWords    = "We ship REST first."
 	keptReading  = "The agent reads it as REST for every service."
@@ -37,14 +26,12 @@ const (
 		":::decision{#d2 replaced=\"true\"}\nWe shipped gRPC first.\n:::\n"
 )
 
-// keptRow is the decision_keeps row of one block, and the transaction that wrote it (xmin).
 type keptRow struct {
 	sum, keptBy, writtenBy string
 	changedVersion         int
 	keptAt                 time.Time
 }
 
-// same reports whether row is other, its time compared as an instant.
 func (row keptRow) same(other keptRow) bool {
 	return row.sum == other.sum && row.keptBy == other.keptBy && row.writtenBy == other.writtenBy &&
 		row.changedVersion == other.changedVersion && row.keptAt.Equal(other.keptAt)
@@ -52,9 +39,6 @@ func (row keptRow) same(other keptRow) bool {
 
 func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.T) {
 	t.Parallel()
-	// No outbox beside the server: the test holds the decision.kept event's xmin to the
-	// transaction of the decision_keeps row, and an outbox that records the event published
-	// rewrites that row in a transaction of its own (dispatch://INFRA-7343).
 	handler, database, _, s := newRegisteredTestServer(t, testServerOptions{})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
@@ -114,7 +98,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		return ids
 	}
 
-	// The decision's words are its own: the reading g1 it closes with is none of them.
 	before := read("d1")
 	if want := ":::decision{#d1 replaced=\"false\"}\n" + keptWords + "\n:::\n"; before.Text != want || before.TextSHA256 != decisionread.TextSum(want) {
 		t.Fatalf("d1 reads the words %q summed %s, want its own words %q and their sum %s, without the reading",
@@ -124,7 +107,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("the agent's d1 before any Keep = %+v, want it waiting for review, kept by nobody", before)
 	}
 
-	// alice keeps it: the Keep appends one decision.kept and writes the decision_keeps row.
 	served := keep("alice", before.TextSHA256)
 	events := keptEvents()
 	if len(events) != 1 {
@@ -147,15 +129,11 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("d1 after alice's Keep = %+v (kept %+v), want kept by alice and waiting for no review", after, after.Kept)
 	}
 
-	// A reading's edit changes none of the decision's words: its sum and its Keep stand.
 	agentEdit(t, handler, choices.id, latestVersion(t, database, choices.id).Number+1, replaceOp("for every service.", "for every public service."))
 	if edited := read("d1"); edited.TextSHA256 != before.TextSHA256 || edited.WaitingReview {
 		t.Fatalf("d1 after its reading's edit = %+v, want its sum %s and no review waiting", edited, before.TextSHA256)
 	}
 
-	// The reading's edit moved d1's row, whose text holds the reading, and none of d1's words: a
-	// Keep after it records the version the words last changed in, the one alice kept it at, on
-	// the row and in its decision.kept, and not the version the reading's edit wrote.
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `select changed_version from document_blocks where artifact_id = $1::uuid and block_id = 'd1'`, choices.id).Scan(&moved); err != nil {
 		t.Fatalf("read d1's row after its reading's edit: %v", err)
@@ -177,8 +155,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 	}
 	kept = row()
 
-	// The decision's own words change: it waits for review again, and a Keep of the old sum is
-	// 409 DECISION_CHANGED, writing nothing.
 	agentEdit(t, handler, choices.id, latestVersion(t, database, choices.id).Number+1, replaceOp(keptWords, "We ship gRPC first."))
 	reworded := read("d1")
 	if !reworded.WaitingReview || reworded.TextSHA256 == before.TextSHA256 {
@@ -193,18 +169,15 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 			len(keptEvents()), row(), kept)
 	}
 
-	// A credential that holds no person scope keeps nothing: the route is the person scope's.
 	expectRefusal(t, "a session's Keep", sessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+choices.id+"/blocks/d1/keep", map[string]any{"text_sha256": reworded.TextSHA256}),
 		http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
 
-	// bob keeps the decision as it reads now.
 	keep("bob", reworded.TextSHA256)
 	if again := read("d1"); again.WaitingReview || again.Kept == nil || again.Kept.KeptBy != "bob" || row().keptBy != "bob" {
 		t.Fatalf("d1 after bob's Keep = %+v (kept %+v, row %+v), want kept by bob and waiting for no review", again, again.Kept, row())
 	}
 
-	// A decision marked replaced waits for no review, and Keep does not act on it.
 	replaced := read("d2")
 	if !replaced.Replaced || replaced.WaitingReview || replaced.Kept != nil {
 		t.Fatalf("the replaced d2 = %+v, want replaced and waiting for no review", replaced)
@@ -214,10 +187,6 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		http.StatusNotFound, "TARGET_NOT_FOUND")
 }
 
-// holdAgentVersionEvents makes every artifact.version event the agent of sessionActor appends wait
-// on the advisory key 1150019, which the test's own transaction takes: the agent's write of a
-// document of an issue holds the issue's owner lock from before its event to its commit, so it
-// stops there holding that lock.
 const holdAgentVersionEvents = `
 	create function hold_agent_version_event() returns trigger language plpgsql as $$
 	begin
@@ -272,8 +241,6 @@ func TestAKeepThatWaitsBehindAWriteOfItsDecisionReadsItAgain(t *testing.T) {
 	}
 	keepHandler, keepPID := oneConnectionHandler(t, deps)
 
-	// Each write is its route and body, built before the write starts, so the goroutine that sends
-	// it reads nothing of its own.
 	for _, race := range []struct {
 		what    string
 		request func() (string, map[string]any)

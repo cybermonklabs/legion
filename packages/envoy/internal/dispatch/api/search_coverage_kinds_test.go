@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// requireIndexed fails the test unless found. A person typing the words of something they just
-// wrote expects it back, so the index is held to a stated wait, sixty seconds, rather than to
-// "eventually". Every kind these checks read is indexed in the write's own transaction, and the
-// block-index tick these tests drive themselves has already run, so each is findable as soon as
-// the write and the tick have returned, well inside those sixty seconds: a read that misses it
-// then is an index that no longer holds the kind by its write and its tick. The read is a fact of
-// the database, not a span the test measures, so a loaded machine that reads late fails nothing.
 func requireIndexed(t *testing.T, what string, found bool) {
 	t.Helper()
 	if !found {
@@ -34,9 +27,6 @@ func TestASearchReturnsEveryIndexedKindWithinSixtySeconds(t *testing.T) {
 	handler, _, deps := newTestServer(t, testServerOptions{})
 
 	corpus := seedSearchCorpus(t, handler)
-	// An item's and a document's windows are the block-index tick's to write, not the write's
-	// (INFRA-988), and no tick runs behind a test server, so the test runs the one the
-	// deployment's reconciler would run before it searches.
 	windowOwedOwners(t, deps)
 
 	for _, item := range []struct{ query, kind, id string }{
@@ -59,14 +49,9 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
-	// The windows of the corpus's items and documents are the block-index tick's, which no test
-	// server runs of its own (INFRA-988): without this pass the four window kinds hold nothing
-	// and the report has no kind to call complete.
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 
-	// What a restore or a replication writes with the triggers off: the issue is there and its
-	// queue row is not, which is the gap the coverage pass exists to close.
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, "delete from embeddings where kind = 'issue'"); err != nil {
 		t.Fatalf("delete the issue's queue row: %v", err)
@@ -88,9 +73,6 @@ func TestTheBackfillLeavesEveryIndexedKindComplete(t *testing.T) {
 	}
 }
 
-// notIndexedKindTables is each kind the route must name as not indexed, in the order it must
-// name them, with the statement this test counts it by: the table that holds that kind, read
-// here so the number the route serves is checked against its source rather than against itself.
 var notIndexedKindTables = []struct{ kind, count string }{
 	{"component", "select count(*) from components"},
 	{"session", "select coalesce((select jsonb_array_length(sessions) from route_roster), 0)"},
@@ -99,7 +81,6 @@ var notIndexedKindTables = []struct{ kind, count string }{
 	{"handoff", "select count(*) from handoffs"},
 }
 
-// notIndexedTableCounts counts every notIndexedKindTables kind from its own table.
 func notIndexedTableCounts(t *testing.T, database *store.Store) map[string]int64 {
 	t.Helper()
 	counts := make(map[string]int64, len(notIndexedKindTables))
@@ -113,10 +94,6 @@ func notIndexedTableCounts(t *testing.T, database *store.Store) map[string]int64
 	return counts
 }
 
-// requireNotIndexedNamesEveryKind holds the report's not_indexed list to every kind the route
-// does not cover, in order and with no kind twice, and answers each kind's reported count. A
-// kind missing from the list is the failure this check exists for: the route omitting a kind it
-// covers nothing of leaves a reader unable to tell it from a covered kind with nothing lacking.
 func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
 	if len(report.NotIndexed) != len(notIndexedKindTables) {
@@ -133,8 +110,6 @@ func requireNotIndexedNamesEveryKind(t *testing.T, report model.SearchCoverage) 
 	return counts
 }
 
-// requireNotIndexedCountsItsTables holds every count the route serves for a kind it does not
-// cover to the count of the table that holds that kind.
 func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, report model.SearchCoverage) map[string]int64 {
 	t.Helper()
 	reported := requireNotIndexedNamesEveryKind(t, report)
@@ -146,8 +121,6 @@ func requireNotIndexedCountsItsTables(t *testing.T, database *store.Store, repor
 	return reported
 }
 
-// seedNotIndexedKinds writes one component, two sessions, one result and one handoff, each
-// through the table the route counts that kind from.
 func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpus, project string) {
 	t.Helper()
 	ctx := context.Background()
@@ -166,9 +139,6 @@ func seedNotIndexedKinds(t *testing.T, database *store.Store, corpus searchCorpu
 			`insert into components (project_key, id, title, prose, snapshot_id, source_id)
 			 values ($1, 'navigation', 'Navigation', 'The instruments the ship steers by.', 900, 1)`,
 			[]any{project}},
-		// The listener's stored session list, which is Dispatch's whole record of which sessions
-		// exist. Written over whatever a route-status read left, since no read after this one
-		// touches it.
 		{"the roster's two sessions",
 			`insert into route_roster (answered, sessions, sent_at, expires_at)
 			 values (true, '[{"session_id":"s-navigator"},{"session_id":"s-helm"}]'::jsonb, now(), now() + interval '5 seconds')
@@ -210,8 +180,6 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 	documentClock := clocktest.New(time.Now())
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, documentClock: documentClock})
 	corpus := seedSearchCorpus(t, handler)
-	// The four window kinds are the block-index tick's to write (INFRA-988), and this test
-	// needs every covered kind complete before it can tell an uncovered one from it.
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	processAllPending(t, database, embedder)
@@ -228,8 +196,6 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 			t.Errorf("not_indexed %s = %d before anything of it is written, want 0 named rather than omitted", kind, empty[kind])
 		}
 	}
-	// A document's versions exist from the moment the issue has a spec, and none of them is an
-	// item of any covered kind: the index holds windows of the document's current blocks alone.
 	if empty["document_version"] < 1 {
 		t.Errorf("not_indexed document_version = %d, want the versions the corpus's documents hold", empty["document_version"])
 	}
@@ -248,8 +214,6 @@ func TestSearchCoverageNamesEveryKindItDoesNotIndex(t *testing.T) {
 		}
 	}
 
-	// Writing them changed nothing the index covers: an uncovered kind is in no kind's counts
-	// and in no total.
 	if after.Total != before.Total {
 		t.Errorf("total = %+v, want the %+v it was: an uncovered kind is in no total", after.Total, before.Total)
 	}

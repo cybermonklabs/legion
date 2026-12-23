@@ -15,21 +15,15 @@ import (
 )
 
 const (
-	// The Inbox every shape holds: 600 undismissed threads, 300 of them unread, of both kinds.
 	dismissedScaleInboxReplies = 540
 	dismissedScaleInboxAgents  = 60
 	dismissedScaleReadReplies  = 270
 	dismissedScaleReadAgents   = 30
-	// The unread threads Mark all read works over, beside those 300.
-	dismissedScaleMarkAll = 1_000
-	// The session every seeded Agent thread is answered by, and the login every row belongs to.
-	dismissedScaleSession = "01a1058e-f14f-7684-87eb-3dc885955552"
-	dismissedScaleLogin   = "alice"
+	dismissedScaleMarkAll      = 1_000
+	dismissedScaleSession      = "01a1058e-f14f-7684-87eb-3dc885955552"
+	dismissedScaleLogin        = "alice"
 )
 
-// The minute band each seed's threads are aged into, so the pile is older than the Inbox and no
-// two bands overlap: the pile's newest reply is 100,003 minutes old, the mark-all's 2,003 and the
-// Inbox's 3.
 const (
 	dismissedScalePileAge   = 100_000
 	dismissedScaleMarkAge   = 2_000
@@ -38,7 +32,6 @@ const (
 	dismissedScaleAgentStep = 10
 )
 
-// The bodies each seed writes, which is also how a later statement finds its own rows.
 const (
 	dismissedScalePileLabel       = "dismissed"
 	dismissedScaleInboxLabel      = "inbox"
@@ -47,8 +40,6 @@ const (
 	dismissedScaleAgentInboxLabel = "inbox agent"
 )
 
-// dismissedScaleShape is one seeded database and the server over it. trace records what the
-// server sends on a marked request (dismissedScaleTrace).
 type dismissedScaleShape struct {
 	name             string
 	handler          http.Handler
@@ -71,8 +62,6 @@ func runDismissedScaleFirstPage(ctx context.Context, t *testing.T, shape *dismis
 	return taken
 }
 
-// dismissedScaleInboxRows and dismissedScaleUnreadRows are what every shape's Inbox holds: the
-// 600 undismissed threads plus the 1,000 the mark-all works over, and the unread among them.
 func dismissedScaleInboxRows() int {
 	return dismissedScaleInboxReplies + dismissedScaleInboxAgents + dismissedScaleMarkAll
 }
@@ -82,8 +71,6 @@ func dismissedScaleUnreadRows() int {
 		dismissedScaleInboxAgents - dismissedScaleReadAgents + dismissedScaleMarkAll
 }
 
-// timeDismissedScaleRequest runs one request and answers the server's own time for it. The body
-// is encoded first, so only handler.ServeHTTP is on the clock.
 func timeDismissedScaleRequest(
 	ctx context.Context, t *testing.T, shape *dismissedScaleShape, method, target string, body any,
 ) (time.Duration, *httptest.ResponseRecorder) {
@@ -120,11 +107,6 @@ func decodeDismissedScaleReplies(t *testing.T, response *httptest.ResponseRecord
 	return page
 }
 
-// nearestRank is the nearest-rank percentile of sorted readings: the ceil(q*n)th, the smallest
-// reading that at least q of the readings are at or under, so p50 of 20 is the tenth and p95 the
-// nineteenth. No interpolation, so every number printed is a run that happened. The Inbox's
-// dismissed-scale readings, the priorities read's (priority_read_bound_test.go) and the priority
-// list's (priority_list_bound_test.go) all take it.
 func nearestRank(sorted []time.Duration, quantile float64) time.Duration {
 	rank := int(math.Ceil(quantile*float64(len(sorted)))) - 1
 	return sorted[max(rank, 0)]

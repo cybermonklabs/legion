@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// mintedBlockID is a block id the store mints, a uuid after the block's #.
 var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo holds POST /api/v2/markdown-round-trips and
@@ -55,8 +54,6 @@ func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 						v1 := roundTripOf(t, handler, kind, test.text, newDocument)
 						v2 := roundTripV2(t, kind, test.text, newDocument)
 						if v1.Code == http.StatusOK {
-							// A replacement mints a fresh id for the second block of an id named twice, so
-							// each answer's minted ids are read as one placeholder.
 							minted := func(answered *httptest.ResponseRecorder) string {
 								return mintedBlockID.ReplaceAllString(decodeBody[markdownRoundTripResponse](t, answered).Markdown, "#minted")
 							}

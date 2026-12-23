@@ -10,16 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The report a document write carries when its version took an open approval request back from
-// the person it was waiting on (movedApprovalRequestAdvice): the ask, the place it was opened in,
-// and every document it names with the version it asks about beside the version that document
-// stands at now. The rows below are the states that decide whether it comes at all - a request
-// the write moved, one the write's own carry answered, one no write moved, and a write that
-// stored no version - and, where it comes, what it says.
-
-// movedApprovalState is the state rows over a two-document request share: an issue whose spec and
-// Verification document each stand at version 1, and one open approval request over both of them,
-// opened by the asking agent and still with the person.
 type movedApprovalState struct {
 	key          string
 	spec         string
@@ -27,7 +17,6 @@ type movedApprovalState struct {
 	ask          string
 }
 
-// openMovedApprovalRequest builds that state in project, which it creates, and answers it.
 func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title string) movedApprovalState {
 	t.Helper()
 	createAdviceProject(t, handler, project)
@@ -46,8 +35,6 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 	}
 }
 
-// unchangedEdit runs an edit whose one operation replaces find with itself, so the document is as
-// it was and no version is stored, and answers the advice beside the edit's own result.
 func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testWriteAdvice, editArtifactResponse) {
 	t.Helper()
 	edited := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
@@ -124,7 +111,6 @@ func TestMovedApprovalRequestComesFromTheReplaceRoute(t *testing.T) {
 	replaced := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
 		"actor": adviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
-		// A replacement names the token of the version it replaces, or Dispatch refuses it.
 		"precondition": map[string]string{"document": readDocumentPrecondition(t, handler, state.verification).Token},
 	})
 	advice := adviceFromResponse(t, replaced.Code, replaced.Body.String())
@@ -158,7 +144,6 @@ func TestMovedApprovalRequestRidesTheUploadAdviceWhenIssueAdviceFails(t *testing
 	replaced := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+state.key+"/artifacts", map[string]any{
 		"actor": adviceSessionActor("session-editor"),
 		"name":  "verification.md", "content": "# Verification\n\nOne, rewritten.\n",
-		// A replacement names the token of the version it replaces, or Dispatch refuses it.
 		"precondition": map[string]string{"document": readDocumentPrecondition(t, handler, state.verification).Token},
 	})
 	var envelope struct {

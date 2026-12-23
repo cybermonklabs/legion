@@ -50,8 +50,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	// An unpaged read: the limit is null, which is what an Inbox read sends. A Dismissed page is
-	// 200 rows from a cursor.
 	var everyRow *int
 	oneIssuesPage := 200
 	dismissedPage := myRepliesDismissedPage
@@ -65,12 +63,10 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		return append([]any{"alice", "alice", nil}, extra...)
 	}
 	for _, query := range []struct {
-		name  string
-		sql   string
-		args  []any
-		index string
-		// relation is the table the read may not scan sequentially, and noSortOn the column no
-		// Sort node's key may name. An empty noSortOn holds the plan to no Sort node at all.
+		name     string
+		sql      string
+		args     []any
+		index    string
 		relation string
 		noSortOn string
 	}{
@@ -79,18 +75,11 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		{"one issue's unread set", myRepliesPageQuery, []any{"alice", "TEST-1", nil, viewer, &oneIssuesPage}, "user_threads_unread_covering", "user_threads", ""},
 		{"the inbox count", myRepliesInboxCountQuery, replyArgs(), "user_threads_inbox", "user_threads", ""},
 		{"every row under state=inbox", myRepliesInboxPageQuery, replyArgs(everyRow), "user_threads_inbox", "user_threads", ""},
-		// The Dismissed view has no count: its total is the page it answers on /api/v1
-		// (listMyReplies) and null on /api/v2 (listMyThreadsV2).
 		{"the first page under state=dismissed", myRepliesDismissedPageQuery, replyArgs(&dismissedPage), "user_threads_dismissed_covering", "user_threads", ""},
 		{
 			"a page under state=dismissed from its cursor", myRepliesDismissedFromQuery,
 			replyArgs(&dismissedPage, cursorAt, cursorThread), "user_threads_dismissed_covering", "user_threads", "",
 		},
-		// The Inbox's own states read the person's dismissal marks as one set rather than asking
-		// the table about one root at a time, so what answers them is the login index, not the
-		// primary key. The key is what a dismiss and a restore write by, and what the trigger of
-		// 20261105093507 deletes through: its message_id leads for that delete's sake, which is
-		// the case below.
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
@@ -108,13 +97,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			agentArgs(&dismissedPage, cursorAt, cursorThread),
 			"user_agent_thread_dismissed_login_dismissed_at", "user_agent_thread_dismissed", "dismissed_at",
 		},
-		// The trigger of 20261105093507 runs in the transaction of every session reply and
-		// deletes by the root alone - the reply does not name whoever dismissed the thread - so
-		// the key's leading column is the whole reason it is (message_id, login): under the other
-		// order this delete scans a table holding a row per person per thread they have ever
-		// dismissed. The statement is the trigger's own (20261105093507's up-file), which names
-		// the root and nothing else, with the casts this file's other reads bind their text
-		// through.
 		{
 			"the clear trigger's delete",
 			`delete from user_agent_thread_dismissed
@@ -216,8 +198,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 			t.Errorf("%s does not seek through a dismissal index %v:\n%s", read.name, read.indexes, plan)
 		}
 
-		// A forward page must seek to its cursor rather than walk the index from the beginning.
-		// A restore has no page, but must find the caller's dismissed rows through an index.
 		withoutIndexes, err := tx.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -243,8 +223,6 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 	})
 }
 
-// planSortKeys is the Sort Key of every Sort node of planJSON, at any depth, as the plan writes it.
-// A read whose order its index already answers in carries none.
 func planSortKeys(t *testing.T, planJSON json.RawMessage) []string {
 	t.Helper()
 	var node struct {

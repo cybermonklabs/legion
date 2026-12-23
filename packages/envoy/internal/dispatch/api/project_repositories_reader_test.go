@@ -57,11 +57,8 @@ func TestAListedSubjectIsHeldToItsOwnListsRoutes(t *testing.T) {
 	}
 }
 
-// walkWildcard is a wildcard of a route's pattern: {name}, {name...} or {$}.
 var walkWildcard = regexp.MustCompile(`\{[^}]*\}`)
 
-// walkTarget is a path pattern names, each wildcard filled with a value no stored object has and
-// no literal segment of the table spells, and {$} with nothing.
 func walkTarget(pattern string) string {
 	return walkWildcard.ReplaceAllStringFunc(pattern, func(wildcard string) string {
 		if wildcard == "{$}" {
@@ -71,10 +68,6 @@ func walkTarget(pattern string) string {
 	})
 }
 
-// The routes a service-account token may reach while DISPATCH_PROJECT_REPOSITORY_READERS or
-// DISPATCH_ACCESS_ACCOUNTS lists any entry, written out here rather than read from production's
-// lists (projectRepositoriesRoute, accessAnswerRoutes), so a route production admits by mistake is
-// a route this test refuses.
 const walkRepositoriesRoute = "GET /api/v2/access/projects/{key}/repositories"
 
 var walkAccessAnswerRoutes = []string{

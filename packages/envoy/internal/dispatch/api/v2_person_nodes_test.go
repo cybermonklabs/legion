@@ -47,7 +47,6 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		return decodeBody[pageV2](t, response)
 	}
 
-	// (a) The envelope, its default bound, and a page.
 	every := read("/api/v2/nodes?person=bob")
 	if every.Total != 2 || len(every.Items) != 2 || every.Limit != 50 || every.Offset != 0 {
 		t.Fatalf("bob's nodes = %+v, want his two comments in the envelope at limit 50, offset 0", every)
@@ -64,7 +63,6 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		t.Fatalf("a limit of 201: status=%d body=%s, want 400 INVALID_LIMIT", past.Code, past.Body.String())
 	}
 
-	// (b) The project filter, repeatable, none keeping every project's.
 	if one := read("/api/v2/nodes?person=bob&project=PAGE"); one.Total != 1 || len(one.Items) != 1 ||
 		!strings.HasPrefix(one.Items[0].Href, "/issues/"+first.Key+"/") {
 		t.Fatalf("bob's nodes of PAGE = %+v, want his one comment on %s", one, first.Key)
@@ -80,7 +78,6 @@ func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
 		t.Fatalf("a project that is no key: status=%d body=%s, want 400 INVALID_PROJECT", bad.Code, bad.Body.String())
 	}
 
-	// person is required, and names nothing as a filter value names nothing.
 	for _, target := range []string{"/api/v2/nodes", "/api/v2/nodes?person=", "/api/v2/nodes?person=+"} {
 		unnamed := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if unnamed.Code != http.StatusBadRequest || responseCode(t, unnamed) != "INVALID_QUERY" {

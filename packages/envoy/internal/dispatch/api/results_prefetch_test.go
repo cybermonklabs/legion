@@ -27,7 +27,6 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 			issue := pair.issue(t, "PFP", verification)
 			for _, sha := range []string{behindHeadCommit, strayCommit, integrationCommit} {
 				pair.record(t, issue, check, sha)
-				// The same commit on a sibling check still gets just one discovery fetch.
 				if !branch {
 					pair.record(t, issue, "k3", sha)
 				}

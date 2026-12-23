@@ -82,7 +82,6 @@ func TestAnIssueTitlePastTheSearchVectorLimitIsRefused(t *testing.T) {
 		Key string `json:"key"`
 	}](t, first).Key
 
-	// The words end in a space, which the routes trim before they count.
 	title := strings.TrimSpace(searchtest.DistinctWords(100_000, " "))
 	want := fmt.Sprintf("title is %d characters over the %d-character limit (%d/%d)",
 		len(title)-contracts.IssueTitleMax, contracts.IssueTitleMax, len(title), contracts.IssueTitleMax)

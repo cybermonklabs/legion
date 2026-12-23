@@ -14,15 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// issueFactsChange is one delivery_changes row of the stored per-issue Legion facts: the project
-// in Repo and the issue in Ref, with the issue's close before and after the change (migration
-// 20261117100002).
 func issueFactsChange(project, issue string, closedBefore, closedAfter time.Time) delivery.Change {
 	return delivery.Change{Seq: 1, Kind: delivery.ChangeKindIssueFacts, Repo: project, Ref: issue, TOld: &closedBefore, TNew: &closedAfter}
 }
 
-// boardViewShowing is a Legion board of project naming the issues given, as a recompute's answer
-// leaves them.
 func boardViewShowing(project string, issues ...string) *deliveryView {
 	return viewShowingIssues(deliveryLiveSpec{kind: legionBoardView, project: project}, issues)
 }
@@ -148,10 +143,6 @@ func TestWhatTheLegionViewSendsForEachChange(t *testing.T) {
 	}
 }
 
-// writeIssueFacts writes one issue's stored Legion facts, in the tree of root, whose work falls
-// between first and last, closed at closed or open where it is nil, as the facts consumer writes
-// one issue's row (legionfacts.WriteProject). The row is written by hand rather than computed, so
-// the row a check reads is the one it states.
 func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root string, first, last time.Time, closed *time.Time) {
 	t.Helper()
 	row := legionfacts.Row{
@@ -166,9 +157,6 @@ func writeIssueFacts(t *testing.T, database *store.Store, project, issue, root s
 	}
 }
 
-// recomputeOfView matches a change's recompute of the one view the frame names, by the key
-// identical views share; a legion view's is the key of its subscribers who see its project alone,
-// as subscribeFrame subscribes them.
 func recomputeOfView(t *testing.T, frame DeliveryLiveView) func(deliveryHubNote) bool {
 	t.Helper()
 	spec, refusal := parseDeliveryLiveView(frame)

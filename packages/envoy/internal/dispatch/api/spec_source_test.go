@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// specSourceRead is a spec source as the routes answer it, decoded by its JSON members so the test
-// reads the wire, not the server's type.
 type specSourceRead struct {
 	Project   string `json:"project"`
 	Repo      string `json:"repo"`
@@ -27,12 +25,10 @@ type specSourceRead struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// specSourcePath addresses project's spec source from repo ("owner/name").
 func specSourcePath(project, repo string) string {
 	return "/api/v1/projects/" + project + "/spec-sources/" + repo
 }
 
-// listSpecSources is project's spec sources as alice lists them.
 func listSpecSources(t *testing.T, handler http.Handler, project string) []specSourceRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/"+project+"/spec-sources", nil, "alice")
@@ -42,7 +38,6 @@ func listSpecSources(t *testing.T, handler http.Handler, project string) []specS
 	return decodeBody[[]specSourceRead](t, response)
 }
 
-// specSourceStrings names each source as repo@branch.
 func specSourceStrings(sources []specSourceRead) []string {
 	names := []string{}
 	for _, source := range sources {
@@ -51,8 +46,6 @@ func specSourceStrings(sources []specSourceRead) []string {
 	return names
 }
 
-// specSourceEvents lists every settings.spec_source.updated event as
-// "<project> <repo>@<branch> deleted=<bool> by <actor id>", in order.
 func specSourceEvents(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -78,8 +71,6 @@ func specSourceEvents(t *testing.T, database *store.Store) []string {
 	return events
 }
 
-// specSourceFake is a GitHub where the App reads each of repos, every one with the branches
-// fixtureBranches names.
 func specSourceFake(repos ...string) *fakeGitHubApp {
 	fake := &fakeGitHubApp{installations: map[string]string{}, repos: map[string]*fakeArchitectureRepo{}}
 	for _, repo := range repos {

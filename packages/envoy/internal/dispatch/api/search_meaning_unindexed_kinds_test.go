@@ -23,26 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The present can rank keyword-matched documents and comments by their own windows, even though
-// neither kind has a meaning arm. A cut has no own-window scoring, so those kinds use words alone
-// and a search naming no retained meaning kind needs no embedder or meaning slot.
-
-// unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
-// kind, the degraded mark, and the id of the search's record.
 type unindexedKindsAnswer struct {
 	hits     map[string][]string
 	degraded string
 	record   string
 }
 
-// searchUnindexedKinds reads target, a GET of /api/v1's or /api/v2's search, as alice, and fails
-// t unless it answers 200.
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
 	t.Helper()
 	return unindexedKindsAnswerOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
 }
 
-// unindexedKindsAnswerOf is the answer response gives to target, which must be 200.
 func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) unindexedKindsAnswer {
 	t.Helper()
 	answer := unindexedKindsAnswer{hits: map[string][]string{}, record: searchIDOf(t, target, response)}
@@ -75,8 +66,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
 	w := newSearchAtCutWorld(t, project, title, spec)
-	// Each vector is near the query on an axis of its own (angledVector), the comment's and the
-	// document's nearest of all.
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	comment := w.comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", comment, angledVector(0.95, 3))
@@ -466,9 +455,6 @@ func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) 
 	}
 }
 
-// presentMeaningReadKinds are the windows a meaning arm of the present may read: the window kind
-// of each arm the present keeps, every kind but searchMeaningUnindexedKinds'. Document and comment
-// windows are read one keyword candidate's own at a time (ownWindowReadProblem).
 var presentMeaningReadKinds = func() []string {
 	var kinds []string
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -477,11 +463,6 @@ var presentMeaningReadKinds = func() []string {
 	return kinds
 }()
 
-// embeddingsKindBounds matches each form a plan or an index predicate writes a bound on
-// embeddings.kind in, as the whole of one operand: one kind (`kind = 'issue'::text`), a list
-// (`kind = ANY (ARRAY['issue'::text, ...])` as pg_get_expr writes it, or `kind = ANY
-// ('{issue,...}'::text[])` as EXPLAIN does), and the anchored alternation migration
-// 20261118011208 and its kin index by. The column may carry its relation's alias (`e.kind`).
 var embeddingsKindBounds = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
@@ -489,12 +470,6 @@ var embeddingsKindBounds = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
 }
 
-// embeddingsKindsBound is the kinds expression lets a read of embeddings reach, and false where
-// it bounds the kind nowhere. expression is read as PostgreSQL writes a condition, an operand of
-// an AND or an OR in parentheses of its own, and an OR read before an AND, as SQL binds them: an
-// OR reaches the kinds any of its operands reaches, and every kind where one of them bounds none;
-// an AND reaches the kinds every operand that bounds the kind reaches; and an operand that is
-// none of embeddingsKindBounds' forms, a NOT among them, bounds none.
 func embeddingsKindsBound(expression string) ([]string, bool) {
 	expression = strings.TrimSpace(expression)
 	for {
@@ -546,8 +521,6 @@ func embeddingsKindsBound(expression string) ([]string, bool) {
 	return nil, false
 }
 
-// embeddingsParenthesised is expression without the parentheses around the whole of it, and
-// false where none are: where its first parenthesis closes before its end, or it opens with none.
 func embeddingsParenthesised(expression string) (string, bool) {
 	if !strings.HasPrefix(expression, "(") {
 		return expression, false
@@ -573,8 +546,6 @@ func embeddingsParenthesised(expression string) (string, bool) {
 	return expression, false
 }
 
-// embeddingsOperands is expression split at each operator that stands outside every parenthesis
-// and string literal of it, and expression alone where none does.
 func embeddingsOperands(expression, operator string) []string {
 	var operands []string
 	depth, quoted, start := 0, false, 0
@@ -596,8 +567,6 @@ func embeddingsOperands(expression, operator string) []string {
 	return append(operands, expression[start:])
 }
 
-// embeddingsConjunction is the AND of every condition of conditions that is not empty, each in
-// parentheses of its own, as embeddingsKindsBound reads one.
 func embeddingsConjunction(conditions ...string) string {
 	var operands []string
 	for _, condition := range conditions {
@@ -608,10 +577,6 @@ func embeddingsConjunction(conditions ...string) string {
 	return strings.Join(operands, " AND ")
 }
 
-// bitmapCondition is the condition the bitmap at holds rows by: a Bitmap Index Scan's index
-// condition and its index's predicate, a BitmapAnd's children's conditions ANDed and a
-// BitmapOr's ORed, each child in parentheses of its own so that a child bounding no kind leaves
-// an OR unbounded.
 func (tree searchPlanTree) bitmapCondition(t *testing.T, at int, catalog *planIndexCatalog) string {
 	t.Helper()
 	node := tree.nodes[at]
@@ -629,16 +594,6 @@ func (tree searchPlanTree) bitmapCondition(t *testing.T, at int, catalog *planIn
 	return strings.Join(children, operator)
 }
 
-// presentMeaningReadProblems is every read of embeddings in tree that hands up windows of a kind
-// outside presentMeaningReadKinds, or of every kind, one line each, but a read of one keyword
-// candidate's own document or comment windows (ownWindowReadProblem); the kinds each read of
-// embeddings hands up; and the window kinds read one candidate's own at a time. What a read hands
-// up is what its index's predicate and every condition it tests leave of embeddings.kind - its
-// index condition, its recheck and its filter, and for a Bitmap Heap Scan the bitmap under it
-// (bitmapCondition) - and a read testing no kind, a sequential scan among them, hands up every
-// kind. Which index a read of the issue, ask or message arm walks is the planner's choice, which
-// a fixture this small does not settle (searchMeaningIssueArm): on it, the ask and message arms
-// walk embeddings_cosine under their kind's filter.
 func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog) (problems, tested, owned []string) {
 	t.Helper()
 	for at, node := range tree.nodes {
@@ -675,18 +630,8 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 	return problems, tested, owned
 }
 
-// ownWindowKey matches the index condition of a read keyed on the owner key of the keyword
-// candidate searchOwnWindowLeg names l, which a plan holding two such reads writes l_1 and l_2:
-// embeddings_window_owner's second key, the window's owner key, equal to an expression of the
-// candidate's id.
 var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
 
-// ownWindowReadProblem is why the read of embeddings at at, which hands up kinds, is not a read of
-// one keyword candidate's own windows, and "" where it is: it hands up document or comment
-// windows alone, of one kind; every index it reads is embeddings_window_owner, keyed on the owner
-// key of the row ownWindowKey names; and it runs on the inner side of a nested loop whose other
-// side scans ranked_legs, each list's first $7 rows (searchOwnWindowLegs), so it runs once for
-// each candidate and reads that candidate's windows alone.
 func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	if len(kinds) != 1 || (kinds[0] != refs.DocumentWindowKind && kinds[0] != refs.ItemComment.WindowKind()) {
 		return "not one kind of document or comment window"
@@ -732,8 +677,6 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	return "its nested loop is driven by no scan of ranked_legs, the keyword candidates"
 }
 
-// searchOwnWindowCandidates is the CTE every own-window read of searchOwnWindowLegs is driven by,
-// as the statement writes it: each list's first $7 rows.
 const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked where pos <= $7\n)"
 
 // TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner holds each meaning statement
@@ -775,9 +718,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	until := time.Now().Add(time.Hour)
-	// Each meaning statement of the present takes the BM25 read's answer for its own set and scope,
-	// bound as runMeaningSearch binds it (presentMeaningArguments). main's meaningEvery at 497581c7
-	// takes main's own arguments, read before the BM25 read existed (mainAt4975Arguments).
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
 		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
@@ -798,9 +738,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		case presentMeaningSeveralUntil:
 			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
 		}
-		// The related-item check's six, bound as relatedSearch binds them over this fixture:
-		// search's eight with the check's own depth, the meaning stage's three, the chosen lexemes
-		// and their idf, the owners an excluding statement leaves out, and the acting credential.
 		project := ""
 		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
 			project = fixture.project
@@ -811,10 +748,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		}
 		return append(bound, documentSearchSeen()...)
 	}
-	// boundFor is argumentsFor read once for each binding of each set: the forms that share a
-	// binding (meaningScoped and meaningJoined, their several forms, the related-item check's
-	// scoped pairs) bind the same BM25 read and the same values. Its memo is keyed by the binding
-	// and the set as their own types, so no other pair of numbers can name an entry.
 	type boundKey struct {
 		binding presentMeaningBinding
 		set     searchKinds
@@ -828,8 +761,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		read[key] = argumentsFor(binding, set)
 		return read[key]
 	}
-	// owns is the window kinds a statement must read through their owners: those of the document
-	// and comment kinds its set ranks.
 	ownsOf := func(set searchKinds) []string {
 		var owns []string
 		if set&(1<<searchDocumentKind) == 0 {
@@ -890,9 +821,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	}
 }
 
-// presentMeaningBinding is how a meaning statement of the present binds its project scope and date
-// window: search's forms by the project form and end they read, the related-item check's by
-// whether it is scoped to one project and leaves owners out. A test attaches each one's arguments.
 type presentMeaningBinding int
 
 const (
@@ -907,23 +835,12 @@ const (
 	presentMeaningRelatedScopedExcluding
 )
 
-// presentMeaningStatement is one meaning statement of the present: its name, its text, the set of
-// kinds it was built for (searchKinds.statements), the kinds that set ranks (every kind for the
-// related-item check's) and how it binds its arguments.
 type presentMeaningStatement struct {
 	name, text string
 	set, kinds searchKinds
 	binding    presentMeaningBinding
 }
 
-// presentMeaningStatements is every distinct meaning statement of the present, named by the first
-// form that builds its text: search's seven forms (meaningEvery, meaningScoped, meaningJoined, their
-// several forms and the joined forms naming a date window's end) in each set of kinds, and the
-// related-item check's six, which TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
-// reads. It fails t unless the list holds as many distinct texts as the forms build: three sets
-// have no meaning arm - those ranking documents, comments or both - and build four texts for their
-// seven forms (searchOwnWindowLegs reads no project scope), so a form two texts share, or a form
-// missing, is caught here.
 func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	t.Helper()
 	var statements []presentMeaningStatement
@@ -967,14 +884,8 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	return statements
 }
 
-// ownWindowsGrown is how many windows growOwnWindows writes of each of the document and comment
-// window kinds.
 const ownWindowsGrown = 5000
 
-// growOwnWindows adds ownWindowsGrown document windows and as many comment windows to database's
-// embeddings, each of an owner of its own that no document or comment is, settled at identity with
-// no vector, and analyzes the table, so its planner prices a read of every window of either kind
-// at thousands of rows and a read of one owner's at about one, as production's planner does.
 func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	t.Helper()
 	ctx := context.Background()
@@ -995,10 +906,6 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	}
 }
 
-// ownWindowScanControl is statement with the owner key each own-window read is keyed on
-// (searchOwnWindowLeg) written as a pattern its index cannot serve, so each read tests every
-// window of its kind: the read TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
-// must refuse.
 func ownWindowScanControl(statement string) string {
 	for _, key := range []string{"l.id", "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id"} {
 		statement = strings.ReplaceAll(statement, "split_part(e.id, '#', 1) = "+key+"\n", "e.id like "+key+" || '#%'\n")

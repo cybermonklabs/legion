@@ -95,17 +95,8 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	}
 }
 
-// newerContentWarning is the WARN line writeHandlerError writes for a document holding an element
-// this build cannot read, written out here rather than taken from the code under test.
 const newerContentWarning = "dispatch: API document holds an element this build cannot read"
 
-// requireNewerContentWarnings fails t unless the log holds at least least of those lines and
-// every one of them names the elements the document holds and nothing else.
-//
-// The line carries no error: the chain that reaches writeHandlerError carries what each route
-// wrapped the refusal in, the caller's own identity among it, which the operator's log is not
-// the place for (CodeQL go/clear-text-logging). The elements come from the refusal's own field
-// (docs.NewerContentError.Elements), so the line still says what the document holds.
 func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int) {
 	t.Helper()
 	warned := 0

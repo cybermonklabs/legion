@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What R3 of dispatch://INFRA-5609 holds a listing request to: no more than twice the shared
-// buffers on the generic plan than on the plan made for its arguments. planStableWarmBudget bounds
-// the warm reads (forcedPlan.warm): a read that takes longer than this is already the fault.
 const (
 	planStableRatio      = 2.0
 	planStableWarmBudget = time.Minute
@@ -74,8 +71,6 @@ func TestNoListingRequestReadsMoreOnTheGenericPlan(t *testing.T) {
 	}
 }
 
-// readPlanStable sends target through a forced plan of mode over database, warms it, and reads the
-// listing statement the first read sent, with its arguments, on its connection.
 func readPlanStable(t *testing.T, database *store.Store, target, mode string) forcedPlanReading {
 	t.Helper()
 	forced := newForcedPlan(t, database, mode)

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refusedAsDeleted fails t unless the response is the one refusal a deleted post makes.
 func refusedAsDeleted(t *testing.T, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	code, _ := refusalOf(t, response)
@@ -49,12 +48,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	deleteThreadComment(t, handler, comment.ID, "")
 
 	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
-	// The retry route answers for a message nobody targeted before it reads the delete, so the
-	// message this one refuses is a targeted one; the target is written here because an
-	// ordinary send needs a live agent listener, which this refusal has nothing to do with. The
-	// attempt the session's reply answers is written for the same reason: without it a reply to
-	// the message standing is refused 404 MESSAGE_NOT_FOUND too, so the count of replies below
-	// would be none whether or not the delete refused the reply.
 	if _, err := database.Pool.Exec(context.Background(),
 		`update messages set target = 'session:s1' where id = $1`, message.ID); err != nil {
 		t.Fatalf("target the message: %v", err)
@@ -76,9 +69,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 			"/api/v1/comments/"+suggestion.ID+"/reject", map[string]any{}, "alice"))
 	})
 	t.Run("reply to a comment", func(t *testing.T) {
-		// The refusal comes before the mention the reply answers is looked for, so a session
-		// holding a delivery frame of the comment is told that the post is gone and not that
-		// the mention is.
 		refusedAsDeleted(t, "reply", sessionRequest(t, handler, http.MethodPost,
 			"/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 				"actor": sessionActor(), "attempt": 1, "body": "answering it",
@@ -115,8 +105,6 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 			"/api/v1/messages/"+message.ID, map[string]any{"actor": sessionActor()}))
 	})
 
-	// Nothing the refused writes asked for was written: the posts stand as the deletes left
-	// them, with no reply under either.
 	if stored := readThreadComment(t, handler, comment.ID); stored.Body != "" || stored.DeletedAt == nil {
 		t.Fatalf("the deleted comment after the refused writes = %#v, want the mark and no body", stored)
 	}
@@ -141,8 +129,6 @@ func TestAFollowUpUnderADeletedAnswerIsRefused(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "A follow-up under a withdrawn answer", "before")
 	message := createIssueMessage(t, handler, issue.Key,
 		map[string]any{"body": "the message the session answers"}, "alice")
-	// The attempt the session answers is written here because an ordinary send needs a live
-	// agent listener, which this refusal has nothing to do with.
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		values ($1, 1, 'steer', $2, 'pending')
@@ -258,8 +244,6 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 			}))
 	})
 
-	// The negative control: the guard refuses a reply to the post that was deleted and to no
-	// other, so a thread reply to a live comment and to a live message still answers 201.
 	t.Run("reply to a comment nobody deleted", func(t *testing.T) {
 		live := createThreadComment(t, handler, issue.Key, map[string]any{"body": "the comment that stands"}, "alice")
 		reply := createThreadComment(t, handler, issue.Key, map[string]any{
@@ -281,7 +265,6 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 		}
 	})
 
-	// Nothing the refused replies asked for was written: neither deleted post holds a reply.
 	for _, deleted := range []model.Comment{comment, documentComment} {
 		read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+deleted.ID, nil, "alice")
 		if read.Code != http.StatusOK {
@@ -332,10 +315,6 @@ func TestEveryWriteThatMovesNoTextStandsOnADeletedPost(t *testing.T) {
 		}
 	})
 
-	// The accept route records that a session took a message as its user's own turn, which adds
-	// no text to the post. Its message is a person's direct send to the session, on no issue,
-	// which this change never deletes; the delete that the accept stands after is the mark on
-	// the row, written here as the one route that could write it refuses an issue-less message.
 	direct := seedConversationMessage(t, database, model.Actor{Kind: "user", ID: "alice"},
 		"take this as your turn", "session:session-0123456789abcdef")
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -390,7 +369,6 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 		t.Fatalf("the deleted message of a closed issue = %#v, want the mark", message)
 	}
 
-	// Every other write of a comment of a closed issue is refused as it always was.
 	resolved := dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/comments/"+edited.ID+"/resolve", map[string]any{}, "alice")
 	code, _ := refusalOf(t, resolved)

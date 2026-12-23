@@ -27,14 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// searchAtCutQuery is a query whose word no text of these tests holds but one: the message
-// cutReadsCrossingFixture writes, whose keyword hit cutControlDegradedPage's fallback answers. The
-// stand-in embedder maps it to queryVector(), so elsewhere only the meaning arms find anything for
-// it.
 const searchAtCutQuery = "wibbleflorp"
 
-// fillTextVersions runs the keyword table's fill once, up to the event horizon
-// (textversions.FillToHorizon): every event committed before the call has its rows after it.
 func fillTextVersions(t *testing.T, database *store.Store) {
 	t.Helper()
 	if err := textversions.FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
@@ -42,25 +36,11 @@ func fillTextVersions(t *testing.T, database *store.Store) {
 	}
 }
 
-// asOfReachMargin is the margin the stores of the as-of searches' servers compute the keyword
-// table's reach with (store.Store.TextVersionsReachMargin), on the server and on the fill alike:
-// 50 ms where every serving process computes it with 1 s, so each search at a cut waits that much
-// less on the database's clock (fillTextVersionsPast).
 const asOfReachMargin = 50 * time.Millisecond
 
-// fillTextVersionsPast waits until the keyword table's fill has stored a reach at or past cut, so
-// a search at cut reads the stored reach alone (TextVersionsAt): it is neither refused nor made to
-// compute the reach again. A reach stays the store's margin (TextVersionsReachMargin; zero is 1 s)
-// behind the database's clock, and behind every transaction still open
-// (store.ComputeTextVersionsReach), so it first waits until that clock is that margin past cut
-// (awaitDatabasePast), reading only the clock.
 func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
 	awaitDatabasePast(t, database, cut.Time().Add(cmp.Or(database.TextVersionsReachMargin, time.Second)))
-	// The fill's batch stores the reach it computes, where that is later than the one stored, even
-	// when it reads no event (textversions' fill); the query reads the stored reach as
-	// TextVersionsAt does: the cursor row's, of rules no earlier than TextVersionsRules, null while
-	// none is stored.
 	testwait.Until(t, "the keyword table's fill to store a reach at or past the cut "+cut.String()+" (the reach it stored)", func() (string, bool) {
 		fillTextVersions(t, database)
 		var stored *time.Time
@@ -76,8 +56,6 @@ func fillTextVersionsPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	})
 }
 
-// searchAtCutWorld is a server with a stand-in embedder (fakeEmbedder) and one issue of its own
-// project, which every post of a test is written on.
 type searchAtCutWorld struct {
 	handler  http.Handler
 	database *store.Store
@@ -87,85 +65,67 @@ type searchAtCutWorld struct {
 	spec     string
 }
 
-// newSearchAtCutWorld starts the server and writes project with an issue of title and spec.
 func newSearchAtCutWorld(t *testing.T, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
 	return newSearchAtCutWorldWith(t, testServerOptions{}, project, title, spec)
 }
 
-// newSearchAtCutWorldWith is newSearchAtCutWorld on a server built with options, whose embedder
-// is the world's own.
 func newSearchAtCutWorldWith(t *testing.T, options testServerOptions, project, title, spec string) *searchAtCutWorld {
 	t.Helper()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{searchAtCutQuery: queryVector()}}
 	options.embedder = embedder
-	// The server returns the store it reads, which is a traced one where options.tracer is set
-	// (newRegisteredTestServer replaces the store then), so the margin goes on that store, before
-	// the first request reads it.
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	database.TextVersionsReachMargin = asOfReachMargin
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	return &searchAtCutWorld{handler: handler, database: database, served: served, embedder: embedder, issue: issue.Key, spec: issue.PrimaryArtifactID}
 }
 
-// settle finishes the server's detached work and waits for the event horizon.
 func (w *searchAtCutWorld) settle(t *testing.T) {
 	t.Helper()
 	awaitBackgroundWrites(t, w.served)
 	safeHorizon(t, w.served)
 }
 
-// cut settles the writes so far and takes the database's clock as the cut.
 func (w *searchAtCutWorld) cut(t *testing.T) asof.Cut {
 	t.Helper()
 	w.settle(t)
 	return databaseCut(t, w.database)
 }
 
-// fill settles the writes so far and fills the keyword table past cut.
 func (w *searchAtCutWorld) fill(t *testing.T, cut asof.Cut) {
 	t.Helper()
 	w.settle(t)
 	fillTextVersionsPast(t, w.database, cut)
 }
 
-// comment writes a comment of body on the issue as alice and answers its id.
 func (w *searchAtCutWorld) comment(t *testing.T, body string) string {
 	t.Helper()
 	return decodeBody[model.Comment](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments",
 		map[string]any{"body": body}, "alice")).ID
 }
 
-// message writes an issue message of body on the issue as alice and answers its id.
 func (w *searchAtCutWorld) message(t *testing.T, body string) string {
 	t.Helper()
 	return decodeBody[model.Message](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+w.issue+"/messages",
 		map[string]any{"body": body}, "alice")).ID
 }
 
-// edit writes body as the new body of the post at path (/api/v1/comments/{id} or
-// /api/v1/messages/{id}), as alice, its author.
 func (w *searchAtCutWorld) edit(t *testing.T, path, body string) {
 	t.Helper()
 	asOfWrite(t, w.handler, http.MethodPatch, path, map[string]any{"body": body}, "alice")
 }
 
-// embedPost maps every window of the comment or message id of kind ("comment" or "message") to
-// vector, so the stand-in embedder answers it once the queue drains.
 func (w *searchAtCutWorld) embedPost(t *testing.T, kind, id string, vector []float32) {
 	t.Helper()
 	embedWindowsAs(t, w.database, w.embedder, kind+"_block", kind+"/"+id, vector)
 }
 
-// searchAnswer is a search as the tests read it: the decoded answer, its JSON as an object, and
-// the pointers Dispatch-As-Of-Absent names.
 type searchAnswer struct {
 	displaymodel.SearchResponse
 	raw    map[string]any
 	absent []string
 }
 
-// hit is the result of kind and id, or nil.
 func (a searchAnswer) hit(kind, id string) *displaymodel.SearchResult {
 	for index := range a.Results {
 		if a.Results[index].Kind == kind && a.Results[index].ID == id {
@@ -175,14 +135,11 @@ func (a searchAnswer) hit(kind, id string) *displaymodel.SearchResult {
 	return nil
 }
 
-// searchAt reads GET /api/v1/search/results with query at cut as alice, and fails the test unless
-// it answers 200 and names the cut in Dispatch-As-Of.
 func (w *searchAtCutWorld) searchAt(t *testing.T, query url.Values, cut asof.Cut) searchAnswer {
 	t.Helper()
 	return w.searchAtAs(t, query, cut, "alice")
 }
 
-// searchAtAs is searchAt as login.
 func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.Cut, login string) searchAnswer {
 	t.Helper()
 	target := withAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
@@ -201,20 +158,15 @@ func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.C
 	return answer
 }
 
-// searchNow reads GET /api/v1/search/results with query at the present as alice.
 func (w *searchAtCutWorld) searchNow(t *testing.T, query url.Values) displaymodel.SearchResponse {
 	t.Helper()
 	return searchResponseOn(t, w.handler, "/api/v1/search/results", query.Encode())
 }
 
-// keywords is a keyword-only search of q.
 func keywords(q string) url.Values { return url.Values{"q": {q}, "keywords_only": {"true"}} }
 
-// meaning is a search of q with its meaning arms.
 func meaning(q string) url.Values { return url.Values{"q": {q}} }
 
-// requireNoWord fails t when any result or snippet of answer holds word: no result may be an
-// item whose text in the answer, its owner's title or name, holds it, and no snippet may show it.
 func requireNoWord(t *testing.T, answer searchAnswer, word, why string) {
 	t.Helper()
 	for _, result := range answer.Results {
@@ -255,16 +207,12 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	changed := w.comment(t, "The ferry leaves at dawn.")
 	ask := createSearchAsk(t, w.handler, w.issue, "Which sextant do we keep?", "Brass", "Steel")
 	notes := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides.\n")
-	// The tugboat comment is edited once before the cut and once after it.
 	tugboat := w.comment(t, "The tugboat idles.")
 	var tugboatWritten time.Time
 	if err := w.database.Pool.QueryRow(t.Context(), `select created_at from comments where id = $1`, tugboat).
 		Scan(&tugboatWritten); err != nil {
 		t.Fatalf("read the tugboat comment's created_at: %v", err)
 	}
-	// Wait past a microsecond after created_at so edited_at sits at least two microseconds later
-	// and the midpoint between them stays strictly after created_at at PostgreSQL's microsecond
-	// precision.
 	awaitDatabasePast(t, w.database, tugboatWritten.Add(time.Microsecond))
 	w.edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier.")
 	var tugboatEdited time.Time
@@ -282,11 +230,8 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 	asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "notes.md", "# Notes\n\nThe almanac lists the tides and the gazetteer.\n")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"status": "backlog"}, "alice")
 	w.edit(t, "/api/v1/comments/"+tugboat, "The tugboat idles by the pier at noon.")
-	// The present reads run once the server's detached work after these writes has ended; they
-	// read no keyword table, so they run before the fill's wait for its reach.
 	w.settle(t)
 
-	// The present finds the text written after the cut, so its absence at the cut is the cut's.
 	present := map[string][2]string{
 		"estuary": {"issue", w.issue}, "hovercraft": {"comment", changed}, "zeppelin": {"comment", added},
 		"quadrant": {"ask", ask}, "gazetteer": {"document", notes.ID},
@@ -301,8 +246,6 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 		t.Errorf("the comment's old word answers %d hits at the present; the present must answer none", presentFerry)
 	}
 
-	// Each row is a search that reads the matches whole, and whether it finds the post at the cut
-	// and at the present.
 	filtered := func(q, filter, value string) url.Values {
 		query := keywords(q)
 		query.Set(filter, value)
@@ -391,7 +334,6 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// The edit leaves the old windows until the block-index tick; the late window is embedded now.
 	w.edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
 	later := w.cut(t)
@@ -447,14 +389,10 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	t.Parallel()
 	const project = "ASVI"
 	const reservedNearest, reservedPast = 2, 3
-	// The test reads its searches' answers, not their speed, so the meaning statement's
-	// 9 s share of the bound at a cut is a product bound it does not mean to race: it takes a value
-	// past any run.
 	w := newSearchAtCutWorldWith(t, testServerOptions{cutStatementBound: pastTheRun}, project, "Rig the schooner", "The rigging plan.")
 	issue := func(title, spec string) string {
 		return asOfIssue(t, w.handler, map[string]any{"project": project, "title": title, "spec": spec}).Key
 	}
-	// An arm with no filler is not crowded: the issue arm.
 	type arm struct{ kind, filler, reserved, target string }
 	arms := []arm{
 		{"message", w.message(t, "The hold is dry."), w.message(t, "The anchor chain is rusted."), w.message(t, "The sails are mended.")},
@@ -473,8 +411,6 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		if items.filler != "" {
 			embedAt(items.filler, 0.5, 2+3*index)
 		} else {
-			// The reserved issue's one window stands where the crowd of a crowded arm's reserved
-			// item does, nearer than its target.
 			reserved = 0.9
 		}
 		embedAt(items.reserved, reserved, 3+3*index)
@@ -548,14 +484,11 @@ func TestASearchAtACutTheFillHasNotReachedIsRefused(t *testing.T) {
 				path, contracts.DispatchAsOfFilledThroughHeader, through, written.Format(time.RFC3339Nano), cut)
 		}
 	}
-	// The refusal is the fill's: a cut it has reached is answered.
 	if at := w.searchAt(t, keywords("lighthouse"), before); at.Total != 1 {
 		t.Errorf("the search at a cut the fill reached answers %d results, want the comment written before it", at.Total)
 	}
 }
 
-// requireNotFilled reads target as alice and fails the test unless it answers 409
-// AS_OF_SEARCH_NOT_FILLED with no result.
 func requireNotFilled(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")

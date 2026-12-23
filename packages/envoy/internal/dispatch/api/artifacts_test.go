@@ -274,8 +274,6 @@ func TestUploadArtifactMultipartTrimsNameBeforeMIMEInference(t *testing.T) {
 	}
 }
 
-// pngBytes is a PNG's eight-byte signature and then body: what http.DetectContentType reads as
-// image/png, all an upload needs to be stored as a picture. Each call is a slice of its own.
 func pngBytes(body string) []byte {
 	return append([]byte("\x89PNG\r\n\x1a\n"), body...)
 }
@@ -674,8 +672,6 @@ func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 				"plan-omega-archive.md", "plan-delta-archive.md", "plan-gamma-archive.md", "plan-alpha-archive.md"},
 		},
 		{
-			// Only the filename holds "plan.", and the slug is far: the slug's capped distance
-			// must not tie the old match with the newer, longer ones.
 			reference: "Plan.",
 			documents: documents("plan.v1.md", "plan.alpha-archive.md", "plan.beta-archive.md", "plan.gamma-archive.md",
 				"plan.delta-archive.md", "plan.omega-archive.md", "plan.kappa-archive.md", "plan.sigma-archive.md", "plan.theta-archive.md"),
@@ -812,7 +808,6 @@ func TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion(t *testing.T) {
 				t.Fatalf("upload under slug %q = artifact %s (%s, %q) version %d; want %s's version 2",
 					first.Artifact.Slug, second.Artifact.ID, second.Artifact.Slug, second.Artifact.Name, second.Version.Number, first.Artifact.ID)
 			}
-			// Every reference this test made, a slug or a name, names one artifact on the owner.
 			for _, reference := range []string{first.Artifact.Slug, first.Artifact.Name} {
 				var count int
 				if err := database.Pool.QueryRow(context.Background(), `
@@ -992,7 +987,6 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 	}
 }
 
-// unrecordedPeople is a people store for a test with no database: it records nobody.
 type unrecordedPeople struct{ auth.PeopleStore }
 
 func (unrecordedPeople) Record(context.Context, string) error { return nil }
@@ -1026,10 +1020,6 @@ func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
 	}
 }
 
-// notFoundCodeOf is the code a route under /api/v1/artifacts/{id} answers an id that names no
-// document with: ARTIFACT_TEXT_NOT_FOUND from the text read, whose ARTIFACT_NOT_FOUND a page of
-// legion-envoy-v36.7.0 reads as an order to delete its saved typing (getArtifactText), and
-// ARTIFACT_NOT_FOUND from every other.
 func notFoundCodeOf(suffix string) string {
 	if suffix == "/text" {
 		return "ARTIFACT_TEXT_NOT_FOUND"
@@ -1037,21 +1027,16 @@ func notFoundCodeOf(suffix string) string {
 	return "ARTIFACT_NOT_FOUND"
 }
 
-// sentUpload is what a test upload's sender reads back: its answer, and whether the server read
-// its body to the end, as drainBeforeAnswer reads one before an early answer.
 type sentUpload struct {
 	*httptest.ResponseRecorder
 	readWhole bool
 }
 
-// sendBigUpload posts a 4 MiB file to the issue as alice, under key when key is not empty, in a
-// multipart body of its own - a boundary of its own, as every attempt of a client's has.
 func sendBigUpload(t *testing.T, handler http.Handler, issueKey, key string) sentUpload {
 	t.Helper()
 	return sendUpload(t, handler, issueKey, key, bytes.Repeat([]byte("a"), 4<<20))
 }
 
-// sendUpload posts file to the issue as big.bin, as sendBigUpload posts its 4 MiB.
 func sendUpload(t *testing.T, handler http.Handler, issueKey, key string, file []byte) sentUpload {
 	t.Helper()
 	return sendNamedUpload(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", key, "big.bin", "application/octet-stream", file)
@@ -1076,14 +1061,6 @@ func sendNamedUpload(t *testing.T, handler http.Handler, path, key, name, conten
 	return sentUpload{ResponseRecorder: response, readWhole: sent.read.Load() == size}
 }
 
-// unspooled runs send with the temporary directory gone, where a request that spooled a body past
-// a megabyte - the keyed layer's spool, the multipart parser's - is answered 500
-// (TestAnUploadTheServerCannotSpoolIsItsOwnFailure), and puts it back once send has answered:
-// TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses sends a second keyed
-// upload of four megabytes after this one, which spools in its turn and would be answered 500
-// rather than the replay it asserts. Go's own restore, which t.Setenv registers, comes too late
-// for that, since it runs when the test ends; the absent case goes through fixtureenv.Unset
-// rather than a bare os.Unsetenv, which docs/testing/unix-sockets-in-go-tests.md refuses.
 func unspooled(t *testing.T, send func()) {
 	t.Helper()
 	previous, had := os.LookupEnv("TMPDIR")
@@ -1096,7 +1073,6 @@ func unspooled(t *testing.T, send func()) {
 	fixtureenv.Unset(t, "TMPDIR")
 }
 
-// closeArtifactIssue closes the issue as alice.
 func closeArtifactIssue(t *testing.T, handler http.Handler, issueKey string) {
 	t.Helper()
 	if closing := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
@@ -1105,7 +1081,6 @@ func closeArtifactIssue(t *testing.T, handler http.Handler, issueKey string) {
 	}
 }
 
-// issueArtifactCount counts the issue's artifacts.
 func issueArtifactCount(t *testing.T, database *store.Store, issueKey string) int {
 	t.Helper()
 	var count int
@@ -1159,7 +1134,6 @@ func TestARepeatOfAnUploadThatLandedReplaysItsAnswerAfterTheIssueCloses(t *testi
 	if landed.Code != http.StatusCreated {
 		t.Fatalf("the first upload: status=%d body=%s", landed.Code, landed.Body.String())
 	}
-	// The test drops nothing but its own reading of the answer: the client never saw it.
 	closeArtifactIssue(t, handler, issue.Key)
 	repeat := sendBigUpload(t, handler, issue.Key, "landed-upload")
 	if repeat.Code != http.StatusCreated || !replayed(repeat.ResponseRecorder) || repeat.Body.String() != landed.Body.String() {
@@ -1255,9 +1229,6 @@ func requireReplayedUpload(t *testing.T, landed artifactUploadResponse, repeat s
 	}
 }
 
-// heldFileStore is a file store whose Put says it was reached and then waits for release. An upload
-// held there has claimed its key, and has not yet begun the transaction that locks its issue, so the
-// issue can close while the upload is in flight.
 type heldFileStore struct {
 	*filestest.Memory
 	reached chan struct{}
@@ -1290,8 +1261,6 @@ func TestARepeatOfAnUploadStillRunningWaitsForItsAnswerAfterTheIssueCloses(t *te
 	testwait.Receive(t, "the first upload to reach the file store", held.reached)
 	closeArtifactIssue(t, handler, issue.Key)
 
-	// The first upload has parsed its spooled body already: it reaches nothing more of the
-	// temporary directory.
 	unspooled(t, func() {
 		repeat := sendBigUpload(t, handler, issue.Key, "running-upload")
 		if code, _ := refusalOf(t, repeat.ResponseRecorder); repeat.Code != http.StatusConflict || code != contracts.IdempotencyKeyInFlight ||
@@ -1351,7 +1320,6 @@ func TestAClosedIssueRefusesAnUploadOnlyWhereItsHandlerWouldRun(t *testing.T) {
 				t.Fatalf("the first upload: status=%d body=%s", landed.Code, landed.Body.String())
 			}
 			closeArtifactIssue(t, handler, issue.Key)
-			// The test's only key is the upload's.
 			if tag, err := database.Pool.Exec(context.Background(), `update request_keys set `+state.set, state.args...); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("rewrite the key's row: rows=%d err=%v", tag.RowsAffected(), err)
 			}

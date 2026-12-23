@@ -162,7 +162,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	keys := createListedIssues(t, handler, "SPELL", 3)
 
-	// Malformed inputs store nothing and preserve exact field-specific diagnostics.
 	for _, row := range []struct {
 		method, path, field, code, wantSubstr string
 	}{
@@ -182,8 +181,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireDependencyIssueUnchanged(t, handler, row.method+" "+row.path, before)
 	}
 
-	// A null needs leaves blocked_by to decide, so a malformed blocked_by beside it keeps its
-	// legacy refusal and stores nothing.
 	for _, row := range []struct{ method, path, owner string }{
 		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
@@ -198,11 +195,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireDependencyIssueUnchanged(t, handler, row.method+" "+row.path, before)
 	}
 
-	// A body's faults are refused in the order the []string decoder refused blocked_by's: JSON
-	// syntax first, then whichever of blocked_by and another member of the wrong type comes first
-	// in the body, each with the decoder's text (an element's path included), and only then bytes
-	// after the first JSON value. A malformed blocked_by is refused before a U+0000, and a U+0000
-	// beside a sound list is refused NUL_CHARACTER.
 	for _, route := range []struct{ method, path, owner string }{
 		{http.MethodPost, "/api/v1/issues", "createIssueInput"},
 		{http.MethodPatch, "/api/v1/issues/" + keys[0], "updateIssueInput"},
@@ -238,8 +230,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	// Postdecode refusal runs before keyed-write persistence: an idempotent create with malformed
-	// blocked_by or needs records no keyed attempt.
 	for _, row := range []struct {
 		field, code, key string
 	}{
@@ -255,7 +245,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		}
 	}
 
-	// The decoded dependency list is sorted and deduplicated before the write.
 	cached := createIssueInput{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
 	if err := cached.validateJSONBody(nil); err != nil {
 		t.Fatalf("validateJSONBody: %v", err)
@@ -265,9 +254,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		t.Fatalf("resolveIssueWaits = %+v, err %v", resolved, err)
 	}
 
-	// A null under either name means that name was not sent. Alone or together, blocked_by:null
-	// and needs:null leave the dependencies unchanged on a patch, append no event, and are allowed
-	// beside v2 status-change options; a non-null blocked_by is refused beside options.
 	set := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	if set.Code != http.StatusOK {
 		t.Fatalf("seed blocker: %d %s", set.Code, set.Body.String())
@@ -307,8 +293,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		"status": "todo", "blocked_by": []string{}, "dry_run": true,
 	}, "alice")
 	requireRefusal(t, "v2 status-change with a blocked_by array", arrayOpt, "STATUS_CHANGE_INPUT", "")
-	// A null needs leaves blocked_by to decide, so needs:null beside blocked_by [X] sets X. A
-	// non-null needs takes precedence, so needs [] beside blocked_by [X] clears the list.
 	for _, row := range []struct {
 		name, path string
 		body       map[string]any
@@ -324,7 +308,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		requireIssueWaits(t, row.path+" "+row.name, decodeBody[map[string]json.RawMessage](t, written), row.want)
 	}
 
-	// Exact legacy self, unknown-target, count-cap, and cycle refusals.
 	selfLegacy := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[0]}}, "alice")
 	requireRefusal(t, "legacy self", selfLegacy, "BLOCKED_BY_INPUT", keys[0]+" cannot be blocked by itself")
 	selfNeeds := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"needs": []string{keys[0]}}, "alice")
@@ -344,7 +327,6 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		over := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{row.field: tooMany}, "alice")
 		requireRefusal(t, row.field+" cap exceeded", over, row.code, "")
 	}
-	// The CLI sends identical JSON bytes under both names, selecting blocked_by's code and text.
 	for _, row := range []struct {
 		name, method, path string
 		list               any
@@ -423,7 +405,6 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 		baseCounts[target], _ = readCountAndBlocks(target)
 	}
 
-	// Keep a stale needs tuple asserted while issue_links changes.
 	const staleNeedsKind = "needs"
 	now := time.Now().UTC()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -447,8 +428,6 @@ func TestPredecessorShapedDependencySQLStaysConsistentWithStaleTuple(t *testing.
 		t.Fatalf("seeded stale tuple = %v, want [issue:%s]", got, targets[0])
 	}
 
-	// predecessorWrite atomically replaces issue_links rows shaped like a predecessor writer,
-	// leaving graph_tuples untouched.
 	predecessorWrite := func(deps []string) {
 		t.Helper()
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

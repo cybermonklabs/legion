@@ -19,25 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// directConversation is a human's direct message to s1 on a fresh handler whose fake listener
-// delivers it, plus a way for s1 to answer that message's first delivery attempt the way
-// `dispatch message` does, asking to follow up once it has answered.
 func directConversation(t *testing.T) (http.Handler, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
 	handler, _, root, reply, sent := directConversationFrom(t, "alice")
 	return handler, root, reply, sent
 }
 
-// directConversationFrom is directConversation with the message sent by login, spelled as the
-// identity source spells it.
 func directConversationFrom(t *testing.T, login string) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
 	return directConversationOn(t, login, testServerOptions{})
 }
 
-// directConversationOn is directConversationFrom on a server built with options, whose envoyURL
-// it points at the conversation's own stand-in listener (as newTargetedMessageHandlerOn does): a
-// test passes the store and the clock the server runs on.
 func directConversationOn(t *testing.T, login string, options testServerOptions) (http.Handler, *store.Store, model.Message, func(body string) *httptest.ResponseRecorder, *[]map[string]any) {
 	t.Helper()
 	live := true
@@ -45,9 +37,6 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	options.envoyURL = listener.URL
-	// The create commits its attempt and the attempt's delivery intent and sends nothing itself,
-	// so the outbox's relay runs beside the server and the fixture waits for it to settle: the
-	// session may answer an attempt only once that attempt names it (dispatch://INFRA-7343).
 	handler, database, _ := newTestServer(t, options)
 	created := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
@@ -63,8 +52,6 @@ func directConversationOn(t *testing.T, login string, options testServerOptions)
 	return handler, database, root, reply, &sent
 }
 
-// replyTo is s1 answering the first delivery attempt of rootID the way `dispatch message` does,
-// asking to follow up once it has answered.
 func replyTo(t *testing.T, handler http.Handler, rootID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+rootID+"/reply?follow_up=true", map[string]any{
@@ -121,7 +108,6 @@ func TestSessionFollowUpToADirectMessageThreadsUnderItsFirstReply(t *testing.T) 
 	}
 }
 
-// replyResponse is the reply route's answer: the message, and whether it was already there.
 type replyResponse struct {
 	model.Message
 	Duplicate bool `json:"duplicate"`
@@ -494,9 +480,6 @@ func TestAgentStateWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
 	}
 }
 
-// seedConversations writes count conversations targeted at s1, each answered by it, authored by
-// login: issue-anchored when issueKey is not nil, direct otherwise. The bodies are tagged so a
-// test can tell one batch from another.
 func seedConversations(t *testing.T, database *store.Store, count int, issueKey *string, login, tag string) {
 	t.Helper()
 	author := fmt.Sprintf(`{"kind":"user","id":%q}`, login)
@@ -550,8 +533,6 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 			}
 		}
 	}
-	// 110: every unread conversation, and the 50 that moved last. The fixture's own unanswered
-	// question is neither - nothing in it is unread, and 110 conversations moved after it.
 	if unread != 60 || busier != 50 || len(window) != 110 {
 		t.Fatalf("window = %d conversations (%d unread, %d busier), want 110 (60 unread and the 50 most active)", len(window), unread, busier)
 	}
@@ -593,12 +574,8 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed s2 reply: %v", err)
 	}
-	// Fifty busier conversations after the direct ones, so every unread direct conversation is
-	// outside the fifty most active and comes back only through the window's unread term - the
-	// term whose login the call site supplies.
 	issue := createInteractionIssue(t, handler, "SHARED", "Issue traffic", "seed")
 	seedConversations(t, database, 50, &issue.Key, login, "busier")
-	// One conversation read, so a session's counted replies are the ones after its mark.
 	marked := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s2/state", map[string]any{
 		"read_through": time.Now().UTC().Format(time.RFC3339Nano),
 	}, "alice")
@@ -617,9 +594,6 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 			t.Fatalf("session %s: unread_replies=%d, window shows %d unread replies; the count and the window disagree", session, counted, shown)
 		}
 	}
-	// The vacuity guard: an equality of two zeroes proves nothing, and a fork that passed the raw
-	// login to one side of unreadDirectRepliesArgs would agree at zero on every session. Both
-	// call sites move together through that helper now, so reaching zero on both is one edit.
 	if states["s1"].UnreadReplies == 0 {
 		t.Fatalf("session s1 counts nothing unread, so the equality above proves nothing; first reply %s", first.ID)
 	}
@@ -629,10 +603,6 @@ func TestTheUnreadCountEqualsWhatTheWindowShowsForEverySession(t *testing.T) {
 	assertRootCarriesDelivery(t, database, root.ID, "s1")
 }
 
-// unreadRepliesShownInWindow counts, in the conversation list a viewer reads, the replies the
-// server marked unread: the session's replies, after the viewer's read mark and Clear, in the
-// conversations the response itself flags - what the Agents page and the live view show as new.
-// It knows nothing of replies read by id (read_replies), so a test that writes one cannot use it.
 func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID string, state userAgentState) int {
 	t.Helper()
 	watermark := time.Time{}
@@ -644,12 +614,9 @@ func unreadRepliesShownInWindow(t *testing.T, handler http.Handler, sessionID st
 			watermark = parsed
 		}
 	}
-	// Read as the identity source spells the login, as the state above is: a call site that
-	// passed the raw form to the shared fragment would read a window over no roots at all.
 	window := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, "ALICE"))
 	shown := 0
 	for _, read := range window {
-		// The conversation's own verdict, as the server sends it - no client-side re-derivation.
 		if !read.Unread {
 			continue
 		}
@@ -711,7 +678,6 @@ func TestAConversationMovesOnActivityDeepInItsChain(t *testing.T) {
 	newer := decodeBody[model.Message](t, postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "A newer question nobody has touched.", "delivery": "aside",
 	}, "alice"))
-	// A reply to the reply: the conversation's newest message is two levels down.
 	deep := postAgentMessage(t, handler, "s1", map[string]any{
 		"body": "And here is the detail.", "delivery": "aside", "in_reply_to": first.ID,
 	}, "alice")
@@ -789,10 +755,6 @@ func TestADeliveredOnlyConversationIsListedAndCountsNothingUnread(t *testing.T) 
 	}
 }
 
-// assertRootCarriesDelivery pins what a test's coverage rests on: a root created through the API
-// carries a message_deliveries row, so it is a candidate down the window's delivered branch as
-// well as its targeted one. Re-seeding the fixture with raw inserts would silently drop that
-// half of the coverage.
 func assertRootCarriesDelivery(t *testing.T, database *store.Store, rootID, sessionID string) {
 	t.Helper()
 	var deliveries int
@@ -834,14 +796,12 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	}
 	firstAnswer := answer("The first answer, which they read.", false)
 
-	// Read through the first answer: at this point nothing is unread.
 	mark := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"read_through": firstAnswer.CreatedAt,
 	}, "alice")
 	if mark.Code != http.StatusOK {
 		t.Fatalf("mark read: status=%d body=%s", mark.Code, mark.Body.String())
 	}
-	// Then a follow-up, after the mark.
 	followUp := answer("And the follow-up, which they have not.", true)
 
 	state := unreadReplies(t, handler, "alice", "s1")
@@ -850,8 +810,6 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	}
 	watermark := parseTimestamp(t, *state.ReadThrough)
 
-	// The fixture really does hold both shapes. Without these the two checks below can pass
-	// while reaching neither case.
 	if readReply.CreatedAt.After(watermark) {
 		t.Fatalf("the read conversation's reply %s is after the mark; it must be at or before it", readReply.ID)
 	}
@@ -881,7 +839,6 @@ func TestTheWindowsUnreadFlagIsReadAgainstTheMarkNotThePresenceOfAReply(t *testi
 	}
 }
 
-// windowEntry is one conversation as the viewer's own conversation list answers it.
 func windowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) agentConversationRead {
 	t.Helper()
 	window := decodeBody[[]agentConversationRead](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, login))
@@ -960,8 +917,6 @@ func TestRepliesReadByIDRefuseAnythingButTheSessionsOwnMessages(t *testing.T) {
 		name, session string
 		ids           []string
 	}{
-		// The session's answer first, so a write that stored ids up to the first foreign one
-		// would leave the answer read.
 		{"the viewer's own message", "s1", []string{answer.ID, root.ID}},
 		{"an id that is no message", "s1", []string{"00000000-0000-4000-8000-000000000000"}},
 		{"a string that is no uuid", "s1", []string{"not-an-id"}},
@@ -1053,7 +1008,6 @@ func TestRepliesReadByIDAgainRecordNoEvent(t *testing.T) {
 	}
 }
 
-// readByIDRows is every row of user_agent_reply_read as login/reply_id, sorted.
 func readByIDRows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	read, err := database.Pool.Query(context.Background(), `
@@ -1069,7 +1023,6 @@ func readByIDRows(t *testing.T, database *store.Store) []string {
 	return rows
 }
 
-// putAgentState writes login's state for sessionID and fails the test unless it is accepted.
 func putAgentState(t *testing.T, handler http.Handler, login, sessionID string, state map[string]any) {
 	t.Helper()
 	written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/"+sessionID+"/state", state, login)
@@ -1078,8 +1031,6 @@ func putAgentState(t *testing.T, handler http.Handler, login, sessionID string, 
 	}
 }
 
-// seedDirectAnswer writes login's direct message to sessionID and the session's answer to it,
-// straight into the store, and returns the answer's id.
 func seedDirectAnswer(t *testing.T, database *store.Store, login, sessionID string) string {
 	t.Helper()
 	var answer string
@@ -1177,7 +1128,6 @@ func TestOverlappingRepliesReadByIDInOppositeOrdersBothLand(t *testing.T) {
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 	const rounds, size = 20, 40
 	var failures []string
-	// write is one read-by-id write of batch, in the order batch names the replies.
 	write := func(batch []string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
 			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
@@ -1220,8 +1170,6 @@ func TestARootInBothCandidateBranchesIsListedOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := directConversationFrom(t, "alice")
 
-	// The fixture's root is targeted at s1; make sure it is also one a delivery to s1 names, so
-	// it is a candidate down both branches.
 	var targeted, delivered int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select

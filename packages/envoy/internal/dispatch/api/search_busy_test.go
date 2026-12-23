@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// heldSearchEmbedder holds each query embedding until release is closed or receives a value,
-// which lets one held embedding answer. entered receives each query embedding's text as it
-// starts. A text equal to pass is reported on entered and answers at once, and a text gates
-// names waits for its own gate instead of release.
 type heldSearchEmbedder struct {
 	fakeEmbedder
 	entered chan string
@@ -59,8 +55,6 @@ func (e *heldSearchEmbedder) Embed(ctx context.Context, texts []string, kind emb
 	return e.fakeEmbedder.Embed(ctx, texts, kind)
 }
 
-// newHeldSearchEmbedder is a heldSearchEmbedder with room on entered for every embedding a test
-// of this file starts, so none waits for the test to read it.
 func newHeldSearchEmbedder() *heldSearchEmbedder {
 	return &heldSearchEmbedder{
 		fakeEmbedder: fakeEmbedder{vectors: map[string][]float32{"sextant": queryVector()}},
@@ -69,8 +63,6 @@ func newHeldSearchEmbedder() *heldSearchEmbedder {
 	}
 }
 
-// requireEntered fails the test unless the next query embedding to start is of want. Its one
-// bound is the test binary's deadline (testwait.Receive).
 func requireEntered(t *testing.T, e *heldSearchEmbedder, what, want string) {
 	t.Helper()
 	if text := testwait.Receive(t, what+": an embedding of "+want+" to start", e.entered); text != want {
@@ -78,9 +70,6 @@ func requireEntered(t *testing.T, e *heldSearchEmbedder, what, want string) {
 	}
 }
 
-// startHeldSearches starts four meaning searches, each of which answers on held, and answers
-// once each has reached the embedder: through its own admission, each holds a meaning slot. Its
-// one bound is the test binary's deadline (testwait.Context).
 func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder, held chan *httptest.ResponseRecorder) {
 	t.Helper()
 	for range 4 {
@@ -101,9 +90,6 @@ func startHeldSearches(t *testing.T, handler http.Handler, e *heldSearchEmbedder
 	}
 }
 
-// requireBusy fails the test unless response is the refusal of a search that found every
-// meaning slot held and no keyword hit: 503 SEARCH_BUSY with Retry-After: 1, whose words say the
-// result is unknown rather than empty, and ask for no retry (searchBusyError).
 func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	code, text := refusalOf(t, response)
@@ -119,14 +105,8 @@ func requireBusy(t *testing.T, what string, response *httptest.ResponseRecorder)
 	}
 }
 
-// busySlotWait is the wait for a meaning slot a test of a busy search gives its server
-// (testServerOptions.slotWait): short, so the row spends little on it, and raced by nothing,
-// since the row holds every slot through it.
 const busySlotWait = 50 * time.Millisecond
 
-// holdEverySlot takes all four meaning slots for the test, as four searches in flight hold them,
-// and answers their release, which the test's cleanup also runs. Holding the slots themselves,
-// rather than four searches waiting in the embedder, keeps them held past searchEmbedTimeout.
 func holdEverySlot(t *testing.T, srv *server) (release func()) {
 	t.Helper()
 	slots := srv.meaningSearchSlots().shared
@@ -138,18 +118,12 @@ func holdEverySlot(t *testing.T, srv *server) (release func()) {
 	return release
 }
 
-// newPassingSearchEmbedder is a heldSearchEmbedder that holds nothing: each embedding answers at
-// once and is reported on entered. A test that writes content sees the embeddings of that
-// content's own checks on entered too, so it looks only for the words of its searches
-// (requireNoEmbedding, requireEmbedded).
 func newPassingSearchEmbedder() *heldSearchEmbedder {
 	e := newHeldSearchEmbedder()
 	close(e.release)
 	return e
 }
 
-// requireNoEmbedding fails the test if a query embedding of words has started: a search that
-// found no slot must not call the embedder. Embeddings of other texts are passed over.
 func requireNoEmbedding(t *testing.T, e *heldSearchEmbedder, what, words string) {
 	t.Helper()
 	for {
@@ -164,8 +138,6 @@ func requireNoEmbedding(t *testing.T, e *heldSearchEmbedder, what, words string)
 	}
 }
 
-// requireEmbedded fails the test unless a query embedding of words starts. Embeddings of other
-// texts are passed over. Its one bound is the test binary's deadline (testwait.Receive).
 func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
 	t.Helper()
 	for {
@@ -175,10 +147,6 @@ func requireEmbedded(t *testing.T, e *heldSearchEmbedder, what, words string) {
 	}
 }
 
-// requireKeywordBusyRecord fails the test unless the search whose record id is id stored a record
-// of a search that waited for a slot and ran its keyword statement alone: shape keyword-busy, no
-// fallback reason, a meaning_slot step that timed out and lasted at least the server's wait
-// (meaningSlotWaitBound), no embedding, and the status wantStatus.
 func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, what, id, wantStatus string) {
 	t.Helper()
 	srv.detached.Wait()
@@ -228,7 +196,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			t.Fatalf("%s answered %d Retry-After=%q %s, want 200 with its keyword hits", path, response.Code, response.Header().Get("Retry-After"), response.Body)
 		}
 		id := searchIDOf(t, path, response)
-		// /api/v1 names the hits results and /api/v2 names them items; both carry degraded.
 		answer := decodeBody[struct {
 			Results  []displaymodel.SearchResult `json:"results"`
 			Items    []displaymodel.SearchResult `json:"items"`
@@ -253,7 +220,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	if answer := decodeBody[displaymodel.SearchResponse](t, keywordsOnly); answer.Degraded != "" {
 		t.Errorf("a keyword-only search answered degraded %q, want none: it asked for the words alone", answer.Degraded)
 	}
-	// It took no slot, which its record's steps show rather than how long it took.
 	srv.detached.Wait()
 	if record := oneSearchRecord(t, database, "id = $1::uuid", keywordsOnlyID); record.Shape != searchShapeKeyword ||
 		slices.Contains(searchStepNames(record.Steps), searchStepMeaningSlot) {
@@ -261,7 +227,6 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 			record.Shape, searchStepNames(record.Steps), searchShapeKeyword, searchStepMeaningSlot)
 	}
 
-	// Each deadline stands in for the meaning allowance its caller gives it.
 	stageDeadline, endStage := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endStage()
 	local := srv.relatedMeaningStage(stageDeadline, nil, "", "astrolabe", everyProjectViewer, nil, nil, false)
@@ -337,8 +302,6 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, slotWait: pastTheRun})
 	createInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
-	// The test holds the slots itself rather than through holdEverySlot, since it gives one back
-	// midway; the server is the test's own, so a slot left held on failure harms no other test.
 	slots := srv.meaningSearchSlots().shared
 	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
@@ -410,18 +373,13 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		// The stage runs past every route, so its context is given the viewer its transaction reads
-		// (snapshotViewerOf), held for no credential.
 		answered <- srv.relatedMeaningStage(withHeldViewer(t.Context(), everyProjectViewer), nil, "SLOT", "astrolabe", everyProjectViewer, pick, nil, false)
 	}()
 	releaseAll := sync.OnceFunc(func() { close(e.release) })
-	// t.Context() ends before these run, which ends a stage still waiting; releaseAll runs first.
 	testcleanup.Add(t, func() { <-stopped })
 	testcleanup.Add(t, releaseAll)
 	requireEntered(t, e, "the stage's embedding", "astrolabe")
 
-	// The embedding has answered and stage 1 has picked nothing: all four slots come free only
-	// once the stage gives its slot back.
 	if err := slots.Acquire(testwait.Context(t), 4); err != nil {
 		t.Fatalf("the meaning stage kept its slot while it waited for the terms: %v", err)
 	}
@@ -431,8 +389,6 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 
 	pick.terms = relatedTerms{Terms: []relatedTerm{{Lexeme: "astrolabe", IDF: 1}}, TSQuery: "'astrolabe'"}
 	close(pick.ready)
-	// The stage takes an internal place and then waits for a slot; it has no slot to run its
-	// statement in, so it must not answer.
 	waitUntil(t, "the stage to take its internal place, or to answer", func() bool {
 		if len(answered) > 0 {
 			return true
@@ -444,7 +400,6 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		t.Fatalf("with all four slots held, the stage answered reason %q instead of waiting for a slot", stage.reason)
 	default:
 	}
-	// The send stays on this goroutine, so nothing sends after releaseAll closes the channel.
 	select {
 	case e.release <- struct{}{}:
 	case <-testwait.Context(t).Done():
@@ -491,8 +446,6 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
-		// The checks run past every route, so their context carries alice as the request's caller
-		// would (withRequestViewer), whose grants each check's transactions read (snapshotViewerOf).
 		checked <- srv.decisionBlockChecks(withRequestViewer(t.Context(), model.BrowserActor("alice")), model.Artifact{ID: document.ID, Project: "FANO"}, blocks,
 			model.Actor{Kind: "user", ID: "alice"}, func(ctx context.Context) (model.Viewer, error) {
 				return srv.viewerOf(ctx, model.BrowserActor("alice"))
@@ -532,11 +485,8 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	awaitTermStatsRefresh(t, srv, "FANO")
 }
 
-// relatedLegQuestion is the question whose cross-project leg the two cases below follow.
 const relatedLegQuestion = "astrolabe"
 
-// pickedRelatedTerms is a stage 1 that has already picked its terms, so a meaning stage given it
-// keeps its slot from its embedding through its meaning statement.
 func pickedRelatedTerms() *relatedPick {
 	pick := &relatedPick{
 		ready: make(chan struct{}),
@@ -546,8 +496,6 @@ func pickedRelatedTerms() *relatedPick {
 	return pick
 }
 
-// concurrentReads is two reads of ctx on connection marks of their own (poolguard.ForConcurrentRead),
-// as runRelatedCheck takes them for a question's meaning stage and its cross-project leg.
 func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Context) {
 	t.Helper()
 	stage, err := poolguard.ForConcurrentRead(ctx)
@@ -561,8 +509,6 @@ func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Cont
 	return stage, leg
 }
 
-// placeIsQueued uses the pinned x/sync semaphore's refusal to bypass an earlier waiter,
-// even when the new request asks for zero places.
 func placeIsQueued(places *semaphore.Weighted) bool {
 	return !places.TryAcquire(0)
 }
@@ -575,8 +521,6 @@ func allPlacesFree(places *semaphore.Weighted, capacity int64) bool {
 	return true
 }
 
-// requireMeaningSlotsFree fails the test unless every meaning slot and every internal place is
-// free; after says what has ended by then.
 func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 	t.Helper()
 	slots := srv.meaningSearchSlots()
@@ -606,13 +550,10 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := places.Acquire(t.Context(), 2); err != nil {
 		t.Fatalf("hold two internal places for the earlier questions: %v", err)
 	}
-	// The stage runs past every route, so its context is given the viewer its transactions read
-	// (snapshotViewerOf), held for no credential.
 	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
 	var running sync.WaitGroup
-	// t.Context() ends before this runs, which ends whatever still waits.
 	testcleanup.Add(t, running.Wait)
 	answered := make(chan relatedStage, 1)
 	running.Go(func() {
@@ -632,7 +573,6 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	if err := testwait.Receive(t, "the later question's place", later); err != nil {
 		t.Fatalf("the later question took no place once the stage gave its own back: %v", err)
 	}
-	// Every place is held now, by the case's three, so only the leg can be waiting.
 	waitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
 	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
 		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
@@ -661,8 +601,6 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	// The stage runs past every route, so its context is given the viewer its transactions read
-	// (snapshotViewerOf), held for no credential.
 	meaning, endMeaning := context.WithCancel(withHeldViewer(t.Context(), everyProjectViewer))
 	defer endMeaning()
 	stageRead, legRead := concurrentReads(t, meaning)
@@ -673,8 +611,6 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 			stage.reason, stage.cross != nil)
 	}
 	testwait.Receive(t, "the leg to come to its read", reading)
-	// The stage has given its place back, so a free place for each of the three is a leg that
-	// reads without one.
 	if allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}

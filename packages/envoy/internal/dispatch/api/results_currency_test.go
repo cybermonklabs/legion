@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// rawCheckResults is a results read decoded with each result kept as its raw fields, so a test
-// can tell a key the answer leaves out from one it carries: `currency` is left out wherever
-// neither of its words is true, and a client before the results contract change prints
-// "unknown" for a key it does not find.
 type rawCheckResults struct {
 	Issue  string `json:"issue"`
 	Checks []struct {
@@ -24,8 +20,6 @@ type rawCheckResults struct {
 	} `json:"checks"`
 }
 
-// readRawResults is readResults decoded as rawCheckResults, at the commit the reader names
-// where at is not noCommitNamed.
 func readRawResults(t *testing.T, handler http.Handler, issue, at string) rawCheckResults {
 	t.Helper()
 	target := "/api/v1/issues/" + issue + "/results"
@@ -39,7 +33,6 @@ func readRawResults(t *testing.T, handler http.Handler, issue, at string) rawChe
 	return decodeBody[rawCheckResults](t, response)
 }
 
-// rawResult is the raw fields of one result of one check.
 func rawResult(t *testing.T, read rawCheckResults, blockID, resultID string) map[string]json.RawMessage {
 	t.Helper()
 	for _, check := range read.Checks {
@@ -57,11 +50,6 @@ func rawResult(t *testing.T, read rawCheckResults, blockID, resultID string) map
 	return nil
 }
 
-// currencyIs asserts the compatibility `currency` of one result, and first that the result is
-// the case the caller names in the fields the results contract carries: where its commit
-// stands, whether its check's words moved, and whether a retraction stands against it. Those
-// three are asserted as the comparison read answers them with or without `currency` beside
-// them, which is what holds them unchanged. want "" is the key left out.
 func currencyIs(
 	t *testing.T, read rawCheckResults, blockID, resultID, what, stands string, moved, retracted bool, want string,
 ) {
@@ -110,8 +98,6 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	currencyIs(t, readRawResults(t, handler, issue.Key, noCommitNamed), "k1", first.Result.ID,
 		"a result at the open head", model.CommitAtBasis, false, false, "current")
 
-	// A push moves the head: the first result is at another commit, a result at the new head
-	// stands at it, and a fail is answered as a pass is.
 	writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
 	moved := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", newHeadCommit, nil)))
 	failed := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
@@ -124,8 +110,6 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	currencyIs(t, read, "k3", failed.Result.ID,
 		"a fail at the new head", model.CommitAtBasis, false, false, "current")
 
-	// Rewording k1 moves its own words: its results are older, whether or not their commit
-	// stands at the head, and the sibling's are not.
 	uploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 	read = readRawResults(t, handler, issue.Key, noCommitNamed)
 	currencyIs(t, read, "k1", moved.Result.ID,
@@ -141,8 +125,6 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		"the sibling check's result", model.CommitAtBasis, false, false, "current")
 	uploadDocument(t, handler, owner, "verification.md", siblingChecks)
 
-	// A retracted result at the head is not current, and it is at no earlier commit either: the
-	// old words have none for it. A retracted result at another commit is still older.
 	retractedAtHead := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key,
 		resultBody("k3", "pass", newHeadCommit, nil)))
 	for _, id := range []string{retractedAtHead.Result.ID, first.Result.ID} {
@@ -158,7 +140,6 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	currencyIs(t, read, "k3", failed.Result.ID,
 		"the fail at the head beside the retractions", model.CommitAtBasis, false, false, "current")
 
-	// A read pinned to a commit answers no currency, even for a result at that commit.
 	pinned := readRawResults(t, handler, issue.Key, newHeadCommit)
 	currencyIs(t, pinned, "k1", moved.Result.ID,
 		"a result at the commit the reader named", model.CommitAtBasis, false, true, "")

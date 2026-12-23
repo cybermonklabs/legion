@@ -1,11 +1,5 @@
 package api
 
-// issue_status_write_test.go holds the marked status write, POST
-// /api/v2/issues/{key}/status-writes and the same route at /api/v1: a status write that carries a
-// UUID of its caller's (write_id) and stores it on the write's own issue event, so the caller can
-// tell its own write's event from any other. It is PATCH's status write in every other way: it
-// writes through writeIssue, and it is refused where PATCH is refused.
-
 import (
 	"context"
 	"encoding/json"
@@ -27,17 +21,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markedStatusWriteProject is the project the tests of this file file their issues in.
 const markedStatusWriteProject = "MARK"
 
-// markedStatusWritePath is the marked status write's path at version ("v1" or "v2") for the issue
-// key.
 func markedStatusWritePath(version, key string) string {
 	return "/api/" + version + "/issues/" + key + "/status-writes"
 }
 
-// markedStatusWriteBody is the body the Legion daemon sends: the status, the sequence it read, the
-// write's UUID and the session it acts as.
 func markedStatusWriteBody(status string, sequence int, writeID string) map[string]any {
 	return map[string]any{
 		"status": status, "expected_sequence": sequence, "write_id": writeID,
@@ -45,15 +34,10 @@ func markedStatusWriteBody(status string, sequence int, writeID string) map[stri
 	}
 }
 
-// markedStatusWriteKey is the Idempotency-Key the daemon sends the write under:
-// legion:status-write:<write_id>:<read_seq>:<key_round>.
 func markedStatusWriteKey(writeID string, sequence, round int) string {
 	return "legion:status-write:" + writeID + ":" + strconv.Itoa(sequence) + ":" + strconv.Itoa(round)
 }
 
-// sendMarkedStatusWrite sends body to the marked status write of key at version under the shared
-// agent token, as a bearer that names its session in actor, and under the Idempotency-Key
-// requestKey where it is not empty.
 func sendMarkedStatusWrite(t *testing.T, handler http.Handler, version, key string, body map[string]any, requestKey string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPost, markedStatusWritePath(version, key), body, "")
@@ -66,8 +50,6 @@ func sendMarkedStatusWrite(t *testing.T, handler http.Handler, version, key stri
 	return response
 }
 
-// sendIssuePatch sends body to PATCH /api/<version>/issues/{key} under the shared agent token, as
-// sendMarkedStatusWrite sends the marked write.
 func sendIssuePatch(t *testing.T, handler http.Handler, version, key string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodPatch, "/api/"+version+"/issues/"+key, body, "")
@@ -77,7 +59,6 @@ func sendIssuePatch(t *testing.T, handler http.Handler, version, key string, bod
 	return response
 }
 
-// markedStatusWriteRoute is the marked status write as the table mounts it at /api/v2.
 func markedStatusWriteRoute(t *testing.T) apiRoute {
 	t.Helper()
 	for _, route := range (&server{}).routes() {
@@ -89,7 +70,6 @@ func markedStatusWriteRoute(t *testing.T) apiRoute {
 	return apiRoute{}
 }
 
-// markedStatusWriteCode is the code the marked status write's row declares for condition.
 func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Code {
 	t.Helper()
 	for _, refusal := range markedStatusWriteRoute(t).Refusals {
@@ -101,8 +81,6 @@ func markedStatusWriteCode(t *testing.T, condition apicode.Condition) apicode.Co
 	return apicode.Code{}
 }
 
-// markedIssue files an issue of markedStatusWriteProject with no spec, as a person, so no
-// settlement of a document appends to its log after it answers.
 func markedIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	t.Helper()
 	return createdIssue(t, "file "+title, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -110,8 +88,6 @@ func markedIssue(t *testing.T, handler http.Handler, title string) model.Issue {
 	}, "alice"))
 }
 
-// markedIssueState is an issue's status and the sequence of its last event, as the database holds
-// them, and how many events its log holds.
 type markedIssueState struct {
 	status  string
 	lastSeq int
@@ -129,7 +105,6 @@ func readMarkedIssueState(t *testing.T, database *store.Store, key string) marke
 	return state
 }
 
-// markedLogEvent is one event of an issue's log as GET /api/v1/issues/{key}/events answers it.
 type markedLogEvent struct {
 	ID      int64           `json:"id"`
 	Seq     int             `json:"seq"`
@@ -137,7 +112,6 @@ type markedLogEvent struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// writeIDOf is the write_id payload carries, and whether it carries the member at all.
 func writeIDOf(t *testing.T, payload []byte) (string, bool) {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -155,8 +129,6 @@ func writeIDOf(t *testing.T, payload []byte) (string, bool) {
 	return writeID, true
 }
 
-// readMarkedLog is the whole of key's event log, oldest first, as GET /api/v1/issues/{key}/events
-// answers it.
 func readMarkedLog(t *testing.T, handler http.Handler, key string) []markedLogEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/events?limit=200", nil, "alice")
@@ -166,7 +138,6 @@ func readMarkedLog(t *testing.T, handler http.Handler, key string) []markedLogEv
 	return decodeBody[[]markedLogEvent](t, response)
 }
 
-// carryingWriteID is each event of log whose payload carries a write_id member.
 func carryingWriteID(t *testing.T, log []markedLogEvent) []markedLogEvent {
 	t.Helper()
 	var carrying []markedLogEvent
@@ -178,8 +149,6 @@ func carryingWriteID(t *testing.T, log []markedLogEvent) []markedLogEvent {
 	return carrying
 }
 
-// requireOneMarkedEvent fails t unless key's log holds exactly one event that carries a write_id:
-// an issue.updated above sequence, carrying writeID and the status written. It answers that event.
 func requireOneMarkedEvent(t *testing.T, handler http.Handler, key string, sequence int, writeID, status string) markedLogEvent {
 	t.Helper()
 	carrying := carryingWriteID(t, readMarkedLog(t, handler, key))
@@ -200,8 +169,6 @@ func requireOneMarkedEvent(t *testing.T, handler http.Handler, key string, seque
 	return marked
 }
 
-// requirePublishedMarkedEvent reads published until the event of id, fails t unless it carries
-// writeID, and fails t if an event of key published before it carries a write_id.
 func requirePublishedMarkedEvent(t *testing.T, published <-chan model.Event, key string, id int64, writeID string) {
 	t.Helper()
 	for {
@@ -442,18 +409,14 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-// eventWriteIDsDown is the way back of the migration that holds each UUID to one event
-// (20261207134734_event_write_ids), as an operator runs it by hand, in the store's embedded set.
 const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"
 
-// writeIDRow is one row of event_write_ids: a UUID, the event that carries it and its issue.
 type writeIDRow struct {
 	writeID  string
 	eventID  int64
 	issueKey string
 }
 
-// readWriteIDRows is every row of event_write_ids, in the order of their UUIDs.
 func readWriteIDRows(t *testing.T, database *store.Store) []writeIDRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select write_id::text, event_id, issue_key from event_write_ids order by write_id`)
@@ -475,10 +438,6 @@ func readWriteIDRows(t *testing.T, database *store.Store) []writeIDRow {
 	return read
 }
 
-// markedWriteIDRig is a marked status write that landed: the issue it wrote, its state before the
-// write, the write's UUID, its request key, its answer and the event that carries the UUID; and the
-// code the route declares for a UUID an event already carries, and the round of the next request
-// requireTaken sends, so each goes under a key of its own.
 type markedWriteIDRig struct {
 	handler  http.Handler
 	database *store.Store
@@ -492,8 +451,6 @@ type markedWriteIDRig struct {
 	round    int
 }
 
-// newMarkedWriteIDRig files an issue titled title and makes a marked write of it to todo, at the
-// sequence it stands at, under a fresh UUID, which lands.
 func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Store, title string) *markedWriteIDRig {
 	t.Helper()
 	r := &markedWriteIDRig{handler: handler, database: database, code: markedStatusWriteCode(t, apicode.WriteIDCarried),
@@ -508,10 +465,6 @@ func newMarkedWriteIDRig(t *testing.T, handler http.Handler, database *store.Sto
 	return r
 }
 
-// requireTaken sends, at each version, a marked write of key with the UUID id at the sequence key
-// stands at now, under a key of its own, as a caller's new request goes (the sequence it read and
-// a round no earlier request of the UUID took), and fails t unless each is refused with the code
-// the route declares for a UUID an event already carries and leaves key as it was.
 func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
 	t.Helper()
 	for _, version := range []string{"v1", "v2"} {
@@ -533,7 +486,6 @@ func (r *markedWriteIDRig) requireTaken(t *testing.T, key, id string) {
 	}
 }
 
-// requireOneRow fails t unless event_write_ids holds the first write's one row, naming its event.
 func (r *markedWriteIDRig) requireOneRow(t *testing.T) {
 	t.Helper()
 	if rows, want := readWriteIDRows(t, r.database), []writeIDRow{{writeID: r.writeID, eventID: r.event.ID, issueKey: r.issue.Key}}; !slices.Equal(rows, want) {

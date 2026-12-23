@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// searchRequestOn is one search sent to one of the two paths the search handler serves
-// (their route files): GET /api/v1/search, which declares the four members every build has read,
-// and GET /api/v1/search/results, which declares all ten.
 func searchRequestOn(t *testing.T, handler http.Handler, path, query string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, path+"?"+query, nil, "alice")
@@ -84,7 +81,6 @@ func seedSearchCorpus(t *testing.T, handler http.Handler) searchCorpus {
 	}
 }
 
-// searchResponseOn is searchRequestOn's answer, which must be 200.
 func searchResponseOn(t *testing.T, handler http.Handler, path, query string) displaymodel.SearchResponse {
 	t.Helper()
 	response := searchRequestOn(t, handler, path, query)
@@ -122,10 +118,6 @@ func TestSearchFindsEveryKindWithSnippetsAndHrefs(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.query, func(t *testing.T) {
 			body := searchResponse(t, handler, "q="+test.query)
-			// The wanted row by kind and id, not the page's first: an issue carries its primary
-			// document's words in its own vector (20261105145242), so a word only the spec holds
-			// answers with the issue as well as the document, and the fusion lists the issue
-			// first. Which hit leads is TestSearchScoresEveryKindOnOneList's subject.
 			result := searchResultOf(body, test.kind, test.id)
 			if result == nil {
 				t.Fatalf("results = %#v, want kind=%q id=%q", body.Results, test.kind, test.id)
@@ -306,8 +298,6 @@ func TestSearchReadsOnlyTheLatestDocumentVersion(t *testing.T) {
 		return versions, versions >= 2
 	})
 
-	// The issue carries its primary document's words too (20261105145242), so neither it nor the
-	// document may answer the word the edit replaced, and both answer the word that replaced it.
 	old := searchResponse(t, handler, "q=astrolabe")
 	for _, result := range old.Results {
 		if result.ID == issue.PrimaryArtifactID || result.ID == issue.Key {
@@ -361,7 +351,6 @@ func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	}
 }
 
-// searchIssueKeys is the keys of a response's issue results, in the order the page lists them.
 func searchIssueKeys(body displaymodel.SearchResponse) []string {
 	var keys []string
 	for _, result := range body.Results {
@@ -372,7 +361,6 @@ func searchIssueKeys(body displaymodel.SearchResponse) []string {
 	return keys
 }
 
-// searchResultOf is the response's result of one kind and id, or nil when the page holds none.
 func searchResultOf(body displaymodel.SearchResponse, kind, id string) *displaymodel.SearchResult {
 	for index := range body.Results {
 		if body.Results[index].Kind == kind && body.Results[index].ID == id {
@@ -382,8 +370,6 @@ func searchResultOf(body displaymodel.SearchResponse, kind, id string) *displaym
 	return nil
 }
 
-// createSearchIssue files another issue in a project that already exists, past the duplicate-title
-// check, and returns its key.
 func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -403,8 +389,6 @@ func createSearchIssue(t *testing.T, handler http.Handler, project, title, spec 
 func TestSearchScoresEveryKindOnOneList(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// No spec holds the term, so no document and no ask answers and the two kinds in play are the
-	// crowded one and the lonely one.
 	const quiet = "Nothing of note.\n"
 	crowded := []string{createInteractionIssue(t, handler, "SRCH", "Astrolabe survey", quiet).Key}
 	for range 2 {
@@ -562,16 +546,6 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 	}
 }
 
-// seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
-// n.", and answers their ids. It writes each message's row and its graph node, as
-// createStoredMessage writes them, in one transaction, and leaves out of that transaction the
-// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
-// event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
-// those: its keyword message arm reads the row and its issue, the filter over every arm reads the
-// node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a
-// meaning window covers (searchPageAndTailReading), which a server with no embedder has none of.
-// The seed records no event, so the node's facts carry none (graphstore.NoEvent), where the
-// route's carry the message's own.
 func seedSearchMessages(t *testing.T, database *store.Store, issueKey string, count int) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -867,7 +841,6 @@ func TestSearchRefusesAQueryOverTheLimit(t *testing.T) {
 		return searchRequest(t, handler, url.Values{"q": {q}}.Encode())
 	}
 
-	// 1,000 two-byte characters: at the limit in UTF-16 units, twice it in bytes.
 	if atLimit := search(strings.Repeat("é", contracts.SearchQueryMax)); atLimit.Code != http.StatusOK {
 		t.Fatalf("query at the limit: status=%d body=%s", atLimit.Code, atLimit.Body.String())
 	}

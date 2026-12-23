@@ -16,26 +16,17 @@ import (
 	"testing"
 )
 
-// shortIDOwner is the private project's owner at a browser, each test's control: the owner reads
-// every item of the project, so a short id names for them each item it names.
 var shortIDOwner = documentCaller{name: "the owner", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }}
 
-// shortIDRead is one read that resolves an id a request writes short: route names it, and path
-// is its request with the id written as id.
 type shortIDRead struct {
 	route string
 	path  func(id string) string
 }
 
-// of is read of a reference that writes the id between before and after, named read's route
-// followed by name.
 func (read shortIDRead) of(name, before, after string) shortIDRead {
 	return shortIDRead{read.route + name, func(id string) string { return read.path(before + id + after) }}
 }
 
-// toReads are the reads of the reference graph that resolve a ?to= written short (wholeReference),
-// and targetReads are both reference-targets reads (wholeReferences), each with the whole
-// reference as its id.
 var (
 	toReads = []shortIDRead{
 		{"GET /api/v1/references?to=", func(reference string) string { return "/api/v1/references?to=" + url.QueryEscape(reference) }},
@@ -47,9 +38,6 @@ var (
 	}
 )
 
-// questionMapReads are the reads of the question map that resolve a source of kind written short
-// - GET /api/v1/references/questions and the source filter of GET /api/v2/asks
-// (questionSourceID) - each with the source's id as its id.
 func questionMapReads(kind string) []shortIDRead {
 	return []shortIDRead{
 		{"GET /api/v1/references/questions", func(id string) string { return "/api/v1/references/questions?kind=" + kind + "&id=" + id }},
@@ -57,19 +45,12 @@ func questionMapReads(kind string) []shortIDRead {
 	}
 }
 
-// unheldBlockPrefix is a short block id no block of the public project's handbook carries.
 const unheldBlockPrefix = "0123abcd"
 
-// shortIDItem is an item of the private project that a reference names by its id: what it is, its
-// kind, the statement that writes one, the issue or document it belongs to, the reference to it
-// less its id, and the two digits each id a test writes of it starts with.
 type shortIDItem struct {
 	name, kind, insert, owner, reference, stem string
 }
 
-// privateShortIDItems are the private project's items a reference names by id: an ask, a comment
-// and a message of its issue, and an ask and a comment on its handbook. No two stems are alike, so
-// the question map, which resolves a short id among every item of its kind, tells each apart.
 func privateShortIDItems(rig *privateDocumentRig) []shortIDItem {
 	issue, handbook := "dispatch://"+rig.private.issue, rig.private.address()
 	return []shortIDItem{
@@ -86,8 +67,6 @@ func privateShortIDItems(rig *privateDocumentRig) []shortIDItem {
 	}
 }
 
-// write writes item under id with text, and for an ask of the issue the ask.opened event every
-// read of an ask resolves (seedAskOpenedEvent).
 func (item shortIDItem) write(t *testing.T, rig *privateDocumentRig, id, text string) {
 	t.Helper()
 	seedExec(t, rig.database, item.name, item.insert, id, item.owner, idPrefixAuthor, text)
@@ -109,8 +88,6 @@ func (item shortIDItem) write(t *testing.T, rig *privateDocumentRig, id, text st
 func TestAShortIDAPrivateItemSharesNamesTheItemTheCallerReads(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateDocumentRig(t, testServerOptions{})
-	// Each handbook's question block becomes its ask by settlement, which runs beside the write;
-	// the map of a handbook names that ask, so every read waits it out first.
 	awaitNoSettlementOwed(t, rig.database)
 	unlisted := rig.deniedCallers(t)[:2]
 	for _, item := range []struct{ kind, insert, private, public, prefix string }{
@@ -245,7 +222,6 @@ func TestAShortIDThatNamesNothingTheCallerReadsKeepsTheIDItWrote(t *testing.T) {
 		}
 	}
 
-	// A block of the public project's handbook, written as a prefix no block of it carries.
 	for _, to := range toReads {
 		for _, caller := range slices.Concat(unlisted, []documentCaller{shortIDOwner}) {
 			answer := rig.answer(caller, http.MethodGet, to.path(rig.public.address()+"#b-"+unheldBlockPrefix), "", "")

@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The near_copy_checks record: one row for each answer the near-copy gate gives a create, read
-// back through GET /api/v1/near-copy-checks. Its fixtures are the gate tests' own, which score at
-// the extremes or between the two bars wherever those bars stand.
-
 func nearCopyChecksOf(t *testing.T, handler http.Handler, query url.Values) model.NearCopyChecksPage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/near-copy-checks?"+query.Encode(), nil, "alice")
@@ -101,8 +97,6 @@ func TestNearCopyChecksRecordEveryAnswerOfTheGate(t *testing.T) {
 			t.Fatalf("row %d = %+v, want %+v (all rows %+v)", index, got[index], expected[index], got)
 		}
 	}
-	// Every read answered, so each row, the refusal's too, ends at the score step and holds how
-	// long its read took.
 	for index, check := range page.Checks {
 		if check.ReadMS == nil || *check.ReadMS < 0 || deref(check.ReadStage) != nearCopyStageScore {
 			t.Fatalf("row %d holds read_ms set %t, read_stage %q, want a read time and %q",
@@ -208,17 +202,12 @@ func TestNearCopyChecksRecordACheckNotMadeAndNoneForAnExternalCreate(t *testing.
 		!row.Force || row.Issue == nil || *row.Issue != unchecked.Key || len(row.Candidates) != 0 {
 		t.Fatalf("unchecked row = %+v", row)
 	}
-	// On the fake, the read time is exactly the bound, regardless of the time spent
-	// writing the issue. The stand-in holds the connect step, before any SQL runs.
 	if readMS, stage := row.ReadMS, deref(row.ReadStage); readMS == nil || *readMS != int(bound.Milliseconds()) ||
 		stage != nearCopyStageConnect {
 		t.Fatalf("unchecked row = %+v, want read_stage %q and read_ms %d", row, nearCopyStageConnect, bound.Milliseconds())
 	}
 }
 
-// gateTermReadWaiting is the backend of this test's database whose term pick (relatedTermsSQL)
-// waits for a lock on search_term_stats, or 0 when none does. It matches any term pick, the
-// related-item check's too, so it names the gate's only before the gate's pick is cancelled.
 func gateTermReadWaiting(t *testing.T, ctx context.Context, database *store.Store) int {
 	t.Helper()
 	var pid int
@@ -270,10 +259,6 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select pg_cancel_backend($1)`, reader).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatalf("cancel the gate's term pick on backend %d: cancelled %t, %v", reader, cancelled, err)
 	}
-	// The lock is let go only once the cancelled statement has ended, so the read cannot take
-	// the lock and answer instead. The test waits for that statement's end (statementTrace), not
-	// for its backend to stop waiting: the related-item check's term pick can take the same backend
-	// back from the pool and wait on the same lock, and it waits until the lock is let go.
 	testwait.Until(t, "the cancelled term pick to end", func() (string, bool) {
 		ended := slices.ContainsFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
 			return event.ended && event.err != nil && int(event.pid) == reader && event.sql == relatedTermsSQL
@@ -297,10 +282,6 @@ func TestNearCopyChecksRecordTheStepAReadWaitedAt(t *testing.T) {
 	}
 }
 
-// createWaitsForNearCopyChecks reports whether a create's transaction waits for a lock on this
-// test's near_copy_checks: a backend that holds the lock its issue insert took on issues and waits
-// on near_copy_checks. A refusal's write runs outside any create transaction and holds no lock on
-// issues, so it is never this backend.
 func createWaitsForNearCopyChecks(t *testing.T, ctx context.Context, database *store.Store) bool {
 	t.Helper()
 	var waiting bool
@@ -348,7 +329,6 @@ func TestNearCopyChecksARefusalThatCannotBeRecordedRefusesNothing(t *testing.T) 
 	end := fake.Now().Add(nearCopyRecordTimeout)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
-	// Wait for both the cancellation and the create's own write before letting go of the table.
 	awaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
@@ -433,10 +413,6 @@ func TestNearCopyChecksARefusalRowTheServerCannotConfirmGivesWayToTheCreate(t *t
 	}
 }
 
-// putUnseenRefusal puts a refused row of title under id in project TEST and makes every later
-// refusal's write err, as a refusal's insert that landed though the server never read its answer:
-// the row stands, and the write the create waited on answers an error, not the row. A write that
-// found the row and read it back as its own would rightly answer the 409.
 func putUnseenRefusal(t *testing.T, database *store.Store, id, title string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -566,8 +542,6 @@ func TestNearCopyChecksPagesAndRefusesBadQueries(t *testing.T) {
 	}
 }
 
-// nearCopyOutcomesOf is the outcome of each near_copy_checks row that names issue, read from the
-// table itself.
 func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -590,7 +564,6 @@ func nearCopyOutcomesOf(t *testing.T, database *store.Store, issue string) []str
 	return outcomes
 }
 
-// nearCopyInsert identifies one attempt even if a retry reuses its connection.
 type nearCopyInsert struct {
 	pid   int
 	start time.Time

@@ -17,25 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// decisionSession is the live session the fixture's mention and targeted message are delivered
-// to, which replies to both, and the one a broadcast and a direct send name.
 const decisionSession = "s1"
 
-// decisionSessions is the listener's registry: the one session every targeted write here goes
-// to, live and taking every mode.
 const decisionSessions = `[{"session_id":"s1","title":"Planner","capabilities":["btw","aside","steer"],"last_seen":1}]`
 
-// theDecisionBlock is an ask block as a writer writes one into a comment or a message: a
-// question and its options inside an `ask` directive, which the reader draws a decision card for
-// and nobody can answer where it stands.
 const theDecisionBlock = ":::ask{urgency=\"med\"}\n" +
 	"Which transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::"
 
-// decisionRefusal is the whole refusal a body is answered with for the ask block its block
-// at position, of type blockType, holds. The wording is spelled out here, as
-// itemblocks/decision_test.go spells it out for the package that writes it, rather than
-// formatted from the string the server formats it from, so the text a writer reads is read back
-// against a text this test holds.
 func decisionRefusal(position int, blockType string) string {
 	return fmt.Sprintf("body block %d (%s) holds an ask block, which nobody can answer where it stands: "+
 		"ask the question in the issue's own document, as an ask block there, or open an ask with "+
@@ -43,18 +31,6 @@ func decisionRefusal(position int, blockType string) string {
 		position, blockType)
 }
 
-// decisionPlacements are the places an ask block stands in a body - at the top, in a quote,
-// in a list item and inside a callout - each with the block the refusal names: the top-level
-// block that holds the ask block, which is the ask block's own type only where it
-// stands at the top.
-//
-// The whole matrix is driven on decisionMatrixRoute alone, and every other write path drives the
-// first of them. What a placement tests is the one check each route reaches (itemblocks.Check),
-// whose answer to every placement itemblocks/decision_test.go holds already, and that each route
-// reaches it is what the code-rule analyzer decisionblock proves (internal/lint/decisionblock);
-// driving the matrix again per route re-ran one function up to fourteen times over for one
-// assertion. The matrix stays on one real route so the suite still shows a nested block refused
-// through the server rather than in the package alone.
 var decisionPlacements = []struct {
 	name      string
 	body      string
@@ -89,17 +65,8 @@ var decisionPlacements = []struct {
 	},
 }
 
-// decisionMatrixRoute is the one route the whole placement matrix is driven on: the issue
-// comment, the write this rule exists for and the one every writer reaches first.
 const decisionMatrixRoute = "POST /api/v1/issues/{key}/comments"
 
-// decisionFixture is one of everything the fifteen write paths write to or through: the issue,
-// the project document a comment on a document stands on - an issue's own spec is commented on
-// through the issue's routes, not the document's (ARTIFACT_LINKED) - the comment the edit route
-// rewrites, the mention and the targeted message the live session replies to, the issue's own
-// spec, which is the document the review of the exempt route is written on, the open ask a
-// reply hangs under, and alice's own agent token, which is how an agent writes on the three
-// routes that require the person scope.
 type decisionFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -113,9 +80,6 @@ type decisionFixture struct {
 	token    string
 }
 
-// newDecisionFixture builds that fixture and waits out the deliveries its mention and its
-// targeted message left running, so what the table reads before and after each refusal is a
-// database nothing else is still writing to.
 func newDecisionFixture(t *testing.T) *decisionFixture {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, decisionSessions)
@@ -139,8 +103,6 @@ func newDecisionFixture(t *testing.T) *decisionFixture {
 	return fixture
 }
 
-// decisionProjectDocument uploads the project document a comment on a document stands on and
-// answers its id.
 func decisionProjectDocument(t *testing.T, handler http.Handler, project string) string {
 	t.Helper()
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]any{
@@ -154,17 +116,10 @@ func decisionProjectDocument(t *testing.T, handler http.Handler, project string)
 	}](t, uploaded).Artifact.ID
 }
 
-// decisionSessionActor is the session an agent names when it writes with the deployment's shared
-// agent token.
 func decisionSessionActor() map[string]any {
 	return map[string]any{"kind": "session", "id": decisionSession}
 }
 
-// storedByTheWritePaths is everything the fifteen write paths store, read back as a reader reads
-// it and counted as rows of the store as well: the issue's comments and messages, the spec's
-// comments and its reviews, the session's messages and the broadcasts - a broadcast writes one
-// message per recipient, so a row written by either is counted twice over - with the edited
-// comment's body byte for byte beside them.
 type storedByTheWritePaths struct {
 	IssueComments    int
 	DocumentComments int
@@ -207,27 +162,12 @@ func (f *decisionFixture) stored(t *testing.T) storedByTheWritePaths {
 	return stored
 }
 
-// decisionWrite is one write path under one actor: send writes body the way that actor writes on
-// that route, and answers what the route said. Every route here stores the body in `body`, which
-// is the first word of the refusal it answers with.
 type decisionWrite struct {
 	route string
 	actor string
 	send  func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder
 }
 
-// decisionWrites is the table: the eight routes of the requirement, each under the actors it
-// takes. A person writes as alice does from a browser. An agent writes as the route lets it: as
-// a session, with the deployment's shared token and its own id in actor, on the five routes that
-// take a session actor, and under its person's own agent token, which carries the person scope,
-// on the three that require it - the comment edit, the issue-less send to a session and the
-// broadcast. The two replies have no person's form at all: both refuse a caller that is not a
-// session (403 REPLY_FORBIDDEN) before any body is read, since a reply answers a delivery
-// attempt made to a session.
-//
-// The comment route stands twice over for its two shapes: the comment it stores, and the reply
-// posted under an open ask (ask_id), which the same check holds, since it runs before the ask
-// is resolved and no branch of the handler reaches the store around it.
 func decisionWrites() []decisionWrite {
 	return []decisionWrite{
 		{"POST /api/v1/issues/{key}/comments", "a person", func(t *testing.T, f *decisionFixture, body string) *httptest.ResponseRecorder {
@@ -296,8 +236,6 @@ func decisionWrites() []decisionWrite {
 	}
 }
 
-// assertDecisionBlockRefused requires response to be the 400 DECISION_BLOCK_IN_BODY a body
-// holding an ask block is refused with, reading want whole.
 func assertDecisionBlockRefused(t *testing.T, request string, response *httptest.ResponseRecorder, want string) {
 	t.Helper()
 	refusal := decodeBody[apiErrorBody](t, response)
@@ -317,9 +255,6 @@ func assertDecisionBlockRefused(t *testing.T, request string, response *httptest
 func TestDecisionBlockIsRefusedOnEveryWriteRoute(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
-	// Every write below is refused, so the store never moves: one snapshot before the first of
-	// them is what each route's own read is held to, and a route that stored something fails
-	// against it as it would against a snapshot of its own.
 	before := f.stored(t)
 	for _, write := range decisionWrites() {
 		t.Run(write.route+" as "+write.actor, func(t *testing.T) {
@@ -341,9 +276,6 @@ func TestDecisionBlockIsRefusedOnEveryWriteRoute(t *testing.T) {
 	}
 }
 
-// storeCommentWithADecisionBlock writes a comment holding an ask block the way one written
-// before the rule stood is held: the row and its block index, the two writes the create route
-// makes, made here around the check that route now makes.
 func storeCommentWithADecisionBlock(t *testing.T, database *store.Store, issueKey, body string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -398,12 +330,6 @@ func TestACommentStoredWithADecisionBlockIsStillReadWholeAndIndexedAsAnAsk(t *te
 	}
 }
 
-// decisionRefusedParse are bodies the server's parser refuses - for a block the schema holds
-// nothing like, for a typed block it does not declare, for a line its reader and the browser's
-// read differently, and for nesting past a bound - each holding the same ask block, which
-// the browser reader draws its card for all the same: the reader draws a card for every `ask` its
-// own parser makes, whatever else in the body the server's parse refused (INFRA-1201). Each is
-// named by what makes the parse refuse it, so a reader of a failure reads the class.
 var decisionRefusedParse = []struct{ name, body string }{
 	{name: "a link reference definition", body: theDecisionBlock + "\n\n[a]: http://x\n"},
 	{name: "a block of HTML", body: theDecisionBlock + "\n\n<!-- legion-outbox:1 -->\n"},
@@ -417,8 +343,6 @@ var decisionRefusedParse = []struct{ name, body string }{
 	},
 }
 
-// decisionAtTheTop is the whole refusal a body holding its ask block as its first block is
-// answered with.
 func decisionAtTheTop() string { return decisionRefusal(1, "ask") }
 
 // A body the parser refuses is refused for its ask block too, in the same words and under
@@ -429,8 +353,6 @@ func decisionAtTheTop() string { return decisionRefusal(1, "ask") }
 func TestADecisionBlockIsRefusedInABodyTheParserRefuses(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
-	// One of the bodies stands for the class on every route - the link reference definition, the
-	// line a writer leaves behind most often - and the comment route below answers every class.
 	onEveryRoute := decisionRefusedParse[0]
 	before := f.stored(t)
 	for _, write := range decisionWrites() {
@@ -494,8 +416,6 @@ func TestAReviewReasonHoldingADecisionBlockIsStored(t *testing.T) {
 	t.Parallel()
 	f := newDecisionFixture(t)
 	before := f.stored(t)
-	// The route trims the reason before it stores it (reviews.go), so each text sent carries no
-	// line ending of its own and what is read back is what was written.
 	withNoRequest := "The transport is still open.\n\n" + theDecisionBlock
 	answering := "Answering the request.\n\n" + theDecisionBlock
 	write := func(reason string) {

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// linkPullRequests replaces the external links of issue with one link to each pull request URL
-// given, through the issue PATCH a person or an agent links them with.
 func linkPullRequests(t *testing.T, handler http.Handler, issue string, urls ...string) {
 	t.Helper()
 	links := make([]map[string]string, 0, len(urls))
@@ -26,8 +24,6 @@ func linkPullRequests(t *testing.T, handler http.Handler, issue string, urls ...
 	}
 }
 
-// storedCommitRepo is the commit_repo the record route wrote with a result, nil where it wrote
-// none.
 func storedCommitRepo(t *testing.T, database *store.Store, result displaymodel.CheckResult) *string {
 	t.Helper()
 	var repo *string
@@ -38,8 +34,6 @@ func storedCommitRepo(t *testing.T, database *store.Store, result displaymodel.C
 	return repo
 }
 
-// recordStored records one pass of check at commit on issue and fails the test unless it is
-// stored.
 func recordStored(t *testing.T, handler http.Handler, issue, check, commit string) displaymodel.CheckResult {
 	t.Helper()
 	recorded := recordResult(t, handler, issue, resultBody(check, "pass", commit, nil))
@@ -62,8 +56,6 @@ func recordStored(t *testing.T, handler http.Handler, issue, check, commit strin
 func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	t.Parallel()
 	const (
-		// toolsMerge is the commit acme/tools#9 merged into main as, and unheldCommit one no
-		// repository holds.
 		toolsMerge   = "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
 		unheldCommit = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
 	)
@@ -122,7 +114,6 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 // another commit for good.
 func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing.T) {
 	t.Parallel()
-	// pushedCommit is a commit acme/tools holds and acme/widgets does not.
 	const pushedCommit = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c"
 	linked := &linkedGitHub{
 		held:  map[string][]string{"acme/widgets": {headCommit}, "acme/tools": {pushedCommit}},
@@ -133,7 +124,6 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	issue := issueInRepository(t, handler, "RELR", "acme/widgets", "Read through the linked repository").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	linkPullRequests(t, handler, issue, "https://github.com/acme/tools/pull/7")
-	// Dispatch holds the issue's own pull request, and nothing of the linked one yet.
 	writeHead(t, database, "acme/widgets", 5, headCommit, "open", issue)
 
 	result := recordStored(t, handler, issue, "k1", pushedCommit)
@@ -141,7 +131,6 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 		t.Fatalf("the result at a commit only acme/tools holds stored commit_repo %v, want acme/tools", repo)
 	}
 
-	// acme/tools#7 opens at the result's commit, and no event tells Dispatch of it.
 	linked.mu.Lock()
 	linked.heads["acme/tools@"+pushedCommit] = 7
 	linked.mu.Unlock()
@@ -177,7 +166,6 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 // reason that Dispatch cannot read the repository, for good.
 func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T) {
 	t.Parallel()
-	// oldCommit is a commit acme/tools holds that no pull request heads any longer.
 	const oldCommit = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
 	linked := &linkedGitHub{
 		held:        map[string][]string{"acme/tools": {oldCommit, headCommit}},
@@ -372,13 +360,10 @@ func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 // the three refused rows.
 func TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes(t *testing.T) {
 	t.Parallel()
-	// linkedCommit is a commit acme/tools holds and acme/widgets does not.
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	for _, row := range []struct {
-		name string
-		// github is how GitHub answers, beside the open pull request acme/tools#7.
+		name   string
 		github func(*linkedGitHub)
-		// status and code are the record's answer; the dry run answers 200 where the record 201s.
 		status int
 		code   string
 	}{

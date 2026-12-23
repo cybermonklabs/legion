@@ -56,9 +56,6 @@ func TestEachBM25ReadPathOrdersItsCandidatesByItsOwnScore(t *testing.T) {
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 	drainSearchItems(t, ctx, database)
 	nearItem, farItem := "issue "+near, "issue "+far
-	// The fixture's every match: each issue and its spec document, which holds the same words. The
-	// expected lists are built from them and not from the reads, so a candidate a read drops or
-	// repeats fails the test too.
 	fixture := []string{nearItem, farItem, "document " + nearIssue.PrimaryArtifactID, "document " + farIssue.PrimaryArtifactID}
 
 	tx, err := database.Pool.Begin(ctx)
@@ -239,9 +236,6 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 	}
 }
 
-// bm25Padding is words distinct lexemes, which lengthen a text without a word any query of a test
-// asks for. They are distinct because a tsvector keeps at most 256 positions of one lexeme, and a
-// text's length counts those positions.
 func bm25Padding(words int) string {
 	var pad strings.Builder
 	for i := range words {
@@ -250,7 +244,6 @@ func bm25Padding(words int) string {
 	return pad.String()
 }
 
-// bm25BodyList is the read's body list, each candidate as its kind and id, in the read's order.
 func bm25BodyList(read searchBM25Read) []string {
 	var body []string
 	for at, list := range read.lists {
@@ -333,8 +326,6 @@ func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 	}
 }
 
-// bm25TextReadLoops reports the total loops of the plan's candidate-text nodes. A missing node
-// is an error, not proof that the text lookup did not run.
 func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	t.Helper()
 	found := false
@@ -351,9 +342,6 @@ func bm25TextReadLoops(t testing.TB, plan json.RawMessage) float64 {
 	return loops
 }
 
-// explainAndReadBM25 runs the bm25 read of parameters twice: under explain analyze, for how many
-// times it scored a candidate from its text (bm25TextReadLoops), and then as a search runs it
-// (readBM25ForTest), in a transaction rolled back after it, for its answer.
 func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters) (float64, searchBM25Read) {
 	t.Helper()
 	text, path := bm25ReadOf(t, database, parameters)
@@ -371,7 +359,6 @@ func explainAndReadBM25(t testing.TB, ctx context.Context, database *store.Store
 	return loops, read
 }
 
-// bm25ReadLists reports whether the read includes id in its body and title lists.
 func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 	for i, found := range read.ids {
 		if found == id {

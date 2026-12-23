@@ -16,9 +16,6 @@ import (
 
 func init() { addTourSteps("logs", logsTourSteps) }
 
-// logsTourSteps are the route tour's steps of the logs, the threads' steps holding
-// the corrections logs': each read whole and each read from a position, but a document's log
-// (/artifacts/{id}/events), which the tour reads from a position alone.
 func logsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	issueEvents := func(query url.Values) func(*testing.T, *routeTour) tourRequest {
@@ -103,9 +100,6 @@ func logsTourSteps() []tourStep {
 	}
 }
 
-// document makes a project document in a project of its own, answering its id once the document
-// owes no settlement: the settlement writes after the create answers, and a step's write that
-// lands between the two fingerprints of unknown-keys would read as the refused request's.
 func (tour *routeTour) document(t *testing.T) string {
 	t.Helper()
 	id := createProjectDocument(t, tour.handler, tour.project(t), "tour-notes.md", "# Notes\n\nA passage the tour reads.").ID
@@ -113,15 +107,10 @@ func (tour *routeTour) document(t *testing.T) string {
 	return id
 }
 
-// issueOfEvents makes an issue whose log holds exactly events events, seq 1 to events: the API's
-// own create writes the first, and the rest are written as the event broker writes an append, the
-// issue's last_seq moved with them.
 func (tour *routeTour) issueOfEvents(t *testing.T, events int) string {
 	t.Helper()
 	issue := tour.issue(t)
 	key := issue.Key
-	// The create queues its spec's settlement, which can append to the issue's log after the
-	// create answers; the seed waits it out.
 	awaitSettled(t, tour.database, issue.Document)
 	awaitBackgroundWrites(t, tour.served)
 	seedExec(t, tour.database, "the issue's events", `
@@ -145,8 +134,6 @@ func (tour *routeTour) issueOfEvents(t *testing.T, events int) string {
 	return key
 }
 
-// logAnswer is a log's answer as a client reads it: its items' positions, and its total as JSON,
-// null or a number.
 type logAnswer struct {
 	Items []struct {
 		ID  int64 `json:"id"`
@@ -243,9 +230,6 @@ func TestV2LogPositions(t *testing.T) {
 
 	t.Run("the dismissed threads read forward from an after", func(t *testing.T) {
 		mark := tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}")
-		// bob answers the first thread, as a thread in the Inbox is answered, and nobody writes in
-		// the second, which alice may dismiss too: its row has no reply and no replied_at, and the
-		// read answers it with its root's time (myRepliesPageRest) rather than failing the page.
 		for index := range 2 {
 			issue := tour.issue(t)
 			thread := tour.comment(t, issue)
@@ -296,8 +280,6 @@ func TestV2LogPositions(t *testing.T) {
 		if below := threads(t, url.Values{"before": {position(0)}, "limit": {"1"}}); len(below.Items) != 1 || below.Items[0].ThreadID != older {
 			t.Fatalf("before the newest dismissal: %+v, want the older first", below)
 		}
-		// A position's thread id read as uuid.Parse reads it, in any of its spellings: a urn is the
-		// thread its canonical form names.
 		urn := newestFirst.Items[0].DismissedAt.UTC().Format(time.RFC3339Nano) + ",urn:uuid:" + newest
 		if below := threads(t, url.Values{"before": {urn}, "limit": {"1"}}); len(below.Items) != 1 || below.Items[0].ThreadID != older {
 			t.Fatalf("before the newest dismissal, its thread id a urn: %+v, want the older first", below)

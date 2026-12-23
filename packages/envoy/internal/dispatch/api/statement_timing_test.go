@@ -8,17 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// keyedMemberTerms is the walk over the members of each priority keyed through
-// issues_parent_key, in the place of priorityMemberTerms: the seed (members_seed), which reads the
-// relations from two arrays by their subscripts ($1 the issue keys, $2 the priority ids) where
-// priorityMemberTerms reads them from the tuple log for the live priorities ($1), the step from
-// each member to its children by a lateral probe of issues_parent_key that `offset 0` keeps the
-// planner from flattening into a join it may hash (members_spread), and the distinct members
-// (members). It is the one text of that walk, which priorityNewestEventKeyedWalkQuery,
-// keyedWalkOverMainsNewestEventQuery and keyedMemberWalkQuery are each built from, so the three
-// take the same walk by construction. It is written out whole, with the depth cap
-// (parentDepthCapSQL) as it stands at this commit, for the reason
-// priorityNewestEventKeyedWalkQuery is.
 const keyedMemberTerms = `members_seed as (
 		select ($1::text[])[i] as key, ($2::text[])[i] as priority
 		from generate_subscripts($1::text[], 1) as seed(i)
@@ -35,24 +24,6 @@ const keyedMemberTerms = `members_seed as (
 		select distinct key, priority from members_spread
 	)`
 
-// priorityNewestEventKeyedWalkQuery is the newest event alone, as #5316 read it in a statement of
-// its own, with every read of issues keyed: a candidate that TestStatementTimings measures beside
-// the priorities read's statement, on the seed and on production, and that the plan test
-// (TestPriorityNewestEventReadsOneEventOfEachMember) holds to one event of each member issue and
-// an index condition on every scan (requireOneEventOfEachMember, requireEveryScanKeyed). The walk
-// steps from each member to its children through issues_parent_key, and each member issue's own
-// issues row is read through issues_pkey, each written as a lateral probe that `offset 0` keeps
-// the planner from flattening into a join it may hash; the event of last_seq is read by a probe
-// like that of priorityReadQuery (last_seq_event). The issues row and the event are read inside a
-// materialized CTE (member_event) for the distinct keys of `members` (member_issue), and the one
-// time of each issue is joined back to `members`. The event's probe names i alone, but i is
-// itself a lateral on member_issue, so the probe too runs only after the walk and its dedupe; the
-// fence keeps the join to `members` above both probes, so each runs once for each member issue.
-// Its walk is keyedMemberTerms, the walk keyedMemberWalkQuery reads alone. It takes the relations
-// as two arrays ($1 the issue keys, $2 the priority ids) and the projects as $3. The text and its
-// walk are written out rather than built from the server's constants, with the depth cap
-// (parentDepthCapSQL) and the project filter as they stand at this commit, because a run on
-// production takes the text from the measurement's log and checks it by its sha256.
 const priorityNewestEventKeyedWalkQuery = `with recursive ` + keyedMemberTerms + `, member_event as materialized (
 		select member_issue.key, last_seq_event.created_at
 		from (select distinct key from members) member_issue
@@ -72,8 +43,6 @@ const priorityNewestEventKeyedWalkQuery = `with recursive ` + keyedMemberTerms +
 	join member_event on member_event.key = m.key
 	group by m.priority`
 
-// livePriorityIDs is the id of each live priority of database, in the order the priorities read
-// lists them (prioritystore.List).
 func livePriorityIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	nodes, err := prioritystore.List(context.Background(), database.Pool)
@@ -87,6 +56,4 @@ func livePriorityIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// newestEventWalkCTE is the name EXPLAIN gives the plan of the walk over each priority's members,
-// the recursive CTE every newest event text descends through.
 const newestEventWalkCTE = "CTE members_spread"

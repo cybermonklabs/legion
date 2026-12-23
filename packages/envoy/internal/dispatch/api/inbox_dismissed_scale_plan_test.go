@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// dismissedScaleSent is one statement a request sent, as the server's connection sent it: its
-// text, its arguments, and the rows its command tag reported (rows answered for a read, changed or
-// locked for anything else).
 type dismissedScaleSent struct {
 	sql  string
 	args []any
@@ -24,13 +21,6 @@ type dismissedScaleSent struct {
 	err  error
 }
 
-// dismissedScaleTrace records the statements a shape's server sends on a request marked
-// dismissedScaleTraced, and nothing else its pool runs: the test's own seeding and counting, and
-// the server's background work, carry no mark. It sees what the routes send whatever path they
-// send it by - a statement on its own, a transaction's begin and commit, each statement of a batch
-// (pgx.BatchTracer) and a copy (pgx.CopyFromTracer) - so a statement no test names is still
-// counted. It is installed on every connection of the shape's server (testServerOptions.tracer,
-// storetest.Traced).
 type dismissedScaleTrace struct {
 	mu   sync.Mutex
 	sent []*dismissedScaleSent
@@ -40,7 +30,6 @@ type dismissedScaleTraced struct{}
 
 type dismissedScaleSentKey struct{}
 
-// take answers every statement recorded since the last take, in the order each was sent.
 func (d *dismissedScaleTrace) take() []dismissedScaleSent {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -99,8 +88,6 @@ func (d *dismissedScaleTrace) TraceCopyFromEnd(ctx context.Context, _ *pgx.Conn,
 	d.end(ctx, data.CommandTag, data.Err)
 }
 
-// dismissedScaleArgs is a statement's arguments without the pgx options a Query or Exec may lead
-// them with (a query exec mode, result formats), which pgx reads and does not send.
 func dismissedScaleArgs(args []any) []any {
 	for len(args) > 0 {
 		switch args[0].(type) {
@@ -113,21 +100,6 @@ func dismissedScaleArgs(args []any) []any {
 	return args
 }
 
-// countDismissedScale counts one statement's work under one of its two plans (speedWork) on one
-// connection, as countSpeedPage counts a page of the listing (api/priority_speed_test.go): once to
-// warm the connection, whose first run of a statement can read catalog pages a second does not,
-// then dismissedScaleCounts times to be counted. Each run is inside a transaction it rolls back.
-// The generic plan is the one plan_cache_mode = force_generic_plan makes a prepared statement run
-// from its first execution, the plan a connection's later runs may get (speedCustomPlans); its
-// arguments are written as literals (dismissedScaleLiterals), since an EXECUTE under EXPLAIN takes
-// no bound parameter.
-//
-// Each number is the least of the counts. A count can differ from the one before it by a few
-// accesses, where an earlier run left a page in another state: a read of every row the person
-// holds, under the generic plan, counted 3,520 and then 3,530 accesses (2026-11-22). Such a
-// statement is printed with every count. A plan that changed between counts, or that has no
-// node, is one this read could not see into, so the test stops on either rather than hold an
-// operation to its bound. It answers the counted plan too, which the plan checks read.
 func countDismissedScale(
 	t *testing.T, connection *pgx.Conn, name, statement string, args []any, generic bool,
 ) (speedWork, json.RawMessage) {
@@ -204,12 +176,8 @@ func countDismissedScale(
 	return least, plan
 }
 
-// dismissedScaleCounts is how many times each statement is counted after its warm-up run.
 const dismissedScaleCounts = 3
 
-// dismissedScaleLiterals writes a statement's arguments as the literals an EXECUTE names: each
-// value encoded as text by the connection's own types for the parameter type Postgres described,
-// quoted, and cast to that type, so any value a route binds is written as it was sent.
 func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oids []uint32, args []any) string {
 	t.Helper()
 	if len(oids) != len(args) {
@@ -221,8 +189,6 @@ func dismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 	types := connection.TypeMap()
 	literals := make([]string, 0, len(args))
 	for index, argument := range args {
-		// Encode answers nil for a NULL and appends to the buffer it is given for anything else,
-		// so a non-nil empty buffer keeps an empty string apart from a NULL.
 		encoded, err := types.Encode(oids[index], pgx.TextFormatCode, argument, make([]byte, 0, 64))
 		if err != nil {
 			t.Fatalf("write argument %d of %s (%T) as text: %v", index+1, name, argument, err)

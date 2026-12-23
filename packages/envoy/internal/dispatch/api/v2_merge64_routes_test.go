@@ -1,11 +1,5 @@
 package api
 
-// v2_merge64_routes_test.go holds the /api/v2 successors of GET /api/v1/agents/known and of the
-// agent artifacts' authority: GET /api/v2/known-sessions; and GET
-// /api/v2/agents/{session_id}/artifacts, whose list form keeps the person scope GET
-// /api/v1/agents/{session_id}/artifacts needs while its slug= form keeps the authority of GET
-// /api/v1/agents/{session_id}/artifacts/{slug}.
-
 import (
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +62,6 @@ func TestV2AgentFileListNeedsThePersonScopeAndItsSlugReadDoesNot(t *testing.T) {
 	}
 }
 
-// dispatchRequestBearer is a GET of target under the deployment's shared token.
 func dispatchRequestBearer(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)

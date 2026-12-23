@@ -26,8 +26,6 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	fixture := newDocumentSearchFixture(t)
 	database := fixture.database
 	ctx := t.Context()
-	// Many matches must reach the document join: selective words do not expose a query
-	// CTE that hides the term's frequency from the planner.
 	if _, err := database.Pool.Exec(ctx, `update public.artifact_versions
 		set markdown = '# Survey' || chr(10) || repeat('survey notes ', 600)
 		where artifact_id in (select id from public.artifacts where slug like 'sheet-%')`); err != nil {

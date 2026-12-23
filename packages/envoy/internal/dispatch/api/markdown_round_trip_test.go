@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// markdownCorpus is every markdown document of the parser's corpus, which holds what the two
-// renderings have to agree on: tables, footnotes, typed blocks, lazy lines, escapes and the
-// generated cases a fuzzer found.
 func markdownCorpus(t *testing.T) []string {
 	t.Helper()
 	paths, err := filepath.Glob("../pmdoc/testdata/corpus/*.md")
@@ -68,10 +65,6 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "ROUND", "Markdown round trip", seedText)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seed := seedUploadedDocument(t, handler, issue.Key, "corpus.md", seedText)
-	// The spec and the seed owe the settlement an issue's create and an upload schedule (docs'
-	// SeedText), which a settle timer on a fake clock no one moves would leave to the cleanup's
-	// Shutdown. It runs here instead, so the seed's ids are read settled and, every write over the
-	// seed being rolled back, the cleanup has nothing to settle.
 	if err := documentService.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
@@ -86,8 +79,6 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 	if len(seedIDs) == 0 {
 		t.Fatalf("the seed holds no block id, so none could be seen carried into a write: %#v", seedBlocks)
 	}
-	// Every write over the seed is rolled back, so each one replaces the seed as it stands here,
-	// under the one precondition read now.
 	precondition, err := replacementPrecondition(context.Background(), documentService, seed)
 	if err != nil {
 		t.Fatalf("read the seed's precondition: %v", err)
@@ -95,8 +86,6 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 
 	paths := markdownCorpus(t)
 	refused, compared := 0, 0
-	// One document at a time: every write takes the seed's locks (docs' ReplaceText), so parallel
-	// subtests would only queue on them.
 	for index, path := range paths {
 		t.Run(filepath.Base(path), func(t *testing.T) {
 			raw, err := os.ReadFile(path)
@@ -107,9 +96,6 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 			stored, storeErr := replacementRendering(database, documentService, seed, source, alice, precondition)
 			answered := roundTripOf(t, handler, "inline", source, true)
 			if answered.Code != http.StatusOK {
-				// A text the round trip refuses, asked as `dispatch artifact` asks it, for a new
-				// document's refusals, as an upload of it as a new document does. The upload must
-				// refuse it too, else the command would refuse a text the upload would store.
 				upload := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 					"name": fmt.Sprintf("refused-%d.md", index), "content": source, "actor": sessionActor(),
 				}, "alice")
@@ -122,10 +108,6 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 			}
 			roundTripped := decodeBody[markdownRoundTripResponse](t, answered).Markdown
 			if storeErr != nil {
-				// The store refuses this text as a replacement, for a rule of its own that a new
-				// document's seed, which the round trip runs, does not hold it to. There is no
-				// stored text to compare the route's answer with, so this document proves nothing
-				// either way.
 				refused++
 				t.Logf("the store refuses this text: %v", storeErr)
 				return
@@ -141,21 +123,15 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 			}
 		})
 	}
-	// A test that compared nothing would pass whatever the route answered.
 	if compared < len(paths)/2 {
 		t.Fatalf("the store refused %d of %d corpus documents, so too few proved the route", refused, compared+refused)
 	}
-	// Every write was rolled back, so each one replaced the seed and nothing else.
 	if held := documentMarkdown(t, handler, seed); held != seedText {
 		t.Fatalf("the seed holds %q after the corpus was written over it, want its own %q: a write was not rolled back", held, seedText)
 	}
 	t.Logf("compared %d corpus documents, %d refused by the store", compared, refused)
 }
 
-// replacementRendering is what ReplaceText stores for markdown over the document artifactID under
-// precondition (replacementPrecondition), or its refusal, as replaceDocumentText writes it, in a
-// transaction that is rolled back rather than committed: the document keeps its text and owes no
-// settlement.
 func replacementRendering(database *store.Store, documentService docs.API, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -169,12 +145,6 @@ func replacementRendering(database *store.Store, documentService docs.API, artif
 	return stored.Markdown, err
 }
 
-// canonicalMintedIDs is markdown with each distinct block id the parse of source minted renamed
-// minted-1, minted-2 and so on, in the order it first appears. A minted id is a match of
-// mintedBlockIDs that source does not hold: an id source writes is the text's own and stays as
-// written. Minted ids are random, so two renderings of one text differ in them alone, and the
-// renaming is one to one, so a rendering that repeats, drops or moves an id still differs from
-// one that does not.
 func canonicalMintedIDs(markdown, source string) string {
 	names := map[string]string{}
 	return mintedBlockIDs.ReplaceAllStringFunc(markdown, func(id string) string {
@@ -235,8 +205,6 @@ func TestMarkdownRoundTripNamesWhatTheStoreChanges(t *testing.T) {
 func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
-	// One paragraph line of words is its own canonical rendering, so the answer is the text
-	// itself and the size is the whole of what this test is about.
 	words := strings.Repeat("word ", maxDocumentMarkdownBytes/len("word "))
 	largest := words[:len(words)-1] + "s\n"
 	if len(largest) != maxDocumentMarkdownBytes {
@@ -254,8 +222,6 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		t.Fatalf("the round trip answers %d bytes, want the %d it was given unchanged", len(stored), len(largest))
 	}
 
-	// The upload that text is checked for takes it, which is what the limit is measured
-	// against: this route refuses no text the store would hold.
 	issue := createArtifactIssue(t, handler)
 	uploaded := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "largest.md", "content": largest,
@@ -264,9 +230,6 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 		t.Fatalf("the inline upload of that text: status=%d body=%.300s", uploaded.Code, uploaded.Body.String())
 	}
 
-	// Text no document may hold is refused as the upload refuses it, in the upload's own words,
-	// rather than answered with a spelling: the text here is a `*` bullet the renderer would write
-	// as `-`, and its upload is refused all the same.
 	overDocument := "* " + strings.Repeat("one ", maxDocumentMarkdownBytes/len("one ")) + "two\n"
 	if len(overDocument) <= maxDocumentMarkdownBytes {
 		t.Fatalf("the text is %d bytes, want more than a document's %d", len(overDocument), maxDocumentMarkdownBytes)
@@ -280,8 +243,6 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 			over.Code, over.Body.String(), contracts.MarkdownDocumentTooLarge)
 	}
 
-	// The limit is still a limit: a body past it is this route's own refusal, the text is never
-	// parsed, and the refusal states the number the handler applies and no other.
 	past := dispatchRequest(t, handler, http.MethodPost, "/api/v1/markdown/round-trip", map[string]any{
 		"markdown": strings.Repeat("a", markdownRoundTripLimit),
 	}, "alice")
@@ -295,38 +256,20 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 	}
 }
 
-// askAfterOptions is an ask block holding a paragraph after its options, which breaks its content
-// rule, paragraph+ bullet_list?, so markdown written whole that holds it is refused.
 const askAfterOptions = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich database?\n\n" +
 	"- Postgres\n- SQLite\n\nPick one by Friday.\n:::\n"
 
-// misreadRendering is markdown whose rendering no reader reads back, which every upload refuses,
-// a replacement included (pmdoc.ErrRenderingRefused).
 const misreadRendering = "2. [^N]:\n       12. *\n       --\n"
 
-// repeatedCheckID is two check blocks naming one block id, c1, written as the store renders them
-// (renderedCheck), which only a new document's seed refuses: a replacement over a document that
-// names c1 on two blocks already takes it, keeping c1 for the first block and minting the second
-// another id (pmdoc.EnsureBlockIDs), and mintedCheckID is the rendering it stores, that minted id
-// written "minted" (mintedBlockIDs). The id is all the store changes.
 var (
 	repeatedCheckID = ciCheckBlock("c1", renderedCheck) + "\n" + ciCheckBlock("c1", renderedCheck)
 	mintedCheckID   = ciCheckBlock("c1", renderedCheck) + "\n" + ciCheckBlock("minted", renderedCheck)
 )
 
-// renderedCheck is ciCheckOrdinary as the store renders a check block's attributes, its `when`
-// written out.
 const renderedCheck = `when="before_merge" ` + ciCheckOrdinary
 
-// mintedBlockIDs matches a block id the parse mints (pmdoc's newBlockID, a version 4 UUID), which
-// is random, so a rendering holding one is compared with each written "minted", or with each
-// renamed in the order it first appears (canonicalMintedIDs).
 var mintedBlockIDs = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`)
 
-// roundTripRefusal is a text an upload refuses for the text alone, how the round trip is sent it
-// (sent: "inline", in the markdown round trip's markdown, and "file", as base64 in the file round
-// trip's file), the status, code and words of that refusal, its scope (textRefusalsFile), and
-// replaced, the answer to a body without new_document where it is not that refusal.
 type roundTripRefusal struct {
 	name, text         string
 	sent               []string
@@ -335,60 +278,19 @@ type roundTripRefusal struct {
 	replaced           roundTripReplaced
 }
 
-// uploadScope and newDocumentScope are the two scopes a row of textRefusalsFile names.
 const (
 	uploadScope      = "upload"
 	newDocumentScope = "new-document"
 )
 
-// roundTripReplaced is the answer to a body without new_document for a text whose scope is
-// new-document, the most permissive replacement's (markdownRoundTrip), where it is not
-// storedMarkdown's, main's answer: a refusal that replacement makes of the text (status, code and
-// words), or, for a text main's parse refused, the rendering that replacement stores, each id its
-// parse minted written "minted" (mintedBlockIDs). The zero value is storedMarkdown's answer, the
-// rendering of a text main's parse takes.
 type roundTripReplaced struct {
 	status      int
 	code, words string
 	rendering   string
 }
 
-// textRefusalsFile is the list of the texts an upload refuses for the text alone, one JSON object
-// a row in a JSON array. roundTripRefusals reads it for the route tests here, and the end-to-end
-// spec packages/dispatch/e2e/artifact-dry-run.e2e.ts reads it by a relative path against a
-// running Dispatch, so both take their rows from one list. JSON takes no comments, so this is its
-// description. A row is a roundTripRefusal, its members named as that type's fields: name; text, a
-// list of parts joined in order; sent, ["inline", "file"] or ["file"]; status; code; words, ""
-// where the row names none; scope; and replaced, absent where it is the zero value, with
-// {status, code, words} or {rendering}, each id the parse mints written "minted". Every member but
-// replaced and command is written on every row. command, absent where it is empty, names the
-// inline ways the dispatch command takes a text in that the route tests cannot send inline, and
-// refuses itself, before it asks Dispatch: ["inline"] for a text it refuses given inline, from a
-// --content-file or on stdin, in Dispatch's own code and in words holding the row's words - bytes
-// that are not UTF-8, which no JSON string carries, and which the command reads as bytes, refused
-// as a Markdown --path file of the same bytes is, the size first, then the first U+0000 or byte
-// that is not UTF-8. The command refuses itself, in the same code and words, any other text from a
-// --content-file or on stdin past the bytes or holding U+0000, which the route tests send inline,
-// so command leaves those rows out. The end-to-end spec runs those ways too; the route tests read
-// command for nothing but its check here.
-//
-// scope is a fact of the tests, which they sort the rows by; Dispatch's answers carry no scope.
-// It is "upload" where every upload of the text refuses it with the row's status, code and words,
-// a replacement over a held document included, which the round trip without new_document then
-// answers alike (requireReplacementAnswer) and the replacement upload is held to
-// (TestARoundTripWithoutNewDocumentRefusesInTheReplacementUploadsOwnWords). It is "new-document"
-// where a replacement need not refuse the text alike, and replaced says what the round trip
-// without new_document answers for it. A part of a row's text is one of these, so the large texts
-// are generated rather than stored:
-//
-//   - {"text": s}: s as written;
-//   - {"repeat": s, "times": n}: s n times;
-//   - {"repeat": s, "bytes": n}: s repeated and cut to its first n bytes;
-//   - {"base64": s}: the bytes s decodes to, for bytes no JSON string carries, such as 0xFF.
 const textRefusalsFile = "testdata/text-refusals.json"
 
-// textRefusalRow is a row of textRefusalsFile as JSON writes it, and textRefusalPart a part of its
-// text.
 type textRefusalRow struct {
 	Name     string            `json:"name"`
 	Text     []textRefusalPart `json:"text"`
@@ -414,8 +316,6 @@ type textRefusalPart struct {
 	Bytes  int     `json:"bytes"`
 }
 
-// textRefusalText is the text parts stand for (textRefusalsFile), or an error naming the first
-// part that is none of the four.
 func textRefusalText(parts []textRefusalPart) (string, error) {
 	var text strings.Builder
 	for index, part := range parts {
@@ -440,15 +340,6 @@ func textRefusalText(parts []textRefusalPart) (string, error) {
 	return text.String(), nil
 }
 
-// roundTripRefusals is every row of textRefusalsFile, the texts of
-// TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText, each with its scope.
-//
-// The texts are built to the sizes checked here, a row's words are the constant's where the Go
-// code names one, the CI checks' as ciCheckRefusal writes them, and a row whose text or rendering
-// is a value the other tests here use (askAfterOptions, misreadRendering, repeatedCheckID,
-// mintedCheckID and each ciCheckBreaks rule's block) is that value, so the list and those tests
-// cannot drift apart. A row's sent names "inline" and "file" alone, its command "inline" alone,
-// and its scope is uploadScope or newDocumentScope.
 func roundTripRefusals(t *testing.T) []roundTripRefusal {
 	t.Helper()
 	raw, err := os.ReadFile(textRefusalsFile)
@@ -508,15 +399,10 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 			t.Fatalf("%q is %d bytes, want more than a document's %d", name, len(pastBytes), maxDocumentMarkdownBytes)
 		}
 	}
-	// A paragraph line at the bytes one document holds, with no final line feed: the rendering ends
-	// it with one, a byte past the bytes.
 	unended := rowNamed("text at the bytes whose rendering adds a final line feed").text
 	if len(unended) != maxDocumentMarkdownBytes || strings.HasSuffix(unended, "\n") {
 		t.Fatalf("the text is %d bytes, want a document's %d with no final line feed", len(unended), maxDocumentMarkdownBytes)
 	}
-	// 1,100 paragraphs of one backtick each, which pairs with no other, so the parse reads it as
-	// text and the rendering writes it escaped, a byte more each, after a paragraph that leaves the
-	// text a thousand bytes short of the cap.
 	if escaped := rowNamed("text whose rendering escapes 1,100 backticks past the bytes").text; len(escaped) != maxDocumentMarkdownBytes-1_000 {
 		t.Fatalf("the text is %d bytes, want a thousand short of a document's %d", len(escaped), maxDocumentMarkdownBytes)
 	}
@@ -564,9 +450,6 @@ func roundTripRefusals(t *testing.T) []roundTripRefusal {
 	return refusals
 }
 
-// roundTripOf is the round trip of text sent as kind - "inline" as the markdown round trip's
-// markdown, "file" as base64 in the file round trip's file - with new_document true where
-// newDocument.
 func roundTripOf(t *testing.T, handler http.Handler, kind, text string, newDocument bool) *httptest.ResponseRecorder {
 	t.Helper()
 	pattern, body := markdownRoundTripPattern, map[string]any{"markdown": text}
@@ -607,9 +490,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
 	for index, test := range roundTripRefusals(t) {
 		t.Run(test.name, func(t *testing.T) {
-			// The rendering main's parse stores for the text, which the round trip without
-			// new_document answers where the row names no other answer (requireReplacementAnswer),
-			// built at most once for both ways the text is sent, and only where it is compared.
 			stored := sync.OnceValue(func() string { return storedMarkdown(test.text) })
 			for _, kind := range test.sent {
 				t.Run(kind, func(t *testing.T) {
@@ -642,9 +522,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 		})
 	}
 
-	// A body naming no text asks about the empty text, on either route, whether or not it asks for
-	// a new document's refusals, and is answered "" with no mark, as the markdown round trip
-	// answered such a body before it made any refusal.
 	t.Run("a body naming no text", func(t *testing.T) {
 		for _, pattern := range []string{markdownRoundTripPattern, fileRoundTripPattern} {
 			for _, body := range []map[string]any{{}, {"new_document": true}} {
@@ -658,8 +535,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 		}
 	})
 
-	// Text of whitespace alone that the seed takes is answered "", whether the seed stores it empty
-	// or keeps it (markdownRoundTrip).
 	t.Run("text of whitespace alone", func(t *testing.T) {
 		for _, space := range []string{"   \n", "\u00a0\n"} {
 			for _, newDocument := range []bool{false, true} {
@@ -702,17 +577,6 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	})
 }
 
-// requireReplacementAnswer fails t unless unasked, the round trip of test's text sent as kind
-// without new_document, is the most permissive replacement's answer (markdownRoundTrip), where
-// asked is the round trip with new_document. A text whose scope is upload, which every upload
-// refuses alike, a replacement included - its encoding, its bytes, the parse's refusals of a text
-// that is not blank - is refused alike with the member and without it, with the same status,
-// code, words and mark. A text whose scope is new-document is answered as test.replaced says:
-// refused, marked, for a refusal that replacement makes (the new document's own, or one it came
-// before); or else answered 200, with no mark, with the rendering that replacement stores - for a
-// text main's parse takes, main's answer, which stored answers (storedMarkdown of the text), and
-// for one it refused, a block id named twice, the rendering with the second block's id minted,
-// where main answered the text itself.
 func requireReplacementAnswer(t *testing.T, kind string, test roundTripRefusal, stored func() string, asked, unasked *httptest.ResponseRecorder) {
 	t.Helper()
 	mark := unasked.Header().Get(contracts.TextRefusalHeader)
@@ -769,10 +633,6 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementTheUploadStores(t
 	issue := createInteractionIssue(t, handler, "TEST", "A replacement over a browser's ask", "The spec.\n")
 	artifactID := seedUploadedDocument(t, handler, issue.Key, "notes.md", "Intro.\n")
 	writeBrowserDocument(t, documentService, artifactID, "Intro.\n\n"+askAfterOptions)
-	// The client reads the document's text as every reader of this build reads it, under
-	// `Dispatch-Asks: 1` (textRead): markdown with none of an ask block's server-owned attributes,
-	// which an upload takes back unchanged. A reader without the header is served the form kept for
-	// one release, whose `state="open"` on the ask an upload takes off.
 	clientText := func() string {
 		t.Helper()
 		read := textRead(t, handler, "/api/v1/artifacts/"+artifactID+"/text", true)
@@ -865,8 +725,6 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersAReplacementOverARepeatedBloc
 		t.Fatalf("the round trip of the repeat beside a rendering no reader reads back, without new_document: status=%d %s=%q body=%.300s, want 400 INVALID_MARKDOWN naming the read-back, marked %q",
 			unasked.Code, contracts.TextRefusalHeader, unasked.Header().Get(contracts.TextRefusalHeader), unasked.Body.String(), textRefusalMark)
 	}
-	// A replacement's refusal of its parse is the round trip's, in the round trip's own words
-	// (ReplaceText).
 	refused := replace(misread)
 	if replacedCode, replacedMessage := refusalOf(t, refused); refused.Code != unasked.Code || replacedCode != code ||
 		replacedMessage != message {

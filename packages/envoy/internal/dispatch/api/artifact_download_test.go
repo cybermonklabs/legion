@@ -15,37 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The rows of this file read each version through the four version routes and nothing else. They
-// call none of the functions that name a download, so applied onto a tree without them they still
-// build. There each row that reads a name or download=true fails on the header it reads, and the
-// OpenAPI row on the parameter the committed document does not declare; the row that reads a
-// document without download=true (TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue)
-// passes there, as it must.
-
-// The two cache answers of a file's or an image's version. The version address keeps the bytes a
-// year, since they never change. The download address asks again before each use, since the name
-// it saves under does change: an older version gains its -v<number> once a newer one arrives.
 const (
 	versionAddressCache  = "private, max-age=31536000, immutable"
 	downloadAddressCache = "private, no-cache"
 )
 
-// downloadRoute is one of the four version routes, beside the owner whose /artifacts takes the
-// uploads a row reads there.
 type downloadRoute struct {
-	name  string
-	owner string
-	// readsIssue is a route that reaches an issue's documents, its spec among them. The project's
-	// route reaches only the project's own documents, and a conversation holds no document.
+	name       string
+	owner      string
 	readsIssue bool
-	// version is the address of the artifact's version number on the route.
-	version func(artifact model.Artifact, number int) string
+	version    func(artifact model.Artifact, number int) string
 }
 
-// downloadRoutes builds a server with a file store and answers it with the four version routes:
-// by id, by issue and slug, by project and slug, and by conversation and slug, in that order. Each
-// route reads an owner of its own, so a name a row uploads on one route takes its own version
-// numbers there.
 func downloadRoutes(t *testing.T) (http.Handler, []downloadRoute) {
 	t.Helper()
 	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
@@ -74,14 +55,6 @@ func downloadRoutes(t *testing.T) (http.Handler, []downloadRoute) {
 	}
 }
 
-// uploadVersions uploads each of contents, in order, as versions 1, 2, … of a new artifact named
-// name under owner, and answers the artifact. The name goes in the form's name field, which is
-// what names the artifact. The file part's own filename is written raw into its header
-// (apitest.MultipartUpload), so it is a plain stand-in rather than a name that holds a quote or a
-// line break. A version after the first of a Markdown upload replaces a document the owner
-// already holds, so it names the token of that version (uploadBase on the artifact the upload
-// before it answered); a file or an image has no document tree, is asked no token, and answers
-// that read NOT_DOCUMENT, so only a Markdown upload after the first reads one.
 func uploadVersions(t *testing.T, handler http.Handler, owner, name, contentType string, contents ...[]byte) model.Artifact {
 	t.Helper()
 	var artifact model.Artifact
@@ -107,8 +80,6 @@ func uploadVersions(t *testing.T, handler http.Handler, owner, name, contentType
 	return artifact
 }
 
-// requireHeaders fails for each header of want whose value in got is not, whole, the value want
-// gives it; "" is a header the answer must not carry.
 func requireHeaders(t *testing.T, request string, got http.Header, want map[string]string) {
 	t.Helper()
 	for _, name := range slices.Sorted(maps.Keys(want)) {
@@ -118,8 +89,6 @@ func requireHeaders(t *testing.T, request string, got http.Header, want map[stri
 	}
 }
 
-// fileVersionRead is one read of a file's or an image's version: its address, and the bytes, the
-// type they were stored as and the Content-Disposition it must answer.
 type fileVersionRead struct {
 	address     string
 	contentType string
@@ -127,8 +96,6 @@ type fileVersionRead struct {
 	disposition string
 }
 
-// requireFileVersion makes read and holds its answer to the version's bytes under every header of
-// a version's answer, with Cache-Control cacheControl.
 func requireFileVersion(t *testing.T, handler http.Handler, read fileVersionRead, cacheControl string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, read.address, nil, "alice")
@@ -149,13 +116,8 @@ func requireFileVersion(t *testing.T, handler http.Handler, read fileVersionRead
 	})
 }
 
-// documentVersionKeys are the members of a document version's JSON answer, which every read
-// without download=true keeps.
 var documentVersionKeys = []string{"authors", "created_at", "markdown", "named", "number", "sha256", "size", "summary"}
 
-// documentVersionJSON reads a document's version at address, holds the answer to the JSON a read
-// without download=true answers, with exactly documentVersionKeys and none of a download's
-// headers, and answers its markdown.
 func documentVersionJSON(t *testing.T, handler http.Handler, address string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, address, nil, "alice")
@@ -181,9 +143,6 @@ func documentVersionJSON(t *testing.T, handler http.Handler, address string) str
 	return markdown
 }
 
-// requireMarkdownDownload reads a document's version at address as JSON, then at its download
-// address, and holds the download to the Markdown file of the JSON's markdown, saved under
-// disposition. It answers that markdown.
 func requireMarkdownDownload(t *testing.T, handler http.Handler, address, disposition string) string {
 	t.Helper()
 	markdown := documentVersionJSON(t, handler, address)
@@ -205,11 +164,6 @@ func requireMarkdownDownload(t *testing.T, handler http.Handler, address, dispos
 	return markdown
 }
 
-// documentAtTwoVersions answers the document a route's owner holds at versions 1 and 2. On a
-// route that reads an issue it is the issue's spec, which issue creation stores as spec.md, and its
-// second version is an edit named as a version, which writes the version at once: an upload of
-// spec.md would replace the spec whole. The project's route reaches no issue's document, so there
-// it is a project document uploaded twice.
 func documentAtTwoVersions(t *testing.T, handler http.Handler, route downloadRoute) model.Artifact {
 	t.Helper()
 	if !route.readsIssue {
@@ -244,8 +198,6 @@ func documentAtTwoVersions(t *testing.T, handler http.Handler, route downloadRou
 func TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
-	// %PDF- opens what http.DetectContentType reads as a PDF, which is no picture, so each upload
-	// is a file; a PNG's signature makes the one image.
 	reports := [][]byte{[]byte("%PDF-1.7\nreport, version 1"), []byte("%PDF-1.7\nreport, version 2"), []byte("%PDF-1.7\nreport, version 3")}
 	quarterly := []byte("%PDF-1.7\nquarterly résumé")
 	separated := []byte("a name with both path separators")
@@ -306,12 +258,9 @@ func TestAVersionDownloadNameWritesEveryUnsafeCharacterAsAnUnderscore(t *testing
 	handler, routes := downloadRoutes(t)
 	byID := routes[0]
 	content := []byte("a name to make safe")
-	// A tab, a line feed, DEL (U+007F) and NEL (U+0085).
 	controls := uploadVersions(t, handler, byID.owner, "a\tb\nc\x7fd\u0085e.txt", "text/plain", content)
-	// Each of the twelve: U+061C, U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069.
 	bidirectional := uploadVersions(t, handler, byID.owner,
 		"b\u061cc\u200ed\u200fe\u202af\u202bg\u202ch\u202di\u202ej\u2066k\u2067l\u2068m\u2069n.txt", "text/plain", content)
-	// A woman (U+1F469), the zero-width joiner (U+200D) and a laptop (U+1F4BB): one emoji.
 	emoji := uploadVersions(t, handler, byID.owner, "\U0001F469\u200d\U0001F4BB.txt", "text/plain", content)
 	for _, read := range []fileVersionRead{
 		{byID.version(controls, 1), "text/plain", content, `attachment; filename="a_b_c_d_e.txt"; filename*=UTF-8''a_b_c_d_e.txt`},
@@ -378,8 +327,6 @@ func TestTheDownloadAddressAnswersADocumentAsItsMarkdownFile(t *testing.T) {
 			design := uploadVersions(t, handler, route.owner, "design.markdown", "text/markdown", []byte("# Design\n"))
 			requireMarkdownDownload(t, handler, route.version(design, 1), `attachment; filename="design.markdown"; filename*=UTF-8''design.markdown`)
 
-			// A rename writes the name alone and keeps the slug, so the same address saves under the
-			// new name.
 			draft := uploadVersions(t, handler, route.owner, "Draft", "text/markdown", []byte("# Draft\n"))
 			requireMarkdownDownload(t, handler, route.version(draft, 1), `attachment; filename="Draft.md"; filename*=UTF-8''Draft.md`)
 			correctedTitle(t, handler, draft.ID, "Final plan")

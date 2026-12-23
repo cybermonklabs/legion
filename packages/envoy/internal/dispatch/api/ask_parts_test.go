@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// askPartLayout reads an ask's parts as one line: its current parts in order, each as
-// <id>@<changed_revision>, then each removed part as -<id>@<changed_revision>, by id. It returns
-// the ask's revision too, and fails the test while the ask is still owed an index: migration
-// 20261101143212's trigger owes one on every write of an ask, and every writer of this build
-// clears it in the transaction that wrote the ask.
 func askPartLayout(t *testing.T, database *store.Store, askID string) (string, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -67,7 +62,6 @@ func askPartLayout(t *testing.T, database *store.Store, askID string) (string, i
 	return strings.Join(parts, " "), revision
 }
 
-// requireAskParts fails unless the ask's parts read as layout at revision.
 func requireAskParts(t *testing.T, database *store.Store, askID, step, layout string, revision int) {
 	t.Helper()
 	gotLayout, gotRevision := askPartLayout(t, database, askID)
@@ -76,13 +70,10 @@ func requireAskParts(t *testing.T, database *store.Store, askID, step, layout st
 	}
 }
 
-// askPartRow is one part row as the assertions read it: its id, its node id, its type, the login
-// of its maker ("" for a part the ask's author made) and its excerpt.
 type askPartRow struct {
 	id, node, kind, madeBy, excerpt string
 }
 
-// askPartRows is every part row of the ask, current ones in position order, then removed ones.
 func askPartRows(t *testing.T, database *store.Store, askID string) []askPartRow {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -107,8 +98,6 @@ func askPartRows(t *testing.T, database *store.Store, askID string) []askPartRow
 	return parts
 }
 
-// askPartText is the text ask_block_texts holds for a part at revision: the latest row at or
-// below it, which is null for a part a revision removed.
 func askPartText(t *testing.T, database *store.Store, askID, blockID string, revision int) *string {
 	t.Helper()
 	var text *string
@@ -121,7 +110,6 @@ func askPartText(t *testing.T, database *store.Store, askID, blockID string, rev
 	return text
 }
 
-// askPartRefs is every link the ask's parts hold, each as "<part id> <to kind> <to id>".
 func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -146,7 +134,6 @@ func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
 	return links
 }
 
-// askRefs is every link the ask's own row holds, each as "<to kind> <to id>".
 func askRefs(t *testing.T, database *store.Store, askID string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -170,7 +157,6 @@ func askRefs(t *testing.T, database *store.Store, askID string) []string {
 	return links
 }
 
-// createPartAsk opens an ask on the issue as the test session, with the options it is given.
 func createPartAsk(t *testing.T, handler http.Handler, issueKey, question string, options ...map[string]string) model.Ask {
 	t.Helper()
 	body := map[string]any{"actor": sessionActor(), "question": question}
@@ -184,7 +170,6 @@ func createPartAsk(t *testing.T, handler http.Handler, issueKey, question string
 	return decodeBody[model.Ask](t, response)
 }
 
-// editPartAskOptions rewrites the ask's options as its asking session does.
 func editPartAskOptions(t *testing.T, handler http.Handler, askID, step string, options ...map[string]string) model.Ask {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
@@ -196,7 +181,6 @@ func editPartAskOptions(t *testing.T, handler http.Handler, askID, step string, 
 	return decodeBody[model.Ask](t, response)
 }
 
-// answerPartAsk answers the ask as login, with the question revision that login read.
 func answerPartAsk(t *testing.T, handler http.Handler, ask model.Ask, login string, selected []string, text string) model.Ask {
 	t.Helper()
 	body := map[string]any{"selected": selected, "expected_edited_at": ask.EditedAt}
@@ -238,9 +222,6 @@ func TestAnEditThatFirstIndexesAnAsksPartsRecordsNoMakingTime(t *testing.T) {
 	}
 }
 
-// seedAskPartIndex puts the ask's part index back to what migration 20261101143212 seeded for
-// every ask stored before it: a state row owed at revision 0, with no part row and no part text,
-// which the next write of the ask indexes for the first time.
 func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -256,8 +237,6 @@ func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
 	}
 }
 
-// askPartMadeAt is the time the part was made (made_at), null for a part found at the first
-// indexing of an ask already edited.
 func askPartMadeAt(t *testing.T, database *store.Store, askID, blockID string) *time.Time {
 	t.Helper()
 	var made *time.Time
@@ -277,8 +256,6 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// Settling past the run (pastTheRun), so no settlement restores the wording before the
-		// test's own restoration does.
 		documentService = docs.New(docs.Deps{Store: database, Origins: testOrigins, Settle: pastTheRun})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 		return documentService
@@ -290,9 +267,6 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	answerPartAsk(t, handler, ask, "alice", []string{"Yes"}, "")
 	requireAskParts(t, database, ask.ID, "answer", "b1@1 b2@1 b3@1 b4@2", 2)
 
-	// What a task of the release before LEGION-651 leaves: the document's rewording in the
-	// decided row, with an ask.edited recording the wording the decision was given on. Its
-	// release had no part index, so the parts are owed and the reconciliation indexes them.
 	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool,
@@ -301,8 +275,6 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	}
 	requireAskParts(t, database, ask.ID, "the earlier release's rewording", "b1@3 b2@3 b3@1 b4@2", 3)
 
-	// The restoration stamps its parts at its transaction's now(), so the moment it must not be
-	// before is read off that clock (databaseNow), not the test process's.
 	restoring := databaseNow(t, database.Pool)
 	restored, copies, err := documentService.RestoreDecidedWordings(context.Background())
 	if err != nil || restored != 1 || copies != 0 {
@@ -312,8 +284,6 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	if text := askPartText(t, database, ask.ID, "b1", 4); text == nil || *text != "Ship on Monday?" {
 		t.Fatalf("the restored question part = %v, want the wording the answer was given on", text)
 	}
-	// The restoration is the change the restored parts record, so they take its own time, not
-	// the time of the edit it undoes, which it leaves on the row (edited_at).
 	if changed := askPartChangedAt(t, database, ask.ID, "b1"); changed.Before(restoring) {
 		t.Fatalf("the restored question part changed at %v, want the restoration's own time, at or after %v", changed, restoring)
 	}
@@ -322,8 +292,6 @@ func TestARestoredDecidedWordingMovesTheAsksPartRevision(t *testing.T) {
 	}
 }
 
-// askPartChangedAt is when the part's text last changed (changed_at), the time of the revision
-// that moved it.
 func askPartChangedAt(t *testing.T, database *store.Store, askID, blockID string) time.Time {
 	t.Helper()
 	var changed time.Time
@@ -335,11 +303,6 @@ func askPartChangedAt(t *testing.T, database *store.Store, askID, blockID string
 	return changed.UTC()
 }
 
-// rewordAsAnEarlierRelease writes wording into the decided ask's row, as a task of the release
-// before LEGION-651 did when its settlement found the block reworded: the row takes the question
-// and the options with edited_at, and an ask.edited records the wording it replaced and the
-// settlement that wrote it, as every ask.edited does (model.NewAskEditEventPayload). That
-// release indexed no parts, so none are written here either.
 func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey string, ask model.Ask, question string, options []model.AskOption) {
 	t.Helper()
 	ctx := context.Background()
@@ -369,7 +332,6 @@ func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey stri
 	}
 }
 
-// askEditedEvents is how many ask.edited events the ask has.
 func askEditedEvents(t *testing.T, database *store.Store, askID string) int {
 	t.Helper()
 	var count int
@@ -404,8 +366,6 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 		t.Fatalf("the links of the option ask's own row = %#v, want none: its question holds no link", links)
 	}
 
-	// The question's own link: the ask's row holds it, as it always has, and so does the
-	// question part. The target counts it once.
 	question := createPartAsk(t, handler, source.Key, "Does dispatch://"+target.Key+" ship first?")
 	if links := askPartRefs(t, database, question.ID); len(links) != 1 || links[0] != "b1 issue "+target.Key {
 		t.Fatalf("the links of the question ask's parts = %#v, want one from its question", links)
@@ -413,7 +373,6 @@ func TestALinkInAnOptionStartsAtThatOption(t *testing.T) {
 	if links := askRefs(t, database, question.ID); len(links) != 1 || links[0] != "issue "+target.Key {
 		t.Fatalf("the links of the question ask's own row = %#v, want its question's", links)
 	}
-	// One beside the structural edge of the issue's own spec document.
 	requireIssueBacklinkCount(t, handler, target.Key, 2)
 }
 
@@ -435,13 +394,10 @@ func TestAnAnsweredAsksEventNamesWhatItsAnswerMentions(t *testing.T) {
 	})
 }
 
-// askPartRef is the reference naming part blockID of the ask.
 func askPartRef(issueKey, askID, blockID string) string {
 	return "dispatch://" + issueKey + "/ask/" + askID + "#b-" + blockID
 }
 
-// answeredEventID is the id of the issue's ask.answered event, the event that stamped the
-// answer's part rows (ask_transitions.go) and the since a poller shown those rows reads from next.
 func answeredEventID(t *testing.T, database *store.Store, issueKey string) int64 {
 	t.Helper()
 	var id int64
@@ -456,8 +412,6 @@ func answeredEventID(t *testing.T, database *store.Store, issueKey string) int64
 	return id
 }
 
-// askPartTime is when part blockID of the ask was made, which is when it was last changed while
-// no later revision reworded it.
 func askPartTime(t *testing.T, database *store.Store, askID, blockID string) time.Time {
 	t.Helper()
 	var made, changed time.Time
@@ -568,8 +522,6 @@ func TestAnAskPartCarriesTheFactsOfEveryNode(t *testing.T) {
 	if answer.Answer == nil {
 		t.Fatal("the answered ask carries no answer")
 	}
-	// The answer part is written at the answer's time, which the row holds to the microsecond
-	// Postgres keeps, where the answered ask carries the instant the write made.
 	answeredAt := askPartTime(t, database, ask.ID, "b3")
 	if !answeredAt.Equal(answer.Answer.At.Truncate(time.Microsecond)) {
 		t.Fatalf("the answer part was written at %v, want the answer's time %v", answeredAt, answer.Answer.At)
@@ -671,8 +623,6 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 	ask := createPartAsk(t, handler, source.Key, "Does dispatch://"+target.Key+" ship first?",
 		map[string]string{"label": "Monday"})
 	askRef := "dispatch://" + source.Key + "/ask/" + ask.ID
-	// The log's head is a safe since here, unlike for a live poller: the answer draws its event id
-	// after this read, so that id stands above every id the read could see.
 	beforeTheAnswer := eventHead(t, database)
 	answerPartAsk(t, handler, ask, "alice", []string{"Monday"}, "Monday, once dispatch://"+target.Key+" lands.")
 	theAnswer := answeredEventID(t, database, source.Key)
@@ -690,9 +640,6 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 				edge.SourceSeq != nil && *edge.SourceSeq == theAnswer
 		})
 
-	// The read since the answer's own event, the poller's own next read, waits for a horizon past
-	// every event before it as the read above did, so it answers nothing because of the since
-	// filter and not because of a stale horizon.
 	wholeSinceRead(t, "?from= the ask since the answer's own event, wanting no edges", handler,
 		func(bounded http.Handler) model.GraphReferences {
 			return readGraph(t, bounded, url.Values{"from": {askRef}, "since": {strconv.FormatInt(theAnswer, 10)}})
@@ -700,8 +647,6 @@ func TestAnAnsweredAsksPartEdgesAreListedSince(t *testing.T) {
 		func(read model.GraphReferences) bool { return len(read.Edges) == 0 })
 }
 
-// readPartAsk reads GET /api/v1/asks/<id> as a human: the ask as its own read carries it, with
-// the part id of every option, of its answer, and the revision of its parts a pin names.
 func readPartAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")
@@ -713,7 +658,6 @@ func readPartAsk(t *testing.T, handler http.Handler, askID string) model.Ask {
 	}](t, response).Ask
 }
 
-// askOptionIDs is the part id each of the ask's options carries, "" for an option carrying none.
 func askOptionIDs(ask model.Ask) []string {
 	ids := make([]string, len(ask.Options))
 	for index, option := range ask.Options {
@@ -798,8 +742,6 @@ func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 		t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
 	}
 
-	// A task of an earlier release writes the row and indexes no part, so the stored parts stand
-	// for the options the row no longer holds.
 	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
 		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 
@@ -845,9 +787,6 @@ func TestAnAskEventPayloadNamesOnlyThePartsItsOwnOptionsStandFor(t *testing.T) {
 	}
 }
 
-// askEventOptions is each option the payload of the issue's event of eventType about the ask
-// shows, as "<label>:<part id>" with the id empty where the payload carries none, and the
-// payload's part revision.
 func askEventOptions(t *testing.T, handler http.Handler, issueKey, eventType, askID string) ([]string, int) {
 	t.Helper()
 	for _, event := range issueEvents(t, handler, issueKey) {
@@ -941,7 +880,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	requireReplyBlock(t, "the write's answer", reply.ReplyBlock, option)
 	requireReplyBlock(t, "GET the reply", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, option)
 
-	// The ask's own read lists the reply under it, carrying the part it answers.
 	askReplies := func(step string) []model.Comment {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
@@ -958,7 +896,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 		requireReplyBlock(t, "the ask's replies", replies[0].ReplyBlock, option)
 	}
 
-	// ?to= the part lists the reply, and the ask's card does not count it as a reference.
 	if edges := readGraph(t, handler, url.Values{"to": {optionRef}, "kind": {"replies_to"}}).Edges; len(edges) != 1 ||
 		edges[0].Node.Kind != "comment" || edges[0].Node.ID != reply.ID {
 		t.Fatalf("?to= the option with kind=replies_to lists %#v, want the reply", edges)
@@ -972,7 +909,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	}](t, askRead).Ask
 	requireAskBacklinkCount(t, map[string]*int{counted.ID: counted.ReferencedByCount}, ask.ID, 0)
 
-	// The edit drops Monday: the reply still names the part, removed, with its last text.
 	editPartAskOptions(t, handler, ask.ID, "drop Monday", map[string]string{"label": "Tuesday"})
 	removed := *option
 	removed.Removed = true
@@ -992,7 +928,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	requireRefusal(t, "a part the edit dropped", post(map[string]any{"body": "On Monday.", "ask_id": ask.ID, "reply_to_block": "b2"}),
 		"INVALID_COMMENT", "reply_to_block b2 is not a block of ask "+ask.ID)
 
-	// A reply an older build wrote names no block, and still reads under the ask.
 	var older string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (issue_key, author, body, ask_id)
@@ -1007,9 +942,6 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	requireReplyBlock(t, "the older reply", replies[1].ReplyBlock, nil)
 	requireReplyBlock(t, "GET the older reply", readCommentThread(t, handler, older).Comment.ReplyBlock, nil)
 
-	// The thread climb reaches the ask, which gives the reply its ask_id, but the block is read
-	// from the item the request named: a reply naming reply_to names a block of that comment,
-	// even in an ask's thread (TestAReplyNamesABlockOfTheItemTheRequestNamed).
 	climbed := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "On that.", "reply_to": reply.ID, "reply_to_block": "b1",
 	}, "bob")

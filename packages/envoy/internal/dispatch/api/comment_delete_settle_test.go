@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The architect's ruling of 2026-11-20 22:18Z on dispatch://INFRA-1523, census class V (a): the
-// delete of a comment whose pending insert suggestion it rejects writes the document's next
-// version in its own transaction, as the document's settlement would (docs.SettleVersion), so no
-// store built from the latest version gives the insert's words once the delete has committed.
-// Before it, those stores held them until the settlement wrote that version a settle delay later.
-
-// insertedWords is the text the insert suggestions of these rows put in a document.
 const insertedWords = "zarquoninserted"
 
 // The stores built from the document's latest version, read straight after the deletes commit
@@ -77,8 +70,6 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 		{"search", "/api/v1/search?" + url.Values{"q": {"brown"}}.Encode()},
 		{"the related-item check", "/api/v1/projects/TEST/related?" + url.Values{"title": {"brown fox jumps"}}.Encode()},
 	}
-	// The positive control: before the deletes, every read gives the words, so each check below
-	// can fail.
 	for _, read := range reads {
 		if body := treesRequest(t, handler, read.target, true).Body.String(); !strings.Contains(body, insertedWords) {
 			t.Fatalf("%s before the deletes gives no %q, so its check after them cannot fail: %s", read.name, insertedWords, body)

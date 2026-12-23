@@ -32,8 +32,7 @@ func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T)
 
 	for _, route := range []struct {
 		name, path, field, code string
-		// refused are the attempts the route refuses, each as the fields that name it.
-		refused map[string]map[string]any
+		refused                 map[string]map[string]any
 	}{
 		{"POST /api/v1/comments/{id}/reply", "/api/v1/comments/" + comment + "/reply", "reply_to_block", "INVALID_COMMENT", map[string]map[string]any{
 			"an attempt no delivery has":            {"attempt": 7},
@@ -54,8 +53,6 @@ func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T)
 				return bearerRequest(t, handler, http.MethodPost, route.path, input)
 			}
 			badBlock := map[string]any{route.field: "b9"}
-			// badQuotes are the quotes the block does not take, each with the status and code of
-			// its own refusal on an attempt the route takes.
 			badQuotes := map[string]struct {
 				fields map[string]any
 				status int

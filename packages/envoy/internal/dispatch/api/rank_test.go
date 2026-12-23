@@ -324,10 +324,7 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 		}
 		return ranks
 	}
-	// board is each issue's rank as the board held it right after the last create.
 	var board map[string]string
-	// create files an issue in project, under parent when one is named, and fails when the create
-	// changed the rank of any issue already on the board.
 	create := func(project, title, parent string) string {
 		t.Helper()
 		before := readBoard()
@@ -358,8 +355,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 		}
 	}
 
-	// A done issue at the bottom of the subtree anchors nothing: the child goes after the
-	// lowest-ranked open one, above the done one.
 	lastDoneParent := create("TEST", "Parent of a done last child", "")
 	lastDoneFollower := create("TEST", "After the parent of a done last child", "")
 	openChild := create("TEST", "Open child", lastDoneParent)
@@ -369,8 +364,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	aboveDone := create("TEST", "Child after the open child", lastDoneParent)
 	placed(aboveDone, openChild, doneLast)
 
-	// The walk goes through a done child to the open issues under it: an open grandchild under a
-	// done child, at the bottom of the subtree, anchors.
 	throughParent := create("TEST", "Parent of a done child with an open child", "")
 	throughFollower := create("TEST", "After the parent of a done child with an open child", "")
 	firstChild := create("TEST", "Open first child", throughParent)
@@ -382,8 +375,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	belowGrandchild := create("TEST", "Child after the open grandchild", throughParent)
 	placed(belowGrandchild, openGrandchild, throughFollower)
 
-	// With every issue under the parent in the project done, the child goes right below its
-	// parent, above the done ones; an open child of it in another project changes nothing.
 	allDoneParent := create("TEST", "Parent whose issues in the project are all done", "")
 	allDoneFollower := create("TEST", "After the parent whose issues are all done", "")
 	doneFirst := create("TEST", "Done child", allDoneParent)
@@ -395,9 +386,6 @@ func TestNewChildPlaceSkipsDoneIssues(t *testing.T) {
 	belowParent := create("TEST", "Child right below its parent", allDoneParent)
 	placed(belowParent, allDoneParent, doneFirst)
 
-	// A create keeps a board move a person made: the child goes after the open child the person
-	// moved to the bottom of the open ones, not after the child made last, and the moved child
-	// keeps the rank the move gave it.
 	movedParent := create("TEST", "Parent of a moved child", "")
 	movedFollower := create("TEST", "After the parent of a moved child", "")
 	moved := create("TEST", "Child a person moves down", movedParent)
@@ -432,9 +420,6 @@ func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *tes
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 
-	// This test's whole point is a database whose default collation disagrees with byte order
-	// on a lowercase digit. On a database whose default already is byte order, it would pass
-	// with or without migration 0049, proving nothing.
 	var collationIsNotByteOrder bool
 	if err := database.Pool.QueryRow(context.Background(), `select 'a' < 'B'`).Scan(&collationIsNotByteOrder); err != nil {
 		t.Fatalf("check the test database's default collation: %v", err)
@@ -515,34 +500,25 @@ func TestIssueRanksStayOrderedPastLowercaseDigitsAndProductionShapedMoves(t *tes
 		}
 	}
 
-	// issues[6]'s rank ("a") is the first of the 40 to carry a lowercase digit.
 	if !strings.ContainsAny(issues[6].Rank, "abcdefghijklmnopqrstuvwxyz") {
 		t.Fatalf("issue 6's rank %q should already carry a lowercase digit", issues[6].Rank)
 	}
 
-	// rank:{} moves an issue to the project's end (lastProjectRank, no before/after).
 	issues[0] = patchRank(issues[0].Key, map[string]string{})
 	assertRelativeOrder(issues[39].Key, issues[0].Key)
 
-	// rank:{after} alone, anchored on a lowercase-ranked neighbor: open-ended toward the end.
 	issues[1] = patchRank(issues[1].Key, map[string]string{"after": issues[6].Key})
 	assertRelativeOrder(issues[6].Key, issues[1].Key, issues[7].Key)
 
-	// rank:{before} alone, anchored on the same lowercase-ranked neighbor: open-ended toward
-	// the start.
 	issues[2] = patchRank(issues[2].Key, map[string]string{"before": issues[6].Key})
 	assertRelativeOrder(issues[5].Key, issues[2].Key, issues[6].Key)
 
-	// Both neighbors lowercase-ranked: the two moves above left issues[1] and issues[0] each
-	// carrying a lowercase digit.
 	if !strings.ContainsAny(issues[1].Rank, "abcdefghijklmnopqrstuvwxyz") || !strings.ContainsAny(issues[0].Rank, "abcdefghijklmnopqrstuvwxyz") {
 		t.Fatalf("both anchors should carry a lowercase digit: %q, %q", issues[1].Rank, issues[0].Rank)
 	}
 	issues[3] = patchRank(issues[3].Key, map[string]string{"after": issues[1].Key, "before": issues[0].Key})
 	assertRelativeOrder(issues[1].Key, issues[3].Key, issues[7].Key)
 
-	// Neighbors that are byte-wise prefixes of each other -- the shape the pre-existing append
-	// rule always produced (prev + "U") -- exercising Between's common == len(prev) branch.
 	prefixParent, prefixChild := create("Prefix parent"), create("Prefix child")
 	const prefixParentRank = "00000000000000000100"
 	for key, rank := range map[string]string{prefixParent.Key: prefixParentRank, prefixChild.Key: prefixParentRank + "U"} {

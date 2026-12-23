@@ -22,27 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// owedSpecFirstVersion is the spec an owedSpecRig's issue is created with: a decision, d0, and a
-// requirement, r9, which the spec's next version drops.
 const owedSpecFirstVersion = ":::decision{#d0}\nThe spec keeps one decision.\n:::\n\n" +
 	":::requirement{#r9}\nThe first version's requirement.\n:::\n"
 
-// owedSpecRig is one issue whose spec's newest version owes its block index. Version 1, written
-// with the issue, is indexed by its own write. Version 2, uploaded over it at the deployed bound
-// (docs' deferBlockIndexBlocks), holds a list of itemsOverTheBlockBound items, d0 again, the
-// decisions d1 and d2, the requirement r1 and its two checks k1 and k2, and no r9, so its write
-// leaves its blocks to the block-index reconciliation: document_blocks holds version 1's rows, d0's
-// and r9's, and the write's typed-node pass states the nodes of d0, d1 and d2. The test server
-// starts no reconciliation and settles nothing within the test (settle), so the version stays owed
-// until the test runs a pass of its own (reconcile).
 type owedSpecRig struct {
-	t        *testing.T
-	handler  http.Handler
-	database *store.Store
-	deps     Deps
-	issue    string
-	// spec is the spec's dispatch:// address, specID the id of its artifacts row and refKey its
-	// ref_key; owed is the version whose block index is owed.
+	t                    *testing.T
+	handler              http.Handler
+	database             *store.Store
+	deps                 Deps
+	issue                string
 	spec, specID, refKey string
 	owed                 int
 }
@@ -52,8 +40,6 @@ func newOwedSpecRig(t *testing.T) owedSpecRig {
 	return newOwedSpecRigOn(t, testServerOptions{settle: time.Hour})
 }
 
-// newOwedSpecRigOn is newOwedSpecRig on a server built with options, whose settle holds every
-// settlement past the test.
 func newOwedSpecRigOn(t *testing.T, options testServerOptions) owedSpecRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, options)
@@ -79,8 +65,6 @@ func newOwedSpecRigOn(t *testing.T, options testServerOptions) owedSpecRig {
 	return rig
 }
 
-// secondVersion is the markdown of the spec's second version, the owed one (newOwedSpecRig), with
-// every block of it but those whose ids drop names.
 func (r owedSpecRig) secondVersion(drop ...string) string {
 	var heavy strings.Builder
 	for range itemsOverTheBlockBound {
@@ -101,17 +85,13 @@ func (r owedSpecRig) secondVersion(drop ...string) string {
 	return heavy.String()
 }
 
-// address is the dispatch:// address of block id of the spec.
 func (r owedSpecRig) address(id string) string { return refs.BlockRef(r.spec, id) }
 
-// post sends body to the issue's route path as login, a person's cookie.
 func (r owedSpecRig) post(path string, body any, login string) *httptest.ResponseRecorder {
 	r.t.Helper()
 	return dispatchRequest(r.t, r.handler, http.MethodPost, "/api/v1/issues/"+r.issue+path, body, login)
 }
 
-// reconcile runs one pass of the block-index reconciliation and fails unless it indexed the
-// spec's owed version.
 func (r owedSpecRig) reconcile() {
 	r.t.Helper()
 	reconcileBlockIndexPass(r.t, r.deps)
@@ -120,9 +100,6 @@ func (r owedSpecRig) reconcile() {
 	}
 }
 
-// requireOwed fails unless response is 409 BLOCK_INDEX_OWED naming the spec and its owed version
-// as words of their own (requireRefusedNaming), with a Retry-After of the reconciliation's period,
-// and answers the refusal.
 func (r owedSpecRig) requireOwed(name string, response *httptest.ResponseRecorder) refusalAnswer {
 	r.t.Helper()
 	refusal := requireRefusedNaming(r.t, name, response, http.StatusConflict, "BLOCK_INDEX_OWED", r.spec, strconv.Itoa(r.owed))
@@ -132,10 +109,6 @@ func (r owedSpecRig) requireOwed(name string, response *httptest.ResponseRecorde
 	return refusal
 }
 
-// requireSameRefusal fails unless before, a request naming a block of the owed version, and after,
-// the same request naming another block of that kind once indexed, are one refusal - one status
-// and one code - and neither is 409 BLOCK_INDEX_OWED: the block answered while owed as it answers
-// once indexed.
 func requireSameRefusal(t *testing.T, name string, before, after *httptest.ResponseRecorder) {
 	t.Helper()
 	t.Logf("%s: status=%d body=%s while owed, status=%d body=%s once indexed", name, before.Code, before.Body.String(), after.Code, after.Body.String())
@@ -148,8 +121,6 @@ func requireSameRefusal(t *testing.T, name string, before, after *httptest.Respo
 	}
 }
 
-// sameMakerAndChange reports whether a and b answer one maker and one last change's authors:
-// made_by, made_at and changed_by.
 func sameMakerAndChange(a, b model.GraphNode) bool {
 	madeAt := a.MadeAt == nil && b.MadeAt == nil || a.MadeAt != nil && b.MadeAt != nil && a.MadeAt.Equal(*b.MadeAt)
 	return madeAt && reflect.DeepEqual(a.MadeBy, b.MadeBy) && reflect.DeepEqual(a.ChangedBy, b.ChangedBy)
@@ -495,8 +466,6 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	wantStatus(t, "?to= r9 once indexed", referencesAt(t, rig.handler, "to", rig.address("r9"), "alice"), http.StatusNotFound)
 }
 
-// readNode is the node GET /api/v1/references?to= answers login for block id of the spec, failing
-// unless it answers 200.
 func (r owedSpecRig) readNode(name, id, login string) model.GraphNode {
 	r.t.Helper()
 	return decodeBody[struct {
@@ -670,8 +639,6 @@ func TestARiskUnderAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks(t *t
 func TestAnOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHold(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	// requireAsNobodys fails unless hidden, bob's answer to what for d1, and nobody, his answer to it
-	// for d404, are one refusal with one Retry-After, in one body but for the block's id.
 	requireAsNobodys := func(what string, hidden, nobody *httptest.ResponseRecorder, status int, code string, names ...string) {
 		t.Helper()
 		got := requireRefusedNaming(t, "bob's "+what+" d1, which alice keeps to herself", hidden, status, code, names...)
@@ -698,9 +665,6 @@ func TestAnOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHold(t *te
 	phase("once indexed", http.StatusNotFound, "NOT_FOUND")
 }
 
-// withHiddenBlock runs fn with the graph_nodes row of the document block nodeID, and that row
-// alone, reserved for its author, and sets it back to the project's after: the document stays
-// visible to every reader of the project.
 func withHiddenBlock(t *testing.T, database *store.Store, nodeID string, fn func()) {
 	t.Helper()
 	setVisibility := func(visibility string) {

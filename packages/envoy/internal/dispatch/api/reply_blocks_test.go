@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// describeReplyBlock is a reply_block as a failure message prints it: its JSON, which gives each
-// mark's time rather than its pointer.
 func describeReplyBlock(block *model.ReplyBlock) string {
 	encoded, err := json.Marshal(block)
 	if err != nil {
@@ -26,8 +24,6 @@ func describeReplyBlock(block *model.ReplyBlock) string {
 	return string(encoded)
 }
 
-// replyBlockOf is the stored block a shaped reply names, for a check written against the row the
-// shape stands in front of.
 func replyBlockOf(read *replyBlockRead) *model.ReplyBlock {
 	if read == nil {
 		return nil
@@ -35,8 +31,6 @@ func replyBlockOf(read *replyBlockRead) *model.ReplyBlock {
 	return &read.ReplyBlock
 }
 
-// requireReplyBlock fails unless got is want (nil: the reply names no block), the quoted post's
-// edit compared by the time it holds.
 func requireReplyBlock(t *testing.T, step string, got, want *model.ReplyBlock) {
 	t.Helper()
 	same := (got == nil) == (want == nil)
@@ -50,7 +44,6 @@ func requireReplyBlock(t *testing.T, step string, got, want *model.ReplyBlock) {
 	}
 }
 
-// requireRefusal fails unless the response is a 400 with code whose message holds message.
 func requireRefusal(t *testing.T, step string, response *httptest.ResponseRecorder, code, message string) {
 	t.Helper()
 	body := response.Body.String()
@@ -59,7 +52,6 @@ func requireRefusal(t *testing.T, step string, response *httptest.ResponseRecord
 	}
 }
 
-// eventReplyBlock is the reply_block and reply_body of the issue event of eventType about item id.
 func eventReplyBlock(t *testing.T, handler http.Handler, issueKey, eventType, id string) (*model.ReplyBlock, string) {
 	t.Helper()
 	for _, event := range issueEvents(t, handler, issueKey) {
@@ -86,8 +78,6 @@ func eventReplyBlock(t *testing.T, handler http.Handler, issueKey, eventType, id
 	return nil, ""
 }
 
-// commentThreadRead is GET /api/v1/comments/{id}'s answer. It is not commentThread, the thread a
-// comment's logins are filed under (thread_logins.go).
 type commentThreadRead struct {
 	Comment model.Comment   `json:"comment"`
 	Replies []model.Comment `json:"replies"`
@@ -102,7 +92,6 @@ func readCommentThread(t *testing.T, handler http.Handler, id string) commentThr
 	return decodeBody[commentThreadRead](t, response)
 }
 
-// sendFrame is the message event a listener send carries, with the fields a reply block moves.
 func sendFrame(t *testing.T, send map[string]any) (string, *model.ReplyBlock) {
 	t.Helper()
 	payload, ok := send["payload"].(string)
@@ -178,7 +167,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	rootCreated, _ := eventReplyBlock(t, handler, issue.Key, "comment.created", x.ID)
 	requireReplyBlock(t, "the root's comment.created payload", rootCreated, nil)
 
-	// The reply's node belongs to the block it names (R12), and ?to= the block lists it.
 	replyRef := "dispatch://" + issue.Key + "/comment/" + reply.ID
 	if node := readGraph(t, handler, url.Values{"from": {replyRef}}).Node; node.Parent == nil ||
 		*node.Parent != (model.NodeParent{Kind: "block", ID: beta.Node, Ref: beta.Ref}) {
@@ -188,7 +176,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		t.Fatalf("?to= block b2 lists the replies %#v, want the reply", edges)
 	}
 
-	// A reply naming a block of a nested reply stores that block, while reply_to climbs to the root.
 	nested := createThreadComment(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo.", "reply_to": x.ID}, "bob")
 	deep := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "On two.", "reply_to": nested.ID, "reply_to_block": "b2",
@@ -219,7 +206,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 		post(map[string]any{"body": "Tonight?", "reply_to": underAsk.ID, "reply_to_block": "b9"}),
 		"INVALID_COMMENT", "reply_to_block b9 is not a block of comment "+underAsk.ID)
 
-	// A comment an older build wrote is owed its index; the reply's transaction indexes it first.
 	var old string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
@@ -232,7 +218,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireCommentBlocks(t, database, old, "the owed comment after the reply", "b1@1 b2@1", 1)
 
-	// Alice's edit removes b2: the reply still names it, removed, with the text it last held.
 	removed := *beta
 	removed.Removed = true
 	removed.EditedAt = new(editThreadComment(t, handler, x.ID, "Alpha.", "alice"))
@@ -244,12 +229,9 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	restored.EditedAt = new(editThreadComment(t, handler, x.ID, "Alpha.\n\nBeta.", "alice"))
 	requireReplyBlock(t, "GET the reply after the edit restored b2", readCommentThread(t, handler, reply.ID).Comment.ReplyBlock, &restored)
 
-	// The delivery callback names a block of the comment that mentioned the session.
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can this ship?\n\nOr should it wait?", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// A session may reply only to a delivery whose attempt names it, and the attempt names it
-	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
 	awaitIntentsSettled(t, database, mentioned.ID)
 	callback := func(input map[string]any) *httptest.ResponseRecorder {
 		input["actor"] = map[string]any{"kind": "session", "id": "s1"}
@@ -279,9 +261,6 @@ func TestAReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireReplyBlock(t, "the replayed callback", decodeBody[model.Comment](t, replayed).ReplyBlock, wait)
 
-	// A callback under an ask names a block of the comment it answers, as every other callback
-	// does: that comment is the only item its request names, where a reply naming the ask's
-	// `ask_id` on the comments route names a part of the ask.
 	underAskMention := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Which is it?\n\nTell us tonight.", "ask_id": askID, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
@@ -354,7 +333,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	requireRefusal(t, "a block with no in_reply_to", post(map[string]any{"body": "On b2.", "in_reply_to_block": "b2"}),
 		"INVALID_MESSAGE", "in_reply_to_block requires in_reply_to")
 
-	// A session's reply to its delivery names a block of the message delivered.
 	targeted := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Ship tonight?\n\nOr tomorrow?", "target": "session:s1", "delivery": "btw",
 	}, "alice")
@@ -386,8 +364,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	}
 	requireReplyBlock(t, "the retried reply, the stored answer", decodeBody[model.Message](t, retried).ReplyBlock, tomorrow)
 
-	// A direct message to a session, which has no address: the session's reply names its block,
-	// and the person's reply on the agent route names a block of the session's answer.
 	direct := decodeBody[model.Message](t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/messages", map[string]any{
 		"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 	}, "alice"))
@@ -439,7 +415,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 	requireReplyBlock(t, "the conversation's session reply", replyBlockOf(conversation.Replies[0].ReplyBlock), sessionAnswer.ReplyBlock)
 	requireReplyBlock(t, "the conversation's person reply", replyBlockOf(conversation.Replies[1].ReplyBlock), more)
 
-	// A message whose stored body is not the one its blocks were indexed from is indexed first.
 	owed := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	rewritten := "Alpha.\n\nBeta.\n\nGamma."
 	if _, err := database.Pool.Exec(context.Background(), `update messages set body = $2 where id = $1`, owed.ID, rewritten); err != nil {
@@ -453,9 +428,6 @@ func TestAMessageReplyNamesTheBlockItAnswers(t *testing.T) {
 		&model.ReplyBlock{Node: "message/" + owed.ID + "#b3", Ref: owedRef + "#b-b3", BlockID: "b3", Text: "Gamma."})
 }
 
-// requireQuotedPostMark fails unless block is the quote of a post in the state step names: no
-// mark while the post stands, and once alice deleted it the block removed with no text and her
-// delete's mark, so a reply's quote says the post is deleted rather than that one block is gone.
 func requireQuotedPostMark(t *testing.T, step string, block *model.ReplyBlock, deleted bool) {
 	t.Helper()
 	switch {
@@ -514,10 +486,6 @@ func TestAReplysQuoteOfADeletedPostCarriesThePostsMark(t *testing.T) {
 	messageQuotes(true)
 }
 
-// quotedEdit is the edited_at of the quote on the read of a reply by its own id, path: GET
-// /api/v1/comments/{id}, which answers the reply under "comment", or GET
-// /api/v1/issues/{key}/messages/{id}, which answers it under "message"; nil where the quote names
-// none, which is a quote of a post nobody edited. It fails t when the read gives no quote at all.
 func quotedEdit(t *testing.T, handler http.Handler, step, path string) *time.Time {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
@@ -541,8 +509,6 @@ func quotedEdit(t *testing.T, handler http.Handler, step, path string) *time.Tim
 	return block.EditedAt
 }
 
-// requireQuotedEdit fails unless the quote on the read of the reply at path carries want, the
-// quoted post's own edited_at (nil: nobody edited it).
 func requireQuotedEdit(t *testing.T, handler http.Handler, step, path string, want *time.Time) {
 	t.Helper()
 	if got := quotedEdit(t, handler, step, path); !sameInstant(got, want) {
@@ -600,7 +566,6 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 		`, issue.Key, body, parent).Scan(&id); err != nil {
 			t.Fatalf("insert a reply as an older build: %v", err)
 		}
-		// A build without block state wrote no state row at all.
 		if _, err := database.Pool.Exec(context.Background(), `delete from comment_block_state where comment_id = $1`, id); err != nil {
 			t.Fatalf("drop the reply's block state: %v", err)
 		}

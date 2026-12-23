@@ -1,11 +1,5 @@
 //go:build !race
 
-// This file holds the read route's bound on the judgment of a document of 1 MB, which the race
-// build must not compile: the detector's shadow memory and instrumentation change the heap
-// allocation and the CPU time of the judging thread, whose ratio the bound reads, and the judgment
-// runs on the caller's goroutine alone, so the detector has nothing in it to find.
-// //packages/envoy/internal/dispatch/api:api_norace_test runs it at full size.
-
 package api
 
 import (
@@ -32,7 +26,6 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 	broken := uploadFormDocument(t, tree.handler, tree.root, "broken.md", boundStatements(boundBroken, statements))
 	awaitSettled(t, tree.database, broken.ID)
 
-	// judge judges the broken document and gives the count of its findings.
 	judge := func(ctx context.Context) (int, error) {
 		named := []model.AskApprovalDocument{{ArtifactID: broken.ID, Name: broken.Name, Version: 1}}
 		result, err := served.specFormOf(ctx, tree.database.Pool, named, actRead)
@@ -65,9 +58,6 @@ func TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork(t *testing.T) {
 	t.Run("a context that ends", func(t *testing.T) {
 		inner, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		// The context ends at the poll of the text half way through the statements: the reads
-		// before the judgment poll it a few times at most, and the judgment once for each
-		// statement's text.
 		ctx := &cancelAtPoll{Context: inner, cancel: cancel, poll: int64(statements / 2)}
 		_, err := judge(ctx)
 		polls := ctx.polls.Load()

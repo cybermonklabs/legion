@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// deadlineResults uses the complete real HTTP route and the daemon's actual client bound,
-// including reading the response body. It logs a failure's elapsed time before stopping.
 func deadlineResults(t *testing.T, handler http.Handler, issue, path string) issueResults {
 	t.Helper()
 	upstream := httptest.NewServer(handler)
@@ -221,8 +219,6 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	for _, issue := range issues[9:] {
 		start(issue, t.Context(), responses)
 	}
-	// A channel shows its holders, not its waiters; network I/O excludes synctest. As in
-	// delivery's job-slot test, allow an incorrectly admitted ninth read to reach the stand-in.
 	testwait.Span(t, 500*time.Millisecond, "the fake sees only requests that reached GitHub, not reads queued on the process slot channel; an incorrectly admitted read needs a network trip to reveal itself, and network I/O cannot run in a synctest bubble")
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("simultaneous results fetches = %d, want exactly 8", got)

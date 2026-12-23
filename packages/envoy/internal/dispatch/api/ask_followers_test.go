@@ -96,8 +96,6 @@ func TestEveryoneWhoWritesToAnAskFollowsIt(t *testing.T) {
 	}
 }
 
-// askSessionsOf is the ask_sessions a comment event's payload carries, and whether it carries the
-// field at all.
 func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	t.Helper()
 	value, present := payload["ask_sessions"]
@@ -119,9 +117,6 @@ func askSessionsOf(t *testing.T, payload map[string]any) ([]string, bool) {
 	return sessions, true
 }
 
-// askSessionsInBothLogs is the ask_sessions of the issue's newest comment.created, and whether its
-// payload carries the field, read from the /api/v1 log and from the /api/v2 log, newest first,
-// failing unless both answer the same: each serves the payload the event stored.
 func askSessionsInBothLogs(t *testing.T, handler http.Handler, issueKey string) ([]string, bool) {
 	t.Helper()
 	v1, v1Present := askSessionsOf(t, latestCommentCreatedPayload(t, handler, issueKey))
@@ -160,7 +155,6 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Ask sessions", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	askID := openAskAs(t, handler, issue.Key, "s1", "Ship it?")
-	// s3 follows before s2 replies, so the list is in the order the sessions joined, not by id.
 	if followed := followerRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/followers/s3", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s3"},
 	}); followed.Code != http.StatusNoContent {
@@ -184,8 +178,6 @@ func TestACommentInAnAsksThreadNamesTheSessionsThatOwnTheAsk(t *testing.T) {
 	if got, present := askSessionsInBothLogs(t, handler, issue.Key); !present || strings.Join(got, ",") != "s1,s3,s2" {
 		t.Fatalf("alice's reply after s1 left ask_sessions = %v (present %v), want [s1 s3 s2]: s1 wrote the ask", got, present)
 	}
-	// A reply through /api/v2's comment route, which writes through the same writeComment, names
-	// the same owners.
 	if replied := keyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "Hold for a week.", "ask_id": askID,
 	}, "alice", "ask-sessions-v2-reply"); replied.Code != http.StatusCreated {
@@ -354,9 +346,6 @@ func TestASessionFollowsAndUnfollowsOnlyItself(t *testing.T) {
 		t.Fatalf("bearer without a body: status=%d body=%s", noBody.Code, noBody.Body.String())
 	}
 
-	// The id the route records is the one bearerSessionActor answers, as sent, so an id with
-	// space around it names a writer that is not the path's session and is refused: nothing
-	// decides "this is my own session" from a trimmed copy of a value it then stores untrimmed.
 	padded := followerRequest(t, handler, http.MethodDelete, "/api/v1/asks/"+askID+"/followers/s1", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": " s1"},
 	})
@@ -510,8 +499,6 @@ func TestAV2FollowReadsItsAnswerBeforeItCommits(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	// A follower table the answer's read cannot select from: the follow's insert names no since,
-	// and the read of the follower it answers does.
 	alter(t, `alter table ask_followers rename column since to since_unread`)
 	failed := keyedRequest(t, handler, http.MethodPut, target, nil, "alice", "follow-read-back-1")
 	alter(t, `alter table ask_followers rename column since_unread to since`)

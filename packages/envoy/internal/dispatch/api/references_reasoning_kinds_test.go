@@ -16,15 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// referencesAt reads one address through GET /api/v1/references in one direction: `to`, the
-// edges into it, or `from`, the edges out of it.
 func referencesAt(t *testing.T, handler http.Handler, direction, address, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+direction+"="+url.QueryEscape(address), nil, login)
 }
 
-// edgeEnds names each edge of a references answer as `<direction> <kind> <far end>`, the far end
-// by its address where the node answers one and by `<kind>/<id>` where it answers none, sorted.
 func edgeEnds(edges []model.GraphEdge) []string {
 	ends := make([]string, 0, len(edges))
 	for _, edge := range edges {
@@ -38,8 +34,6 @@ func edgeEnds(edges []model.GraphEdge) []string {
 	return ends
 }
 
-// graphEdgesOf is the model edges of a graph read's edges (refs.Edges), the shape a references
-// answer decodes to, so one check reads both.
 func graphEdgesOf(edges []refs.Edge) []model.GraphEdge {
 	graph := make([]model.GraphEdge, len(edges))
 	for index, edge := range edges {
@@ -48,10 +42,6 @@ func graphEdgesOf(edges []refs.Edge) []model.GraphEdge {
 	return graph
 }
 
-// requireNobodysAnswer fails unless hidden, the answer to a node the reader may not see, is
-// nobodys, the answer to an address of the same form nobody wrote, byte for byte once the id
-// nobody holds is read as the hidden node's: the same status, the same Content-Type and the same
-// body. It reports whether hidden answered so.
 func requireNobodysAnswer(t *testing.T, name string, hidden, nobodys *httptest.ResponseRecorder, hiddenID, nobodysID string) bool {
 	t.Helper()
 	t.Logf("%s: hidden status=%d body=%s; nobody's status=%d body=%s", name, hidden.Code, hidden.Body.String(), nobodys.Code, nobodys.Body.String())
@@ -78,19 +68,12 @@ func requireNobodysAnswer(t *testing.T, name string, hidden, nobodys *httptest.R
 	return held
 }
 
-// lensReader is one reader of a lens for requireReadsAsALensNobodyWrote: the reader's login, which
-// a failure names, the requests it sends, and the lens it reads.
 type lensReader struct {
 	login string
 	as    sender
 	lens  lensInvoked
 }
 
-// requireReadsAsALensNobodyWrote holds each reader's GET /api/v1/lenses?on= and GET
-// /api/v1/references?to= of its lens, by the lens's dispatch:// address, to what the same read of a
-// lens nobody wrote answers (requireNobodysAnswer): 404 NOT_FOUND, byte for byte once the id is
-// substituted, since the reference read names such a lens by its id alone. failure is the words of
-// a read that answers otherwise, given the read, its status and body, and the reader's login.
 func requireReadsAsALensNobodyWrote(t *testing.T, failure func(read, status, login string) string, readers ...lensReader) {
 	t.Helper()
 	nobodysID := uuid.NewString()
@@ -152,8 +135,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 	}, "alice"); pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
-	// A lens on the finding and one on the risk, so a tuple stands into each, and a lens alice
-	// keeps to herself on the finding beside the first.
 	onFinding := rig.invoke(finding.Address, "botec", "alice", nil)
 	onRisk := rig.invoke(risk.Address, "botec", "alice", nil)
 	hiddenLens := rig.invoke(finding.Address, "botec", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
@@ -219,7 +200,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		}
 	}
 
-	// A lens kind is read at its address too, with the lenses of its kind.
 	kindRead := referencesAt(t, rig.handler, "to", tradeOff, "alice")
 	t.Logf("alice's ?to=%s: status=%d body=%s", tradeOff, kindRead.Code, kindRead.Body.String())
 	if kindRead.Code != http.StatusOK {
@@ -240,7 +220,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		t.Errorf("alice's ?from= of the lens kind answers the node %+v", node)
 	}
 
-	// Bob reads the project nodes, and none of alice's own among their edges.
 	bobsLens := referencesAt(t, rig.handler, "to", lens.Address, "bob")
 	if bobsLens.Code != http.StatusOK {
 		t.Fatalf("bob's ?to= of the lens answers %d %s", bobsLens.Code, bobsLens.Body.String())
@@ -263,8 +242,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		t.Errorf("bob's ?from= of the project finding answers %d %s, want 200", bobsFrom.Code, bobsFrom.Body.String())
 	}
 
-	// A lens on the finding names it as the graph addresses it, so the finding's backlink count,
-	// its ?to= list and the lens read of it each hold the lens, alice's own for alice alone.
 	if got := rig.current(graphstore.KindLens, onFinding.ID, graphstore.TuplePartOf); !slices.Equal(got, []string{graphstore.KindLensBlock + "/" + finding.ID}) {
 		t.Errorf("the lens on the finding stands on %v, want the finding as a lens_block", got)
 	}
@@ -282,8 +259,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 			t.Errorf("%s's lens read of the finding answers %v, want %v", login, got, wanted)
 		}
 	}
-	// A finding is no check and no lens, so neither a prevented_by at it nor a risk under it is
-	// taken, and neither stores anything.
 	risks, preventions := rig.counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
 	requireRefusedNaming(t, "a prevented_by at the finding", rig.post(nodePath("risk/"+risk.ID, "pointers"), map[string]any{
 		"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": finding.Address,
@@ -296,8 +271,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 			afterRisks, afterPreventions, risks, preventions)
 	}
 
-	// Each node alice keeps to herself answers bob what an address of its form nobody wrote
-	// answers, in both directions.
 	nobodysBlock := uuid.NewString()
 	for _, hidden := range []struct{ name, address, id, nobodys, nobodysID string }{
 		{
@@ -319,7 +292,6 @@ func TestTheReferencesReadAnswersEachNewKindAtItsAddress(t *testing.T) {
 		}
 	}
 
-	// An address of each kind nobody wrote is a 404 to its author too.
 	for _, address := range []string{
 		"dispatch://lens/" + uuid.NewString(),
 		"dispatch://lens/" + uuid.NewString() + "#b-" + uuid.NewString(),

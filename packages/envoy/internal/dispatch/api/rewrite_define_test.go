@@ -41,23 +41,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A person's Rewrite and Define on the server: a stand-in model that rewrites and defines, a fake
-// listener whose
-// writer session advertises the capabilities a test gives it and keeps every send, and an issue
-// alice holds, on which the writer session asks.
-
 const (
-	// askWriter is the session that asks the rig's questions.
-	askWriter     = "s-writer"
-	rewriteMarker = "You write a text again for its reader."
-	defineMarker  = "You define words for a reader."
-	// rewriteQuestion is the question the writer asks, and rewriteBody its rewrite.
+	askWriter       = "s-writer"
+	rewriteMarker   = "You write a text again for its reader."
+	defineMarker    = "You define words for a reader."
 	rewriteQuestion = "Ship the reviewer?\nWe spin up the node."
 	rewriteBody     = "Ship the reviewer?\nThe held ask's test fails on its first call; ship it today or wait for a fix."
 	agentAnswer     = "The node is the test runner. Its first call fails until the store answers."
 )
 
-// standInModel is Rewrite and Define's model group at the stand-in's url.
 func standInModel(url string) reviewer.Model {
 	return reviewer.Model{
 		Model: agentloop.Model{Endpoint: agentloop.Endpoint{
@@ -68,9 +60,6 @@ func standInModel(url string) reviewer.Model {
 	}
 }
 
-// standInProxy is a reverse proxy to the stand-in at standIn. Its requests go on a transport of its
-// own, never http.DefaultTransport, whose idle connections another test's server can close under
-// it.
 func standInProxy(t *testing.T, standIn string) *httputil.ReverseProxy {
 	t.Helper()
 	target, err := url.Parse(standIn)
@@ -84,10 +73,6 @@ func standInProxy(t *testing.T, standIn string) *httputil.ReverseProxy {
 	return proxy
 }
 
-// servedAs is the URL of a proxy in front of the stand-in at standIn that answers each reply as
-// served by served: it writes served, as its JSON string, in place of named, the model each
-// request names, as its JSON string too, as an Azure deployment or a gateway alias answers with
-// the model behind it.
 func servedAs(t *testing.T, standIn, named, served string) string {
 	t.Helper()
 	from, err := json.Marshal(named)
@@ -117,14 +102,8 @@ func servedAs(t *testing.T, standIn, named, served string) string {
 	return server.URL
 }
 
-// lastTenthOfADay is the time a test that reads a day fixes the server's clock at (Deps.Clock): a
-// tenth of a second before a UTC midnight, where a run on the wall clock would cross into the next
-// day while it writes. Every row the test reads is dated by that clock, and the test reads its day
-// from the same time, so the day read is the one the test set however the wall clock moves.
 var lastTenthOfADay = time.Date(2026, time.October, 20, 23, 59, 59, 900_000_000, time.UTC)
 
-// pollUntil polls condition every 10 ms for up to within, failing the test with what when it
-// never holds.
 func pollUntil(t *testing.T, within time.Duration, what string, condition func() bool) {
 	t.Helper()
 	if !testwait.Holds(within, 10*time.Millisecond, condition) {
@@ -132,10 +111,6 @@ func pollUntil(t *testing.T, within time.Duration, what string, condition func()
 	}
 }
 
-// rewriteListener is the Envoy listener of the Rewrite and Define tests: the writer session is
-// live, or in the state a test sets (setState), with the capabilities a test gives it, any other is
-// unknown, every send is kept, and every other call goes to the fake listener behind it
-// (newFakeListener). A test can hold its answers to the writer session's lookup (holdLookups).
 type rewriteListener struct {
 	mu           sync.Mutex
 	capabilities []string
@@ -145,15 +120,12 @@ type rewriteListener struct {
 	lookupsHeld  int
 }
 
-// setState is the state the listener reads the writer session in from now on.
 func (l *rewriteListener) setState(state string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.state = state
 }
 
-// holdLookups holds each lookup of the writer session from now on until release, or until its
-// caller gives up on it, and answers how many are held now. The test's end releases them too.
 func (l *rewriteListener) holdLookups(t *testing.T) (held func() int, release func()) {
 	t.Helper()
 	hold, release := heldReply(t)
@@ -167,8 +139,6 @@ func (l *rewriteListener) holdLookups(t *testing.T) (held func() int, release fu
 	}, release
 }
 
-// heldReply is a hold for an answer a test fake gives (modeltest.Reply.Hold) and the release that
-// ends it, which the test's end calls too.
 func heldReply(t *testing.T) (<-chan struct{}, func()) {
 	t.Helper()
 	hold := make(chan struct{})
@@ -229,8 +199,6 @@ func newRewriteListener(t *testing.T, capabilities ...string) (string, *rewriteL
 	return server.URL, listener
 }
 
-// listenerFrame is one send's delivered frame: its message id, its delivery mode, its body and the
-// actor it is from.
 type listenerFrame struct {
 	id, mode, body string
 	actor          model.Actor
@@ -261,8 +229,6 @@ func (l *rewriteListener) frames() []listenerFrame {
 	return frames
 }
 
-// rewriteRig is a server with Rewrite and Define on, its stand-in model, its listener and an
-// issue alice holds.
 type rewriteRig struct {
 	t        *testing.T
 	handler  http.Handler
@@ -273,8 +239,6 @@ type rewriteRig struct {
 	issue    string
 }
 
-// rewriteJSON is a rewrite's reply: the body and the options, each {label, description}, as the
-// reply's schema has a model write them, with no id.
 func rewriteJSON(t *testing.T, body string, multiple bool, options ...map[string]string) string {
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{"body": body, "options": options, "multiple": multiple})
@@ -288,21 +252,11 @@ func option(label, description string) map[string]string {
 	return map[string]string{"label": label, "description": description}
 }
 
-// keptRewrite is the stand-in's rewrite of rewriteQuestion, which keeps what a rewrite keeps.
 func keptRewrite(t *testing.T) string {
 	return rewriteJSON(t, rewriteBody, false,
 		option("Ship it", "Release it today, with the failing test."), option("Do not file", "Wait until the test passes."))
 }
 
-// rewriteRigOptions are what a rig is built with beside its defaults: the server's clock (nil is
-// clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
-// model group's deployment, its model id ("" is standInModel's reviewer), whether it speaks
-// Anthropic Messages rather than Chat Completions, the share of the deployment's pacer the model
-// group calls through (nil paces nothing) with its call bound, the stand-in's rules before its
-// defaults, the model the provider says served each reply ("" is the deployment the request
-// names, as the stand-in answers; else servedAs), where the server writes its lines (nil is
-// the default logger) with the commit it says it was built from, and the kind of the group's
-// endpoint ("" is standInModel's Chat Completions).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -318,8 +272,6 @@ type rewriteRigOptions struct {
 	kind        agentloop.Kind
 }
 
-// newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
-// answers rules before its default rewrite of rewriteQuestion and its definition of `store`.
 func newRewriteRig(t *testing.T, capabilities []string, rules ...modeltest.Rule) *rewriteRig {
 	t.Helper()
 	return newRewriteRigWith(t, capabilities, rewriteRigOptions{rules: rules})
@@ -350,8 +302,6 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.kind != "" {
 		group.Model.Endpoint.Kind = options.kind
 	}
-	// The relay runs beside the server: a rewrite or a definition reaches its writer session as a
-	// side question the relay sends, which the rig's listener records (dispatch://INFRA-7343).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
@@ -402,7 +352,6 @@ func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *tes
 	}
 }
 
-// ask opens a question as the writer session and answers its id.
 func (rig *rewriteRig) ask(question string, options ...map[string]string) string {
 	rig.t.Helper()
 	if len(options) == 0 {
@@ -421,7 +370,6 @@ func (rig *rewriteRig) ask(question string, options ...map[string]string) string
 	}](rig.t, response).ID
 }
 
-// rewrite is alice's Rewrite of the ask id, which must answer 202.
 func (rig *rewriteRig) rewrite(id string) askRewriteAnswer {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/rewrites", nil, "alice")
@@ -431,14 +379,11 @@ func (rig *rewriteRig) rewrite(id string) askRewriteAnswer {
 	return decodeBody[askRewriteAnswer](rig.t, response)
 }
 
-// waitRewrite waits for the ask's run to end in state, and answers the run's reason.
 func (rig *rewriteRig) waitRewrite(id, state string) string {
 	rig.t.Helper()
 	return waitAskRewrite(rig.t, rig.database, id, state)
 }
 
-// waitAskRewrite waits for ask id's rewrite in database to end in state, and answers the run's
-// reason.
 func waitAskRewrite(t *testing.T, database *store.Store, id, state string) string {
 	t.Helper()
 	var reason string
@@ -462,7 +407,6 @@ func (rig *rewriteRig) question(id string) string {
 	return question
 }
 
-// options are the ask id's options as alice reads them, each with the id a read shows.
 func (rig *rewriteRig) options(id string) []model.AskOption {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
@@ -474,7 +418,6 @@ func (rig *rewriteRig) options(id string) []model.AskOption {
 	}](rig.t, response).Ask.Options
 }
 
-// rewriteRequests are the stand-in's rewrite requests so far, in the order they came.
 func (rig *rewriteRig) rewriteRequests() []modeltest.Request {
 	var rewrites []modeltest.Request
 	for _, request := range rig.stand.Requests() {
@@ -485,8 +428,6 @@ func (rig *rewriteRig) rewriteRequests() []modeltest.Request {
 	return rewrites
 }
 
-// sideQuestionOf waits for the side question of the ask id's rewrite, sent to the writer session,
-// and answers its message id.
 func (rig *rewriteRig) sideQuestionOf(id string) string {
 	rig.t.Helper()
 	return testwait.Until(rig.t, "the side question of ask "+id+", sent to the writer session", func() (string, bool) {
@@ -500,7 +441,6 @@ func (rig *rewriteRig) sideQuestionOf(id string) string {
 	})
 }
 
-// answerSideQuestion is the writer session's reply to the side question message id.
 func (rig *rewriteRig) answerSideQuestion(question, body string) {
 	rig.t.Helper()
 	reply := agentRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/messages/"+question+"/reply", map[string]any{
@@ -511,7 +451,6 @@ func (rig *rewriteRig) answerSideQuestion(question, body string) {
 	}
 }
 
-// rewriteEdit is the rewrite record of the ask id's newest ask.edited.
 func (rig *rewriteRig) rewriteEdit(id string) model.AskEditEventPayload {
 	rig.t.Helper()
 	var payload []byte
@@ -526,8 +465,6 @@ func (rig *rewriteRig) rewriteEdit(id string) model.AskEditEventPayload {
 	return edited
 }
 
-// rewriteOf is the `rewrite` of the object with the id id in what login reads at target, wherever
-// the answer holds it.
 func rewriteOf(t *testing.T, handler http.Handler, target, login, id string) *model.TextRewrite {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
@@ -565,18 +502,14 @@ func rewriteOf(t *testing.T, handler http.Handler, target, login, id string) *mo
 	return found
 }
 
-// refinedBody is the stand-in's rewrite of rewriteQuestion once it has read the writer's answer.
 const refinedBody = "Ship the reviewer?\nThe node is the test runner, and its first call fails until the store answers; ship it today or wait for a fix."
 
-// refineRule answers each rewrite that read the writer's answer with the rewrite of refinedBody,
-// which keeps what a rewrite keeps.
 func refineRule(t *testing.T) modeltest.Rule {
 	return modeltest.Rule{Contains: "<writer_answer>", Reply: modeltest.Reply{Text: rewriteJSON(t, refinedBody, false,
 		option("Ship it", "Release it today; the test fails until the store answers."),
 		option("Do not file", "Wait until the store answers and the test passes."))}}
 }
 
-// edits are the payloads of the ask id's ask.edited events, oldest first.
 func (rig *rewriteRig) edits(id string) []model.AskEditEventPayload {
 	rig.t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -603,7 +536,6 @@ func (rig *rewriteRig) edits(id string) []model.AskEditEventPayload {
 	return edits
 }
 
-// editedAt is the ask id's edited_at as alice reads it, the revision an answer names.
 func (rig *rewriteRig) editedAt(id string) *string {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
@@ -615,7 +547,6 @@ func (rig *rewriteRig) editedAt(id string) *string {
 	}](rig.t, response).Ask.EditedAt
 }
 
-// answerAs is alice's answer "Ship it" to the ask id at the revision editedAt names.
 func (rig *rewriteRig) answerAs(id string, editedAt *string) *httptest.ResponseRecorder {
 	rig.t.Helper()
 	return dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{
@@ -623,7 +554,6 @@ func (rig *rewriteRig) answerAs(id string, editedAt *string) *httptest.ResponseR
 	}, "alice")
 }
 
-// rewriteRun is the ask's ask_rewrites row, each column a run writes.
 type rewriteRun struct {
 	run, state, calls                  string
 	reason, questionMessage            *string
@@ -643,8 +573,6 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 	return row
 }
 
-// awaitRunRecord waits for the run record (modelrun.Log) of the Rewrite run run among the lines
-// logged holds, which a run writes once, when it ends, and answers it.
 func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
 	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
@@ -653,8 +581,6 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 	})
 }
 
-// runRecordOf is the run record of the Rewrite run run among the lines logged holds, nil until the
-// run has logged it.
 func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
 	for _, record := range runRecords(t, logged, "rewrite") {
@@ -676,7 +602,6 @@ func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string 
 // If this test fails because it is brittle, delete it.
 func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	t.Parallel()
-	// The first rewrite's reply is held until the second press has found its run going.
 	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"}, refineRule(t),
 		modeltest.Rule{Contains: rewriteMarker, Once: true, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
@@ -694,7 +619,6 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		t.Fatalf("the ask's read while the rewrite runs carries %+v, want rewriting", running)
 	}
 
-	// The rewrite is applied with no answer of the writer's.
 	release()
 	rig.waitRewrite(id, model.RewriteRewritten)
 	if got := rig.question(id); got != rewriteBody {
@@ -710,8 +634,6 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		t.Fatalf("the stand-in got %d rewrite requests before the writer answered, want one that holds no writer's answer", len(requests))
 	}
 
-	// The side question: one message from Dispatch to the writer session, on no issue, naming the
-	// ask by its address, sent in btw mode.
 	question := rig.sideQuestionOf(id)
 	var issueKey *string
 	var body string
@@ -726,7 +648,6 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	}
 	rig.answerSideQuestion(question, agentAnswer)
 
-	// The answer refines the applied rewrite.
 	pollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.edits(id)) == 2 })
 	if got := rig.question(id); got != refinedBody {
 		t.Fatalf("the refined ask asks %q, want %q", got, refinedBody)
@@ -763,7 +684,6 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		select count(*) from writing_check_events where outcome = 'rewrite_requested' and reader = 'alice' and project = 'RWD'`); requested != 2 {
 		t.Fatalf("%d rewrite_requested rows with alice as reader, want one per press", requested)
 	}
-	// The side question and its answer are kept as one conversation of the writer session's.
 	if thread := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+question, nil, "alice"); thread.Code != http.StatusOK ||
 		!strings.Contains(thread.Body.String(), agentAnswer) {
 		t.Fatalf("the side question's conversation: %d %s", thread.Code, thread.Body.String())
@@ -779,7 +699,6 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 		}
 	}
 
-	// An answer to the wording alice was shown before the rewrite is refused.
 	if answer := rig.answerAs(id, nil); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
 		t.Fatalf("an answer to the old wording: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
 	}
@@ -791,12 +710,9 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 // starts nothing, appends no event and answers a known empty audience.
 func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
-	// The rewrite's reply is held until the second press has found its run going.
 	hold, release := heldReply(t)
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"},
 		modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}})
-	// Every event resolves, and to no destination, so an answer is unknown only where the events
-	// its request observed are not all its write reaches its audience through.
 	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
@@ -823,7 +739,6 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	if recipients == nil || !recipients.Known || len(recipients.Items) != 0 {
 		t.Errorf("the press that found the run going answered the recipients %+v, want a known empty audience", recipients)
 	}
-	// The run the first press started reaches the writer session once that press was answered.
 	release()
 	rig.answerSideQuestion(rig.sideQuestionOf(id), agentAnswer)
 	rig.waitRewrite(id, model.RewriteRewritten)
@@ -856,10 +771,11 @@ func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it sets the package's sideQuestionWait, which every run of the package reads.
 func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	kept := sideQuestionWait
-	// Registered before the server, so it runs after the server's cleanup has waited out every run.
 	testcleanup.Add(t, func() { sideQuestionWait = kept })
 	sideQuestionWait = 5 * time.Second
 	logged, logger := serverLog()
@@ -886,7 +802,6 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	after := rig.ask(rewriteQuestion)
 	rig.rewrite(after)
 	question := rig.sideQuestionOf(after)
-	// The run ends once the wait has ended with no answer; the answer comes after.
 	if record := awaitRunRecord(t, logged, rig.runRow(after).run); record["outcome"] != "rewritten" || record["refined_ms"] != "0" {
 		t.Fatalf("the second run's record is %v, want a rewrite with no refine", record)
 	}
@@ -926,9 +841,6 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	if requests := len(rig.rewriteRequests()); requests != 1 {
 		t.Fatalf("the stand-in got %d rewrite requests, want one", requests)
 	}
-	// A run's row names the side question it waits on before the wait starts (startAskRewrite for
-	// one it joins, sendRewriteSideQuestion for one it sends), and the run logs its record once it
-	// ends (runAskRewrite).
 	run := rig.runRow(id).run
 	ended := testwait.Until(t, "rewrite run "+run+" to end or to name a side question", func() (rewriteRunEnd, bool) {
 		row := rig.runRow(id)
@@ -946,8 +858,6 @@ func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	}
 }
 
-// rewriteRunEnd is what a Rewrite run has recorded so far: its row's state and the side question
-// the row names ("" for none), and its run record, nil until the run has ended.
 type rewriteRunEnd struct {
 	state, question string
 	record          map[string]string
@@ -1093,8 +1003,6 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	if joining := rig.rewrite(id); !joining.Started {
 		t.Fatalf("the press after the first rewrite applied answered %+v, want a new run", joining)
 	}
-	// Only a Rewrite run's BuildRecord reads word_questions here, and the first run's read it before
-	// the lock was taken, so the one backend queued behind the lock is the joining run's.
 	waitForDatabaseLocks(t, reading, 1)
 	if started := rig.runRow(id); started.run == firstRun || deref(started.questionMessage) != question {
 		t.Fatalf("the joining run's row as its start committed it is run %s naming the side question %q, want a new run naming %s",
@@ -1386,7 +1294,6 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 // the header alone, and in a live frame's own reading of the payload.
 func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	t.Parallel()
-	// The stand-in's rewrite drops an option, which a rewrite never applies, so each run fails.
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
 		Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, rewriteBody, false, option("Ship it", "Release it today."))},
 	})
@@ -1454,8 +1361,6 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 		}
 		counts[event.Type]++
 		requireRewriteOriginalTrees(t, "the event log's "+event.Type, "payload.rewrite.original.", event.Trees, want)
-		// The live frame reads the payload afresh, so it is handed the event without the map the
-		// log's read filled.
 		live := event
 		live.Trees = nil
 		requireRewriteOriginalTrees(t, "a live frame of "+event.Type, "payload.rewrite.original.", eventDisplayTrees(live), want)
@@ -1465,8 +1370,6 @@ func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	}
 }
 
-// requireRewriteOriginalTrees states that trees holds want's tree under prefix and each of want's
-// keys.
 func requireRewriteOriginalTrees(t *testing.T, what, prefix string, trees, want map[string]json.RawMessage) {
 	t.Helper()
 	for key, tree := range want {
@@ -1492,8 +1395,6 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 		waits []time.Duration
 	)
 	pacer := modelpace.New(modelpace.Config{
-		// The pacer's clock moves only by the waits it asks for, which are recorded rather than
-		// slept.
 		Now: func() time.Time {
 			mu.Lock()
 			defer mu.Unlock()
@@ -1507,12 +1408,10 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 			return nil
 		},
 	})
-	// A minute's quota holds one call's reply bound and its prompt, and never two.
 	share := pacer.Join(modelpace.Share{
 		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"},
 		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
 	})
-	// The rewrite's reply never comes during the test, so its call holds its charge throughout.
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute, rules: []modeltest.Rule{
 		{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}},
 	}})
@@ -1564,8 +1463,6 @@ func TestAnAppliedRewriteKeepsTheAsksOptionIDs(t *testing.T) {
 	}
 }
 
-// preserveQuestion is a question with every line a rewrite keeps: a short first line, a link of
-// each kind, a picture line and a `Ref: ` line. marker tells the stand-in which case it is.
 func preserveQuestion(marker string) string {
 	return "Finding from tester " + marker + "\nThe chart shows the wait. See https://ci.test/run/7 and [the log](https://ci.test/log/7).\n" +
 		"![the wait](https://ci.test/chart.png)\nRef: finding 7"
@@ -1635,14 +1532,11 @@ func TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas(t *testing.T) {
 	}
 }
 
-// rewriteDocument is a document whose decision block the person rewrites; holding is the second
-// option's line.
 func rewriteDocument(holding string) string {
 	return "# Rollout\n\nThe plan for the rollout.\n\n:::ask{urgency=\"med\"}\nShip the reviewer?\nWe spin up the node.\n\n" +
 		"- Ship it: Release it today.\n- Do not file: " + holding + "\n:::\n"
 }
 
-// uploadBlock uploads markdown as the writer and answers the id of the decision block's ask.
 func (rig *rewriteRig) uploadBlock(markdown string) string {
 	rig.t.Helper()
 	response := agentRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]any{
@@ -1710,7 +1604,6 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 			where a.name = 'rollout.md' order by v.number desc limit 1`).Scan(&markdown)
 		return err == nil && strings.Contains(markdown, "the test fails until the store answers")
 	})
-	// A decision block's ask row holds its question as one line of text.
 	if got := rig.question(id); got != strings.ReplaceAll(refinedBody, "\n", " ") {
 		t.Fatalf("the refined block asks %q, want the refine %q", got, refinedBody)
 	}
@@ -1792,9 +1685,6 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 // fails with the document's 413 reason, and the block keeps its question.
 func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 	t.Parallel()
-	// The rewrite keeps the block's first line and its options and adds about 4,500 bytes to its
-	// question; the document leaves 1,500 bytes under the cap, which the block's settlement takes
-	// a little of, so the block is stored and its rewrite cannot be.
 	longer := "Ship the reviewer?\n" + strings.Repeat("The held ask's test fails on its first call. ", 100)
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
 		Contains: rewriteMarker,
@@ -1936,8 +1826,6 @@ func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	}
 }
 
-// askAt opens the rig's question at path as the writer session, with extra's fields beside its
-// question, options and actor, and answers its id.
 func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
 	rig.t.Helper()
 	body := map[string]any{
@@ -1959,12 +1847,8 @@ func (rig *rewriteRig) askAt(path string, extra map[string]any) string {
 	}](rig.t, response).ID
 }
 
-// deletedAskSubject is an ask whose document a test marks deleted: what it is, the document, and
-// the ask.
 type deletedAskSubject struct{ name, document, ask string }
 
-// asksOfDeletableDocuments are two asks of documents a mark can name: the decision block of
-// rollout.md, an issue's document, and a question of brief.md, a document of the rig's project.
 func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
 	rig.t.Helper()
 	block := rig.uploadBlock(rewriteDocument("Wait."))
@@ -2084,7 +1968,6 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	anchored := rig.askAt("/api/v1/issues/"+rig.issue+"/asks", map[string]any{
 		"anchor": map[string]any{"artifact": notes.Slug, "quote": "The store holds the held texts."},
 	})
-	// Each row is a Define's body, beside what it defines words of and the document it reads.
 	type defineRow struct {
 		name, document string
 		body           map[string]any
@@ -2198,7 +2081,6 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	}
 }
 
-// define is login's Define of words, which must answer 201.
 func (rig *rewriteRig) define(login string, body map[string]any) definitionRead {
 	rig.t.Helper()
 	response := dispatchRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/definitions", body, login)
@@ -2360,8 +2242,6 @@ func TestTwoDefinesByOnePersonSendTheSameCachedPart(t *testing.T) {
 	if !bytes.Equal(first.System, second.System) {
 		t.Errorf("the two Defines' system prompts differ:\n%s\n%s", first.System, second.System)
 	}
-	// The second Define asks of "node", so its "- store" is the reader's word the first one's use
-	// recorded.
 	stable, rest := second.Messages[0].Content[0].Text, second.Messages[0].Content[1].Text
 	if !strings.Contains(stable, "We spin up the node.") || strings.Contains(stable, "- store") || !strings.Contains(rest, "- store") {
 		t.Errorf("the second Define's parts:\n%s\n---\n%s\nwant the ask's text in the first and the first Define's word among the reader's words in the second", stable, rest)
@@ -2440,7 +2320,6 @@ func TestADefinitionAndItsDefineUseCommitTogether(t *testing.T) {
 	}
 }
 
-// defineCalls is how many Define requests the rig's stand-in model got.
 func (rig *rewriteRig) defineCalls() int {
 	calls := 0
 	for _, request := range rig.stand.Requests() {
@@ -2732,8 +2611,6 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 				rig.handler.ServeHTTP(response, request)
 				answered <- response
 			}()
-			// waiter is the backend that waits behind the held lock: only the trigger takes it, so
-			// it is the Define's insert.
 			var waiter int32
 			var early *httptest.ResponseRecorder
 			testwait.Until(t, "the Define's insert to wait for the held lock, or the Define to answer", func() (string, bool) {
@@ -2828,11 +2705,6 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	}, "agent-token"); reply.Code != http.StatusAccepted {
 		t.Fatalf("the writer's answer: %d %s, want 202", reply.Code, reply.Body.String())
 	}
-	// Each Define's own send succeeded against the rig's listener and settled its mark, after
-	// which a failure records nothing. Each side question is marked owed again, as a send whose
-	// receipt never came leaves it, so the failure recorded below is that send's: the unanswered
-	// one's clears its question, and the answered one's, owed as an answer the release before
-	// this one took leaves it, keeps its question for the answer.
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
 		rig.oweSideQuestion(id)
 		if err := rig.served.recordSideQuestionNotSent(id); err != nil {
@@ -2848,8 +2720,6 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	}
 }
 
-// definitionFrames are the listener's frames of the definition id's side question: a frame
-// carries the definition's id where a message's id stands.
 func (rig *rewriteRig) definitionFrames(id string) []listenerFrame {
 	var frames []listenerFrame
 	for _, frame := range rig.listener.frames() {
@@ -2860,9 +2730,6 @@ func (rig *rewriteRig) definitionFrames(id string) []listenerFrame {
 	return frames
 }
 
-// defineAsks is alice's Define of body, which must answer 201, and whether it sent the asking
-// session a side question: either the definition waits on the writer and the listener got its
-// one frame, or the definition names no side question and the listener got none.
 func (rig *rewriteRig) defineAsks(body map[string]any) (definitionRead, bool) {
 	rig.t.Helper()
 	defined := rig.define("alice", body)
@@ -2877,7 +2744,6 @@ func (rig *rewriteRig) defineAsks(body map[string]any) (definitionRead, bool) {
 	return defined, false
 }
 
-// primaryDocument is the id of the rig's issue's primary document.
 func (rig *rewriteRig) primaryDocument() string {
 	rig.t.Helper()
 	var document string
@@ -2887,8 +2753,6 @@ func (rig *rewriteRig) primaryDocument() string {
 	return document
 }
 
-// blockDocument is the document of the decision block whose ask is id, and the number of the
-// document's newest version once that version holds the block's id.
 func (rig *rewriteRig) blockDocument(id string) (string, int) {
 	rig.t.Helper()
 	var document, block string
@@ -3184,6 +3048,8 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -3275,12 +3141,8 @@ func TestADefineUseIsRecordedOnItsDay(t *testing.T) {
 	}
 }
 
-// runRecordPattern is one key=value pair of a line slog's text handler wrote: a bare value, or a
-// quoted one with its quotes escaped inside.
 var runRecordPattern = regexp.MustCompile(`(\w+)=("(?:[^"\\]|\\.)*"|\S*)`)
 
-// runRecords are the run records (modelrun.Log) of aid among the lines logged holds, each as its
-// key=value pairs, quoted values unquoted.
 func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string {
 	t.Helper()
 	var records []map[string]string

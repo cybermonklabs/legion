@@ -28,20 +28,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// crossProjectQuestion is the question every case of this file checks with. The fake embedder
-// answers queryVector() for it, so a seeded item's cosine with the check's text is exactly the
-// similarity the case gave that item (angledVector).
 const crossProjectQuestion = "Which cache do we drop first when the backlog grows?"
 
-// crossProjectIssueSpec is the spec of the issue the create form of the check files, so that
-// create's own text is known and can be mapped to the query vector too.
 const crossProjectIssueSpec = "Weekly planning notes."
 
-// crossProjectQueryTexts is every text one of the five writes embeds for crossProjectQuestion.
-// An ask create, a new ask block and both forms of the related route embed the question
-// alone; an issue create embeds its title, a newline and its document as it was stored, which
-// this maps in each shape the store may hold it (with and without the trailing newline), so the
-// create's vector is the query's whatever the serializer writes.
 func crossProjectQueryTexts() []string {
 	return []string{
 		crossProjectQuestion,
@@ -51,11 +41,6 @@ func crossProjectQueryTexts() []string {
 	}
 }
 
-// crossProjectEmbedder is fakeEmbedder with a hold a case turns on once it has seeded: the seed
-// writes run their own checks, which a hold set up front would stop. While it is held, Embed says it
-// was called and then waits for the case to release it, or for its context to end; the case moves
-// the check's clock while it waits. The hold is read under the lock hold() writes it under, since
-// the check calls Embed from a goroutine of its own.
 type crossProjectEmbedder struct {
 	*fakeEmbedder
 	mu     sync.Mutex
@@ -85,8 +70,6 @@ func (e *crossProjectEmbedder) Embed(ctx context.Context, texts []string, inputT
 	return e.fakeEmbedder.Embed(ctx, texts, inputType)
 }
 
-// hold makes every later call wait until release, and answers called, which receives once for a
-// call that has begun to wait. A call made after release answers at once.
 func (e *crossProjectEmbedder) hold() (called <-chan struct{}, release func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -95,15 +78,11 @@ func (e *crossProjectEmbedder) hold() (called <-chan struct{}, release func()) {
 	return e.called, sync.OnceFunc(func() { close(held) })
 }
 
-// failingCrossProjectRead is a test seam of the cross-project leg (server.beforeCrossProjectRead)
-// that makes the leg's read fail. A case installs it before it seeds and arms it for the one
-// check it measures, so every seed write's own check runs the leg as production runs it.
 type failingCrossProjectRead struct {
 	mu  sync.Mutex
 	err error
 }
 
-// read is what the leg calls before it reads: it fails once the case armed it to.
 func (f *failingCrossProjectRead) read(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -116,14 +95,6 @@ func (f *failingCrossProjectRead) fail(err error) {
 	f.err = err
 }
 
-// crossProjectAsker seeds the project that asks: a target issue the check can only find by
-// meaning, since it shares no word with the question, a host issue the question is written on,
-// and an answered question of the asking project's own, nearer the question than anything the
-// other project holds. That last one is what the leg's project rule has to leave out: without
-// it, a leg reading its own project too would answer exactly as this one does.
-//
-// It answers the target's key, the own-question issue's key, the host's key and the host's
-// primary document.
 func crossProjectAsker(
 	t *testing.T, handler http.Handler, database *store.Store, embedder *crossProjectEmbedder, project string,
 ) (target, own, host, hostArtifact string) {
@@ -141,8 +112,6 @@ func crossProjectAsker(
 	return target, own, issue.Key, issue.PrimaryArtifactID
 }
 
-// seedAnsweredQuestion creates one question ask of issueKey, answers it with text, and maps
-// every window of it to a vector whose cosine with the check's text is similarity.
 func seedAnsweredQuestion(
 	t *testing.T, handler http.Handler, database *store.Store, embedder *crossProjectEmbedder,
 	issueKey, question, answer string, similarity float64, axis int,
@@ -151,7 +120,6 @@ func seedAnsweredQuestion(
 	creationQuestion, legacy := text.HeadUnits16(question, maxAskInputUnits)
 	id := createSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
 	if legacy {
-		// Keep the full wording of a question stored before the creation limit.
 		seedExec(t, database, "an earlier build's ask question",
 			`update asks set question = $2 where id = $1::uuid`, id, question)
 	}
@@ -160,16 +128,10 @@ func seedAnsweredQuestion(
 	return id
 }
 
-// crossProjectInput is the input of one check whose write is a question, as an ask create runs it.
 func crossProjectInput(project string) relatedInput {
 	return relatedInput{project: project, text: crossProjectQuestion, title: crossProjectQuestion, question: true, viewer: fixedRelatedViewer(everyProjectViewer)}
 }
 
-// crossProjectCheckOnTheSide runs one check whose write is a question (crossProjectInput) on ctx,
-// on a goroutine of its own, so the case can move the check's clock while it waits, and answers
-// the channel its answer comes on. The check runs past every route, so ctx is given the viewer each
-// of its transactions reads (snapshotViewerOf), held for no credential: everyProjectViewer, the
-// viewer crossProjectInput names.
 func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string) <-chan *displaymodel.Suggestions {
 	answered := make(chan *displaymodel.Suggestions, 1)
 	go func() {
@@ -178,22 +140,14 @@ func crossProjectCheckOnTheSide(ctx context.Context, srv *server, project string
 	return answered
 }
 
-// crossProjectCheckHeld runs one check whose write is a question (crossProjectInput) on a direct
-// server on deps, whose clock the case holds (clocktest.Held through testServerOptions.clock), so
-// no bound of the check ends on its own and the meaning stage's answer decides what the check
-// offers. It reads the answer through the shared wait: a check that never answers fails the case
-// by name short of the test binary's deadline (testwait.Receive).
 func crossProjectCheckHeld(t *testing.T, deps Deps, project string) *displaymodel.Suggestions {
 	t.Helper()
 	return testwait.Receive(t, "the related-item check of "+project+" to answer",
 		crossProjectCheckOnTheSide(context.Background(), directServer(deps), project))
 }
 
-// checkStart is where the fake clock of a case that moves the check's clock stands when the check
-// starts: a check that starts with that clock unmoved arms its deadlines from here.
 var checkStart = time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
 
-// crossProjectItemIDs is the ask each offered cross-project item stands for, in order.
 func crossProjectItemIDs(items []displaymodel.WriteSuggestion) []string {
 	ids := make([]string, len(items))
 	for index, item := range items {
@@ -202,7 +156,6 @@ func crossProjectItemIDs(items []displaymodel.WriteSuggestion) []string {
 	return ids
 }
 
-// relatedItemIDs is the item each same-project suggestion stands for, in order.
 func relatedItemIDs(items []displaymodel.WriteSuggestion) []string {
 	ids := make([]string, len(items))
 	for index, item := range items {
@@ -211,7 +164,6 @@ func relatedItemIDs(items []displaymodel.WriteSuggestion) []string {
 	return ids
 }
 
-// crossAdvice reads a write response's advice.suggestions whole, cross-project items included.
 func crossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
 	t.Helper()
 	if response.Code != http.StatusCreated && response.Code != http.StatusOK {
@@ -231,7 +183,6 @@ func crossAdvice(t *testing.T, what string, response *httptest.ResponseRecorder)
 	return envelope.Advice.Suggestions
 }
 
-// crossRouteSuggestions reads the no-write related route's answer whole.
 func crossRouteSuggestions(t *testing.T, what string, response *httptest.ResponseRecorder) *displaymodel.Suggestions {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -240,8 +191,6 @@ func crossRouteSuggestions(t *testing.T, what string, response *httptest.Respons
 	return decodeBody[*displaymodel.Suggestions](t, response)
 }
 
-// askStateAndAnswer is the row the cross-project statement judges an ask by: its kind, its state
-// and the text of its answer.
 func askStateAndAnswer(t *testing.T, database *store.Store, askID string) (kind, state, text string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
@@ -252,9 +201,6 @@ func askStateAndAnswer(t *testing.T, database *store.Store, askID string) (kind,
 	return kind, state, text
 }
 
-// embeddedAskWindows is how many windows of kind ask_part the ask holds that carry a vector: the
-// rows the cross-project statement reads. A row of embeddings of kind ask_part is a window of
-// neighbouring parts, not one part (itemblocks.WindowTextChars).
 func embeddedAskWindows(t *testing.T, database *store.Store, askID string) int {
 	t.Helper()
 	var windows int
@@ -267,9 +213,6 @@ func embeddedAskWindows(t *testing.T, database *store.Store, askID string) int {
 	return windows
 }
 
-// askWindowsHold reports whether any window of the ask holds phrase: what the leg matches on is
-// the window's text, not the ask's row, so a case that moves the row reads this to show the
-// window still matches.
 func askWindowsHold(t *testing.T, database *store.Store, askID, phrase string) bool {
 	t.Helper()
 	for _, text := range windowTexts(t, database, "ask_part", "ask/"+askID) {
@@ -296,8 +239,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	for _, text := range crossProjectQueryTexts() {
 		embedder.vectors[text] = queryVector()
 	}
-	// The server's clock stands still (clocktest.Held), so no bound of a check ends on its own and
-	// the meaning stage's answer decides what each check offers.
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder, clock: clocktest.Held()})
 	target, own, host, hostArtifact := crossProjectAsker(t, handler, database, embedder, "XASK")
 	createSuggestionProject(t, handler, "XOTH")
@@ -308,7 +249,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 	refreshTermStats(t, database, "XASK")
 	processAllPending(t, database, embedder)
 
-	// The GET form, which the new-issue dialog runs: no cross-project item.
 	params := url.Values{"title": {crossProjectQuestion}}
 	got := crossRouteSuggestions(t, "GET related", dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/projects/XASK/related?"+params.Encode(), nil, "alice"))
@@ -319,8 +259,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the GET form offered %+v, want no answered question of another project", got.OtherProjects)
 	}
 
-	// The POST form, which `dispatch related` runs: the same same-project items, and the
-	// answered question of the other project beside them.
 	posted := crossRouteSuggestions(t, "POST related", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/projects/XASK/related", map[string]any{"title": crossProjectQuestion}, "alice"))
 	if posted.Search != relatedMeaningAndKeywords || posted.Outcome != relatedFound {
@@ -345,8 +283,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 			t.Fatalf("related = %+v, want the other project's answered question in other_projects alone", posted.Related)
 		}
 	}
-	// The asking project holds an answered question of its own, nearer than XOTH's, which the
-	// leg reads no project of its own to find: it is a same-project item and nothing else.
 	for _, item := range posted.OtherProjects {
 		if item.Owner.Project == "XASK" {
 			t.Fatalf("offered %+v, want nothing of the asking project: the leg reads the other projects", item)
@@ -357,8 +293,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 			relatedOwnerKeys(posted.Related), own)
 	}
 
-	// The outcome is the same-project result's alone: with the one same-project item left out,
-	// a check that still offers the other project's answered question says it found nothing.
 	none := crossRouteSuggestions(t, "POST related excluding the target", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/projects/XASK/related", map[string]any{
 			"title": crossProjectQuestion, "exclude_issues": []string{target, own},
@@ -370,7 +304,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the check with %s left out offered %v, want %s still", target, ids, offered)
 	}
 
-	// An ask create.
 	created := crossAdvice(t, "the ask create", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+host+"/asks", map[string]any{"question": crossProjectQuestion}, "alice"))
 	if created.Search != relatedMeaningAndKeywords || !slices.Contains(relatedOwnerKeys(created.Related), target) {
@@ -380,7 +313,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the ask create offered %v, want %s", ids, offered)
 	}
 
-	// An issue create, which asks nobody anything.
 	filed := crossAdvice(t, "the issue create", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "XASK", "title": crossProjectQuestion, "spec": crossProjectIssueSpec, "force": true,
 	}, "alice"))
@@ -391,7 +323,6 @@ func TestCrossProjectRelatedOffersAnAnsweredQuestionToQuestionWritesOnly(t *test
 		t.Fatalf("the issue create offered %+v, want no answered question of another project", filed.OtherProjects)
 	}
 
-	// A new ask block.
 	checks, present := decisionBlockChecksOf(t, editDocument(t, handler, hostArtifact,
 		insertAtEnd(":::ask{#evict}\n"+crossProjectQuestion+"\n:::")))
 	if !present || len(checks) != 1 || checks[0].Suggestions == nil {
@@ -440,28 +371,12 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	resolved := seedAnsweredQuestion(t, handler, database, embedder, owner.Key,
 		"Which buffer do we flush when the backlog grows?",
 		"Flush the write buffer; the read buffer refills itself.", 0.92, 5)
-	// The state a settlement retraction of an answered ask leaves behind (search_ask_test's
-	// legacy settlement case): resolved, its answer left in its ask.answered event alone, since
-	// the schema admits an answer on an answered row only (asks_answer_state_check). The
-	// windows the answer was indexed into stay as they are, so this ask still stands at cosine
-	// 0.92 of the question through the answer's own words; its state is what leaves it out. No
-	// route writes this state, so it is written here as the decisions step's catch-up states a
-	// retraction a release before wrote (asks.Recorded): on the ask's node, which the statement
-	// reads the state off (asks.NodeStateOf), and on its row.
 	retraction := model.AskResolution{
 		Kind: "resolved", Reason: "the document moved on", Actor: model.Actor{Kind: "user", ID: "alice"}, At: time.Now().UTC(),
 	}
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, database, resolved, retracted)
-	// A write of an ask's answer marks it owed a block index and owed its windows
-	// (item_blocks_owe, migration 20261107194001), and the statement above writes that column.
-	// The marks are this statement's own artefact: no route writes this row, so nothing in the
-	// server owes the arms anything for it, and they are cleared here so the parts and the
-	// windows the answer was indexed into stay as they are, which is what this ask stands for.
-	// Left standing, the window arm would read the row's parts, find them out of step with the
-	// part rows the index holds - the answer part this statement took off the row - and window
-	// the ask to nothing (refs.WriteItemWindows, currentItemBlockIDs).
 	if tag, err := database.Pool.Exec(context.Background(),
 		`update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1`,
 		resolved); err != nil || tag.RowsAffected() != 1 {
@@ -713,21 +628,14 @@ func TestCrossProjectRelatedWithoutAnEmbeddingOffersNothing(t *testing.T) {
 		"Empty the page store first; the index store costs more to rebuild.", 0.9, 2)
 	refreshTermStats(t, database, "XQUIET")
 	processAllPending(t, database, embedder)
-	// Proof the corpus is reachable while the embedder answers, so the silent run below is the
-	// embedder's doing and not an empty corpus. This check runs on the server's held clock
-	// (crossProjectCheckHeld), so the meaning stage's answer decides it; the silent check below
-	// runs on a fake clock of its own.
 	if ids := crossProjectItemIDs(crossProjectCheckHeld(t, deps, "XQUIET").OtherProjects); !slices.Equal(ids, []string{offered}) {
 		t.Fatalf("offered %v while the embedder answered, want %s", ids, offered)
 	}
 
 	clock := clocktest.New(checkStart)
-	// reads counts the check's reads of its clock: the case moves the clock only after the
-	// second, the keyword stage's answer.
 	var reads atomic.Int64
 	silent := directServer(deps)
 	silent.deps.Clock = clocktest.WithNow(clock, func() time.Time {
-		// Capture the time before the counter lets the test advance the clock.
 		at := clock.Now()
 		reads.Add(1)
 		return at
@@ -830,8 +738,6 @@ func TestCrossProjectRelatedQueryOverrunningKeepsTheOneProjectAnswer(t *testing.
 		rows[0].Search == nil || *rows[0].Search != relatedMeaningAndKeywords {
 		t.Fatalf("related_checks = %+v, want one row made, searched by meaning and keywords, with no reason", rows)
 	}
-	// The leg reads on a mark of the meaning context, which the check ends once its wait for the
-	// leg is over.
 	testwait.Receive(t, "the end of the leg's context", leg.ctx.Done())
 	if err := leg.ctx.Err(); !errors.Is(err, context.Canceled) {
 		t.Fatalf("once the write answered, its leg's context read %v, want %v: the check did not end the leg when its grace ran out, with the meaning deadline %v still ahead",
@@ -876,28 +782,18 @@ func TestCrossProjectRelatedQueryFailingKeepsTheOneProjectAnswer(t *testing.T) {
 	}
 }
 
-// heldReadKey marks the context of the one check whose cross-project read heldCrossProjectRead
-// holds. Every other check on the same server, a seed write's own among them, reads as it reads
-// in production, however late its leg's goroutine reaches the read.
 type heldReadKey struct{}
 
-// heldRead is the read heldCrossProjectRead held: the context the leg read on.
 type heldRead struct {
 	ctx context.Context
 }
 
-// heldCrossProjectRead stands in for the cross-project leg's read (server.beforeCrossProjectRead)
-// of the check whose context carries heldReadKey: it hands the case that read, then holds the
-// leg until the case releases it, whatever its context does, as a read that has not come back
-// holds it. Nothing the leg does, then, ends the check's wait for it.
 type heldCrossProjectRead struct {
 	reads    chan heldRead
 	released chan struct{}
 	free     sync.Once
 }
 
-// newHeldCrossProjectRead returns a stand-in the case's cleanup releases, so a case that fails
-// before it releases the leg leaves no goroutine held.
 func newHeldCrossProjectRead(t *testing.T) *heldCrossProjectRead {
 	held := &heldCrossProjectRead{reads: make(chan heldRead, 1), released: make(chan struct{})}
 	testcleanup.Add(t, held.release)
@@ -918,8 +814,6 @@ func (h *heldCrossProjectRead) read(ctx context.Context) error {
 
 func (h *heldCrossProjectRead) release() { h.free.Do(func() { close(h.released) }) }
 
-// next waits for the marked check's leg to come to its read: the leg runs on a goroutine of its
-// own, which the check does not wait for.
 func (h *heldCrossProjectRead) next(t *testing.T) heldRead {
 	t.Helper()
 	return testwait.Receive(t, "the check's cross-project leg to come to its read", h.reads)
@@ -961,7 +855,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	answered := crossProjectCheckOnTheSide(marked, srv, "XEDGE")
 	testwait.Receive(t, "the check's call of the embedder", called)
 	meaningDeadline := checkStart.Add(relatedMeaningAllowance)
-	// The embedding answers with all but half a grace of the meaning allowance gone.
 	clock.Advance(relatedMeaningAllowance - crossProjectGrace/2)
 	release()
 	leg := held.next(t)
@@ -983,7 +876,6 @@ func TestCrossProjectRelatedAnswersWithLessThanTheGraceLeft(t *testing.T) {
 	if !slices.Contains(relatedOwnerKeys(suggestions.Related), target) || len(suggestions.OtherProjects) != 0 {
 		t.Fatalf("suggestions = %+v, want the same-project items whole, %s among them, and no cross-project item", suggestions, target)
 	}
-	// The leg reads on a mark of the meaning context, which the meaning deadline ended.
 	testwait.Receive(t, "the end of the leg's context", leg.ctx.Done())
 	if err := leg.ctx.Err(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("once the check answered, its leg's context read %v, want %v: the grace ended before the meaning deadline did",

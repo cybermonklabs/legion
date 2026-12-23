@@ -23,39 +23,20 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The live view of one issue's Legion state (dispatch://INFRA-4869's R2, a-c-live): a page that
-// subscribes the legion_issue kind is answered GET /api/v1/issues/{key}/legion's body, and then a
-// delta for each store that moves it, at the hub of the process that stored it and at a second
-// process's hub on the same database. The frames are read as the hub sends them to a socket
-// (fakeLiveConn), each through the shared wait, and every body a page holds after a delta is the
-// GET body of that moment (requireLandsOnGET). The product promises each delta within 5 seconds of
-// its store; that service level is read on the machine's clock, which is a loaded machine's load
-// as much as the hub's work, so every run logs the reading and holds it to no figure. A view of an issue of a
-// project that names no daemon is never refused: its body says so (configured false) and still
-// moves with the issue's runs and with the setting.
-
-// legionIssueSubscription is a subscribe frame's view of one issue's Legion state.
 func legionIssueSubscription(key string) DeliveryLiveView {
 	return DeliveryLiveView{Kind: issueLegionKind, Issue: issueMember(key)}
 }
 
-// legionIssueSub is the sub every page of these tests holds its issue's view under.
 const legionIssueSub = "i"
 
-// listenerConnected is the note a hub makes once its listener holds its LISTEN.
 func listenerConnected(note deliveryHubNote) bool { return note.what == "connected" }
 
-// notified matches the note a hub makes once it has routed the notification on channel with
-// payload, every mark it makes for it made (onNotify).
 func notified(channel, payload string) func(deliveryHubNote) bool {
 	return func(note deliveryHubNote) bool {
 		return note.what == "notified" && note.channel == channel && note.payload == payload
 	}
 }
 
-// legionIssuePage is one page's view of an issue at one hub: the hub it subscribed at (named A or
-// B in failures), the socket it reads, the key the hub holds its view under, which the hub's notes
-// name (deliveryHubNote.view), and the body it holds.
 type legionIssuePage struct {
 	hub  string
 	rig  *hubRig
@@ -65,10 +46,6 @@ type legionIssuePage struct {
 	held json.RawMessage
 }
 
-// openLegionIssuePage subscribes a page to key's view at rig, and requires its snapshot to be
-// GET /api/v1/issues/{key}/legion's body (L-1, L-15) and to name key alone (L-14). The view's key
-// is the parse's of the frame the page subscribes with, so unread matches the notes of exactly
-// the view the hub holds for it.
 func openLegionIssuePage(t *testing.T, hub string, rig *hubRig, key string) *legionIssuePage {
 	t.Helper()
 	view := legionIssueSubscription(key)
@@ -86,23 +63,13 @@ func openLegionIssuePage(t *testing.T, hub string, rig *hubRig, key string) *leg
 	return page
 }
 
-// answer is the body the page holds, decoded.
 func (p *legionIssuePage) answer(t *testing.T) wireLegionIssue {
 	t.Helper()
 	return decodeLegionIssue(t, p.held)
 }
 
-// what names the page in a failure: its issue and its hub.
 func (p *legionIssuePage) what() string { return p.key + " at hub " + p.hub }
 
-// next reads the page's next frame, which must be a delta; requires it to set exactly the members
-// set names and nothing of another issue (L-14), and the body it leaves to be the GET body of the
-// moment; and answers that body. The read is the shared wait's (fakeLiveConn.deltaSent), whose one
-// bound is the test binary's deadline, so a delta that never comes fails by name. stored is the
-// moment the delta's store returned: the hub's send is read against it, on the moment the hub sent
-// the frame rather than when the test reads it, since every row gives all its pages one store and
-// reads them in turn, so page B's frame is read only after page A's checks, however long those
-// take. The reading is logged and held to no figure.
 func (p *legionIssuePage) next(t *testing.T, stored time.Time, set ...string) wireLegionIssue {
 	t.Helper()
 	delta, sent := p.conn.deltaSent(t, legionIssueSub)
@@ -132,8 +99,6 @@ func (p *legionIssuePage) next(t *testing.T, stored time.Time, set ...string) wi
 	return answer
 }
 
-// step reads the page's delta of one store, which returned at stored, which sets exactly set,
-// and requires the body it leaves to hold body; it answers that body.
 func (p *legionIssuePage) step(t *testing.T, stored time.Time, body legionIssueBody, set ...string) wireLegionIssue {
 	t.Helper()
 	answer := p.next(t, stored, set...)
@@ -141,8 +106,6 @@ func (p *legionIssuePage) step(t *testing.T, stored time.Time, body legionIssueB
 	return answer
 }
 
-// runsRise reads the page's delta of a run's write, which returned at stored, which sets the
-// runs' revision alone, and requires the revision to rise and the rest of the body to hold body.
 func (p *legionIssuePage) runsRise(t *testing.T, stored time.Time, body legionIssueBody, what string) {
 	t.Helper()
 	before := p.answer(t).RunsRevision
@@ -151,17 +114,12 @@ func (p *legionIssuePage) runsRise(t *testing.T, stored time.Time, body legionIs
 	}
 }
 
-// mark settles the page's hub, so nothing a store before it left owed is still to run, and
-// answers how many notes the hub has made, which unread counts from.
 func (p *legionIssuePage) mark(t *testing.T) int {
 	t.Helper()
 	settleLegionHub(t, p.rig)
 	return p.rig.mark()
 }
 
-// settleLegionHub runs every recompute owed so far. On a clock standing still it follows dirty
-// Legion views through their scheduled due moments, including late marks and failed-read retries
-// (passLegionDue). On the timing lane's wall clock those recomputes run by themselves.
 func settleLegionHub(t *testing.T, rig *hubRig) {
 	t.Helper()
 	if rig.clock.standsStill() {
@@ -171,18 +129,6 @@ func settleLegionHub(t *testing.T, rig *hubRig) {
 	rig.settle(t)
 }
 
-// unread requires that row's store, made after start, the page's mark, left the page's hub owing
-// its view nothing. The hub routes the store's notification, on channel with payload, on its
-// listener's goroutine, and marks every view that notification moves before it notes it routed
-// it (a "notified" note, onNotify), so the row waits for that note and then reads the hub's own
-// state: a hub that took the notification for the view has by then marked it dirty or begun the
-// recompute the mark made due, and a recompute begun since start, ended or not, left a "recompute
-// begin" note. A store that moves nothing the view shows sends the page nothing even where the hub
-// marks the view for it, since the recompute finds no change; so the page's silence alone could
-// not tell a hub that filtered the store's notification from one that did not, and the hub's state
-// and its notes can. Once the hub owes the view nothing, unread also reads the page's connection,
-// which must be empty then (fakeLiveConn.empty): the hub queues every frame it sends before it owes
-// nothing, so a frame there is one the store should not have sent.
 func (p *legionIssuePage) unread(t *testing.T, start int, row, channel, payload string) {
 	t.Helper()
 	p.rig.waitFor(t, start, fmt.Sprintf("%s: hub %s to route the notification on %s of %q", row, p.hub, channel, payload), notified(channel, payload))
@@ -193,8 +139,6 @@ func (p *legionIssuePage) unread(t *testing.T, start int, row, channel, payload 
 	p.requireNoRecomputeSince(t, start, row)
 }
 
-// requireNoRecomputeSince requires that the page's hub began no recompute of the page's view since
-// start, the page's mark.
 func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row string) {
 	t.Helper()
 	if n := p.rig.count(start, func(note deliveryHubNote) bool {
@@ -204,12 +148,6 @@ func (p *legionIssuePage) requireNoRecomputeSince(t *testing.T, start int, row s
 	}
 }
 
-// owesView names what the hub owes the view whose key is key: empty when nothing, a recompute
-// under way, a dirty view, or an answer whose expiry the clock has reached. A dirty view is owed
-// whatever the clock (viewOwes read as on a clock that runs): on a clock standing still its
-// recompute waits for the test's move, and a mark a row requires the hub not to make must not
-// pass for nothing owed while that move has not come. The clock and the generation's views are
-// read as waitNothingOwed reads them: the clock first, the views in one hold of the hub's lock.
 func (r *hubRig) owesView(key string) string {
 	now := r.clock.Now()
 	r.hub.mu.Lock()
@@ -224,9 +162,6 @@ func (r *hubRig) owesView(key string) string {
 	return viewOwes(view, now, false)
 }
 
-// announce sends the notification one record of project's daemon's state sends
-// (legion.StateChannel), as the Legion intake does after it records a read or a batch, and answers
-// the moment it returned, which a delta of it is read against (next).
 func announce(t *testing.T, rig *hubRig, project string) time.Time {
 	t.Helper()
 	notifyChannel(t, rig.database, legion.StateChannel, project)
@@ -241,15 +176,7 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 	legionLiveViewRows(t)
 }
 
-// legionLiveViewRows is the plan's live rows, one after another on one view of LIVE-1 and one of
-// BARE-1, each at hub A and at hub B: L-1 to L-12 on an issue of a project with a daemon, L-15 to
-// L-19 on an issue of a project whose daemon was removed and is named again and removed again,
-// and L-13, the listener of hub A cut and back, last. L-1 also opens a view of LIVE-5, which waits
-// on an ask, so the view carries the read's waiting_on (dispatch://INFRA-4870's D3). L-14 holds
-// every frame of the test (next, openLegionIssuePage).
 func legionLiveViewRows(t *testing.T) {
-	// Hub A's listener's own connections, so L-13 ends the one it listens on by its backend's pid
-	// (terminateListener), and a switch that keeps it from dialing again until the test says.
 	var blind atomic.Bool
 	var dials listenerDials
 	handlerA, databaseA, depsA := newTestServer(t, testServerOptions{})
@@ -263,15 +190,9 @@ func legionLiveViewRows(t *testing.T) {
 		})
 		hub.backoff = func(int) time.Duration { return 50 * time.Millisecond }
 	})
-	// Hub B is a second Dispatch process on the same database: a pool, a server and a hub of its
-	// own, which hears what hub A's process writes only through Postgres.
 	handlerB, databaseB, depsB := newTestServer(t, testServerOptions{store: storetest.SecondProcess(t, rig.database)})
 	rigB := hubOn(t, handlerB, databaseB, depsB, newStillHubClock(), nil)
-	// notesAt answers how many notes each hub, A then B, has made, which passQuietWindow reads the
-	// notes after.
 	notesAt := func() [2]int { return [2]int{rig.mark(), rigB.mark()} }
-	// passQuietWindow spares a row the hub's quiet window (passLegionQuietWindow at each hub), whose
-	// clocks only the rows move.
 	passQuietWindow := func(from [2]int, channel, payload string) {
 		t.Helper()
 		for i, hub := range []*hubRig{rig, rigB} {
@@ -315,7 +236,6 @@ func legionLiveViewRows(t *testing.T) {
 	observe("LIVE", "LIVE-5", legion.FieldWaitingOn, `{"kind":"ask","ask":"8e7d6c5b-4a3f-4e2d-9c1b-0a9f8e7d6c5b",`+
 		`"since":"2026-11-23T08:40:00Z","answeredAt":"2026-11-23T08:55:00Z","answeredBy":"ask","url":"https://dispatch.example/asks/1"}`, started)
 	observe("OTHER", "OTHER-1", legion.FieldPhase, `"planning"`, started)
-	// BARE's daemon recorded BARE-1 and was removed, which leaves its rows.
 	observe("BARE", "BARE-1", legion.FieldPhase, `"implementing"`, started)
 	observe("BARE", "BARE-1", claim+"implementer", `"working"`, started)
 	observe("BARE", legion.AdmissionKey, legion.FieldAdmission,
@@ -328,7 +248,6 @@ func legionLiveViewRows(t *testing.T) {
 		t.Fatalf("remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 
-	// L-1: the snapshot of LIVE-1 at each hub is the GET body, and holds what was seeded.
 	state := legionIssueWant{
 		phase: "planning", since: started,
 		roles: []wireLegionRole{{"architect", "working"}, {"tester", "idle"}},
@@ -339,8 +258,6 @@ func legionLiveViewRows(t *testing.T) {
 	for _, page := range pages {
 		requireLegionBody(t, page.what(), page.answer(t), body)
 	}
-	// L-1 of an issue that waits on an ask (dispatch://INFRA-4870's D3): the view's snapshot is the
-	// read's answer, whose waiting_on holds the stored wait's members under the API's names.
 	waits := legionIssueBody{configured: true, read: &wireLegionRead{At: firstRead, OK: true}, state: &legionIssueWant{
 		phase: "awaiting_person", since: started, roles: []wireLegionRole{}, blockedBy: []string{},
 		waitingOn: map[string]any{
@@ -351,15 +268,11 @@ func legionLiveViewRows(t *testing.T) {
 	for _, page := range []*legionIssuePage{openLegionIssuePage(t, "A", rig, "LIVE-5"), openLegionIssuePage(t, "B", rigB, "LIVE-5")} {
 		requireLegionBody(t, page.what(), page.answer(t), waits)
 	}
-	// No store below comes before each hub's listener holds its LISTEN, so none is sent unheard,
-	// and none before each hub ran the recompute that connection and its event feed mark every
-	// Legion view for, so no store of two rows is read half made by that recompute.
 	rig.waitFor(t, 0, "hub A's listener's first connection", listenerConnected)
 	rigB.waitFor(t, 0, "hub B's listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 	settleLegionHub(t, rigB)
 
-	// L-2: a new phase, stored with a good read, and its notify.
 	state.phase, state.since, state.seen = "implementing", tick(), true
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"implementing"`, state.since)
 	body.read = &wireLegionRead{At: tick(), OK: true}
@@ -371,7 +284,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "read", "state")
 	}
 
-	// L-3: a role's claim moves.
 	state.roles = []wireLegionRole{{"architect", "working"}, {"tester", "working"}}
 	observe("LIVE", "LIVE-1", claim+"tester", `"working"`, tick())
 	from = notesAt()
@@ -381,7 +293,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "state")
 	}
 
-	// L-4: the issue takes a slot.
 	state.slot = new(1)
 	observe("LIVE", "LIVE-1", legion.FieldSlot, `1`, tick())
 	from = notesAt()
@@ -391,7 +302,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "state")
 	}
 
-	// L-5: an admission row that moves only this issue, from third to second.
 	state.line = &wireLegionWaitingLine{Place: 2, Length: 3}
 	observe("LIVE", legion.AdmissionKey, legion.FieldAdmission,
 		`{"cap": 2, "active": [], "waiting": ["LIVE-3", "LIVE-1", "LIVE-4"], "blocked": []}`, tick())
@@ -402,7 +312,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "state")
 	}
 
-	// L-6: a failed read.
 	failure := "the Legion daemon could not be read: context deadline exceeded"
 	body.read = &wireLegionRead{At: tick(), OK: false, Error: &failure}
 	seedLegionRead(t, rig.database, "LIVE", body.read.At, failure)
@@ -413,7 +322,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "read")
 	}
 
-	// L-7: a good read that moves nothing else.
 	body.read = &wireLegionRead{At: tick(), OK: true}
 	seedLegionRead(t, rig.database, "LIVE", body.read.At, "")
 	from = notesAt()
@@ -423,7 +331,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, body, "read")
 	}
 
-	// L-8: a run's step write through hub A's process.
 	from = notesAt()
 	putStepOK(t, rig.handler, "LIVE-1", uuid.NewString(), implementerStart(daemonSessionOf("LIVE")))
 	stored = time.Now()
@@ -432,7 +339,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, body, "L-8, a step write that makes a run")
 	}
 
-	// L-9: a rating write alone, which makes a retro's record.
 	from = notesAt()
 	putRatingOK(t, rig.handler, "LIVE-1", uuid.NewString(), withFields(retroIdentity(daemonSessionOf("LIVE"), 1),
 		map[string]any{"rating": 4, "rating_reason": "The plan fit the work."}))
@@ -442,9 +348,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, body, "L-9, a rating write that makes a retro's record")
 	}
 
-	// L-10: a stored change of another project, and its notify. Each hub settles first; then, once
-	// each hub has routed the notify, it owes LIVE-1's view nothing and began no recompute of it
-	// (unread), which the page's silence alone does not show.
 	marks := map[*legionIssuePage]int{}
 	for _, page := range pages {
 		marks[page] = page.mark(t)
@@ -456,8 +359,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.unread(t, marks[page], "L-10, a notify of another project", legion.StateChannel, "OTHER")
 	}
 
-	// L-11: a run of another issue of the same project, read as L-10 is once each hub has routed
-	// the run's notify (workflowstore.RunsChannel, which names the run's issue).
 	for _, page := range pages {
 		marks[page] = page.mark(t)
 	}
@@ -466,10 +367,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.unread(t, marks[page], "L-11, a run of another issue", workflowstore.RunsChannel, "LIVE-2")
 	}
 
-	// L-12: two run writes of the issue that overlap. Run A's write is made the way the route
-	// makes it (lockRecordedIssue's shared lock, then workflowstore.PutStep) and held open; run B
-	// is written and committed through the route meanwhile; then A commits. Each commit brings a
-	// new revision.
 	ctx := t.Context()
 	held, err := rig.database.Pool.Begin(ctx)
 	if err != nil {
@@ -503,8 +400,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, body, "L-12, run A's write, which began first and committed last")
 	}
 
-	// L-15: the view of an issue of a project that names no daemon, which an earlier daemon left
-	// rows of, is that GET body, and no refusal.
 	bare := legionIssueBody{configured: false}
 	barePages := []*legionIssuePage{openLegionIssuePage(t, "A", rig, "BARE-1"), openLegionIssuePage(t, "B", rigB, "BARE-1")}
 	for _, page := range barePages {
@@ -515,7 +410,6 @@ func legionLiveViewRows(t *testing.T) {
 		}
 	}
 
-	// L-16: a run of it.
 	from = notesAt()
 	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
@@ -524,8 +418,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, bare, "L-16, a run of an issue of a project that names no daemon")
 	}
 
-	// L-17: its project names a daemon again (PUT .../legion/daemon, which announces itself), and
-	// the rows the earlier daemon left are its state and its read.
 	from = notesAt()
 	nameLegionDaemon(t, rig.handler, "BARE", "http://legion-bare.internal:13370")
 	stored = time.Now()
@@ -537,8 +429,6 @@ func legionLiveViewRows(t *testing.T) {
 		page.step(t, stored, named, "configured", "read", "state")
 	}
 
-	// L-18: the daemon is removed again (DELETE .../legion/daemon, which announces itself): the
-	// view says so and keeps its runs' revision, and is not refused.
 	revisions := map[*legionIssuePage]int64{}
 	for _, page := range barePages {
 		revisions[page] = page.answer(t).RunsRevision
@@ -555,7 +445,6 @@ func legionLiveViewRows(t *testing.T) {
 		}
 	}
 
-	// L-19: another run, with no daemon again.
 	from = notesAt()
 	putStepOK(t, rig.handler, "BARE-1", uuid.NewString(), implementerStart(daemonSessionOf("BARE")))
 	stored = time.Now()
@@ -564,26 +453,12 @@ func legionLiveViewRows(t *testing.T) {
 		page.runsRise(t, stored, bare, "L-19, a run once the daemon was removed again")
 	}
 
-	// L-13: hub A's listener loses its connection and cannot dial again; a phase is stored with
-	// no notify while it is down, once its backend is gone (terminateListener); the listener comes
-	// back, and the view sends the phase it missed. The hub settles first, so no recompute still
-	// owed reads the phase as though the listener had heard it.
 	settleLegionHub(t, rig)
 	start := rig.mark()
 	blind.Store(true)
 	terminateListener(t, rig.database, &dials)
 	state.phase, state.since = "testing", tick()
 	observe("LIVE", "LIVE-1", legion.FieldPhase, `"testing"`, state.since)
-	// No notification of the phase is sent, and terminateListener has returned with no dial of the
-	// listener's in flight, so the hub's listener can hear nothing until the reconnection below, and
-	// nothing the hub holds says whether it hears the phase some other way. A hub that marked the
-	// view by the phase's store would begin its recompute within viewMaxWait of that mark (dueAt)
-	// on the wall clock of the timing lane, and would hold the view dirty on the clock standing
-	// still of the lane every run makes, whose recompute waits for a move: the span is exactly
-	// viewMaxWait from the store, and the recompute count after it catches a recompute begun in it
-	// whose delta is not sent yet, as the view's debt after it (owesView) catches a mark made in
-	// it. The reconnection is what makes the hub hear the phase, so the later action whose effect
-	// would prove the absence is the one that ends it.
 	testwait.Quiet(t, "the frames of "+pages[0].what()+" while hub A's listener is down", pages[0].conn.frames, viewMaxWait,
 		"L-13: no state of the hub tells a phase it cannot hear from one it hears some other way, and the only later "+
 			"action whose effect would, the listener's reconnection, is what makes it hear the phase; the span is "+
@@ -594,10 +469,6 @@ func legionLiveViewRows(t *testing.T) {
 	}
 	blind.Store(false)
 	rig.waitFor(t, start, "L-13, hub A's listener's reconnection", listenerConnected)
-	// The delta is read against the moment the test saw the reconnection, the first at which the
-	// hub can hear the phase. The reconnection marks every Legion view before its note
-	// (dirtyLegionViews); the still-clock lane follows those marks and any failed-read retry
-	// through their due moments, as passLegionQuietWindow does for a routed notification.
 	heard := time.Now()
 	passLegionDue(t, rig)
 	pages[0].step(t, heard, body, "state")
@@ -641,9 +512,6 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 
 	page := openLegionIssuePage(t, "A", rig, key)
 	requireLegionBody(t, page.what(), page.answer(t), legionIssueBody{configured: true, read: read})
-	// Before the store, the listener holds its LISTEN, so the store's notification is heard, and
-	// the hub has run the recompute that connection and the event feed owe (settleLegionHub), so
-	// no recompute of those marks reads the store before its notification is routed.
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	settleLegionHub(t, rig)
 
@@ -657,23 +525,12 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	}}, "state")
 }
 
-// passLegionQuietWindow waits for the hub to route the store's notification, on channel with
-// payload, since from (its "notified" note), so every mark that notification makes is made
-// (onNotify). It then runs the dirty Legion views through their scheduled due moments
-// (passLegionDue), including a late event-feed apply, listener reconnection or failed-read retry.
-// These rows prove nothing by the quiet window, which TestABurstCoalescesIntoOneRecompute holds.
-// hub names the hub in a failure.
 func passLegionQuietWindow(t *testing.T, rig *hubRig, hub string, from int, channel, payload string) {
 	t.Helper()
 	rig.waitFor(t, from, fmt.Sprintf("%s to route the notification on %s of %q", hub, channel, payload), notified(channel, payload))
 	passLegionDue(t, rig)
 }
 
-// passLegionDue runs dirty Legion views to completion on rig's still clock. Each reading settles
-// work already due, then moves the clock to the earliest dirty view's due moment, never backward.
-// A late mark or failed read can schedule another recompute, so the next reading settles and
-// reads those views again. Clean views move nothing: their expiry and freshness are not drained.
-// The shared wait supplies the give-up and reports the dirty view keys and due moments.
 func passLegionDue(t *testing.T, rig *hubRig) {
 	t.Helper()
 	testwait.Until(t, "the dirty Legion views to finish their scheduled recomputes (view keys and due moments)", func() ([]string, bool) {

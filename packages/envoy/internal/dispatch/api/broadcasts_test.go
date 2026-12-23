@@ -23,16 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// broadcastListener is a fake Envoy listener for the broadcast tests: it advertises the given
-// sessions and records every send it is asked to make.
 type broadcastListener struct {
 	sync.Mutex
 	sends []struct{ target, key, body string }
 }
 
-// newBroadcastListener's intercepts run first on every request, in order; one that answers the
-// request returns true, and one that returns false lets the fake answer as usual - a test's own
-// outage, or a barrier held before the registry read goes through.
 func newBroadcastListener(
 	t *testing.T, sessionsJSON string, intercepts ...func(http.ResponseWriter, *http.Request) bool,
 ) (*httptest.Server, *broadcastListener) {
@@ -83,20 +78,16 @@ func (l *broadcastListener) targets() []string {
 	return targets
 }
 
-// postBroadcast sends one create as login under a key of its own, as the dashboard sends every
-// write; most tests have no interest in which.
 func postBroadcast(t *testing.T, handler http.Handler, input map[string]any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	return postBroadcastKeyed(t, handler, input, login, uuid.NewString())
 }
 
-// postBroadcastKeyed sends one create as login under key.
 func postBroadcastKeyed(t *testing.T, handler http.Handler, input map[string]any, login, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return keyedRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", input, login, key)
 }
 
-// broadcastResponse mirrors the create and read shapes the browser consumes.
 type broadcastResponse struct {
 	ID         string `json:"id"`
 	Body       string `json:"body"`
@@ -128,9 +119,8 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 
 	response := postBroadcast(t, handler, map[string]any{
-		"body":     "Stand down and report status.",
-		"delivery": "steer",
-		// "planner" twice: a selection that names a session more than once is one recipient.
+		"body":        "Stand down and report status.",
+		"delivery":    "steer",
 		"session_ids": []string{"planner", "tester", "reviewer", "ghost", "planner"},
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -149,17 +139,12 @@ func TestBroadcastSendsOneMessagePerRecipientAndExcludesTheRest(t *testing.T) {
 			t.Fatalf("%s body = %q", recipient.SessionID, recipient.Message.Body)
 		}
 		messageIDs[recipient.Message.ID] = struct{}{}
-		// Each copy is a direct message the broadcast's transaction indexed: its blocks, and no
-		// mention.
 		if got := messageBlockLayout(t, database, recipient.Message.ID); got != "b1:paragraph:Stand down and report status." {
 			t.Fatalf("%s message blocks = %q", recipient.SessionID, got)
 		}
 		if got := itemBlockRefs(t, database, "message", recipient.Message.ID); len(got) != 0 {
 			t.Fatalf("%s message block mentions = %v, want none", recipient.SessionID, got)
 		}
-		// Its message.created names the sender, as every other direct root's event names its
-		// author: the one Inbox an Agent row of this conversation can sit in once the recipient
-		// replies. An event naming nobody would send every viewer's Inbox back for a refetch.
 		requireThreadLogins(t, database, "message.created", recipient.Message.ID, "alice")
 	}
 	delivered := awaitBroadcastDeliveries(t, handler, created.ID)
@@ -303,8 +288,6 @@ func TestBroadcastRecipientRepliesAppearInTheBroadcastAndItsSummary(t *testing.T
 		t.Fatalf("the tester has not answered: %#v", answers)
 	}
 
-	// The same recipient answers a second attempt: a retry in another mode opens attempt 2,
-	// and a late answer to it must not make the list read two answers from one recipient.
 	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+plannerMessage+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
@@ -435,8 +418,6 @@ func TestBroadcastReachesSessionsTheLiveListNoLongerHolds(t *testing.T) {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/sessions" {
 			return false
 		}
-		// The listener's cache holds nobody: every recipient is absent from the list, and
-		// present in the store.
 		_, _ = w.Write([]byte(`[]`))
 		return true
 	})
@@ -505,8 +486,6 @@ func TestBroadcastWhoseSessionReadDoesNotAnswerWritesNothingAndLeavesItsKeyFree(
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 
-	// The key is still the sender's to use: the same send, once the listener answers again,
-	// is a broadcast rather than a replay of one that was never written.
 	refusing.Store(false)
 	retried := send()
 	if retried.Code != http.StatusCreated {
@@ -534,11 +513,6 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, broadcastSessions)
 	handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
-	// A nanosecond has ended by the time the resolution first looks at its budget, so it
-	// launches no read and no read fails: the count of decided sessions is all that stands
-	// between this send and a selection it never read. A budget of a millisecond would race the
-	// stub's answers, and a read cut off in flight is refused on its own error, whether or not
-	// the count is checked.
 	expired := &server{deps: deps, lifetime: t.Context(), broadcastResolveBudget: time.Nanosecond}
 	send := func(handler http.Handler) *httptest.ResponseRecorder {
 		t.Helper()
@@ -563,8 +537,6 @@ func TestBroadcastWhoseBudgetEndsBeforeEverySessionIsReadWritesNothingAndLeavesI
 		t.Fatalf("listener sends = %v, want none", got)
 	}
 
-	// The key is still the sender's to use: the same send under the deployment's budget is a
-	// broadcast to both sessions rather than a replay that excludes the ones never read.
 	retried := send(handler)
 	if retried.Code != http.StatusCreated {
 		t.Fatalf("the same send under the deployment's budget: status=%d body=%s, want 201 under a free key",
@@ -591,8 +563,6 @@ func TestBroadcastRoutesRefuseACredentialWithoutThePersonScope(t *testing.T) {
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner"},
 	}, "alice"))
-	// The send delivers behind its 201: settled before the test ends, it is never cut off
-	// mid-send by the listener closing.
 	awaitBroadcastDeliveries(t, handler, created.ID)
 
 	for name, request := range map[string]struct {
@@ -659,8 +629,6 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 			}
 		})
 	}
-	// The key is a header now (INFRA-258): a body still naming one, as a tab opened before the
-	// cutover sends it with no header, is a member the route does not take.
 	t.Run("a body key", func(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
 			"body": "hi", "delivery": "btw", "session_ids": []string{"planner"}, "idempotency_key": "press-1",
@@ -670,7 +638,6 @@ func TestBroadcastRejectsMalformedInput(t *testing.T) {
 			t.Fatalf("status=%d body=%s, want 400 INVALID_JSON naming idempotency_key", response.Code, response.Body.String())
 		}
 	})
-	// A send without a key is sent, as any write without one is: it is only not replayed.
 	keyless := dispatchRequest(t, handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
 		"body": "hi", "delivery": "btw", "session_ids": []string{"planner"},
 	}, "alice")
@@ -729,10 +696,6 @@ func TestABroadcastToASessionIDOutsideTheSessionGrammarIsRefusedBeforeAnythingIs
 	}
 }
 
-// awaitBroadcastDeliveries reads the broadcast back until no recipient's attempt is pending:
-// the relay delivers behind the create response, so a test that asserts on settled attempts waits
-// for it, starting the relay beside the server first where none runs (relayBesideServing). The
-// wait's one bound is the test binary's deadline less testwait's margin.
 func awaitBroadcastDeliveries(t *testing.T, handler http.Handler, id string) broadcastResponse {
 	t.Helper()
 	relayBesideServing(t, handler)
@@ -781,12 +744,8 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	// The server's clock is held, so the listener client's window on each held send never ends:
-	// a send answers only once the test releases it, however long the steps before that take.
 	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 
-	// Every listener send is blocked, so a handler that delivered inside the request could not
-	// answer at all, and the wait for the create's answer fails naming it.
 	var response *httptest.ResponseRecorder
 	testwait.Returns(t, "the create to answer while every listener send is held", func() {
 		response = postBroadcast(t, handler, map[string]any{
@@ -803,9 +762,6 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 	if sends != 0 {
 		t.Fatalf("%d sends completed before the create answered; delivery must run behind it", sends)
 	}
-	// Every recipient carries its attempt from the moment the broadcast is written, opened
-	// pending and unclaimed: a recipient with no attempt could only be moved by a delivery in
-	// another mode, which is a second frame wherever the first one landed.
 	for _, recipient := range created.Recipients {
 		if len(recipient.Message.Deliveries) != 1 {
 			t.Fatalf("%s carries %#v, want one attempt opened with the broadcast",
@@ -825,7 +781,6 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 		t.Fatalf("recipients = %#v", delivered.Recipients)
 	}
 	for _, recipient := range delivered.Recipients {
-		// The worker settles the attempt the write opened; it never opens a second one beside it.
 		if len(recipient.Message.Deliveries) != 1 || recipient.Message.Deliveries[0].Attempt != 1 ||
 			recipient.Message.Deliveries[0].State != "sent" {
 			t.Fatalf("%s attempts = %#v, want the one attempt settled sent",
@@ -842,8 +797,6 @@ func TestBroadcastAnswersBeforeDeliveringAndStillReachesEveryRecipient(t *testin
 func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	t.Parallel()
 	release, releaseRead := heldUntilReleased(t)
-	// The worker announces itself when it parks, so the takeover below happens while it is
-	// held rather than at a moment this test guessed.
 	parked := make(chan struct{}, 1)
 	var listenerState struct {
 		sync.Mutex
@@ -856,8 +809,6 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			listenerState.Lock()
-			// The create handler judges the selection before it starts any worker, so its own
-			// read of the planner's record is always the first one and is never held.
 			first := !listenerState.seenCreate
 			listenerState.seenCreate = true
 			hold := listenerState.holding && !first
@@ -883,12 +834,6 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		}
 	}))
 	testcleanup.Add(t, listener.Close)
-	// The listener client's window is pastTheRun, so the relay's held read of the recipient's
-	// record answers only once the test releases it, however long the row takes. The copies
-	// leave from the outbox's relay now, not from a worker behind the request
-	// (dispatch://INFRA-7343), so the relay is what parks on that record - and the server runs
-	// on the real clock, because the mode change below waits for the relay's outcome of the
-	// attempt it opens, a wait a held clock would never end (awaitRelayOutcome).
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: pastTheRun, relay: true,
 	})
@@ -899,14 +844,10 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	message := created.Recipients[0].Message.ID
 
 	testwait.Receive(t, "the relay to park on the recipient's record", parked)
-	// The worker is held. From here the listener answers everyone else at once, so the human's
-	// own send is never the one being held.
 	listenerState.Lock()
 	listenerState.holding = false
 	listenerState.Unlock()
 
-	// The human changes the mode from the agent card while the relay is held: this settles
-	// attempt 1 as superseded and commits attempt 2, whose frame the relay sends.
 	change := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
@@ -915,8 +856,6 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}
 	releaseRead()
 
-	// Once the relay has settled every attempt of the message it has done all it will, a send of
-	// an attempt it wrongly opened included.
 	testwait.Until(t, "the relay to settle every attempt of the broadcast's copy (those still pending)",
 		func() (int, bool) {
 			var pending int

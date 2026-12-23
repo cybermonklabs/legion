@@ -163,7 +163,6 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 			t.Fatalf("%s reset absent row: %d %s", version, again.Code, again.Body.String())
 		}
 
-		// A bearer that proves no session and holds the settings scope names its session in actor.
 		writer := personalTokenHolding(t, database, model.ScopeSettings)
 		withoutActor := agentRequest(t, first, http.MethodDelete, path, nil, writer)
 		if code, _ := refusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {

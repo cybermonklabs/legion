@@ -9,14 +9,10 @@ import (
 	"testing"
 )
 
-// boundDocumentBytes is the size of the broken document of the read route's bound, under the
-// 1 MiB that a document's markdown may hold.
 const boundDocumentBytes = 1_000_000
 
-// boundBroken is a statement of stops that no space follows, which gives eight findings.
 const boundBroken = "Dispatch.Keeps it.Each.Record ends.It.Stops here.Then.Again it.Runs on.And.On it.Goes back.Now."
 
-// boundStatements is a document of count statements, each body under its own id.
 func boundStatements(body string, count int) string {
 	var document strings.Builder
 	document.WriteString("# Bound\n")
@@ -26,9 +22,6 @@ func boundStatements(body string, count int) string {
 	return document.String()
 }
 
-// cancelAtPoll is a context that ends itself at the poll-th call of its Err. The judgment polls
-// its context once before each text (specform.Check), so it ends partway through the judgment at
-// a place that no clock decides.
 type cancelAtPoll struct {
 	context.Context
 	cancel context.CancelFunc

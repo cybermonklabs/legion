@@ -18,9 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// hiddenMarkers is what of HIDDEN's fixture an answer can name: HIDDEN's key, which every key of
-// its issues starts with, the ids of its rows, its session and that session's file, the handoff
-// the seeds write where they ran, and what the seeds of sightWalkSeeds add (walkMarkers).
 func (f *sightFixture) hiddenMarkers() []string {
 	markers := []string{sightHidden, f.hidden.document, f.hidden.ask, f.hidden.comment, f.hidden.message, f.hidden.result,
 		f.hiddenSession, f.hiddenFile}
@@ -30,9 +27,6 @@ func (f *sightFixture) hiddenMarkers() []string {
 	return append(markers, f.walkMarkers...)
 }
 
-// sightCall is one request of the mounted walk: its target, the values it sent, which an answer
-// may repeat, whether its {id} is written as a prefix, and whether its document is the file of
-// HIDDEN's session's conversation.
 type sightCall struct {
 	target string
 	sent   []string
@@ -40,8 +34,6 @@ type sightCall struct {
 	file   bool
 }
 
-// valuesAt is the values a seed set for of's fixture: HIDDEN's walkValues, SEEN's seenValues, and
-// none for another project's.
 func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
 	switch of.key {
 	case sightHidden:
@@ -52,10 +44,6 @@ func (f *sightFixture) valuesAt(of projectFixture) map[string]string {
 	return nil
 }
 
-// sightQueryValue is the value of of's fixture that a query key of a row takes, and false for a
-// key that names no project, issue, session or row: the value a seed set for the key at of's values
-// (valuesAt, keyed "?<key>") first. A session is HIDDEN's own session, and one nobody holds for
-// any other project's fixture.
 func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, bool) {
 	if set, held := f.valuesAt(of)["?"+key]; held {
 		return set, true
@@ -71,8 +59,6 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 		}
 		return "x", true
 	case "q", "query", "words":
-		// The project's name, which its issues' titles hold, rather than its key: a search's words
-		// are its caller's own, which the search records show to whoever may see that caller.
 		return f.lookup(`select name from projects where key = $1`, of.key), true
 	case "artifact", "document":
 		return of.document, true
@@ -86,11 +72,6 @@ func (f *sightFixture) sightQueryValue(key string, of projectFixture) (string, b
 	return "", false
 }
 
-// calls is every request the walk sends route at of's values: its path filled (path), with the
-// path's row written as a prefix too where the prefix layer resolves one, once more for each query
-// key the route declares that takes a value of the fixture, filled from the route's own
-// declaration, which the OpenAPI document is emitted from (declaredQueryKeys), and once for each
-// whole query its rows are read by (rowQueries).
 func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	sent := func(path string) []string {
 		var values []string
@@ -105,10 +86,6 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		short := f.path(route, of, true)
 		calls = append(calls, sightCall{target: short, sent: append(sent(short), sightPrefix(f.value(route, "id", of))), short: true})
 	}
-	// Every row refuses a query key it does not declare, at either version, so a row is sent the
-	// keys its own Query declares and no other, and a row that declares none is sent none. A row
-	// whose rows are read by a query of several keys at once is sent that query whole
-	// (rowQueries).
 	var keys []string
 	if route.Query != nil {
 		keys = declaredQueryKeys(route.Query)
@@ -119,7 +96,6 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		}
 	}
 	for _, query := range f.rowQueries(route, of) {
-		// Every value the query names was sent, so an answer may echo it.
 		values := sent(path)
 		if parsed, err := url.ParseQuery(query); err == nil {
 			for _, named := range parsed {
@@ -129,9 +105,6 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 		calls = append(calls, sightCall{target: path + "?" + query, sent: values})
 	}
 	if route.ProjectOf == projectPathArtifact && of.key == sightHidden && f.hiddenFile != "" && strings.Contains(path, of.document) {
-		// Last, so each call before it pairs with EMPTY's call of its place: the file of HIDDEN's
-		// session's conversation, a document no issue or project holds, which a caller sees by
-		// the session's projects (access.DocumentClause).
 		file := strings.Replace(path, of.document, f.hiddenFile, 1)
 		values := sent(path)
 		for i, value := range values {
@@ -144,10 +117,6 @@ func (f *sightFixture) calls(route apiRoute, of projectFixture) []sightCall {
 	return calls
 }
 
-// missingCall is call, a call of route at HIDDEN's values, with the value of the row its path names
-// (ProjectOf) written as one nobody holds of that shape: an issue of HIDDEN numbered past any it
-// files, a project no one made, or an id no row has. Every other value stays, so the two calls
-// differ by that row alone.
 func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 	held := f.value(route, sightStatements[route.ProjectOf].value, f.hidden)
 	if call.file {
@@ -171,10 +140,6 @@ func (f *sightFixture) missingCall(route apiRoute, call sightCall) sightCall {
 	return missing
 }
 
-// sightSameHeaders reports whether two answers, to callA and callB, carry the same headers once
-// each value a call sent is one placeholder (sightNormalized), as the successor link echoes the
-// request's path, but the ones that differ from answer to answer whatever row it names: the date,
-// the request's own id and its timing.
 func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sightCall) bool {
 	normalized := func(header http.Header, call sightCall) http.Header {
 		kept := http.Header{}
@@ -192,8 +157,6 @@ func sightSameHeaders(a http.Header, callA sightCall, b http.Header, callB sight
 	return reflect.DeepEqual(normalized(a, callA), normalized(b, callB))
 }
 
-// sightNormalized is body with each value call sent written as a placeholder of its place, so two
-// answers to one row at two values compare equal when they differ only by the value each echoes.
 func sightNormalized(body string, call sightCall) string {
 	for i, sent := range call.sent {
 		if sent != "" && sent != "x" {
@@ -203,13 +166,6 @@ func sightNormalized(body string, call sightCall) string {
 	return body
 }
 
-// rowQueries are the queries some rows read their rows by, filled from of's fixture: a whole query
-// a seed set for the row at of's values (valuesAt, keyed "<method> <pattern> ?") first; then the
-// two versions a document's changes lie between, in each version's spelling, the handoff whose
-// body is read, the commit a project's results are read at, the title a project's related work is
-// read by, and the window of a daemon's observations and of the search records, the two hours
-// around now (a search records window is at most a day). The read-class drive sends the same
-// (read_class_drive_test.go).
 func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	if set, held := f.valuesAt(of)[route.Method+" "+route.Pattern+" ?"]; held {
 		return []string{set}
@@ -219,12 +175,10 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	switch pattern := route.Pattern; {
 	case strings.HasSuffix(pattern, "/changes"):
 		if route.columns {
-			// A /api/v2 row refuses a query key it does not declare.
 			return []string{"version_from=1&version_to=2"}
 		}
 		return []string{"version_from=1&version_to=2", "from=1&to=2"}
 	case strings.HasSuffix(pattern, "/reference-reads"):
-		// Two single reads of the fixture's rows, each held by its own route's gate.
 		return []string{url.Values{"read": {"/api/v1/comments/" + of.comment, "/api/v1/issues/" + of.issue + "/summary"}}.Encode()}
 	case strings.HasSuffix(pattern, "/handoffs/bodies"):
 		handoff := uuid.NewString()
@@ -239,29 +193,17 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 	case strings.HasSuffix(pattern, "/legion/observations"), strings.HasSuffix(pattern, "/search-records"):
 		return []string{window}
 	case strings.HasSuffix(pattern, "/search"), strings.HasSuffix(pattern, "/search/results"), strings.HasSuffix(pattern, "/search/coverage"):
-		// A /api/v1 search row declares no query keys, and reads its words from q: the project's
-		// name, which its issues' titles hold, as the /api/v2 rows are sent it (sightQueryValue).
 		return []string{url.Values{"q": {f.lookup(`select name from projects where key = $1`, of.key)}}.Encode()}
 	case strings.HasSuffix(pattern, "/repositories/{owner}/{repo}/snippet"):
-		// The file seedHiddenSnippet keeps, at every project's values, so the call at HIDDEN's
-		// pairs with the same call at EMPTY's, whose path names a repository no project names.
 		return []string{url.Values{"blob": {sightSnippetCommit + "/" + sightSnippetPath}, "from": {"1"}}.Encode()}
 	case strings.HasSuffix(pattern, "/design-gate-changes"):
-		// The day seedHiddenDesignGateChange records a change of HIDDEN's issue on, at every
-		// project's values, as the route reads no project from its query.
 		return []string{"day=" + sightDesignGateDay}
 	case strings.HasSuffix(pattern, "/workflow-changes"):
-		// The day seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on, at every
-		// project's values, as the route reads no project from its query.
 		return []string{"day=" + sightDesignGateDay}
 	}
 	return nil
 }
 
-// serve is call sent as login at a browser: a read with no body, and a write with its route's probe
-// body and a key of its own. A keyed write's answer echoes that key, which differs from request to
-// request whatever row it names, so an echo of the request's own key is written as one placeholder,
-// as sightNormalized writes a value the call sent; any other key in the answer stands as it is.
 func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *httptest.ResponseRecorder {
 	var request *http.Request
 	key := ""
@@ -282,11 +224,6 @@ func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *http
 	return response
 }
 
-// heldMarkers is the markers body holds once each value call sent is taken out of it, but a
-// project's key, which a value of HIDDEN's names only by holding it. The longest value goes first:
-// one sent value can hold another whole (a project's key inside an issue's, an issue's key inside
-// an ask's address), and taking the shorter one out first would leave the rest of the longer one
-// standing, which reads as a row the answer echoed rather than named.
 func heldMarkers(markers []string, call sightCall, body string) []string {
 	longestFirst := slices.Clone(call.sent)
 	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
@@ -304,12 +241,6 @@ func heldMarkers(markers []string, call sightCall, body string) []string {
 	return held
 }
 
-// sightKnownLeaks names, for each row, the fields of its answer that still name HIDDEN's rows to a
-// viewer that does not see HIDDEN: the links an issue of SEEN holds into HIDDEN, a parent's child,
-// a blocked_by target, and the events and maps that carry them. They are INFRA-6168's to hold, by
-// its row policies on issues, events and maps (slices 2, 3 and 9). A7, which makes the first
-// project private, needs a release holding slice 11 and so this list empty. The walk fails on a
-// leak the list does not name.
 var sightKnownLeaks = map[string][]string{
 	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
 	"GET /api/v1/issues/{key}/events":   {"[].payload.blocked_by[]", "[].payload.needs[]", "[].payload.references_changed[].id"},
@@ -320,10 +251,6 @@ var sightKnownLeaks = map[string][]string{
 	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
 }
 
-// sightBlindExempt names each read row the walk does not hold to reading HIDDEN for its control
-// viewer, with the reason: rows refused to a restricted member that read no project's row at all,
-// so no project's row, HIDDEN's or another's, can be in their answer, a row no person may read,
-// and a row whose required query the walk cannot fill, held to its caller by a test of its own.
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
 	"GET /api/v2/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -361,9 +288,6 @@ var sightBlindExempt = map[string]string{
 		"its viewer statement runs; TestCIVerificationAuthorizesBeforeReadingCI holds a hidden issue as 404, with a naming token as its control",
 }
 
-// seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
-// text its own, and nothing else, so an answer at its values is the answer a row gives a project
-// that holds none of what the row reads. Its other rows are ids nobody holds.
 func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 	t.Helper()
 	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
@@ -386,8 +310,6 @@ func seedEmptyProject(t *testing.T, rig *brokerTokenRig) projectFixture {
 	return empty
 }
 
-// asEmpty is body with each value of HIDDEN's fixture written as EMPTY's, so an answer that read
-// HIDDEN's rows equals the answer at EMPTY's values only when HIDDEN held nothing the row reads.
 func (f *sightFixture) asEmpty(body string) string {
 	return strings.NewReplacer(
 		f.hidden.issue, f.empty.issue, f.hidden.document, f.empty.document, f.hidden.ask, f.empty.ask,
@@ -396,9 +318,6 @@ func (f *sightFixture) asEmpty(body string) string {
 	).Replace(body)
 }
 
-// leakedFields is each field of body whose value holds one of markers once each value call sent is
-// taken out: the path of object keys to it, each array index written [], and "{}" after a path whose
-// object's keys hold one; "(body)" for an answer that is not JSON.
 func leakedFields(body string, markers []string, call sightCall) []string {
 	holds := func(text string) bool { return len(heldMarkers(markers, call, text)) > 0 }
 	if !holds(body) {
@@ -470,9 +389,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
 	f.empty = seedEmptyProject(t, f.rig)
-	// The control's own search for HIDDEN's work, which the search records read back to it with its
-	// results named and to another full member with their ranks alone. Its words hold no marker:
-	// a person's words are their own, which a record shows to whoever may see that person.
 	if searched := dispatchRequest(t, f.rig.handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, sightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", sightControl, searched.Code, searched.Body.String())
 	}
@@ -508,10 +424,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 				response := f.serve(route, call, login)
 				if route.Sight == sightUntilPrivate && !refused {
-					// No statement holds this row to a viewer yet, so the gate admits every full
-					// member and its answer may name HIDDEN, as main's answer to every caller
-					// does. The walk holds the row to that admission and counts it; the leak
-					// check speaks here once INFRA-6168's row policies or E3 hold the row to its caller.
 					if refusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,
 							call.target, login, response.Code, response.Body.String())
@@ -523,11 +435,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				switch {
 				case !refused, call.short:
 				case route.Sight == sightPath:
-					// A row the caller does not see answers as the same call at a row nobody
-					// holds: one status, one set of headers, and one body once the two rows'
-					// values are one placeholder. That is the gate's 404 for both, or, on a row the
 					// hidden-target check holds (withinSeenTarget), the route's own answer of a
-					// missing row for both, since the gate reads no second check there.
 					missingCall := f.missingCall(route, call)
 					missing := f.serve(route, missingCall, login)
 					hidden, absent := sightNormalized(response.Body.String(), call), sightNormalized(missing.Body.String(), missingCall)
@@ -562,8 +470,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				if len(call.sent) == 0 {
-					// A call that names no row of either project is the same call at both; it read
-					// HIDDEN when the control's answer differs from the outsider's, who sees none of it.
 					other := f.serve(route, call, sightOutsider)
 					seen = response.Code != other.Code || response.Body.String() != other.Body.String()
 					continue
@@ -584,8 +490,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			for _, call := range f.calls(route, of) {
 				for _, login := range []string{sightRestricted, sightOutsider} {
 					if route.Sight == sightUntilPrivate && login == sightOutsider {
-						// Held by no statement yet, as above: its answer at SEEN's values may name
-						// HIDDEN to a full member, which main's answer does too.
 						continue
 					}
 					checkLeaks(route, call, login, f.serve(route, call, login))

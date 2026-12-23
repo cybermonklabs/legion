@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// rawSearchResults decodes a search response's results as raw JSON objects, so a test can tell
-// a key that is absent from one that is null or empty.
 func rawSearchResults(t *testing.T, response *httptest.ResponseRecorder) []map[string]json.RawMessage {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -30,7 +28,6 @@ func rawSearchResults(t *testing.T, response *httptest.ResponseRecorder) []map[s
 	return body.Results
 }
 
-// rawSearchHit is the one raw result of kind and id, failing the test when the page lacks it.
 func rawSearchHit(t *testing.T, results []map[string]json.RawMessage, kind, id string) map[string]json.RawMessage {
 	t.Helper()
 	for _, result := range results {
@@ -49,7 +46,6 @@ func rawSearchHit(t *testing.T, results []map[string]json.RawMessage, kind, id s
 	return nil
 }
 
-// rawHitAsk is a hit's ask object as raw fields, failing the test when the hit carries none.
 func rawHitAsk(t *testing.T, hit map[string]json.RawMessage) map[string]json.RawMessage {
 	t.Helper()
 	raw, ok := hit["ask"]
@@ -141,8 +137,6 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	}
 	commentID := decodeBody[model.Comment](t, comment).ID
 
-	// (a) answered, then changed by its answerer to no selected option and other text. The
-	// change sends no selected at all, and the hit must send the changed answer's selected as [].
 	changed := createSearchAsk(t, handler, issue.Key, "Which orrery gear metal?", "Brass", "Copper")
 	first := answerSearchAsk(t, handler, changed, map[string]any{
 		"selected": []string{"Brass"}, "text": "Brass resists wear.",
@@ -156,11 +150,9 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	}
 	latest := history.Answers[len(history.Answers)-1]
 
-	// (b) answered with an option and no text.
 	optionOnly := createSearchAsk(t, handler, issue.Key, "Gild the orrery moons?", "Gold", "Leave bare")
 	answerSearchAsk(t, handler, optionOnly, map[string]any{"selected": []string{"Gold"}})
 
-	// (c) resolved without an answer.
 	resolved := createSearchAsk(t, handler, issue.Key, "Repaint the orrery base?", "Yes", "No")
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+resolved+"/resolve", map[string]any{
 		"kind": "resolved", "reason": "The base stays original.",
@@ -168,10 +160,6 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 		t.Fatalf("resolve ask: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// (d) a legacy settlement retraction: answered, then rewritten to resolved with its answer
-	// left only in its ask.answered event, as the decisions step's catch-up states a retraction a
-	// release before wrote (asks.Recorded): on the ask's node, which every read of an answer reads,
-	// and on its row.
 	legacy := createSearchAsk(t, handler, issue.Key, "Plate the orrery arms?", "Silver", "Nickel")
 	legacyAnswer := answerSearchAsk(t, handler, legacy, map[string]any{
 		"selected": []string{"Silver"}, "text": "Silver, thinly.",
@@ -184,7 +172,6 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, database, legacy, retracted)
 
-	// (e) open.
 	open := createSearchAsk(t, handler, issue.Key, "Wind the orrery weekly?", "Yes", "No")
 
 	results := rawSearchResults(t, searchRequest(t, handler, "q=orrery&limit=50"))

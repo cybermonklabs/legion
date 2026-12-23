@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// auditedRead describes a read named by the index audit of 2026-10-25 or a thread page
-// statement: the relation it must search, the index that serves it, and the parameter types
-// and literals used to explain its prepared form.
 type auditedRead struct {
 	name       string
 	query      string
@@ -118,8 +115,6 @@ func TestTheAuditedReadsSearchTheirIndex(t *testing.T) {
 	}
 }
 
-// createAuditedAsk opens one ask on an owner and answers it when answered is set, so each table
-// the reads are planned over holds asks of both states.
 func createAuditedAsk(t *testing.T, handler http.Handler, target, question string, answered bool) {
 	t.Helper()
 	response := sessionRequest(t, handler, http.MethodPost, target, map[string]any{
@@ -140,14 +135,6 @@ func createAuditedAsk(t *testing.T, handler http.Handler, target, question strin
 	}
 }
 
-// newAuditedReadFixture is the issue and the document the reads are read for, in a project
-// big enough that each read reaches a few rows of a table holding many: that is the shape
-// production has, and the shape that decides a planner's choice between two indexes.
-//
-// It writes the rows the reads answer through the API, so each carries everything a writer
-// fills, and then the bulk the planner needs as SQL, which is the only part of the fixture no
-// read returns. It ends with `analyze`, without which the planner costs every index off the
-// same default estimate.
 func newAuditedReadFixture(t *testing.T) *store.Store {
 	t.Helper()
 	handler, database := newTestHandlerWithStore(t)

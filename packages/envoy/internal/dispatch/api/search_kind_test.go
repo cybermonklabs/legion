@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// seedKindSearchCorpus seeds one issue of its own project whose five indexed kinds all match the
-// one word "astrolabe": the issue by its title, its primary document by its spec, and a comment,
-// an ask and a message by their text. A query for that word therefore matches one row of every
-// kind, so a kind named in the request is told apart from the four rows it leaves out.
 func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title string) searchCorpus {
 	t.Helper()
 	issue := createInteractionIssue(t, handler, project, title, "The astrolabe measures altitude.\n")
@@ -42,7 +38,6 @@ func seedKindSearchCorpus(t *testing.T, handler http.Handler, project, title str
 	}
 }
 
-// kindOf is each kind's one row of seedKindSearchCorpus, by kind.
 func kindOf(corpus searchCorpus) map[string]string {
 	return map[string]string{
 		"issue":    corpus.issueKey,
@@ -53,7 +48,6 @@ func kindOf(corpus searchCorpus) map[string]string {
 	}
 }
 
-// resultKinds is the kind of each hit, in the order the page lists them.
 func resultKinds(results []displaymodel.SearchResult) []string {
 	kinds := make([]string, 0, len(results))
 	for _, result := range results {
@@ -62,10 +56,6 @@ func resultKinds(results []displaymodel.SearchResult) []string {
 	return kinds
 }
 
-// kindsPresent is the kinds a page holds, sorted. A test about which kinds a search ranks says
-// nothing about the order they come back in: every match is ranked on one list, by the rank fusion
-// of its BM25 and meaning lists at the present (searchBM25FusedSQL) and by one weighted score at a
-// cut (searchFusedSQL), so what leads is the best match and not the first kind.
 func kindsPresent(results []displaymodel.SearchResult) []string {
 	return slices.Sorted(slices.Values(resultKinds(results)))
 }

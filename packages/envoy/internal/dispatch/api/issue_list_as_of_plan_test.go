@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// writeListingPlanWorld writes project through the handler with two parents, a child of each, a
-// child moved from the first parent to the second and a child of the first closed, both before
-// the cut; takes the cut; and writes count issues of project and count of other straight into the
-// tables (cutBulk), each in trees of ten, each issue's one state before the cut. It answers the
-// cut and the template the bulk copied, for a caller that writes more.
 func writeListingPlanWorld(t *testing.T, handler http.Handler, database *store.Store, settle func(), project, other string, count int) (asof.Cut, cutBulkTemplate) {
 	t.Helper()
 	for _, key := range []string{project, other} {
@@ -41,9 +36,6 @@ func writeListingPlanWorld(t *testing.T, handler http.Handler, database *store.S
 	return cut, template
 }
 
-// writeListingPlanBulk writes count issues of project numbered from first straight into the tables
-// (cutBulk), in trees of ten, each blocked by the next, each issue's one state three hours before
-// cut.
 func writeListingPlanBulk(t *testing.T, database *store.Store, template cutBulkTemplate, cut asof.Cut, project string, first, count int) {
 	t.Helper()
 	cutBulk{project: project, first: first, count: count, title: `'A bulk issue ' || n`, states: []cutBulkState{{
@@ -51,15 +43,6 @@ func writeListingPlanBulk(t *testing.T, database *store.Store, template cutBulkT
 	}}}.write(t, database, template)
 }
 
-// atMostMains is R4's bound on one listing text at a cut: its shared blocks are at most main's
-// text's, with half a percent and ten blocks of room. Over a settled fixture the readings of
-// TestNoListingTextAtACutReadsMoreThanMains repeated across six runs, but readings of one plan do
-// vary between runs: the page's generic plan read 10,711 or 10,950 shared blocks before the noise
-// and 13,937 or 14,011 after it, main's generic plan 179,038 to 194,073 after it, and the page's
-// custom plan 485 to 627 before the noise (TestTheListingAtACutReadsBlocksInProportionToItsPage).
-// The room keeps a page that a vacuum leaves out of a visibility map from failing a text that
-// reads what main's reads, and is far less than the tenth more that an unpaged text reads with
-// the lateral (the control).
 func atMostMains(tb testing.TB, name string, head, main float64) {
 	tb.Helper()
 	if limit := main*1.005 + 10; head > limit {

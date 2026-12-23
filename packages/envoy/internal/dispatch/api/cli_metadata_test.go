@@ -71,12 +71,9 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("undeclared-input", func(t *testing.T) {
 		for _, test := range []struct {
-			// name identifies the declaration whose inputs the case reads.
-			name string
-			// change gives the command the input under test.
+			name   string
 			change func(*routeRow)
-			// fault is the diagnostic fragment, or empty for a valid input.
-			fault string
+			fault  string
 		}{
 			{"path", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partPath, "key"}, Item: true}} }, `path input "key"`},
 			{"query", func(r *routeRow) { r.CLI[0].Bind = []cliBind{{cliInput: cliInput{partQuery, "q"}, Flag: "--search"}} }, `query input "q"`},
@@ -138,11 +135,8 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 
 	t.Run("shared-path", func(t *testing.T) {
 		for _, test := range []struct {
-			// name identifies the kind of path conflict.
-			name string
-			// sameRow puts both bindings on one operation instead of two.
-			sameRow bool
-			// left and right are the selectors each binding states, if any.
+			name        string
+			sameRow     bool
 			left, right *cliVariant
 		}{
 			{"two-rows", false, nil, nil},
@@ -185,25 +179,19 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	})
 }
 
-// cliInputRow makes a valid binding on a JSON write. Each refusal test changes only the input
-// or binding fact it is checking, and the same write supplies the fixture's richest operation.
 func cliInputRow() routeRow {
 	return routeRow{
 		Method: http.MethodPatch, Pattern: "/comments/{id}", Shape: routeShape{Status: http.StatusNoContent},
 		Query: struct {
-			// Limit is the query key a binding can fix to a JSON number.
 			Limit int `query:"limit"`
 		}{},
 		Body: requestBody{Kind: bodyJSON, Type: struct {
-			// Body is a JSON member that may take the command's positional argument.
 			Body string `json:"body"`
 		}{}},
 		CLI: []cliBinding{{Path: "comment update", Examples: []string{"comment update first", "comment update second"}}},
 	}
 }
 
-// selectCLIArm gives a binding a fixed discriminator and one bound body member, so the test
-// can give the same member to the arm that declares it and to an arm that does not.
 func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	kind := bodyStateUnion
 	if name == "kind" {
@@ -215,7 +203,6 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	row.Body = requestBody{Kind: kind, Arms: map[string]any{
 		"open": struct{}{},
 		"closed": struct {
-			// Reason is declared on closed, not on the other arm.
 			Reason string `json:"reason"`
 		}{},
 	}}
@@ -223,9 +210,6 @@ func selectCLIArm(row *routeRow, in requestPart, name, value, member string) {
 	row.CLI[0].Bind = []cliBind{{cliInput: cliInput{partBody, member}, Flag: "--reason"}}
 }
 
-// mountedCLIFixtureRows mounts rows that give the emitter each extension shape, including an
-// undecoded route and both variants of one command. The paths match operations the TypeScript
-// test can annotate in the committed document.
 func mountedCLIFixtureRows() []apiRoute {
 	shape := routeShape{Status: http.StatusNoContent}
 	check := []dataCheck{{"author only", cliInput{partPath, "id"}, apicode.NotAuthor.Name()}}
@@ -273,8 +257,6 @@ func mountedCLIFixtureRows() []apiRoute {
 	return routes
 }
 
-// assertCLIFault requires one diagnostic for the given fault, naming every /api/v2 row involved,
-// or no fault when the command is valid. A /api/v1 mount is not a second command.
 func assertCLIFault(t *testing.T, routes []apiRoute, want string) {
 	t.Helper()
 	faults := validateCLIMetadata(routes)
@@ -310,12 +292,9 @@ func cliMemberOperations(t *testing.T, version apiVersion, routes []apiRoute) ma
 	return readCLIMemberOperations(t, version, raw, len(routes))
 }
 
-// readCLIMemberOperations keeps even operations with neither command extension, so absence is
-// distinguishable from null.
 func readCLIMemberOperations(t *testing.T, version apiVersion, raw []byte, routeCount int) map[string]map[string]json.RawMessage {
 	t.Helper()
 	var document struct {
-		// Paths holds each operation's wire fields, so the test can inspect arbitrary extensions.
 		Paths map[string]map[string]map[string]json.RawMessage `json:"paths"`
 	}
 	if err := json.Unmarshal(raw, &document); err != nil {
@@ -336,7 +315,6 @@ func readCLIMemberOperations(t *testing.T, version apiVersion, raw []byte, route
 	return operations
 }
 
-// assertCLIJSON compares extension values and member presence independently of JSON key order.
 func assertCLIJSON(t *testing.T, name string, got map[string]json.RawMessage, want []byte) {
 	t.Helper()
 	encoded, err := json.Marshal(got)
@@ -355,8 +333,6 @@ func assertCLIJSON(t *testing.T, name string, got map[string]json.RawMessage, wa
 	}
 }
 
-// cliMembersFixture writes or compares the emitter's extension bytes by operation. The
-// generator reads the committed file, so -update writes those bytes rather than the test's literals.
 func cliMembersFixture(t *testing.T, operations map[string]map[string]json.RawMessage) {
 	t.Helper()
 	path := filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-openapi-v2-cli-members.json")

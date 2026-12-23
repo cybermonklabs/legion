@@ -9,15 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// writtenRefusal is what a writer answered: its status and the body's code, with the body's bytes.
 type writtenRefusal struct {
 	status int
 	code   string
 	body   string
 }
 
-// writeUnder answers a request with write, through withAPIVersion(version) as the mount serves a
-// route, or with no version on the request at all for version 0.
 func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writtenRefusal {
 	t.Helper()
 	handler := write

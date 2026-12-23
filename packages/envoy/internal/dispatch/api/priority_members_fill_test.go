@@ -18,6 +18,8 @@ import (
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFill writes its error lines to.
 func TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "delete from priority_members_fill", "RunPriorityMembersFill", &store.PriorityMembersFill)
@@ -25,6 +27,8 @@ func TestRunPriorityMembersFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 
 // TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone verifies the same stop when the
 // priority_members_fill table itself is absent (SQLSTATE 42P01).
+//
+// If this test fails because it is brittle, delete it.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -39,6 +43,8 @@ func TestRunPriorityMembersFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFieldsFill writes its error lines to.
 func TestRunPriorityMembersFieldsFillStopsWhenItsProgressRowIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "delete from priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
@@ -49,14 +55,13 @@ func TestRunPriorityMembersFieldsFillStopsWhenItsProgressRowIsGone(t *testing.T)
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which RunPriorityMembersFieldsFill writes its error lines to.
 func TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone(t *testing.T) {
 	fillStopsWhenProgressGone(t, "drop table priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
 }
 
-// fillStopsWhenProgressGone removes a fill's progress with gone, runs the boot loop of pass, named
-// name (runUnleasedFill), on a fake clock, and fails the test unless the loop returns rather than
-// arming a retry, having logged exactly one error.
 func fillStopsWhenProgressGone(t *testing.T, gone, name string, pass *store.CursorFill) {
 	t.Helper()
 	ctx := context.Background()

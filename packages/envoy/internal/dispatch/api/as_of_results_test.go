@@ -33,11 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// pastResultsGitHub is the GitHub of TestPastTimeResultsWriteNothingAndAskGitHubNothing. The App
-// is installed on acme/widgets, whose default branch is main and which holds every commit asked
-// about. A commit's pull requests are none until the test names one (pulls); a compare answers
-// that main carries the commit; and every commit's check runs hold one passing run of
-// ciCheckRun. It counts every request, and while it is shut it fails the test on each one.
 type pastResultsGitHub struct {
 	t     *testing.T
 	shut  atomic.Bool
@@ -56,8 +51,6 @@ func (g *pastResultsGitHub) serve(mux *http.ServeMux) http.HandlerFunc {
 	}
 }
 
-// newPastResultsRig is the package's test server, holding an App key whose GitHub is a
-// pastResultsGitHub.
 func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -107,10 +100,6 @@ func newPastResultsRig(t *testing.T) (http.Handler, *pastResultsGitHub, *server)
 	return handler, github, served
 }
 
-// pastResultsChecks is the Verification document's two recorded checks: k1, which its pull request
-// heads answer, and k2, which the default branch answers, so the present read compares k2's
-// commit with the default branch and stores that branch's answer (branch_commits). An after-merge
-// check is compared with a merged pull request alone, which this issue has none of.
 const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" negative_control=\"Break it and watch it fail.\"}\n" +
 	"The server records a result against a check.\n" +
 	":::\n\n" +
@@ -143,8 +132,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		}
 	}
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	// The pull request opens at the first result's commit after the record, and nothing tells
-	// Dispatch: no row heads the commit, and the present read asks GitHub.
 	github.mu.Lock()
 	github.pulls = openPullAt(91, issue.Key)
 	github.mu.Unlock()
@@ -216,7 +203,6 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Errorf("the read at the cut asked GitHub %d times, want none", more)
 	}
 
-	// The control: the present read on the same state asks GitHub and stores what it learns.
 	github.shut.Store(false)
 	if present := read(results); present.Code != http.StatusOK {
 		t.Fatalf("the present read: status=%d body=%s", present.Code, present.Body.String())
@@ -268,8 +254,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	}
 
 	results := owner + "/results"
-	// wordsMoved is check_words_moved of each result of k1 in read, by the result's id: "absent"
-	// where the read leaves it out.
 	wordsMoved := func(t *testing.T, read issueResults) map[string]string {
 		t.Helper()
 		moved := map[string]string{}
@@ -285,9 +269,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 		return map[string]string{earlier.ID: moved, later.ID: moved}
 	}
 	takeCut := func() asof.Cut { return settledResultsCut(t, database, served) }
-	// requireLeftOut fails unless the read of the results at cut holds check k1 with both passes,
-	// leaves out its version and its sha256 and whether the words of each pass moved, and names
-	// each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string, cut asof.Cut) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, results, cut)
@@ -316,7 +297,6 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	}
 	reworded := takeCut()
 	requireLeftOut(t, "at a cut after the rewording", reworded)
-	// The block index holds the rewording's version now.
 	requireLeftOut(t, "at the cut after the respelling, read after the rewording", respelled)
 }
 
@@ -353,9 +333,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	}
 	cut := settledResultsCut(t, database, served)
 
-	// requireLeftOut fails unless the read at the cut holds check k3 and check k1 with its pass,
-	// leaves out the version and the sha256 of both and whether the words of the pass moved, and
-	// names each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, owner+"/results", cut)
@@ -366,12 +343,8 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 		requireTheDigestLeftOut(t, when, checks["k3"], absent)
 	}
 
-	// The block index holds the version at the cut under the digest the read then gave.
 	requireLeftOut(t, "before the re-index")
 
-	// The re-index in place: the document is owed its block index, and the reconciliation indexes
-	// the live text, in this build's spelling, at the same version. The test server runs no
-	// reconciliation loop, so the document stays owed until the reconciliation below.
 	if _, err := database.Pool.Exec(t.Context(), `update document_block_versions set version = null where artifact_id = $1`, document); err != nil {
 		t.Fatalf("owe the document its block index: %v", err)
 	}
@@ -400,8 +373,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 
 	requireLeftOut(t, "after the re-index")
 
-	// A later version, which rewords k3 alone: the block index holds it now, and check k1 keeps
-	// its changed version under the digest the re-index moved.
 	later := uploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(respelledCheck, "A sibling check nobody reworded.", "A sibling check, reworded.", 1))
 	requireIndexedAt(t, database, document, later.Version.Number)
@@ -412,11 +383,6 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	requireLeftOut(t, "once the block index holds a later version")
 }
 
-// indexedAfterTheCutBlockBound is the block bound of the server of
-// TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut (Deps.DeferBlockIndexBlocks):
-// well above the blocks of pastResultsChecks, so its first upload is indexed by its own write. A
-// bullet list of as many items is one block more than the bound, the list and each item's
-// paragraph, so a version that adds that list holds more blocks than the bound.
 const indexedAfterTheCutBlockBound = 20
 
 // TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut: a version of the Verification
@@ -443,8 +409,6 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	}
 	pass := decodeBody[recordedResult](t, recorded).Result
 
-	// Version N rewords k1, and its list takes it past the server's block bound, so its write
-	// leaves its block index owed to the reconciliation.
 	reworded := strings.Replace(pastResultsChecks, "The server records a result against a check.",
 		"The server records a result against a check, reworded.", 1)
 	number := uploadDocument(t, handler, owner, "verification.md",
@@ -454,9 +418,6 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	}
 	cut := settledResultsCut(t, database, served)
 
-	// requireLeftOut fails unless the read at the cut holds check k2 and check k1 with its pass,
-	// leaves out the version and the sha256 of both and whether the words of the pass moved, and
-	// names each in Dispatch-As-Of-Absent.
 	requireLeftOut := func(t *testing.T, when string) {
 		t.Helper()
 		checks, absent := readChecksAtTheCut(t, handler, owner+"/results", cut)
@@ -478,17 +439,12 @@ func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T)
 	requireLeftOut(t, fmt.Sprintf("after the reconciliation indexed version %d", number))
 }
 
-// checkReadAtTheCut is one check of a read of the results at a cut: its place in the answer, its
-// members as the answer's JSON gives them, and the members of each of its results.
 type checkReadAtTheCut struct {
 	place   string
 	members map[string]any
 	results []map[string]any
 }
 
-// readChecksAtTheCut reads results, the results route of an issue, at cut as alice: each check of
-// the answer as its JSON gives it, by block id, and the answer's Dispatch-As-Of-Absent. It fails
-// the test unless the answer is 200 and names the cut.
 func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]checkReadAtTheCut, string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, withAsOf(t, results, cut), nil, "alice")
@@ -516,9 +472,6 @@ func readChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut 
 	return checks, response.Header().Get(contracts.DispatchAsOfAbsentHeader)
 }
 
-// requireTheDigestLeftOut fails unless check, of a read of the results at a cut whose
-// Dispatch-As-Of-Absent is absent, leaves out its version, its sha256 and whether the words of
-// each of its results moved, as its JSON gives it, and names each at its place.
 func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut, absent string) {
 	t.Helper()
 	if check.place == "" {
@@ -548,8 +501,6 @@ func requireTheDigestLeftOut(t *testing.T, when string, check checkReadAtTheCut,
 	}
 }
 
-// settlePendingDocuments triggers every settlement the database still owes through the document
-// service's SettleNow hook and waits until doc_settlements_pending holds no row.
 func settlePendingDocuments(t *testing.T, database *store.Store, served *server) {
 	t.Helper()
 	documents, ok := served.deps.Docs.(*docs.Service)
@@ -569,7 +520,6 @@ func settlePendingDocuments(t *testing.T, database *store.Store, served *server)
 	})
 }
 
-// pendingSettlementIDs returns the artifact ids currently listed in doc_settlements_pending.
 func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text from doc_settlements_pending order by artifact_id`)
@@ -583,10 +533,6 @@ func pendingSettlementIDs(t *testing.T, database *store.Store) []string {
 	return ids
 }
 
-// settledResultsCut triggers any pending document settlements and waits for them to commit, waits
-// for the server's detached work and the event horizon (settleServed), reads a cut from the
-// database and waits until the database's clock has passed it so a later write stands strictly
-// after the cut.
 func settledResultsCut(t *testing.T, database *store.Store, served *server) asof.Cut {
 	t.Helper()
 	settlePendingDocuments(t, database, served)

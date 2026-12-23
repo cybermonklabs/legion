@@ -52,8 +52,6 @@ func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 			t.Fatalf("round %d: answer: status=%d body=%s", round, answer.Code, answer.Body.String())
 		}
 
-		// The event sequence is allocated under the owner row both writers hold to commit, so
-		// it is their commit order. The reply's turn has to agree with the side it committed on.
 		var replyFirst bool
 		var turn *string
 		if err := database.Pool.QueryRow(context.Background(), `

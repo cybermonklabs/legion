@@ -24,35 +24,17 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// backlogMoveIndex is the partial index on events (issue_key, seq) whose predicate is the lateral's
-// own conditions on the event: its type issue.updated, its changed list naming status, and its
-// status backlog or icebox.
 const backlogMoveIndex = "events_backlog_moves"
 
-// dropBacklogMoveIndex drops backlogMoveIndex in a reading's transaction, which is rolled back: the
-// setup of a reading on the schema of main, and the first statement of each control that builds
-// another index under its name (backlogMoveSchemas).
 const dropBacklogMoveIndex = "drop index " + backlogMoveIndex
 
-// backlogMoveProject is the one project of the corpus (seedBacklogMoveCorpus), and the project the
-// listing names.
 const backlogMoveProject = "BACK"
 
-// The two priorities of the corpus: one stated on a root whose children stand in backlog or
-// icebox, so that work advances it by inheritance, and one stated on each issue in backlog or
-// icebox of its own. The second fault lists an issue that states a priority no issue above it
-// carries (priorityBacklogTerms), so of the root's children in backlog or icebox it lists only the
-// one that states the second priority as well; the listing reads the move of every one of them.
 const (
 	backlogMoveFleetPriority = "backlog-the-fleet"
 	backlogMoveOwnPriority   = "backlog-on-its-own"
 )
 
-// The shape of the corpus. Each issue that was moved through backlog and icebox holds
-// backlogMoveEventsFrom to backlogMoveEventsFrom+backlogMoveEventsSpan-1 events, several hundred,
-// so that without the partial index the planner reads all of the events of an issue in backlog or
-// icebox and sorts them rather than walk them back from the newest. Beside those issues stand
-// backlogMoveBystanders issues in flight that advance no priority, each with 20 to 60 events.
 const (
 	backlogMoveEventsFrom     = 300
 	backlogMoveEventsSpan     = 200
@@ -62,57 +44,27 @@ const (
 	backlogMoveBystanders     = 120
 )
 
-// backlogMoveMover is the actor of the last move of every issue of the corpus, and seededWriter,
-// alice, is the actor of every other event; the two logins are theirs. A read that answered a move
-// older than the last move of an issue in backlog or icebox would answer the wrong actor as well as
-// the wrong time.
 const (
 	backlogMoveMover      = `{"kind":"user","id":"bob"}`
 	backlogMoveMoverLogin = "bob"
 	backlogMoveOtherLogin = "alice"
 )
 
-// backlogMoveElsewhere are the statuses that are neither backlog nor icebox that the moves before
-// an issue's last move go to: work waiting and in flight.
 var backlogMoveElsewhere = []string{"triage", "todo", "in_progress", "needs_review"}
 
-// backlogMoveStatuses are the statuses the moves before an issue's last move go to: those of
-// backlogMoveElsewhere, and backlog and icebox where the history moves through them.
 var backlogMoveStatuses = slices.Concat(backlogMoveElsewhere, []string{"backlog", "icebox"})
 
-// backlogMove is the move into `backlog` or `icebox` that an issue's events record last: the event
-// the lateral answers, by its time and the login of its actor.
 type backlogMove struct {
 	at    time.Time
 	login string
 }
 
-// backlogMoveHistory is how the events of one issue of the corpus run.
 type backlogMoveHistory struct {
-	// events is how many events the issue holds.
-	events int
-	// backlogBefore puts four moves into and out of backlog and icebox before the last move, and
-	// lets the moves at random go to them too.
+	events        int
 	backlogBefore bool
-	// recorded is whether an event records the last move, into the status the issue stands in.
-	// Where it is false, the status was written with no event, as the status of an issue put in
-	// backlog before Dispatch recorded its moves was.
-	recorded bool
+	recorded      bool
 }
 
-// write writes the events of the issue key, which stands in status, in rows of
-// seededEventColumns, one minute apart from start. The first is the issue's creation, in triage.
-// The last move, into status, comes 10 to 49 events before the end (fewer in a short history), so
-// the issue's newest move is not its newest event. Before it, where backlogBefore holds, four moves
-// go into and out of backlog and icebox (into backlog, out to todo, into icebox, out to
-// in_progress), and about one event in twelve moves the issue to another status at random. Of the
-// other events, about one in seven is an issue.updated that changes the title: its payload names
-// the status the issue stands in, as every issue.updated payload names it, and its changed list
-// does not name status. The rest are comments. Every move but the last is alice's, and the last
-// is bob's.
-//
-// It answers the rows and the newest move into backlog or icebox that they record, which is the
-// event the lateral answers, or nil where no event records one.
 func (h backlogMoveHistory) write(t testing.TB, random *rand.Rand, key, status string, start time.Time) ([][]any, *backlogMove) {
 	t.Helper()
 	actorColumn := slices.Index(seededEventColumns, "actor")
@@ -161,12 +113,9 @@ func (h backlogMoveHistory) write(t testing.TB, random *rand.Rand, key, status s
 			}
 			move(seq, status, true, changed...)
 		case seq == last:
-			// The status is written with no event, and this event is a comment.
 			current = status
 			add(seq, "comment.created", `{}`, false)
 		case seq == last-1 && current == status:
-			// The last move changes the status, so the one before it leaves the status the
-			// issue will be moved back into.
 			away := "triage"
 			if status == away {
 				away = "todo"
@@ -177,8 +126,6 @@ func (h backlogMoveHistory) write(t testing.TB, random *rand.Rand, key, status s
 			if !isForced {
 				to = pool[random.IntN(len(pool))]
 			}
-			// A write that leaves the status as it stands moves nothing, and this event is a
-			// comment.
 			if to == current {
 				add(seq, "comment.created", `{}`, false)
 				continue
@@ -193,10 +140,6 @@ func (h backlogMoveHistory) write(t testing.TB, random *rand.Rand, key, status s
 	return rows, newest
 }
 
-// backlogMoveCorpus is what seedBacklogMoveCorpus wrote: its store, the live priorities it holds,
-// the status each issue stands in, the newest move into backlog or icebox each issue's events
-// record (no entry for an issue whose events record none), the rows of the second fault, and the
-// issue among them whose events record no move.
 type backlogMoveCorpus struct {
 	database   *store.Store
 	priorities []string
@@ -206,31 +149,6 @@ type backlogMoveCorpus struct {
 	unrecorded string
 }
 
-// seedBacklogMoveCorpus writes the corpus the backlog move is planned and compared over, in bulk
-// (priority_fixture_test.go), in one project:
-//
-//   - a root in todo that states backlogMoveFleetPriority, with backlogMoveFleetInBacklog children
-//     in icebox and backlog by turns, the first of which also states backlogMoveOwnPriority, and
-//     two children moved through backlog and icebox that stand in todo and in_progress now;
-//   - backlogMoveOwnInBacklog issues in icebox and backlog by turns, each stating
-//     backlogMoveOwnPriority, and one more stating it that was moved through backlog and icebox
-//     and stands in needs_review now;
-//   - one issue that states backlogMoveOwnPriority and stands in backlog, whose status was written
-//     with no event, so no event of it records a move into backlog or icebox, although its title
-//     edits after that name backlog as its status;
-//   - backlogMoveUnplacedCount issues in icebox and backlog by turns that advance no priority,
-//     which the listing reads the move of and the second fault does not list;
-//   - backlogMoveBystanders issues in triage, todo, in_progress and needs_review by turns that
-//     advance no priority and were never in backlog or icebox.
-//
-// Each issue's events start a day after the previous issue's, so no two moves have the same time
-// and the second fault's order, newest move first, is one order. The random source has a fixed
-// seed, so every run writes the same rows. The second fault lists 10 rows: the root's first child
-// in backlog or icebox, which states backlogMoveOwnPriority, which the root does not carry, the
-// backlogMoveOwnInBacklog issues and the issue whose status was written with no event. The root's
-// other children in backlog or icebox only inherit backlogMoveFleetPriority, so the fault leaves
-// them out, and the listing reads their moves. That is fewer than the 50 the fault cuts its list
-// at, so it lists every row it counts.
 func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 	t.Helper()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -313,8 +231,6 @@ func seedBacklogMoveCorpus(t *testing.T) backlogMoveCorpus {
 	return corpus
 }
 
-// standingInBacklog is how many issues of the corpus the listing reads the move of: every issue
-// that stands in backlog or icebox, whatever it advances.
 func (c backlogMoveCorpus) standingInBacklog() int {
 	listed := 0
 	for _, status := range c.statuses {
@@ -325,21 +241,11 @@ func (c backlogMoveCorpus) standingInBacklog() int {
 	return listed
 }
 
-// projectListingArguments are the arguments the listing route binds for
-// `?project=<project>&moved=<moved>` (listIssues): no filter but the project, the gate of the
-// move read ($14) moved, `own` ($15) false, and the two strings of the label filter's map ($16,
-// $17) empty, as labelFoldMap answers them for a request that names no label. The three times it
-// names none of, updated_since and the closed window's two ends, are typed nils: pgx sends one as
-// null, as it sends an untyped nil, and benchtime.PreparedArguments writes one as a timestamptz
-// null.
 func projectListingArguments(project string, moved bool) []any {
 	return []any{project, []string{}, "", (*time.Time)(nil), []string{}, false, []int16{}, false,
 		(*time.Time)(nil), (*time.Time)(nil), []string{}, false, false, moved, false, "", ""}
 }
 
-// backlogMoveSchemas are the index under the name events_backlog_moves that each reading runs
-// with: the migration's own, and the three a control runs with. Each is made by statements that
-// the reading's transaction runs before its EXPLAIN, and the transaction is rolled back after it.
 var backlogMoveSchemas = []struct {
 	name    string
 	setup   []string
@@ -442,10 +348,6 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 	}
 }
 
-// describeBacklogMoveRead names node, a read of events, as EXPLAIN's text names it: its type, its
-// direction where it reads an index backwards (an Index Scan reads an issue's entries of the index
-// newest first only where it is Backward), its index and its relation. A Bitmap Heap Scan names no
-// index, so the indexes of the bitmap it reads its rows through follow it.
 func describeBacklogMoveRead(node analyzedNode) string {
 	described := node.NodeType
 	if node.ScanDirection == "Backward" {
@@ -471,15 +373,11 @@ func describeBacklogMoveRead(node analyzedNode) string {
 	return described
 }
 
-// backlogMoveRead is one read of events in a plan, with the type of the node it runs under: the
-// first node above it that is not a Result. The listing's gate on the read is a one-time filter,
-// which a Result between the lateral's Limit and its scan tests.
 type backlogMoveRead struct {
 	node  analyzedNode
 	under string
 }
 
-// backlogMoveReads is every node of plan that reads events, each with the node it runs under.
 func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	t.Helper()
 	var root analyzedNode
@@ -503,19 +401,6 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	return reads
 }
 
-// requireBacklogMoveThroughItsIndex holds plan, an analyzed plan of a statement that splices
-// backlogMoveLateral, to reading, for each row in backlog or icebox, one walk back through
-// backlogMoveIndex that reads the issue's newest move and no other event. Every read of events is
-// an Index Scan Backward of backlogMoveIndex whose Index Cond names issue_key, the index's first
-// key column (IndexKeys.RequireIndexKeyed), and that runs right under the lateral's Limit, so it
-// stops at the first entry it reads. It carries no Filter: the index's predicate is the lateral's
-// every condition on the event, so every entry it reads is a move the lateral wants. Each time it
-// runs it answers at most one row, and neither its Filter nor a recheck removes any row: it reads
-// one event for an issue whose events record a move, and none for one whose events record none.
-// The reads of events run reads times in all, once for each row in backlog or icebox the statement
-// reads the move of, and at least once, so a plan that read no event shows nothing. Each failure
-// names subject and prints the plan through t.Errorf, which is what a control reads
-// (explaintest.RequireControlFails).
 func requireBacklogMoveThroughItsIndex(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, reads int) {
 	t.Helper()
 	keys.RequireIndexKeyed(t, plan, backlogMoveIndex, subject, explaintest.CondRequired)
@@ -550,10 +435,6 @@ func requireBacklogMoveThroughItsIndex(t testing.TB, keys *explaintest.IndexKeys
 	}
 }
 
-// backlogMoveAnswer is what the two statements answer over the corpus: the second fault's count,
-// its counts by priority and its rows, as readPriorities resolves them (priorityFault.resolve),
-// and the listing's rows as the route resolves them (issueSummaryRow), each with its two cells of
-// the move.
 type backlogMoveAnswer struct {
 	Count      int                         `json:"count"`
 	ByPriority map[string]int              `json:"by_priority"`
@@ -561,9 +442,6 @@ type backlogMoveAnswer struct {
 	Listing    []displaymodel.IssueSummary `json:"listing"`
 }
 
-// backlogMoveAnswers runs the priorities read's statement (priorityReadQuery), with the arguments
-// readPriorities binds for priorities and no project, for its second fault, and the listing with
-// `?project=BACK&moved=true`, in one transaction after setup, and rolls the transaction back.
 func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup []string) backlogMoveAnswer {
 	t.Helper()
 	ctx := context.Background()
@@ -605,9 +483,6 @@ func backlogMoveAnswers(t *testing.T, database *store.Store, priorities, setup [
 	return answer
 }
 
-// requireBacklogMoveCells holds the two cells of the move that read answers for key to the move
-// the corpus wrote, want: its time and its actor, or neither where want is nil. It answers whether
-// the cells hold a move.
 func requireBacklogMoveCells(t *testing.T, read, key string, want *backlogMove, at *time.Time, by *model.Actor) bool {
 	t.Helper()
 	if want == nil {

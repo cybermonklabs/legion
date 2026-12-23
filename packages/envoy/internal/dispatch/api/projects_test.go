@@ -56,8 +56,6 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a person's own project = %#v, want it defaulting to alice", created)
 	}
 
-	// A personal token proves no session of its own, so the call names one in actor; the person
-	// it acts for is the token's owner, which is the second step the create falls through to.
 	acting := agentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": "ACTS", "name": "Acts for bob", "actor": sessionActor(),
 	}, personalTokenOwnedBy(t, database, "bob"))
@@ -84,10 +82,6 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("a create naming a login nobody has signed in with: status=%d body=%s, want 400 ASSIGNEE_NOT_ALLOWED", unknown.Code, unknown.Body.String())
 	}
 
-	// The person a credential acts for is held to the check a named login is: a broker-issued
-	// token's owner comes from the broker rather than from the people table, so a derived login
-	// nobody has signed in with is refused, never stored as the default. A personal token owned
-	// by somebody who has never signed in stands in for it here.
 	unseen := agentRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": "UNSEEN", "name": "Acts for mallory", "actor": sessionActor(),
 	}, personalTokenOwnedBy(t, database, "mallory"))
@@ -118,7 +112,6 @@ func TestEveryProjectNamesAPerson(t *testing.T) {
 		t.Fatalf("stored default = %q, want bob: a refused clear writes nothing", stored)
 	}
 
-	// And under every route, the column itself: a project with no default is not storable.
 	_, err := database.Pool.Exec(context.Background(),
 		`insert into projects (key, name) values ('DIRECT', 'Written straight to the table')`)
 	if err == nil {
@@ -266,10 +259,6 @@ func TestAnInvalidProjectIsRefusedForABearerAndAPerson(t *testing.T) {
 		{"Braille pattern blanks", "AGENT", "\u2800\u2800"},
 		{"a bare combining mark and a variation selector", "AGENT", "\u0301\ufe0f"},
 		{"a spacing combining mark alone", "AGENT", "\u093e"},
-		// Characters that stay invisible however new the reader's Unicode is: a reserved
-		// default-ignorable (U+2065, U+FFF0, U+E0000-U+E0FFF) renders as nothing, and a
-		// noncharacter is never assigned. U+E0080 is unassigned; the language tag U+E0001 beside
-		// it is an assigned format character.
 		{"a reserved default-ignorable in the general punctuation block", "AGENT", "\u2065"},
 		{"a reserved default-ignorable before the specials", "AGENT", "\ufff0"},
 		{"a reserved default-ignorable in the tag block", "AGENT", "\U000E0080"},
@@ -313,13 +302,9 @@ func TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson(t *testi
 		"한국 팀",
 		"cafe\u0301",
 		"Cafe\u0301",
-		// Scripts whose names lean on combining marks and conjoining letters: Devanagari, Thai
-		// with a tone mark, and a Hangul syllable written as its conjoining jamo.
 		"नमस्ते",
 		"น้ำ",
 		"\u1112\u1161\u11ab",
-		// A character from a recent Unicode release (U+1FAE9, Unicode 16, sent by phones now): a
-		// reader's device draws it, so it is not "no visible character".
 		"🫩",
 		"Team 🫩",
 	} {
@@ -381,7 +366,6 @@ func TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson(t *testing.T) {
 	}{
 		{"bearer", "CAPB", func(body map[string]any) *httptest.ResponseRecorder {
 			body["actor"] = sessionActor()
-			// The session acts for nobody, so it names the person the project defaults to.
 			body["default_assignee"] = "alice"
 			return sessionRequest(t, handler, http.MethodPost, "/api/v1/projects", body)
 		}},
@@ -475,8 +459,6 @@ func TestProjectAndSettingsMutationsAppendLiveEvents(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate settings events: %v", err)
 	}
-	// The default-repository write is a project.updated by a person, which wakes the project's
-	// readers as every person's write does (events.Broker.Notify).
 	want := []persistedEvent{
 		{Type: "project.created", Project: "CORE"},
 		{Type: "project.updated", Project: "CORE", Notify: true},

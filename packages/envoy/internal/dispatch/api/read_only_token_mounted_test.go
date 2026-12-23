@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// documentProcessOf is the host name documents names its process by (docs.ProcessHeader), read
-// off an answer the document service writes itself, with no layer of the API's in front of it. It
-// fails the test when the service names none, since an answer that names none could then not be
-// told from one that names it.
 func documentProcessOf(t *testing.T, documents docs.API) string {
 	t.Helper()
 	served, ok := documents.(http.Handler)

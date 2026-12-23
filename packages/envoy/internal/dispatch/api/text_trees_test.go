@@ -16,24 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// requireStoredTree fails unless the table holds the display tree of text, in the latest mode a
-// read of any stored text but a body serves, as the bytes pmdoc.DisplayJSON answers: what the
-// write stored is what a read would have built, so a read after a restart serves it in place of
-// reading the markdown again.
 func requireStoredTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
 	requireStoredTreeIn(t, database, pmdoc.DisplayLatest, what, text)
 }
 
-// requireStoredBodyTree is requireStoredTree for a body - a comment's, a message's, a broadcast's
-// or a reply's - which every write stores, and every read serves, in the body mode.
 func requireStoredBodyTree(t *testing.T, database *store.Store, what, text string) {
 	t.Helper()
 	requireStoredTreeIn(t, database, pmdoc.DisplayBody, what, text)
 }
 
-// requireStoredTreeIn is requireStoredTree in mode. It asks once the stores of trees the servers on
-// database hand their background work have run (storedTreeIn).
 func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.DisplayMode, what, text string) {
 	t.Helper()
 	if text == "" {
@@ -136,13 +128,9 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 		reworded := decodeBody[model.Ask](t, edited)
 		requireStoredTree(t, database, "an edited ask's question", reworded.Question)
 		requireStoredTree(t, database, "an edited ask option's label", reworded.Options[0].Label)
-		// The question and options the edit replaced hold no row of their own, and every read of
-		// the ask's history is shown them.
 		requireStoredTree(t, database, "the question an ask edit replaced", askQuestion)
 		requireStoredTree(t, database, "the option label an ask edit replaced", optionLabel)
 
-		// The answer names the wording it was given, as a person's browser does: an ask edited
-		// since the reader read it is refused (ASK_EDITED).
 		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 			"selected": []string{reworded.Options[0].Label}, "text": answerText,
 			"expected_edited_at": reworded.EditedAt,
@@ -186,8 +174,6 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "DTREES", "Document display trees", unshownText("# Spec\n\nThe **plan** is written here.\n"))
 	target := "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"
-	// firstReadStores fails unless markdown has no stored tree before a display read of target,
-	// and has the tree that read answered after it.
 	firstReadStores := func(t *testing.T, what, target, markdown string) {
 		t.Helper()
 		if _, held := storedTreeIn(t, database, pmdoc.DisplayLatest, markdown); held {
@@ -198,7 +184,6 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	}
 
 	t.Run("a new issue's spec and a named version over it", func(t *testing.T) {
-		// The named version holds the spec's markdown again, so neither write may have stored it.
 		named := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
 			map[string]string{"summary": "the plan as it stands"}, "alice")
 		if named.Code != http.StatusCreated {
@@ -275,7 +260,6 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 			"previous_answer": map[string]string{"text": answer},
 		},
 	}})
-	// The store runs on the server's background work (storeTreesDetached).
 	served.detached.Wait()
 	for what, text := range map[string]string{
 		"the question an event carries":         question,
@@ -307,7 +291,6 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	if stored := decodeBody[model.Comment](t, created).Body; stored != body {
 		t.Errorf("the comment stored %q, want %q", stored, body)
 	}
-	// And the read answers the tree all the same, built from the markdown as it always was.
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
 }
 
@@ -324,8 +307,6 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "HELD", "Trees stored behind their writes", "# Spec\n\nWritten here.\n")
 	ask := createChangeableAsk(t, handler, issue.Key)
-	// The setup's own stores have run before the stores are held, and the hold is set before the
-	// first request it holds.
 	awaitQuietDatabase(t, database, false)
 	release := make(chan struct{})
 	releaseStores := sync.OnceFunc(func() { close(release) })

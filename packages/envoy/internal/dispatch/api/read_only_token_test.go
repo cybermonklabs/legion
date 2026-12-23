@@ -43,9 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// readOnlyProbePath is routeProbePath with every wildcard it leaves filled too - a test hook's
-// {point} - so every row of the table with its test hooks in is reached at a path its own
-// pattern matches rather than at a literal brace.
 func readOnlyProbePath(pattern string) string {
 	path := routeProbePath(pattern)
 	for _, name := range patternWildcards(pattern) {
@@ -55,13 +52,8 @@ func readOnlyProbePath(pattern string) string {
 	return path
 }
 
-// readOnlyProbeKey is the Idempotency-Key every probe below carries: a well-formed one, so a row
-// that reached its keyed layer would claim it rather than refuse it.
 const readOnlyProbeKey = "read-only-probe"
 
-// presenting is the request token's holder sends Dispatch for method and path: a personal token
-// as a bearer, as its agent presents one, and any other token under the DPoP scheme with a fresh
-// proof of caller's key for that method and target.
 func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, method, path string, body any) *http.Request {
 	t.Helper()
 	if token.personal {
@@ -70,9 +62,6 @@ func (token readOnlyWalkToken) presenting(t *testing.T, caller *brokerCaller, me
 	return caller.presenting(t, method, path, token.token, body)
 }
 
-// probe is the request token's holder sends route when it walks the table: the probe path and
-// body (readOnlyProbePath, routeProbeBody) and a valid Idempotency-Key, presented as the token is
-// (presenting).
 func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route apiRoute) *http.Request {
 	t.Helper()
 	request := token.presenting(t, caller, route.Method, readOnlyProbePath(route.Pattern), json.RawMessage(routeProbeBody(route)))
@@ -82,19 +71,12 @@ func (token readOnlyWalkToken) probe(t *testing.T, caller *brokerCaller, route a
 
 var readWalkScopeCode = apicode.OAuthScopeRequired.Name()
 
-// gateRefusalOf is the code and message response carries, and empty for an answer that is no
-// refusal: a walk reads every row's answer, a list or a text among them, so it never fails on the
-// shape.
 func gateRefusalOf(response *httptest.ResponseRecorder) refusalAnswer {
 	var refusal refusalAnswer
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 	return refusal
 }
 
-// notTheGatesRefusal says how response differs from the limited-token gate's refusal coded code, and
-// is empty when it is that refusal: 403 with that code and no WWW-Authenticate challenge, since no
-// scope makes the route the token's to call. AS_OF_TOKEN_NOT_SERVED names cut, the cut the token
-// carries.
 func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) string {
 	refusal := gateRefusalOf(response)
 	switch {
@@ -108,16 +90,10 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
-// readOnlyTable is the table register mounts with its test hooks in: every row a read-only token
-// could be sent to on a server that serves the hooks, which is the most rows any server mounts.
 func readOnlyTable() []apiRoute {
 	return (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 }
 
-// readOnlyWalkToken is one read-only token the walks below send: what a failure calls it, the
-// token, the cut it carries (empty for none), the credential Dispatch makes of it, and whether it
-// is a personal token, which its agent presents as a bearer, rather than one the stub broker
-// answers for, which its holder presents under DPoP (presenting).
 type readOnlyWalkToken struct {
 	name       string
 	token      string
@@ -126,14 +102,6 @@ type readOnlyWalkToken struct {
 	personal   bool
 }
 
-// readOnlyWalkTokens is every kind of read-only token Dispatch serves. The broker's, each said to
-// the rig's stub broker for caller's key: the read entry's token (the project scope none beside
-// the scope read), a token narrowed from each kind of trade the broker narrows, and among them the
-// machine login's narrowed token with a cut, as the golden file the broker's own test holds its
-// answers to (ciphertokentest.NarrowedAnswers). And a person's, minted on the rig's own store: a
-// read-only personal token of each set such a token may hold (readOnlyPersonalTokens). Each is
-// held to be a credential Dispatch reads as read-only, carrying the very cut its answer names,
-// and at least one to carry a cut, so a walk over them cannot pass for want of either.
 func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller) []readOnlyWalkToken {
 	t.Helper()
 	answers := map[string]ciphertoken.Introspection{"the read entry's token": readOnlyToken(caller.jkt)}
@@ -172,9 +140,6 @@ func readOnlyWalkTokens(t *testing.T, rig *brokerTokenRig, caller *brokerCaller)
 	return append(tokens, readOnlyPersonalTokens(t, rig)...)
 }
 
-// readOnlyPersonalTokenSets is every set of scopes a read-only personal token may hold, read alone
-// and read beside person (agent_read_tokens' own check), each with what a failure calls its token
-// and the scopes whoami names for it.
 var readOnlyPersonalTokenSets = []struct {
 	name           string
 	scopes, whoami []string
@@ -183,11 +148,6 @@ var readOnlyPersonalTokenSets = []struct {
 	{"the read-only personal token holding read and person", []string{model.ScopeRead, model.ScopePerson}, []string{model.ScopePerson, model.ScopeRead}},
 }
 
-// readOnlyPersonalTokens mints one read-only personal token of brokerTestPerson's for each set of
-// readOnlyPersonalTokenSets, in that order, through the route a person mints one on, and holds
-// each to be a credential Dispatch reads as read-only (personalTokenActor): no cut, the person
-// scope exactly where the set holds it, and never read among its scopes, since read marks the
-// credential and is no scope a route can require.
 func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkToken {
 	t.Helper()
 	tokens := make([]readOnlyWalkToken, 0, len(readOnlyPersonalTokenSets))
@@ -209,17 +169,6 @@ func readOnlyPersonalTokens(t *testing.T, rig *brokerTokenRig) []readOnlyWalkTok
 	return tokens
 }
 
-// readOnlyAnswer is the refusal the gate, or the row's own scopes, answer token on route, and
-// empty where the row's handler runs. Caller-introspection routes skip the read-class and cut
-// refusals. Elsewhere, every row that is not a read, every write among them, answers
-// READ_ONLY_TOKEN. For a token with a cut, a read other than GET /api/v1/whoami, GET /api/v2/me,
-// a read of several records or a route of kind answers returns AS_OF_TOKEN_NOT_SERVED. A read
-// whose scopes the token's credential does not hold returns OAUTH_SCOPE_REQUIRED. This includes the scopes of each
-// authority rule that holds, as gateV2Authorities holds it (holdsFor), for the probe
-// as the decoder reads it, which names no query key and no body member a read takes, so a rule
-// that holds for a key's absence (a list form that names no slug) holds for it. The class and the
-// kind are read from the declarations (declaredClass) and not from the mounted route, so a table
-// routes() or mountRow built wrong fails the walks rather than agreeing with the gate.
 func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
@@ -256,11 +205,6 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	return ""
 }
 
-// declaredClass is the read class the declarations state for a mounted route: a route file's Read,
-// at its /api/v1 pattern and, for a test hook, at its /api/v2/_test one too, and for a routeRow's
-// mount the Read of that row as its row file builds it (declaredRowReads), never the mount's own
-// copy, which is what mountRow wrote and the gates read. The zero entry, which classes nothing, is
-// a route none states.
 func declaredClass(route apiRoute) readEntry {
 	if route.columns {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, versionPrefix(route.Version))]
@@ -275,9 +219,6 @@ func declaredClass(route apiRoute) readEntry {
 	return readEntry{}
 }
 
-// declaredRowReads is the Read of every routeRow as its row file builds it (routeRows), by
-// "<method> <pattern>" with the row's own pattern, which carries no version prefix: one row
-// answers for each version it is mounted at.
 var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
 	reads := map[string]readEntry{}
 	for _, row := range (&server{}).routeRows() {
@@ -286,8 +227,6 @@ var declaredRowReads = sync.OnceValue(func() map[string]readEntry {
 	return reads
 })
 
-// liveSocketAnswer is the refusal GET /ws/live answers token: AS_OF_TOKEN_NOT_SERVED for a token
-// that carries a cut, since the cut is read first, and READ_ONLY_TOKEN for every other.
 func liveSocketAnswer(token readOnlyWalkToken) string {
 	if token.cut != "" {
 		return contracts.DispatchAsOfTokenNotServed
@@ -295,12 +234,10 @@ func liveSocketAnswer(token readOnlyWalkToken) string {
 	return contracts.DispatchReadOnlyToken
 }
 
-// readOnlyTally counts what one token's walk met, for its log line.
 type readOnlyTally struct {
 	walked, readOnly, cut, scopes, served int
 }
 
-// count adds one row whose expected answer was want, where "" is a row that served the token.
 func (tally *readOnlyTally) count(want string) {
 	tally.walked++
 	switch want {
@@ -429,8 +366,6 @@ func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	}
 }
 
-// registerRefusal is the refusal Register panics with on the table as it stands, and empty when
-// it mounts the table.
 func registerRefusal(t *testing.T) (refusal string) {
 	t.Helper()
 	defer func() {
@@ -445,9 +380,6 @@ func registerRefusal(t *testing.T) (refusal string) {
 	return ""
 }
 
-// withRouteRegistry replaces the package's route declarations for the length of a test, so a
-// negative control can mount a table no route file declares. It is not parallel with anything
-// that reads the registry.
 func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	t.Helper()
 	kept := routeRegistry
@@ -455,18 +387,11 @@ func withRouteRegistry(t *testing.T, routes []routeDecl) {
 	testcleanup.Add(t, func() { routeRegistry = kept })
 }
 
-// routeChange is one change a negative control makes to the declaration of route, named
-// "<method> <pattern>" (plantedRefusal).
 type routeChange struct {
 	route  string
 	change func(*routeDecl)
 }
 
-// plantedRefusal is register's refusal of the package's route declarations with changes made,
-// each to its route's declaration, which it installs for the length of the test
-// (withRouteRegistry). It copies the declarations as they stand, so a test calls it once a
-// subtest: the subtest's cleanup restores the route files' declarations, and the next call's
-// changes are made to those and not stacked on the last.
 func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	t.Helper()
 	planted := slices.Clone(routeRegistry)
@@ -593,9 +518,6 @@ func TestAReadOnlyTokenIsRefusedBeforeTheIdempotencyKey(t *testing.T) {
 	t.Logf("%d read-only tokens were refused a keyed comment under a sound key and a malformed one, and claimed no key", len(tokens))
 }
 
-// agentTokenLookup is lookUpPersonalToken's one read of a bearer's row: one statement that looks
-// the hash up in agent_tokens and agent_read_tokens alike, so a lookup split into one statement a
-// table counts twice.
 var agentTokenLookup = regexp.MustCompile(`(?is)\bfrom\s+agent_(read_)?tokens\s+where\s+token_hash\b`)
 
 // TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate: the read-only gate resolves a personal
@@ -690,12 +612,6 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	}
 }
 
-// markedStatements is sentStatements (comment_window_tick_test.go) with a copy recorded too, as
-// the insert it is: the SQL of every statement a traced pool runs on a context the test marked
-// (countedRead, issue_read_batch_test.go), each statement of a batch on its own. That is the one
-// request the test sends and the work it detaches from that request's context, and nothing the
-// server does on a context of its own. The two calls below are pgx.CopyFromTracer's, which
-// sentStatements does not answer: without them a copy would be a write no tracer call names.
 type markedStatements struct{ sentStatements }
 
 func (m *markedStatements) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
@@ -706,38 +622,21 @@ func (m *markedStatements) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, 
 func (m *markedStatements) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
 var (
-	// tableWrite is one insert, update, delete or merge and the table it writes.
-	tableWrite = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from|merge\s+into)\s+"?([a-z_][a-z0-9_."]*)`)
-	// writeWord is every word that makes a statement a write, so a write tableWrite cannot read
-	// shows as a word left over.
-	writeWord = regexp.MustCompile(`(?i)\b(insert|update|delete|merge)\b`)
-	// upsertUpdate is an insert's own conflict clause, whose table is the insert's.
+	tableWrite   = regexp.MustCompile(`(?i)\b(insert\s+into|update|delete\s+from|merge\s+into)\s+"?([a-z_][a-z0-9_."]*)`)
+	writeWord    = regexp.MustCompile(`(?i)\b(insert|update|delete|merge)\b`)
 	upsertUpdate = regexp.MustCompile(`(?i)\bdo\s+update\b`)
-	// mergeInto opens a merge, whose actions (mergeAction) write the merge's own table.
-	mergeInto   = regexp.MustCompile(`(?i)\bmerge\s+into\b`)
-	mergeAction = regexp.MustCompile(`(?i)\bthen\s+(update|insert|delete)\b`)
-	// updateWord is the word update wherever it stands; updateNoWrite decides where it is none.
-	updateWord = regexp.MustCompile(`(?i)\bupdate\b`)
+	mergeInto    = regexp.MustCompile(`(?i)\bmerge\s+into\b`)
+	mergeAction  = regexp.MustCompile(`(?i)\bthen\s+(update|insert|delete)\b`)
+	updateWord   = regexp.MustCompile(`(?i)\bupdate\b`)
 )
 
-// writesOfStatements keeps writesOf's answer for each statement it has read: the answer rests on
-// the text alone, and a traced run reads the same statements again and again.
 var writesOfStatements sync.Map
 
-// statementWrites is writesOf's answer for one statement.
 type statementWrites struct {
 	writes   []string
 	readable bool
 }
 
-// writesOf answers each write statement makes, as "<verb> <table>", and false when it holds a
-// write word no table can be read for: such a statement fails the test rather than passing it. It
-// reads past comments where Postgres reads them (pgmigrate.WithoutComments, on the transcription
-// of scan.l: a -- comment ends at a newline or a carriage return; none starts inside a string or a
-// quoted name; and a dollar quote's body, a function's or a DO block's, is read as SQL, its own
-// strings and dollar quotes kept whole, so a write inside one it EXECUTEs stays visible), reads a
-// merge as a write of its table, and reads the word update as no write only where updateNoWrite
-// places it, so a write it cannot place is a write.
 func writesOf(statement string) ([]string, bool) {
 	known, ok := writesOfStatements.Load(statement)
 	if !ok {
@@ -748,7 +647,6 @@ func writesOf(statement string) ([]string, bool) {
 	return slices.Clone(answer.writes), answer.readable
 }
 
-// readWritesOf is writesOf without the answers writesOfStatements keeps.
 func readWritesOf(statement string) ([]string, bool) {
 	read := pgmigrate.WithoutComments(statement)
 	read = upsertUpdate.ReplaceAllString(read, "do upsert")
@@ -781,11 +679,6 @@ func readWritesOf(statement string) ([]string, bool) {
 	return writes, len(writeWord.FindAllString(read, -1)) == len(matches)
 }
 
-// updateNoWrite reports whether the update read[at[0]:at[1]] is no write: a row lock, after for or
-// for no key; or a column of that name (doc_updates.update), which stands after a dot, a comma, an
-// open parenthesis or select, and before a comma, a close parenthesis, a cast, from, as or the
-// statement's end. Every other update is the verb of a write, an update in a common table
-// expression's parentheses included, since it is followed by its table.
 func updateNoWrite(read string, at []int) bool {
 	before := strings.TrimRight(read[:at[0]], " \t\r\n")
 	after := strings.TrimLeft(read[at[1]:], " \t\r\n")
@@ -804,7 +697,6 @@ func isSQLWordRune(r rune) bool {
 	return r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 }
 
-// startsWithSQLWord reports whether s begins with the whole word word.
 func startsWithSQLWord(s, word string) bool {
 	return strings.HasPrefix(s, word) && (len(s) == len(word) || !isSQLWordRune(rune(s[len(word)])))
 }

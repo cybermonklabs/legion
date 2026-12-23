@@ -15,15 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// eventIDStatements records, with its arguments, every statement the pool it traces sends that
-// names the event its write appended last by store.LatestEventID, whether sent alone or on a
-// write phase's batch (pgx.QueryTracer, pgx.BatchTracer).
 type eventIDStatements struct {
 	mu   sync.Mutex
 	sent []eventIDStatement
 }
 
-// eventIDStatement is one statement eventIDStatements recorded.
 type eventIDStatement struct {
 	sql  string
 	args []any
@@ -55,7 +51,6 @@ func (r *eventIDStatements) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data
 
 func (r *eventIDStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// take answers what r has recorded since the last take, and starts again.
 func (r *eventIDStatements) take() []eventIDStatement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -64,10 +59,6 @@ func (r *eventIDStatements) take() []eventIDStatement {
 	return sent
 }
 
-// eventsScans is every node of statement's plan (planNode, search_index_test.go) that reads rows of
-// events, as Postgres plans it on planned. The update of an event's own row is a node naming
-// events too, which writes the rows the scan below it found and reads none itself, so it is left
-// out.
 func eventsScans(t *testing.T, planned *store.Pool, statement eventIDStatement) []planNode {
 	t.Helper()
 	var planJSON []byte
@@ -94,9 +85,6 @@ func eventsScans(t *testing.T, planned *store.Pool, statement eventIDStatement) 
 	return scans
 }
 
-// requireEventsReadByPrimaryKey fails unless every statement of sent that reads events reads it
-// through events_pkey, and answers how many statements of sent read events and hold marker, so a
-// caller can require the statements it is about were among them.
 func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eventIDStatement, markers ...string) map[string]int {
 	t.Helper()
 	read := make(map[string]int, len(markers))
@@ -163,7 +151,6 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 		t.Fatalf("approve both: status=%d body=%s", approved.Code, approved.Body.String())
 	}
 	reviewed := requireEventsReadByPrimaryKey(t, planned, recorder.take(), "content_sha256", "set event_seq")
-	// One review of each document the request named, each with its digest and its sequence.
 	if reviewed["content_sha256"] < 2 || reviewed["set event_seq"] < 2 {
 		t.Fatalf("the approval sent %d digest and %d sequence statements reading events, want one of each per document (2): nothing here was checked",
 			reviewed["content_sha256"], reviewed["set event_seq"])

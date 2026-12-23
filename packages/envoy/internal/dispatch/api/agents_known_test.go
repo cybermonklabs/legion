@@ -18,31 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// The sessions knownSessionsFixture writes a record of, one kind of record each, and the two the
-// stored registry copy lists. None of the ended sessions is in that copy: each is a session the
-// live registry no longer lists, whose conversation Dispatch still holds.
 const (
-	knownTitled       = "s-known-titled"
-	knownUntitled     = "s-known-untitled"
-	knownActivity     = "s-ended-activity"
-	knownConversation = "s-ended-conversation"
-	knownDelivery     = "s-ended-delivery"
-	knownMention      = "s-ended-mention"
-	knownFile         = "s-ended-file"
-	knownFollower     = "s-ended-follower"
-	// knownPendingMention's only record is a pending mention, whose attempt names the session by
-	// its target alone until the relay sends it; knownGivenUp's is a mention the relay gave up on
-	// with no answer, which names no session and is no record of one.
+	knownTitled         = "s-known-titled"
+	knownUntitled       = "s-known-untitled"
+	knownActivity       = "s-ended-activity"
+	knownConversation   = "s-ended-conversation"
+	knownDelivery       = "s-ended-delivery"
+	knownMention        = "s-ended-mention"
+	knownFile           = "s-ended-file"
+	knownFollower       = "s-ended-follower"
 	knownPendingMention = "s-pending-mention"
 	knownGivenUp        = "s-given-up-mention"
-	// knownPersonOnly is a person's login spelled like a session id: an event that person wrote
-	// is no record of a session.
-	knownPersonOnly = "s-person-only"
-	knownNever      = "s-never-held"
+	knownPersonOnly     = "s-person-only"
+	knownNever          = "s-never-held"
 )
 
-// knownSessionsFixture writes one record of every kind GET /api/v1/agents/known counts, each
-// naming a session of its own, and a registry copy listing two sessions, one titled and one not.
 func knownSessionsFixture(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -111,13 +101,10 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 	}
 }
 
-// knownSessionsPath is the route's path asking about ids, one id parameter each.
 func knownSessionsPath(ids ...string) string {
 	return "/api/v1/agents/known?" + url.Values{"id": ids}.Encode()
 }
 
-// askKnownSessions asks the route about ids as alice in her browser and answers what it said,
-// failing on anything but 200.
 func askKnownSessions(t *testing.T, handler http.Handler, ids ...string) []knownSession {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, knownSessionsPath(ids...), nil, "alice")
@@ -362,7 +349,6 @@ func TestKnownSessionsAnswersEveryCredential(t *testing.T) {
 	}
 }
 
-// knownSessionsText renders an answer for a failure message, a null title as -.
 func knownSessionsText(sessions []knownSession) string {
 	parts := make([]string, len(sessions))
 	for index, session := range sessions {

@@ -71,7 +71,6 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.Input, func(t *testing.T) {
-			// refused reports whether response is a 400 of code.
 			refused := func(response *httptest.ResponseRecorder, code string) bool {
 				return response.Code == http.StatusBadRequest && strings.Contains(response.Body.String(), `"`+code+`"`)
 			}

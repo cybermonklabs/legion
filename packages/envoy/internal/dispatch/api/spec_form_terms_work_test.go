@@ -15,15 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// These rows compare the statements executed at n and 4n, not processor time.
-// Count slices, sort and maps as well as the API: a scan inside slices.Contains
-// costs one comparison per element, not one per call. The race build still runs
-// the same inputs and checks the answers; the plain CI job measures the work.
-
-// requireLinearCount fails t when the count of the work of the larger of two sizes grows
-// levelTwoWorkGrowth times or more over the count of the smaller. A count of none at the smaller
-// size fails, since a growth from nothing says nothing and a counter that sees nothing of the walk
-// passes any growth, and so does a larger count below the smaller, which is a counter that wrapped.
 func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
 	t.Helper()
 	if counts[0] == 0 || counts[1] < counts[0] {
@@ -38,8 +29,6 @@ func requireLinearCount(t *testing.T, sizes []int, counts []uint64) {
 	}
 }
 
-// noRows is a queryer whose every read finds no row, so that the work of a walk that reads the
-// database is its own work alone.
 type noRows struct{}
 
 func (noRows) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
@@ -48,8 +37,6 @@ func (noRows) Query(context.Context, string, ...any) (pgx.Rows, error) { return 
 
 func (noRows) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
 
-// emptyRows is the answer of a read that finds no row. It has the methods that pgx.ForEachRow and
-// pgx.CollectRows call; any other one is the nil pgx.Rows it holds, which panics.
 type emptyRows struct{ pgx.Rows }
 
 func (emptyRows) Close()                        {}
@@ -58,20 +45,12 @@ func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
 func (emptyRows) Next() bool                    { return false }
 func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
 
-// termListWalk is one walk of the list that reads the record in memory: its name, the n of its
-// smaller size, and walk, which builds its input of n units and returns the walk, which answers
-// what it found.
 type termListWalk struct {
 	name string
 	n    int
 	walk func(t *testing.T, n int) func() int
 }
 
-// termListWalks are the walks of the list that read the record in memory, row by row: the unread
-// list of a judgment, which each refusal and each answer gives each version of once; the documents
-// of many definitions of one term, whose join order reads the moves of their issues; the parents
-// of many issues, which the next step up of the history reads; and one issue that moved many times
-// inside the root, whose arrival walks back each move. Each walk answers what it found.
 func termListWalks() []termListWalk {
 	const root = "ACME-1"
 	roots := []string{root}
@@ -92,8 +71,6 @@ func termListWalks() []termListWalk {
 				})
 			}
 			result := specFormResult{documents: []specFormDocument{document}}
-			// The refusal holds the line of each version (its notes); the walk that the row counts is
-			// the one that gives each version once, which the refusal and each answer share.
 			if body := result.refusal(specform.ActRequest).body(apicode.SpecForm.Name()); !strings.Contains(body.Error, document.list.Unread[n-1].Line) {
 				t.Fatalf("the refusal of %d unread versions does not name the last: %.300s", n, body.Error)
 			}
@@ -127,8 +104,6 @@ func termListWalks() []termListWalk {
 			return func() int { return len(history.above(keys)) }
 		}},
 		{"one issue that moved many times inside the root", 4_000, func(_ *testing.T, n int) func() int {
-			// ACME-2 stands outside the root; ACME-4 and ACME-5 stand under it. ACME-3 was made under
-			// ACME-2, came under the root at event 11, and then moved between ACME-4 and ACME-5.
 			history := parentHistory{
 				"ACME-4": {{event: 1, parent: root}},
 				"ACME-5": {{event: 2, parent: root}},
@@ -177,9 +152,6 @@ func TestTheWalksOfTheListGrowInProportionToWhatTheyRead(t *testing.T) {
 	}
 }
 
-// seedTwoDocumentLists creates a root per input size and approves both documents
-// through the real server. Counted children read this test's private database;
-// migrations, uploads, settlement and approval are not part of the list read.
 func seedTwoDocumentLists(t *testing.T, sizes []int) (*store.Store, []string) {
 	t.Helper()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})

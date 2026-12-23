@@ -1,11 +1,5 @@
 package api
 
-// v2_step_experiment_test.go holds
-// the experiment write, PUT /api/v2/issues/{key}/steps/{id}/experiment, and the
-// experiment and the variant GET /api/v2/issues/{key}/steps answers on each run and GET
-// /api/v2/projects/{key}/plans on each finished issue. The route tour draws the write's refusals
-// too (tourRefusals).
-
 import (
 	"fmt"
 	"maps"

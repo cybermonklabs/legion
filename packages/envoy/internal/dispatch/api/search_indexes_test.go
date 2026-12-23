@@ -21,29 +21,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The search paths a search of the present answers on while an index it reads is missing, and the
-// ones that take a past time (as_of), which /api/v2/search-results does not declare.
 var (
 	searchIndexPaths     = []string{"/api/v1/search", "/api/v2/search-results"}
 	searchIndexPastPaths = []string{"/api/v1/search", "/api/v1/search/results"}
 )
 
-// searchIndexAnswer is a search's answer on either version: /api/v1 names its hits results and
-// /api/v2 names them items, and both carry degraded.
 type searchIndexAnswer struct {
 	Results  []displaymodel.SearchResult `json:"results"`
 	Items    []displaymodel.SearchResult `json:"items"`
 	Degraded string                      `json:"degraded"`
 }
 
-// has is whether the answer holds the hit of kind and id.
 func (a searchIndexAnswer) has(kind, id string) bool {
 	return slices.ContainsFunc(append(a.Results, a.Items...), func(r displaymodel.SearchResult) bool { return r.Kind == kind && r.ID == id })
 }
 
-// searchIndexWorld is a world whose project holds an issue titled and specified with orrery and a
-// comment on it that holds orrery too, so a search for orrery finds an issue and a comment, each
-// through its own kind's index, and the past time cut, up to which the text versions are filled.
 type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
@@ -59,18 +51,10 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
 }
 
-// query is the query string of a search of the project for q, with keywords_only as given.
 func (w searchIndexWorld) query(q, keywordsOnly string) string {
 	return url.Values{"q": {q}, "project": {w.project}, "keywords_only": {keywordsOnly}}.Encode()
 }
 
-// requireAnswersFrom checks searches of all kinds, comments alone, and issues alone on both API
-// versions, with and without keywords_only, while the named indexes are built. Only keyword-only
-// answers are checked for the mark and hits: the meaning half can mark its answer differently.
-// Keyword-only answers carry the index-building mark until all indexes are built. They find the
-// issue once its own bm25 index or the three name indexes are built, and the comment once its own
-// index is built. A kind-narrowed search excludes the other kind. A query of conditions alone
-// finds the issue once the btree index of each kind's newest items is built.
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
 	complete := len(built) == len(store.SearchIndexes())
@@ -113,8 +97,6 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 	}
 }
 
-// requirePastSearches holds a search at the world's past time to answer 200 on every path that
-// takes one, with and without keywords_only, since a search at a past time reads no search index.
 func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	t.Helper()
 	for _, path := range searchIndexPastPaths {
@@ -127,7 +109,6 @@ func (w searchIndexWorld) requirePastSearches(t *testing.T, state string) {
 	}
 }
 
-// dropSearchIndex drops the search index name from search_items.
 func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), "drop index "+name); err != nil {
@@ -135,9 +116,6 @@ func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	}
 }
 
-// buildSearchIndex builds index on search_items with its own statement, its text configuration
-// marker replaced, as the store's builder replaces it, with the schema-qualified literal of the
-// configuration search_items_bm25_config() names.
 func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchIndex) {
 	t.Helper()
 	var config string
@@ -236,8 +214,6 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Past every route, so the context carries the viewer the search's transaction reads
-	// (snapshotViewerOf), as the parameters name it.
 	answer, err := w.served.runKeywordSearch(withHeldViewer(ctx, everyProjectViewer), searchParameters{
 		text: w.issue + " -calibration", project: "RIDXC", ownKeys: []string{w.issue},
 		limit: 20, viewer: everyProjectViewer, missingIndexes: missing,
@@ -336,8 +312,6 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 }
 
-// searchIndexCount is how many of store.SearchIndexes the catalog holds on search_items, valid or
-// not.
 func searchIndexCount(t *testing.T, database *store.Store) int {
 	t.Helper()
 	names := make([]string, 0, len(store.SearchIndexes()))

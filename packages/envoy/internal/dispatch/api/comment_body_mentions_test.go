@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// A mention is a reference: the parties a comment names are the ones its body
-// writes as party references, beside any the request's own `mentions` array still carries. These
-// rows cover that set - what it holds, what it refuses, and what a person in it does.
-
-// partyListener is a listener that knows one session, s1, and records every send it is given.
 func partyListener(t *testing.T) (*httptest.Server, func() []map[string]any) {
 	t.Helper()
 	var mutex sync.Mutex
@@ -226,7 +221,6 @@ func TestCommentPartySetRefusals(t *testing.T) {
 				"body":     "[planner](dispatch://agent/s1)",
 				"mentions": []map[string]any{{"target": "agent:s1"}},
 			},
-			// The rest of the reason names the two forms in angle brackets, which JSON escapes.
 			"mention target must be role:",
 		},
 		{
@@ -245,9 +239,6 @@ func TestCommentPartySetRefusals(t *testing.T) {
 				!strings.Contains(response.Body.String(), tc.reason) {
 				t.Fatalf("%s: status=%d body=%s", tc.name, response.Code, response.Body.String())
 			}
-			// A refusal writes nothing and sends nothing: the whole write is the one
-			// transaction the refusal stops, so no comment of the issue is left behind and no
-			// party hears of it.
 			if rows := countCommentRows(t, handler, issue.Key); rows != 0 {
 				t.Fatalf("%s: the issue holds %d comments, want none", tc.name, rows)
 			}

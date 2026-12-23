@@ -374,8 +374,6 @@ func TestStatusPatchRacingReparentUsesCommittedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	// The gate is a reparent of keys[2]: it holds the issue's owner lock, as every reparent does,
-	// and moves the parent before the status write reads it under that lock.
 	if err := store.LockOwner(context.Background(), gate, store.IssueOwner(keys[2])); err != nil {
 		t.Fatal(err)
 	}
@@ -484,12 +482,9 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name string
-		// moving, parent and child index the three issues in creation order, which is key order
-		// and, for these keys, owner lock order (requireOwnerLockOrder).
+		name                  string
 		moving, parent, child int
-		// childFirst moves the child ahead of its parent on the board before the race.
-		childFirst bool
+		childFirst            bool
 	}{
 		{name: "board order matches key order", moving: 0, parent: 1, child: 2},
 		{name: "board order reverses key order", moving: 2, parent: 0, child: 1, childFirst: true},
@@ -508,8 +503,6 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 				}
 				after, before = child, parent
 			}
-			// The gate holds the neighbour the move names second, so the reparent waits for it and
-			// the move reaches the other neighbour before the gate opens.
 			gate, err := database.Pool.Begin(context.Background())
 			if err != nil {
 				t.Fatal(err)
@@ -561,7 +554,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
 	keys := createListedIssues(t, handler, "CORE", 3)
 	after, before, moving := keys[0], keys[1], keys[2]
-	// The gated neighbour must be the first lock the move takes.
 	requireOwnerLockOrder(t, database, after, before, moving)
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
@@ -582,9 +574,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	go func() {
 		reparents <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": before}, "alice")
 	}()
-	// The reparent answers beside the waiting move, which holds nothing yet. One that waited for
-	// the move would queue on an owner lock behind it, a second owner-lock waiter beside the move's
-	// own wait on the gate.
 	var reparented *httptest.ResponseRecorder
 	testwait.Until(t, "the reparent to answer beside the waiting board move (the owner-lock waiters while it has not)", func() (int, bool) {
 		select {
@@ -596,7 +585,6 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 		return waiting, waiting >= 2
 	})
 	if reparented == nil {
-		// The reparent is waiting for the move. Open the gate and report how the two writes end.
 		if err := gate.Commit(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -745,7 +733,6 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, first, child); err != nil {
 		t.Fatal(err)
 	}
-	// The first attempt locks the first parent and waits for the child, which this gate holds.
 	childGate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -759,7 +746,6 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 		responses <- dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
 	}()
 	waitForDatabaseLocks(t, childGate, 1)
-	// The second attempt will lock the second parent first, which this gate holds.
 	parentGate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -988,9 +974,6 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	}
 }
 
-// requireOwnerLockOrder fails the test unless the issues keys name are in the order
-// store.LockOwners takes their locks, the order of the hashtext of `issue:<key>`: a scenario that
-// gates the first lock a write takes, or the lock it holds while it waits for another, rests on it.
 func requireOwnerLockOrder(t *testing.T, database *store.Store, keys ...string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

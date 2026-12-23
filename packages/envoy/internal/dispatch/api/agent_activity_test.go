@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainAgentLastActivityQuery is the statement main runs for the agents list's last activity,
-// held here letter for letter as the oracle of the comparison below. It is a copy of the text
-// this change replaced, not text built from the package's own constant: a statement built from
-// that would move with it, and the two sides would agree however the read changed.
 const mainAgentLastActivityQuery = `
 		select actor->>'id', max(created_at)
 		from events
@@ -23,15 +19,8 @@ const mainAgentLastActivityQuery = `
 		group by actor->>'id'
 	`
 
-// agentActivitySessions are the sessions the fixture below is read for: one with several
-// events, one with a single event, one whose only events are not its own, and one the events
-// table has never heard of. The last two are what the comparison rests on, because `cross join
-// lateral` answers a session with no event no row, which is what the grouped read answered and
-// what the caller's map needs.
 var agentActivitySessions = []string{"planner", "reviewer", "quiet", "unknown"}
 
-// newAgentActivityFixture writes events of a session actor, of a user actor and of a session
-// nobody asked about, so that the statement has rows to leave out as well as rows to answer.
 func newAgentActivityFixture(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -55,8 +44,6 @@ func newAgentActivityFixture(t *testing.T) *store.Store {
 	return database
 }
 
-// agentActivityRows is one string per row of statement, sorted. Neither statement orders its
-// rows and the caller reads the answer as a map, so the comparison is of the set of rows.
 func agentActivityRows(t *testing.T, database *store.Store, statement string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, agentActivitySessions)
@@ -113,9 +100,6 @@ func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.
 	const index = "events_session_actor_created_at_idx"
 	explaintest.NewIndexKeys(database.Pool).RequireIndexKeyed(t, plan, index, "the last activity", explaintest.CondRequired)
 
-	// `Actual Rows` is the average over the loops, so a read that stops at one row answers at
-	// most one however many of the sessions have an event; main's one grouped read answers
-	// every event it read.
 	root, raw := analyzePlan(t, database, agentLastActivityQuery, agentActivitySessions)
 	read := 0
 	for _, node := range root.everyNode() {

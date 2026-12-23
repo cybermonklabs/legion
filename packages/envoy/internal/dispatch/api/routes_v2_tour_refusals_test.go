@@ -1,12 +1,5 @@
 package api
 
-// routes_v2_tour_refusals_test.go holds each refusal the route tour draws to the committed /api/v2
-// document, as R6 of dispatch://INFRA-4071 asks: the document states what the server answers, so
-// the operation a refusal answers on names its code, at the status it was answered, in its
-// x-refusal-codes, and declares a response of that status, or a default one, whose schema its
-// body holds to. A code the document lists once for the whole of /api/v2 tells a client nothing
-// about the operation it calls.
-
 import (
 	"bytes"
 	"cmp"
@@ -31,17 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
-// layer's, refusalKeyedStatusChange): the change to its
-// step's request that draws it, and the code it is answered with.
 type tourRefusal struct {
 	Name   string
 	Change func(t *testing.T, tour *routeTour, request tourRequest) tourRequest
 	Code   apicode.Code
 }
 
-// tourRefusals are the refusals of tourRefusal by the route their step calls, "<method>
-// /api/v2<pattern>". Each is listed in its operation's x-refusal-codes at its status, with a declared response body.
 var tourRefusals = map[string][]tourRefusal{
 	"GET /api/v2/deploy-runs/{id}": {
 		{Name: "an id that is not a positive integer", Change: refusalPath("id", "0"), Code: apicode.RunIDInput},
@@ -277,8 +265,6 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 		}
 		t.Run(step.name(), func(t *testing.T) {
 			route := tour.stepRoute(t, step)
-			// A refusal below changes nothing it names, so the step's refusals send what one setup
-			// made, where a send that changes its objects needs a setup of its own.
 			setup := step.Setup(t, tour)
 			t.Run("an undeclared query key", func(t *testing.T) {
 				request := setup
@@ -318,9 +304,6 @@ func TestV2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T) {
 	}
 }
 
-// holdRefusal sends request to route and holds its answer: answered code at its status, a code
-// the operation lists at that status in x-refusal-codes, and a body that holds to the response
-// the operation declares at that status, or to its default response where it declares none.
 func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *routeTour, request tourRequest, want apicode.Code) {
 	t.Helper()
 	response := tour.send(t, route, request, "")
@@ -358,7 +341,6 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 	}
 }
 
-// refusalPath changes the value of the path wildcard name to value.
 func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Path = maps.Clone(request.Path)
@@ -367,7 +349,6 @@ func refusalPath(name, value string) func(*testing.T, *routeTour, tourRequest) t
 	}
 }
 
-// refusalQuery adds value to the query key name, after any value the step's request holds.
 func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Query = withQueryValue(request.Query, name, value)
@@ -375,8 +356,6 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 	}
 }
 
-// refusalQueryReplaced sets the query key name to value alone, in place of any value the step's
-// request holds: a key the route takes once is refused when given twice, whatever the value.
 func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		query := url.Values{name: {value}}
@@ -390,16 +369,11 @@ func refusalQueryReplaced(name, value string) func(*testing.T, *routeTour, tourR
 	}
 }
 
-// refusalAsBob is a tourRefusal's change that sends its step's request as bob signed in at a
-// browser, a person other than alice, who made what the step's request names (for an opened hit,
-// the search it was opened from).
 func refusalAsBob(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	request.As = tourPerson("bob")
 	return request
 }
 
-// refusalHeader is a tourRefusal's change that sends its step's request with the header name set
-// to value, its other headers left as they were.
 func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Header = request.Header.Clone()
@@ -411,8 +385,6 @@ func refusalHeader(name, value string) func(*testing.T, *routeTour, tourRequest)
 	}
 }
 
-// refusalWithoutHeader is a tourRefusal's change that sends its step's request without the header
-// name, its other headers left as they were.
 func refusalWithoutHeader(name string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 		request.Header = request.Header.Clone()
@@ -421,9 +393,6 @@ func refusalWithoutHeader(name string) func(*testing.T, *routeTour, tourRequest)
 	}
 }
 
-// refusalCommentSavedSince is a tourRefusal's change that saves its step's comment once more,
-// through PATCH /api/v1/comments/{id}, after the step read the ETag its If-Match names: that ETag
-// is then of a body the save replaced.
 func refusalCommentSavedSince(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	saved := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v1/comments/"+request.Path["id"],
@@ -434,8 +403,6 @@ func refusalCommentSavedSince(t *testing.T, tour *routeTour, request tourRequest
 	return request
 }
 
-// refusalWithoutWindow is a tourRefusal's change that leaves the from and to of its step's query
-// out, the rest of the query as it was.
 func refusalWithoutWindow(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	query := url.Values{}
 	for name, values := range request.Query {
@@ -447,8 +414,6 @@ func refusalWithoutWindow(_ *testing.T, _ *routeTour, request tourRequest) tourR
 	return request
 }
 
-// refusalWindowOverADay is a tourRefusal's change that sets its step's window to one second more
-// than the widest the read of the search records takes (searchRecordsWindowMax), ending now.
 func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	request = refusalWithoutWindow(t, tour, request)
 	to := time.Now().UTC()
@@ -457,8 +422,6 @@ func refusalWindowOverADay(t *testing.T, tour *routeTour, request tourRequest) t
 	return request
 }
 
-// withoutDeliverySettings deletes the deployment's delivery settings for the length of the
-// subtest, and writes them back after it, so later steps find them as their setup left them.
 func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	settings, err := delivery.GetSettings(t.Context(), tour.database.Pool)
@@ -476,11 +439,6 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 	return request
 }
 
-// refusalAnotherSession is a tourRefusal's change that sends its step's request on a broker token
-// that proves a session and holds the person scope (personScopedTokenAnswer), with ?session=
-// naming another session than the one it proves, which actingPerson refuses 403
-// ACTOR_SESSION_MISMATCH where the route acts as the person. The step's request names no slug, so
-// GET /api/v2/agents/{session_id}/artifacts reads the list, which acts as the person.
 func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	caller := newBrokerCaller(t)
@@ -491,11 +449,6 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	return request
 }
 
-// refusalCreateInAPrivateProject is a tourRefusal's change that makes the project its step's
-// create names private, owned by alice, and sends the create on a broker token that names one
-// other project of the tour's own (liveNamedToken, its project replaced). #4682's rule refuses it
-// as a project that does not exist, the 404 NOT_FOUND of pgx.ErrNoRows (issue_create.go,
-// projectVisibility), which /api/v1 answers too; force keeps the near-copy gate out of the way.
 func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	body := maps.Clone(request.Body.(map[string]any))
@@ -511,11 +464,6 @@ func refusalCreateInAPrivateProject(t *testing.T, tour *routeTour, request tourR
 	return request
 }
 
-// refusalGoingInAPrivateProject is a tourRefusal's change that asks its step's question of a
-// project of the tour's own made private, owned by alice, on a broker token that names one other
-// project (liveNamedToken, its project replaced): such a credential gets 404 PROJECT_NOT_FOUND and
-// records nothing, as the route's description says and /api/v1 answers since #4682
-// (going_routes.go, errProjectNotFound).
 func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	private := tour.project(t)
@@ -532,11 +480,6 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 	return request
 }
 
-// madePrivateUntilHeld makes the tour's project key private, owned by alice, until t's refusal is
-// held, and then gives it back the owner and visibility it had. The tour is one deployment, and a
-// project left private holds its rows from every later caller of the tour that alice is not, so a
-// later refusal of a route whose path names such a row would answer the gate's 404 of a row nobody
-// holds (sightPath) instead of the refusal it names.
 func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	t.Helper()
 	var owner *string
@@ -554,16 +497,8 @@ func madePrivateUntilHeld(t *testing.T, tour *routeTour, key string) {
 	})
 }
 
-// tourNewerContentVersion is the markdown of a version holding an element no manifest of this
-// build names (docs.UnknownElementForTest), as a newer build serving the same database renders one.
 const tourNewerContentVersion = "Before.\n\n:::" + docs.UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
 
-// refusalStoredVersion is a tourRefusal's change that stores markdown as the version its step's
-// path names, as another build could have rendered it, and reads that version with
-// include=blocks, which parses the version's own stored markdown (docs.VersionBlocks).
-// The test hooks that put a document's history
-// outside the schema or past this build (POST /api/v1/artifacts/{id}/_test/outside-schema and
-// /_test/newer-content) write its live tree, which this read never reads.
 func refusalStoredVersion(markdown string) func(*testing.T, *routeTour, tourRequest) tourRequest {
 	return func(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 		t.Helper()

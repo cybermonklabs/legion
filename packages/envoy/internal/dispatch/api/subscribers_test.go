@@ -70,21 +70,15 @@ func TestMatchingTopics(t *testing.T) {
 	}
 }
 
-// fakeListener is a minimal stand-in for the Envoy listener's interests and
-// sessions surface (cmd/listener/api.go), stateful enough to prove the
-// unsubscribe flow round-trips through it.
 type fakeListener struct {
-	mu        sync.Mutex
-	interests map[string][]string
-	// lastSeen is the last_seen each interest row carries, as the listener answers it from its
-	// session cache; a row for a session missing here carries none, as an older listener's does.
+	mu              sync.Mutex
+	interests       map[string][]string
 	lastSeen        map[string]int64
 	sessions        []map[string]any
 	calls           []unsubscribeCall
 	failUnsubscribe bool
 	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
-	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
 }
 
@@ -191,12 +185,6 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 	return append([]unsubscribeCall(nil), f.calls...)
 }
 
-// newSubscribersHandler registers a fresh API mux against database, optionally
-// pointed at a fake Envoy listener. Called twice against the same database —
-// once with no listener to mint an issue/document key or slug, again with a
-// fake listener seeded using that now-known key — since a request needs
-// deps.Envoy fixed at Register time but the issue key isn't known until after
-// creating it.
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
@@ -701,8 +689,6 @@ func TestUnsubscribeRefusesABroadWildcardSubscriptionAndLeavesItIntact(t *testin
 	key2 := decodeBody[struct {
 		Key string `json:"key"`
 	}](t, created2).Key
-	// "wide" is subscribed only via a wildcard broader than either issue: removing
-	// it from key1 must not also unsubscribe it from key2 or anything else.
 	envoyURL, listener := newFakeListener(t, map[string][]string{
 		"wide": {"notifications.dispatch.>"},
 	}, nil)
@@ -961,10 +947,6 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 		t.Fatalf("the person's removal of reviewer's subscription is recorded as %#v, want alice", by)
 	}
 
-	// The person's own token listing no project does not see the private project (access.Resolve:
-	// a person-scope token sees what its own list lets it see, never everything its person sees),
-	// so its removal there is answered as the shared token's is, 404 ISSUE_NOT_FOUND with nothing
-	// removed: the sight gate holds a write to the row its path names to what its caller sees.
 	before := hiddenRemovals()
 	for _, version := range []string{"v1", "v2"} {
 		target := "/api/" + version + "/issues/" + hiddenKey + "/subscribers/planner"

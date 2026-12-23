@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// Text and edit time need independent flags: a same-text edit changes a date filter without
-// changing whether a retained meaning arm may use the old window.
 type cutItem struct {
 	name, kind, id, word string
 	issue, document      string
@@ -28,13 +26,10 @@ type cutItem struct {
 	deleted, sameText, changedText bool
 }
 
-// windowKind is the kind of embeddings the item's windows are (searchMeaningArmKinds).
 func (item cutItem) windowKind() string {
 	return searchMeaningArmKinds[item.kind]
 }
 
-// owner is the owner key of the item's windows: an issue's key, a document's id, and a post's
-// `<kind>/<id>` (refs.ItemKind.WindowOwnerKey).
 func (item cutItem) owner() string {
 	if item.kind == "issue" || item.kind == "document" {
 		return item.id
@@ -127,8 +122,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				map[string]any{"body": text(item.word)}, "alice")).ID
 		}
 	}
-	// embed maps every window each item holds to a vector of its own, above searchMeaningFloor, and
-	// embeds them. The documents' windows are written by the block-index tick (windowOwedOwners).
 	embed := func() {
 		w.settle(t)
 		windowOwedOwners(t, w.served.deps)
@@ -141,8 +134,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	since := databaseCut(t, w.database)
 	awaitDatabasePast(t, w.database, since.Time())
 
-	// The edits between updated_since and the cut, each of a word of its own, and the windows of
-	// their new text, embedded before the cut as the text it had then.
 	for _, name := range []string{"the comment edited before the cut", "the message edited before the cut", "the ask edited before the cut"} {
 		item := named[name]
 		item.word += "cove"
@@ -167,7 +158,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
 
-	// After the cut.
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+w.issue, map[string]any{"title": "Chart the outer passages", "status": "backlog"}, "alice")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/issues/"+restated.Key, map[string]any{"status": "backlog"}, "alice")
 	asOfWrite(t, w.handler, http.MethodPatch, "/api/v1/artifacts/"+handbook, map[string]any{"name": "harbour.md"}, "alice")
@@ -192,8 +182,6 @@ func TestASearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	w.fill(t, cut)
 
-	// Without these checks, a stale or unembedded window could explain a missing meaning hit.
-	// Same-text edits must move edited_at so present and historical date filters disagree.
 	for _, item := range items {
 		var embedded, editedAfter, newestIsPresent, thenIsPresent bool
 		if err := w.database.Pool.QueryRow(t.Context(), `

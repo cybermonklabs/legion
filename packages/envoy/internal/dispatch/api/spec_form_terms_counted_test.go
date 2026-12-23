@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
-// Each child runs in isolation. Subtract the setup-only profile from the profile
-// for setup plus a walk of the same input. For the database row, both children
-// open the same populated clone; neither runs migrations or seeds another server.
 const (
 	countedWalkEnv      = "DISPATCH_COUNTED_WALK"
 	countedWalkSizeEnv  = "DISPATCH_COUNTED_WALK_SIZE"
@@ -32,55 +29,25 @@ const (
 	countedWalkRootEnv  = "DISPATCH_COUNTED_WALK_ROOT"
 )
 
-// twoDocumentsWalk selects the read over the parent's two approved documents.
 const twoDocumentsWalk = "the read of the list of two documents that define the same terms"
 
-// countedWalkMark begins the line a counted run writes once it has run: the walk, its n, whether
-// it walked, and what the walk found, or "built" for a run that walked nothing. A run that writes
-// no such line ran nothing, and its count is refused rather than read as a run that executed
-// nothing.
 const countedWalkMark = "dispatch counted walk: "
 
-// countedWalkLine is the line TestCountedWorkOfOneWalkOfTheList writes after countedWalkMark.
 func countedWalkLine(walk string, n int, walking, answer string) string {
 	return fmt.Sprintf("%s|%d|%s: %s", walk, n, walking, answer)
 }
 
-// Count the API and the standard-library helpers that can do a scan or sort on
-// its behalf. Counting only the API would treat slices.Contains as one step,
-// regardless of how many elements it examines. The specform tests separately
-// count document parsing so that its cost does not hide a repeated list walk.
-// Under Bazel the coverpkg of api_counted_walk_binary (BUILD.bazel) names these packages, and
-// countedWalkRun refuses a profile of any other set, so the two lists cannot drift apart.
 var countedWalkPackages = []string{"github.com/sjawhar/envoy/internal/dispatch/api", "slices", "sort", "maps"}
 
-// countedWalkBinaryEnv names the counted test binary under Bazel: api_counted_walk_binary, the
-// runfile api_norace_counted_test declares, which one action builds (bazel/go/coverage_binary.bzl)
-// and Bazel keeps until one of its inputs changes.
 const countedWalkBinaryEnv = "DISPATCH_COUNTED_WALK_BINARY"
 
-// countedWalkBuild is this process's one counted test binary (countedWalkBinary): the runfile
-// countedWalkBinaryEnv names under Bazel, or, under go test, the build the first test that counts
-// makes into a directory of the process's own that TestMain removes once every test has ended
-// (removeCountedWalkBuild). Each test that counts runs its walks in it.
 var countedWalkBuild struct {
 	once   sync.Once
 	dir    string
 	binary string
-	failed string // why there is no binary, which fails each test that asks for it
+	failed string
 }
 
-// countedWalkBinary is the path of this process's counted test binary: this package's test binary
-// with coverage counters in countedWalkPackages, built by `go test -c` with -covermode=atomic.
-// Under Bazel it is the runfile countedWalkBinaryEnv names, and a run that names none fails: a
-// build in the test compiled the whole test binary from nothing inside the test's deadline (the
-// declared go's build cache is the test's own), and ran past it in run 50632657562. Under go test
-// the first test that counts builds it here, with -covermode=atomic, the one mode a GOFLAGS of
-// -race, which reaches this build, allows. That build reads the environment and none of the flags
-// this build was given (-race, -tags), so in a run with -race on the command line it is a plain
-// build. It reads the packages it counts from their files on disk, through no -overlay (pmdoc's
-// heavy_bodies_test.go found that a coverage build applies none to the packages it puts counters
-// in), so a planted walk is made in the tree. Vet is off: the build is for its binary alone.
 func countedWalkBinary(t *testing.T) string {
 	t.Helper()
 	build := &countedWalkBuild
@@ -110,9 +77,6 @@ func countedWalkBinary(t *testing.T) string {
 	return build.binary
 }
 
-// countedWalkRunfile is the counted test binary that relative, countedWalkBinaryEnv's value, names
-// under root, a Bazel test's TEST_SRCDIR, or why it names none: unset, missing, or no executable
-// regular file.
 func countedWalkRunfile(root, relative string) (binary, failed string) {
 	if relative == "" {
 		return "", fmt.Sprintf("%s is unset: under Bazel the counted test binary is the runfile it names (api_counted_walk_binary, which api_norace_counted_test declares), never a build in the test", countedWalkBinaryEnv)
@@ -128,22 +92,16 @@ func countedWalkRunfile(root, relative string) (binary, failed string) {
 	return binary, ""
 }
 
-// removeCountedWalkBuild removes the directory of this process's counted test binary, where a test
-// built one. TestMain calls it once every test has ended.
 func removeCountedWalkBuild() {
 	if countedWalkBuild.dir != "" {
 		_ = os.RemoveAll(countedWalkBuild.dir)
 	}
 }
 
-// countedWalkGo runs go with args under ctx in the test's working directory, the package's
-// directory under go test, where `go test -c .` builds the counted test binary. A run that ctx
-// ends fails with ctx's error.
 func countedWalkGo(ctx context.Context, args ...string) error {
 	cmd := exec.CommandContext(ctx, "go", args...)
 	out, err := testgo.Output(cmd)
 	if ctx.Err() != nil {
-		// go can exit 0 as the deadline passes.
 		if err == nil {
 			err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
 		}
@@ -152,12 +110,6 @@ func countedWalkGo(ctx context.Context, args ...string) error {
 	return err
 }
 
-// countedWalkCommand runs binary, the counted child, with args, and env added to the test's own,
-// in the test's working directory: under go test the package's directory, and under Bazel the
-// directory the test's own walks run in. It returns what the child wrote on both streams. A run
-// that does not end before the shared wait's end (testwait.Context), or that ends with an error,
-// fails t with what it wrote. The counted child starts no process, so no other process holds this
-// output open.
 func countedWalkCommand(t *testing.T, what string, env []string, binary string, args ...string) string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -174,9 +126,6 @@ func countedWalkCommand(t *testing.T, what string, env []string, binary string, 
 	return string(out)
 }
 
-// countedWalk counts walk at n in the counted test binary, binary: the run that builds its input
-// and walks it, less the run that only builds it. want is what this build's own walk of the same
-// input found, which the counted build's must be.
 func countedWalk(t *testing.T, binary, walk string, n, want int, fixture ...string) uint64 {
 	t.Helper()
 	built := countedWalkRun(t, binary, walk, n, false, "built", fixture)
@@ -188,10 +137,6 @@ func countedWalk(t *testing.T, binary, walk string, n, want int, fixture ...stri
 	return walked - built
 }
 
-// countedWalkRun runs walk at n in the counted test binary, binary, walking it when walking is set
-// and only building its input otherwise, and reads the statements the run counted from the
-// coverage profile it writes. It fails t unless the run wrote countedWalkMark with want, what its
-// walk found.
 func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want string, fixture []string) uint64 {
 	t.Helper()
 	profile := filepath.Join(t.TempDir(), "profile.out")
@@ -227,8 +172,6 @@ func countedWalkRun(t *testing.T, binary, walk string, n int, walking bool, want
 	return statements
 }
 
-// profileStatements is the statements a coverage profile counts, each block's statements times the
-// times it ran, and the packages whose blocks it holds, sorted.
 func profileStatements(path string) (uint64, []string, error) {
 	file, err := os.Open(path)
 	if err != nil {

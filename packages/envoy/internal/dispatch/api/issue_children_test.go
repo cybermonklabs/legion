@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// mainIssueChildrenQuery is the children statement main runs, held here letter for letter as
-// the oracle of the comparison below. It is a copy of the text this change replaced, not text
-// built from the package's own constant: a statement built from that would move with it, and
-// the two sides would agree however the rollup changed. parentDepthCap is written as the 32
-// main spliced into it for the same reason.
 const mainIssueChildrenQuery = `
 		with recursive subtree as (
 			select key as root, key, 1 as depth from issues where parent_key = $1
@@ -42,17 +37,10 @@ const mainIssueChildrenQuery = `
 		where c.parent_key = $1 order by c.key
 	`
 
-// issueChildrenFixture is a root with two children, one of which carries a subtree three levels
-// deep holding a done issue and an issue with external links: the rollup counts, the newest
-// updated_at and the links are each decided by a different row, so a wrong rollup shows. One
-// child waits on two issues and holds no claim, the other is claimed and waits on nothing, so
-// each of the two values a child now carries is decided by a different row as well.
 type issueChildrenFixture struct {
 	database *store.Store
 	handler  http.Handler
 	root     string
-	// branch is the claimed child, with the subtree and the external links; leaf is the child
-	// waiting on blockers, whose keys are blockers, sorted as the read answers them.
 	branch   string
 	leaf     string
 	blockers []string
@@ -113,12 +101,6 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	}
 }
 
-// issueChildrenRows runs one children statement and returns the values of the first columns of
-// each row as text, one string per row in the order the statement gave them, which is how the
-// two statements' answers are compared here. The children statement answers three columns
-// main's did not — the child's needs, the array of the keys it waits on, and the two of its
-// claim, claimed_by and claimed_at — so the comparison takes the columns both answer and the
-// test below checks the new ones against the read itself.
 func issueChildrenRows(t *testing.T, database *store.Store, statement, key string, columns int) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, key)
@@ -173,8 +155,6 @@ func TestTheIssueChildrenReadEveryIssueThroughTheParentIndex(t *testing.T) {
 	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
 		t.Errorf("the children statement reads %v, which no index serves:\n%s", unkeyed, plan)
 	}
-	// Every scan of the plan reads through an index that leads with the column the scan is
-	// keyed on; a scan carrying no condition at all is the check above's to name.
 	explaintest.NewIndexKeys(fixture.database.Pool).RequireIndexKeyed(t, plan,
 		explaintest.AnyIndex, "the children statement", explaintest.CondOptional)
 	requireChildrenIssueScans(t, plan)
@@ -279,7 +259,6 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 	}
 }
 
-// readIssueChildren is the children of key's issue read.
 func readIssueChildren(t *testing.T, handler http.Handler, key string) []model.IssueChild {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")

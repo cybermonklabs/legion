@@ -20,30 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The read of one issue's Legion state, GET /api/v1/issues/{key}/legion (dispatch://INFRA-4869):
-// whether the issue's project names a daemon, the issue's phase, when Dispatch stored it and
-// whether Dispatch saw it start, each role with a claim and its state, its slot, its place in the
-// daemon's waiting line, what admission.blocked names for it, what it waits on from a person (the
-// daemon's waitingOn under the API's names, dispatch://INFRA-4870's D3), the newest read of the
-// project's daemon, and the runs' revision the live view moves on. The rows read the route over
-// the wire, through dispatchRequest, and decode its body into the structs below rather than the
-// route's own type, so a row holds what a page reads. Each row states its answer as literal values
-// of its own seed, never as the shared per-issue function computes them, so removing the place,
-// the blockers, a role or a member of waiting_on from that function fails the rows that seed them
-// (a-c-read-route's negative control). Each case that is a state of a whole project (no admission
-// row, no read answered, no daemon named, a failed newest read, the full state) has a project of
-// its own, since no two of those hold of one project at one moment.
-
-// issueLegionKind is the live view kind of one issue's Legion state by the name a page sends it
-// under (the plan's decision 7). The tests write the wire's word, so they hold the name a page
-// sends whatever the server's own constant is called.
 const issueLegionKind = "legion_issue"
 
-// wireLegionIssue is GET /api/v1/issues/{key}/legion's answer as a page decodes it (the plan's
-// decision 1): the issue, its project, whether that project names a daemon, its state or null
-// where the daemon does not record it, the newest read of the project's daemon or null where none
-// was recorded, and the runs' revision. A project that names no daemon is configured false, with
-// a null state and a null read whatever an earlier daemon left, and still the runs' revision.
 type wireLegionIssue struct {
 	Issue        string                `json:"issue"`
 	Project      string                `json:"project"`
@@ -53,10 +31,6 @@ type wireLegionIssue struct {
 	RunsRevision int64                 `json:"runs_revision"`
 }
 
-// wireLegionIssueState is the state of an issue the daemon records. WaitingOn stays the bytes the
-// route sent, which a row decodes into a map before it compares them, so a member the answer
-// should not carry fails the row rather than vanishing in a decode into a struct that does not
-// name it.
 type wireLegionIssueState struct {
 	Phase          string                 `json:"phase"`
 	PhaseSince     time.Time              `json:"phase_since"`
@@ -68,29 +42,22 @@ type wireLegionIssueState struct {
 	WaitingOn      json.RawMessage        `json:"waiting_on"`
 }
 
-// wireLegionRole is one role's claim and its state.
 type wireLegionRole struct {
 	Role  string `json:"role"`
 	State string `json:"state"`
 }
 
-// wireLegionWaitingLine is where the issue stands in admission.waiting, 1 first, and that line's
-// length.
 type wireLegionWaitingLine struct {
 	Place  int `json:"place"`
 	Length int `json:"length"`
 }
 
-// wireLegionRead is the newest read of the project's daemon: when, whether it succeeded, and why
-// it did not.
 type wireLegionRead struct {
 	At    time.Time `json:"at"`
 	OK    bool      `json:"ok"`
 	Error *string   `json:"error"`
 }
 
-// The members of the answer, of its state and of its read, sorted: decision 1's shape, which
-// decodeLegionIssue holds every answer to before a row reads a value of it.
 var (
 	wireLegionIssueMembers = []string{"configured", "issue", "project", "read", "runs_revision", "state"}
 	wireLegionStateMembers = []string{
@@ -99,10 +66,6 @@ var (
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
 
-// decodeLegionIssue decodes one answer, holding it to decision 1's shape first: exactly the six
-// members, a state of exactly its nine and a read of exactly its three where either is not null,
-// and equal blocked_by/needs arrays, never null. A member the answer left out would decode as its
-// zero value and pass a row that expects that value.
 func decodeLegionIssue(t *testing.T, raw []byte) wireLegionIssue {
 	t.Helper()
 	members := requireLegionMembers(t, "the answer", raw, wireLegionIssueMembers)
@@ -125,7 +88,6 @@ func decodeLegionIssue(t *testing.T, raw []byte) wireLegionIssue {
 	return answer
 }
 
-// requireLegionMembers decodes raw as an object and requires exactly the members want names.
 func requireLegionMembers(t *testing.T, what string, raw json.RawMessage, want []string) map[string]json.RawMessage {
 	t.Helper()
 	var members map[string]json.RawMessage
@@ -138,8 +100,6 @@ func requireLegionMembers(t *testing.T, what string, raw json.RawMessage, want [
 	return members
 }
 
-// legionIssueOf is the answer GET /api/v1/issues/{key}/legion gives key, which must be a 200
-// naming key and the project its key names.
 func legionIssueOf(t *testing.T, handler http.Handler, key string) wireLegionIssue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key+"/legion", nil, "alice")
@@ -151,8 +111,6 @@ func legionIssueOf(t *testing.T, handler http.Handler, key string) wireLegionIss
 	return answer
 }
 
-// requireLegionNames requires an answer to name key and the project key's prefix names, which is
-// the issue row's project_key: no route moves an issue to another project.
 func requireLegionNames(t *testing.T, key string, answer wireLegionIssue) {
 	t.Helper()
 	project, _, _ := strings.Cut(key, "-")
@@ -161,8 +119,6 @@ func requireLegionNames(t *testing.T, key string, answer wireLegionIssue) {
 	}
 }
 
-// legionIssueWant is one row's expected state, every value a literal of the row's own seed. A nil
-// waitingOn is a waiting_on of null; a nil slot or line is a slot or waiting_line of null.
 type legionIssueWant struct {
 	phase     string
 	since     time.Time
@@ -174,16 +130,11 @@ type legionIssueWant struct {
 	waitingOn map[string]any
 }
 
-// answerWaitMembers is each member of the daemon's waitingOn (WaitingOnView of
-// packages/daemon/internal/api/state.go) by the name the answer's waiting_on gives it
-// (dispatch://INFRA-4870's D3).
 var answerWaitMembers = map[string]string{
 	"kind": "kind", "ask": "ask", "artifactId": "artifact_id", "gateVersion": "gate_version",
 	"since": "since", "answeredAt": "answered_at", "answeredBy": "answered_by",
 }
 
-// answerWaitOf is a daemon's waitingOn object as the answer's waiting_on carries it: each member
-// answerWaitMembers names, under the answer's name and with the daemon's value, and no other.
 func answerWaitOf(daemon map[string]any) map[string]any {
 	answer := map[string]any{}
 	for name, value := range daemon {
@@ -194,17 +145,10 @@ func answerWaitOf(daemon map[string]any) map[string]any {
 	return answer
 }
 
-// daemonStateGoldenPath is the state document the Legion daemon's own code writes
-// (packages/daemon/internal/api/state_golden_test.go, fixture F1 of dispatch://INFRA-4870's
-// plan), so its waitingOn is the daemon's wire shape rather than a reading of it.
 func daemonStateGoldenPath() string {
 	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "daemon-api", "state.json")
 }
 
-// goldenDaemonWait is the waitingOn of the one issue of the daemon's state golden that waits on a
-// person, as the daemon wrote it, and that object decoded. The golden holds an ask a person
-// answered; one that holds no wait, two, or a wait that is not an ask fails the row, which would
-// otherwise not test what it names.
 func goldenDaemonWait(t *testing.T) (string, map[string]any) {
 	t.Helper()
 	body, err := os.ReadFile(daemonStateGoldenPath())
@@ -235,17 +179,11 @@ func goldenDaemonWait(t *testing.T) (string, map[string]any) {
 	return string(waits[0]), wait
 }
 
-// The two stored waitingOn objects a read answers null for (D3): one whose gateVersion is a
-// string, which does not decode, and one that names no kind. TestAnIssuesLegionRead seeds both,
-// and TestAnIssuesLegionReadLogsAWaitItCannotRead reads the line each one logs, which may hold no
-// value of either.
 const (
 	waitWithAStringGateVersion = `{"kind":"gate","gateVersion":"7","artifactId":"2b5e9d10-4c3a-4f86-9d2e-b1a0c3e5f6d8","since":"2026-11-20T06:15:00Z"}`
 	waitThatNamesNoKind        = `{"ask":"d3c2b1a0-9e8f-4d6c-8b5a-0f1e2d3c4b5a","since":"2026-11-20T05:45:00Z"}`
 )
 
-// requireLegionConfigured requires key's answer to say whether its project names a daemon as want
-// does.
 func requireLegionConfigured(t *testing.T, key string, answer wireLegionIssue, want bool) {
 	t.Helper()
 	if answer.Configured != want {
@@ -253,15 +191,12 @@ func requireLegionConfigured(t *testing.T, key string, answer wireLegionIssue, w
 	}
 }
 
-// legionIssueBody is a whole answer's expected values but the runs' revision: whether the project
-// names a daemon, the state (nil for null) and the read (nil for null).
 type legionIssueBody struct {
 	configured bool
 	state      *legionIssueWant
 	read       *wireLegionRead
 }
 
-// requireLegionBody requires what's answer to hold body.
 func requireLegionBody(t *testing.T, what string, answer wireLegionIssue, body legionIssueBody) {
 	t.Helper()
 	requireLegionConfigured(t, what, answer, body.configured)
@@ -274,9 +209,6 @@ func requireLegionBody(t *testing.T, what string, answer wireLegionIssue, body l
 	requireLegionRead(t, what, answer, body.read)
 }
 
-// requireLegionState requires key's answer to hold the state want states, naming each member that
-// differs. A state the daemon records is of a project that names a daemon, so the answer is
-// configured.
 func requireLegionState(t *testing.T, key string, answer wireLegionIssue, want legionIssueWant) {
 	t.Helper()
 	requireLegionConfigured(t, key, answer, true)
@@ -318,7 +250,6 @@ func requireLegionState(t *testing.T, key string, answer wireLegionIssue, want l
 	}
 }
 
-// requireLegionRead requires key's answer to carry the read want states, or null where want is nil.
 func requireLegionRead(t *testing.T, key string, answer wireLegionIssue, want *wireLegionRead) {
 	t.Helper()
 	got := answer.Read
@@ -333,7 +264,6 @@ func requireLegionRead(t *testing.T, key string, answer wireLegionIssue, want *w
 	}
 }
 
-// sameLegionValue is whether two optional values are both null or hold equal values.
 func sameLegionValue[T comparable](got, want *T) bool {
 	if got == nil || want == nil {
 		return got == want
@@ -341,7 +271,6 @@ func sameLegionValue[T comparable](got, want *T) bool {
 	return *got == *want
 }
 
-// showLegionValue prints an optional value as a failure message reads it.
 func showLegionValue[T any](value *T) string {
 	if value == nil {
 		return "null"
@@ -349,9 +278,6 @@ func showLegionValue[T any](value *T) string {
 	return fmt.Sprintf("%+v", *value)
 }
 
-// requireLegionIssueNotFound requires GET /api/v1/issues/{key}/legion to refuse a key Dispatch
-// holds no issue of as GET /api/v1/issues/{key} refuses it, 404 NOT_FOUND in the same words (the
-// plan's decision 2): a mistyped key never reads as an issue Legion does not record.
 func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
 	issue := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -367,12 +293,6 @@ func requireLegionIssueNotFound(t *testing.T, handler http.Handler, key string) 
 	}
 }
 
-// legionCardDisagreements is how the board's card for an issue and that issue's answer disagree on
-// what both show (R1: "the card and the answer agree on the phase, the roles in a turn and the
-// slot"), one sentence each, none where they agree. The card's roles are the roles in a turn,
-// sorted by name, so they are held to the answer's roles whose state is `working` in that order.
-// Both name the issues the admission block holds this one on (legion.Admission.BlockersOf), so
-// the two lists must be one list in one order.
 func legionCardDisagreements(card legionBoardCard, answer wireLegionIssue) []string {
 	state := answer.State
 	if state == nil {
@@ -425,7 +345,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		seedLegionObservation(t, database, project, key, field, value, when)
 	}
 
-	// FULL. The parent comes before its child, which the issues table holds them to.
 	for _, issue := range []struct {
 		number      int
 		title, rank string
@@ -485,8 +404,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	observe("FULL", "FULL-11", legion.FieldPhase, `"planning"`, hour(1))
 	observe("FULL", "FULL-11", legion.FieldPhase, `null`, hour(2))
 	observe("FULL", "FULL-11", legion.FieldPhase, `"planning"`, hour(3))
-	// FULL-12 left the daemon's state: every field it held is written null, as the Legion
-	// intake writes a field the newest whole read no longer carries.
 	observe("FULL", "FULL-12", legion.FieldPhase, `"reviewing"`, hour(1))
 	observe("FULL", "FULL-12", claim+"reviewer", `"working"`, hour(1))
 	observe("FULL", "FULL-12", legion.FieldPhase, `null`, hour(2))
@@ -500,9 +417,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	}
 	observe("FULL", "FULL-19", legion.FieldPhase, `"awaiting_children"`, hour(1))
 	observe("FULL", "FULL-20", legion.FieldPhase, `"admitted"`, hour(1))
-	// FULL-21 to FULL-27 wait on a person, or did. FULL-21's wait is the daemon's own, read from
-	// its state golden (fixture F1); FULL-22's is the shape production stored for a gate it holds no
-	// since of (fixture F2), with an id of this test's own.
 	goldenWait, goldenWaitMembers := goldenDaemonWait(t)
 	for key, wait := range map[string]string{
 		"FULL-21": goldenWait,
@@ -517,14 +431,8 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		observe("FULL", key, legion.FieldPhase, `"awaiting_person"`, hour(1))
 		observe("FULL", key, legion.FieldWaitingOn, wait, hour(1))
 	}
-	// FULL-27's wait ended: the Legion intake writes null for the field the newest whole read no
-	// longer carries, and the issue is back at work.
 	observe("FULL", "FULL-27", legion.FieldPhase, `"implementing"`, hour(2))
 	observe("FULL", "FULL-27", legion.FieldWaitingOn, `null`, hour(2))
-	// The blockers in an order that is not their sorted one, so a read that sorted them is told
-	// from one that keeps the daemon's order. The daemon lists a parent in awaiting_children as
-	// blocked on its open children, and in neither the active nor the waiting list, since it keeps
-	// no slot (dispatch://INFRA-3320, R11).
 	observe("FULL", legion.AdmissionKey, legion.FieldAdmission, `{
 		"cap": 4,
 		"active": ["FULL-1", "FULL-3", "FULL-15"],
@@ -535,7 +443,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	seedLegionRead(t, database, "FULL", hour(10), "")
 	fullRead := &wireLegionRead{At: hour(10), OK: true}
 
-	// FAILED: a good read recorded its state, and the newest read failed.
 	seedLegionIssue(t, database, "FAILED", 1, "The issue under review", "a", nil, "")
 	observe("FAILED", "FAILED-1", legion.FieldPhase, `"reviewing"`, hour(1))
 	observe("FAILED", "FAILED-1", legion.FieldSlot, `0`, hour(1))
@@ -545,7 +452,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	failedText := "the Legion daemon could not be read: context deadline exceeded"
 	seedLegionRead(t, database, "FAILED", hour(5), failedText)
 
-	// NOLINE: a daemon that recorded no admission row.
 	seedLegionIssue(t, database, "NOLINE", 1, "The issue in testing", "a", nil, "")
 	seedLegionIssue(t, database, "NOLINE", 2, "The root waiting for a slot", "b", nil, "")
 	observe("NOLINE", "NOLINE-1", legion.FieldPhase, `"testing"`, hour(1))
@@ -554,16 +460,12 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	observe("NOLINE", "NOLINE-2", legion.FieldPhase, `"admitted"`, hour(1))
 	seedLegionRead(t, database, "NOLINE", hour(2), "")
 
-	// UNREAD: a daemon that never answered; NEVERREAD: a daemon never read.
 	seedLegionIssue(t, database, "UNREAD", 1, "An issue of a daemon that never answered", "a", nil, "")
 	seedLegionRead(t, database, "UNREAD", hour(1), "the Legion daemon could not be read: connect: connection refused")
 	unreadText := "the Legion daemon could not be read: connect: no route to host"
 	seedLegionRead(t, database, "UNREAD", hour(2), unreadText)
 	seedLegionIssue(t, database, "NEVERREAD", 1, "An issue of a daemon never read", "a", nil, "")
 
-	// NODAEMON: a daemon recorded a phase and a claim of each issue, an admission row and a good
-	// read, and was then removed, which leaves every row it wrote (legion.DeleteSettings). Its
-	// first issue has a run, written after the removal; the second has none.
 	seedLegionIssue(t, database, "NODAEMON", 1, "An issue with a run of a project with no daemon", "a", nil, "")
 	seedLegionIssue(t, database, "NODAEMON", 2, "An issue with no run of a project with no daemon", "b", nil, "")
 	for _, key := range []string{"NODAEMON-1", "NODAEMON-2"} {
@@ -607,8 +509,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 			phase: "admitted", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{"FULL-9", "FULL-7"},
 		})
 	})
-	// The wait's rows (dispatch://INFRA-4870's D3): each answer's waiting_on holds exactly the
-	// members its seed stored, under the API's names, and no member of another name.
 	waiting := legionIssueWant{phase: "awaiting_person", since: hour(1), roles: []wireLegionRole{}, blockedBy: []string{}}
 	waitingOn := func(wait map[string]any) legionIssueWant {
 		want := waiting
@@ -619,7 +519,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		requireLegionState(t, "FULL-5", legionIssueOf(t, handler, "FULL-5"), waitingOn(map[string]any{
 			"kind": "ask", "ask": "6f1c0f8e-3d4b-4a8e-9f51-2b7c1d9e0a11", "since": "2026-11-20T08:30:00Z",
 		}))
-		// The daemon's own answered ask, each member under the API's name.
 		requireLegionState(t, "FULL-21", legionIssueOf(t, handler, "FULL-21"), waitingOn(answerWaitOf(goldenWaitMembers)))
 	})
 	t.Run("R-6 waits on an answered gate", func(t *testing.T) {
@@ -651,7 +550,6 @@ func TestAnIssuesLegionRead(t *testing.T) {
 		}))
 	})
 	t.Run("W-6 waits on nothing answers null", func(t *testing.T) {
-		// FULL-27's wait ended, and FULL-7 never waited.
 		requireLegionState(t, "FULL-27", legionIssueOf(t, handler, "FULL-27"), legionIssueWant{
 			phase: "implementing", since: hour(2), seen: true, roles: []wireLegionRole{}, blockedBy: []string{},
 		})
@@ -879,19 +777,16 @@ func TestAnIssuesLegionReadCountsTheRunsRevision(t *testing.T) {
 	}
 }
 
-// issueMember is a view's `issue` member naming key, as a page's frame spells it: a JSON string.
 func issueMember(key string) json.RawMessage {
-	encoded, _ := json.Marshal(key) // a Go string always encodes
+	encoded, _ := json.Marshal(key)
 	return encoded
 }
 
-// issueMemberRow is an `issue` member a frame could carry, and what a failure names it by.
 type issueMemberRow struct {
 	what   string
 	member json.RawMessage
 }
 
-// notStringIssues is an `issue` member of each JSON type but a string.
 var notStringIssues = []issueMemberRow{
 	{"a number", json.RawMessage(`7`)},
 	{"an object", json.RawMessage(`{"key":"INFRA-7"}`)},

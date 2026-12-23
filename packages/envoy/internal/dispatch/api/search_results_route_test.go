@@ -13,25 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The two paths one handler serves (their route files).
 const (
 	searchPath        = "/api/v1/search"
 	searchResultsPath = "/api/v1/search/results"
 )
 
-// searchBothPaths answers one query on both paths: first GET /api/v1/search/results, where a
-// member is declared, then GET /api/v1/search, where the handler still reads it for a page
-// served by a release before this one. Each must be 200.
 func searchBothPaths(t *testing.T, handler http.Handler, query string) (results, old displaymodel.SearchResponse) {
 	t.Helper()
 	return searchResponseOn(t, handler, searchResultsPath, query),
 		searchResponseOn(t, handler, searchPath, query)
 }
 
-// requireTheSameAnswer holds the old path to what the new one answered. It is the half of every
-// row below that fails if anyone takes the five reads out of the handler: the declaration moved
-// to GET /api/v1/search/results, the reads did not, so a page of an earlier release that still
-// sends ?status= to GET /api/v1/search is still answered narrowed.
 func requireTheSameAnswer(t *testing.T, query string, results, old displaymodel.SearchResponse) {
 	t.Helper()
 	if got, want := searchRowsOf(old), searchRowsOf(results); !slices.Equal(got, want) {
@@ -44,20 +36,11 @@ func requireTheSameAnswer(t *testing.T, query string, results, old displaymodel.
 	}
 }
 
-// searchResultsCorpus is one project holding two issues a filter can tell apart - a different
-// status, a different author and a different write time each - and one issue of a second project
-// carrying the same number as the first, which is what ?number_project= is read against.
 type searchResultsCorpus struct {
-	// survey is SRCH-1042, alice's, moved to todo and written before cut; early is her comment
-	// on it.
 	survey, early string
-	// atlas is SRCH-1043, bob's, left in the status a new issue takes and written after cut;
-	// late is his comment on it.
-	atlas, late string
-	// twin is OTHER-1042, the other project's issue of the same number.
-	twin string
-	// cut is the database's own clock between the two, the clock every row's time is written by.
-	cut time.Time
+	atlas, late   string
+	twin          string
+	cut           time.Time
 }
 
 func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store.Store) searchResultsCorpus {
@@ -70,9 +53,6 @@ func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())
 		}
 	}
-	// Both projects are moved to the same four-digit number, as the bar's own number tests move
-	// them (search_bar_test.go): an issue's number is its project's next, and a one-digit query
-	// is below the route's two-character minimum.
 	if _, err := database.Pool.Exec(ctx,
 		"update projects set next_number = 1042 where key in ('SRCH', 'OTHER')"); err != nil {
 		t.Fatalf("move both projects to number 1042: %v", err)
@@ -90,8 +70,6 @@ func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store
 		t.Fatalf("read the database's clock: %v", err)
 	}
 
-	// bob's issue, so the author filter has two actors to tell apart: createSearchIssue files
-	// every issue as alice.
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": "SRCH", "title": "Astrolabe atlas", "spec": "", "force": true,
 	}, "bob")
@@ -108,13 +86,6 @@ func seedSearchResultsCorpus(t *testing.T, handler http.Handler, database *store
 	return searchResultsCorpus{survey: survey, early: early, atlas: atlas, late: late, twin: twin, cut: cut}
 }
 
-// A path the server does not serve answering the JSON 404 {NOT_FOUND, "no route for GET <path>",
-// "GET /api/v1 lists every route"} - the answer an older build gives GET /api/v1/search/results,
-// and the whole reason the five members moved onto a path of their own - is pinned in
-// packages/envoy/internal/dispatch/routes/router_test.go, by
-// TestUnknownReservedPathIsJSONNotFoundWithHint, which asserts that code, that error and that
-// hint for an unknown path under /api/v1. It is pinned there and not again here.
-
 // Each of the five members, applied on GET /api/v1/search/results and answered exactly the same
 // on GET /api/v1/search. The first half is the new path carrying the contract; the second is
 // what keeps a page served by an earlier release correct, and it fails the moment anyone takes
@@ -127,8 +98,6 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	corpus := seedSearchResultsCorpus(t, handler, database)
 	processAllPending(t, database, embedder)
 
-	// The control: with no member at all every row is on the page, so each filter below has
-	// something to leave out.
 	unfiltered, _ := searchBothPaths(t, handler, "q=astrolabe")
 	for _, want := range []struct{ kind, id string }{
 		{"issue", corpus.survey}, {"issue", corpus.atlas},
@@ -190,9 +159,6 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	})
 
 	t.Run("number_project", func(t *testing.T) {
-		// The context narrows nothing; it decides which project's issue a bare number names.
-		// With no context both issues of number 1042 head the list in project order, OTHER
-		// before SRCH, so the context moving SRCH's to the front is the member applied.
 		without, _ := searchBothPaths(t, handler, url.Values{"q": {"1042"}}.Encode())
 		if len(without.Results) == 0 || without.Results[0].ID != corpus.twin {
 			t.Fatalf("results = %#v, want %s first with no context, or the context below decides nothing",
@@ -211,9 +177,6 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 	})
 
 	t.Run("keywords_only", func(t *testing.T) {
-		// The member is read by what the request costs, as search_keywords_only_test.go reads
-		// it: the keyword leg alone makes no embedding call, and the same query without it
-		// makes exactly one. Both paths are counted, since both must apply it.
 		query := url.Values{"q": {"astrolabe"}, "keywords_only": {"true"}}.Encode()
 		answers := map[string]displaymodel.SearchResponse{}
 		for _, path := range []string{searchResultsPath, searchPath} {
@@ -231,7 +194,6 @@ func TestSearchResultsRouteAppliesEveryMemberAndTheOldPathAnswersTheSame(t *test
 				t.Fatalf("a search of %s without keywords_only made %d embedding calls, want exactly 1", path, made)
 			}
 		}
-		// The two answers the counting above already read, rather than the same pair again.
 		requireTheSameAnswer(t, query, answers[searchResultsPath], answers[searchPath])
 	})
 }

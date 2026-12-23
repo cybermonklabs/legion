@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// tupleArmAlias matches the alias graph_edges' tuple arm and findings arm give graph_tuples
-// (migration 20261218043224), as EXPLAIN names each scan of the view's arms: tuple, then tuple_1
-// and on. currentInIndex is the index those arms read the tuples into one node through (migration
-// 20261220000107).
 var tupleArmAlias = regexp.MustCompile(`^tuple(?:_\d+)?$`)
 
 const currentInIndex = "graph_tuples_current_in"
@@ -131,16 +127,11 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		t.Fatalf("read a document of %s that blocks link into, and one of those blocks: %v", seed.key, err)
 	}
 
-	// filled marks a read of the seed's document whose tuple arms read the document's tuples, a
-	// range of the index that holds some.
 	type edgeRead struct {
 		name      string
 		statement explaintest.Statement
 		filled    bool
 	}
-	// held is the node of each kind the seed holds, and absent the address of no node: a uuid, as
-	// an ask, a comment and a message are addressed, so the read of one is the read of an item
-	// with its blocks' arm.
 	held := map[string]string{"artifact": document, "block": block, "issue": seed.key}
 	absent := uuid.NewString()
 	var reads []edgeRead
@@ -200,8 +191,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 		edgeRead{"readEdgeRows' statement as GET /api/v1/references?to= sends it for the seed's artifact " + document, route.Holding(t, "select "+refs.EdgesTag), true},
 		edgeRead{"readEdgeRows' statement as ReferencedBy sends it for the seed's artifact " + document, referencedBy.Holding(t, "select "+refs.EdgesTag), false})
 
-	// Every page of graph_tuples all-visible, so an index-only scan reads no row of the table: a
-	// plain vacuum, which gathers no statistics, again until pg_class counts every page so.
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
 		if _, err := seed.served.Pool.Exec(ctx, `vacuum graph_tuples`); err != nil {
 			t.Fatalf("vacuum graph_tuples: %v", err)
@@ -246,7 +235,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 					}
 					continue
 				}
-				// A bitmap heap scan names no index of its own: the bitmap index scans under it do.
 				described := []string{indexRead(node)}
 				for _, under := range explaintest.Subtree(nodes, at) {
 					if nodes[under].Type == "Bitmap Index Scan" {
@@ -280,10 +268,6 @@ func TestTheEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionInd
 	}
 }
 
-// sortsBelowThePick is the type of each Sort and Incremental Sort between the scan at position at
-// of nodes, Nodes' answer, and the Unique nearest above it, nearest first: the Unique that picks
-// the tuple arm's newest tuple of each relation (its `distinct on`), which reads the scan's order
-// as it stands where no sort lies between them. picked is false where no Unique stands over it.
 func sortsBelowThePick(nodes []explaintest.Node, at int) (sorts []string, picked bool) {
 	for above := nodes[at].Parent; above >= 0; above = nodes[above].Parent {
 		switch nodes[above].Type {

@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fillCoverageCounts fills the coverage counts as the counts loop's first run does
-// (embedqueue.FillCoverage), which no test server runs of its own: until a fill ends, the route
-// answers 503 SEARCH_COVERAGE_NOT_FILLED. A test runs it once after its seed, and the triggers of
-// every write after it keep the counts.
 func fillCoverageCounts(t testing.TB, database *store.Store) {
 	t.Helper()
 	if err := embedqueue.FillCoverage(context.Background(), database); err != nil {
@@ -31,9 +27,6 @@ func fillCoverageCounts(t testing.TB, database *store.Store) {
 	}
 }
 
-// searchCoverageResponse reads GET /api/v1/search/coverage as alice and holds its body to
-// model.SearchCoverage's own encoding, byte for byte: every field present, null where the model
-// says null.
 func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
@@ -51,7 +44,6 @@ func searchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCove
 	return report
 }
 
-// coverageKinds names each kind's counts in a report, for a check that runs over every kind.
 func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageCounts {
 	return map[string]model.SearchCoverageCounts{
 		"issue":          report.Kinds.Issue,
@@ -62,11 +54,6 @@ func coverageKinds(report model.SearchCoverage) map[string]model.SearchCoverageC
 	}
 }
 
-// requireEveryKindCovered checks that every kind holds an item of what seedSearchCorpus wrote -
-// the issue, and the windows of its spec's blocks, of the comment's, of the message's and of the
-// ask's parts - and that the total is the kinds' sum. A kind's items are counted rather than
-// named: the spec's long paragraph is cut into pieces, so the number of windows is the
-// windowing's to decide, not this test's. It returns that total.
 func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 	t.Helper()
 	var total int64
@@ -97,8 +84,6 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	embedder := &fakeEmbedder{}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 	seedSearchCorpus(t, handler)
-	// The corpus's writes record their blocks and leave the windows to the block-index tick,
-	// which the coverage report counts (INFRA-988).
 	windowOwedOwners(t, deps)
 	fillCoverageCounts(t, database)
 	if _, err := database.Pool.Exec(context.Background(), "delete from embeddings where kind = 'issue'"); err != nil {
@@ -146,7 +131,6 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	// Each window of the item, which a short comment, message or ask has exactly one of.
 	for _, statement := range []struct {
 		why, sql, owner string
 	}{
@@ -251,9 +235,6 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
-	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
-	// reach it. The lock the test holds ends the statement only through the bound, however fast the
-	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
@@ -271,13 +252,8 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if count := blocked(); count != 0 {
 		t.Fatalf("%d backends of the test's database wait on a lock before the request, want none", count)
 	}
-	// The pool's acquired connections before the control: the cancelled control's connection is
-	// released, or destroyed, after its Exec returns, so a count read after the control can still
-	// hold it and would wait for a connection that never comes back.
 	acquired := database.Pool.Stat().AcquiredConns()
 
-	// The control: the read counts a statement of the test's own blocked behind the lock, and
-	// counts none once that statement is cancelled.
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
 	go func() {

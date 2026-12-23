@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// requireAnswers fails unless the comment's answers is want (nil: it answers no comment).
 func requireAnswers(t *testing.T, what string, got *string, want *string) {
 	t.Helper()
 	switch {
@@ -24,7 +23,6 @@ func requireAnswers(t *testing.T, what string, got *string, want *string) {
 	}
 }
 
-// requireReplyTo fails unless the comment's reply_to is exactly want.
 func requireReplyTo(t *testing.T, what string, got *string, want string) {
 	t.Helper()
 	if got == nil || *got != want {
@@ -60,7 +58,6 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 	requireReplyTo(t, "a reply to a reply", leaf.ReplyTo, root.ID)
 	requireAnswers(t, "a reply to a reply", leaf.Answers, &middle.ID)
 
-	// The rows themselves, not only the write's answer.
 	for _, row := range []struct {
 		what string
 		id   string
@@ -78,7 +75,6 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 		requireAnswers(t, row.what, stored, row.want)
 	}
 
-	// Every read carries it beside reply_to.
 	read := readCommentThread(t, handler, leaf.ID)
 	requireReplyTo(t, "GET the leaf", read.Comment.ReplyTo, root.ID)
 	requireAnswers(t, "GET the leaf", read.Comment.Answers, &middle.ID)
@@ -159,7 +155,6 @@ func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 	requireAnswers(t, "the ask reply's row", stored, nil)
 	requireAnswers(t, "GET the ask reply", readCommentThread(t, handler, onAsk.ID).Comment.Answers, nil)
 
-	// A reply to that reply still answers it, and its ask_id is the ask the climb reached.
 	under := createThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Monday then.", "reply_to": onAsk.ID,
 	}, "bob")
@@ -274,8 +269,6 @@ func TestTheGraphListsTheCommentAReplyAnswers(t *testing.T) {
 		t.Fatalf("?from=<the middle comment>&kind=answers lists %#v, want its edge to the root", out)
 	}
 
-	// The replies_to arm is what every earlier reader sees, and it is untouched: both replies
-	// point at the thread's head, and the middle comment carries no inbound replies_to edge.
 	repliesToRoot := readGraph(t, handler, url.Values{"to": {rootRef}, "kind": {"replies_to"}}).Edges
 	if len(repliesToRoot) != 2 {
 		t.Fatalf("?to=<the root>&kind=replies_to lists %#v, want both replies", repliesToRoot)
@@ -316,8 +309,6 @@ func TestADeliveryCallbackReplyAnswersTheCommentItWasHanded(t *testing.T) {
 		"body": "Can this ship, @s1?", "reply_to": root.ID,
 		"mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// A session may reply only to a delivery whose attempt names it, and the attempt names it
-	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
 	awaitIntentsSettled(t, database, mentioned.ID)
 	requireReplyTo(t, "the mentioned reply", mentioned.ReplyTo, root.ID)
 

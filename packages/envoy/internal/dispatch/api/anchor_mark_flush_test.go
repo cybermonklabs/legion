@@ -38,8 +38,6 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 			logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			documentService, handler, database, _ := browserDocumentServerLoggingTo(t, logger)
 			runDocumentRoomSync(t, database, documentService)
-			// The other envoy-dispatch task: its own pool, its own room sync, so it is a
-			// room-sync member of this database and every flush is asked of it.
 			second := storetest.SecondProcess(t, database)
 			other := docs.New(docs.Deps{Store: second, Identity: headerIdentity(second), Settle: time.Hour, Logger: logger})
 			testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), other) })
@@ -73,10 +71,6 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 			if comment.Anchor.Version == 0 {
 				t.Fatalf("the anchor = %#v, want it pinned to a version", comment.Anchor)
 			}
-			// The version the anchor names holds the mark: the document still reads it, and the
-			// version's own text is the text it marks. The read is made the way the anchor made
-			// it (docs.WithCommentMarks), since a closed issue's document is read for a comment's
-			// mark and for nothing else.
 			markCtx := docs.WithCommentMarks(context.Background())
 			if anchored, err := documentService.VerifyMark(markCtx, issue.PrimaryArtifactID, docs.MarkComment, "m-1"); err != nil || anchored.Quote != "quick" {
 				t.Fatalf("the mark the anchor pinned a version to = %q, %v", anchored.Quote, err)
@@ -88,7 +82,6 @@ func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	}
 }
 
-// versionText is the stored markdown of a document's version.
 func versionText(t *testing.T, database *store.Store, artifactID string, number int) string {
 	t.Helper()
 	var markdown string

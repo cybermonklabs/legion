@@ -38,16 +38,6 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	`); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
-	// A quiet window, since the rig has no wait that ends on an absence without one: settle, and
-	// requireNothingSent through it, end on the hub's catch-up (waitNothingOwed's catchUpNow), and
-	// every catch-up drains the outbox before it reads the log (catchUpChanges), so either would move
-	// this row itself and recompute the board; a read of the hub's state without that barrier
-	// (intakeOwes) cannot see a wake still on its way from the listener. Four times the quiet a
-	// woken board waits before its recompute is longer than a wake would take to begin one. The
-	// guard holds because the test waited for the listener's first connection, and for the catch-up
-	// and the recompute of the board that connection causes, before its mark (settleConnected), and
-	// the insert sends no notification (only delivery_change_log_pending does): in the window the
-	// board is recomputed by nothing but a reconnection of the listener, which this test never drops.
 	time.Sleep(4 * viewQuiet)
 	if woken := rig.count(mark, recomputeOfView(t, frame)); woken != 0 {
 		t.Fatalf("the Legion board was recomputed %d times before any drain, so this test cannot tell what woke it", woken)
@@ -98,8 +88,6 @@ func TestTheHubDrainsBeforeItReadsTheLog(t *testing.T) {
 	conn.snapshot(t, "b")
 	rig.settle(t)
 
-	// Write one stored facts row with no drain by hand: the trigger inserts an issue_facts row
-	// into delivery_changes_pending and nothing into delivery_changes.
 	workedAt := now.Add(-5 * time.Hour)
 	writeIssueFacts(t, rig.database, "HUB", "HUB-4", "HUB-3", workedAt, workedAt.Add(time.Hour), nil)
 	var pending, logged int

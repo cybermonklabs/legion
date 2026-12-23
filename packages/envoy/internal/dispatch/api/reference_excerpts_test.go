@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// readCountingDocs counts every read of a document's rendering a route can make.
 type readCountingDocs struct {
 	docs.API
 	reads atomic.Int64
@@ -62,9 +61,6 @@ func referenceExcerptHandler(t *testing.T) (http.Handler, *store.Store, *docs.Se
 	return handler, database, service, counted
 }
 
-// renderedMentionExcerpt is the excerpt the references route cut before it stored one: the
-// document the caller sees rendered with its blocks, and the innermost block, the one with the
-// tightest byte range, that holds the mention.
 func renderedMentionExcerpt(t *testing.T, service *docs.Service, artifactID, reference string) model.GraphExcerpt {
 	t.Helper()
 	markdown, blocks, err := service.TextWithBlocks(context.Background(), artifactID)
@@ -88,8 +84,6 @@ func renderedMentionExcerpt(t *testing.T, service *docs.Service, artifactID, ref
 	return model.GraphExcerpt{BlockID: block.ID, Text: refs.BlockExcerpt(markdown[block.From:block.To], testOrigins)}
 }
 
-// documentMention is the mention of reference written by the document artifactID, whose ref_key
-// is refKey: listed from the document itself, or from the block of it that holds the mention.
 func documentMention(t *testing.T, handler http.Handler, reference, artifactID, refKey string) model.GraphEdge {
 	t.Helper()
 	for _, edge := range graphEdges(t, handler, url.Values{"to": {reference}, "kind": {"mentions"}}).Edges {
@@ -246,10 +240,6 @@ func TestAnOwedEditedExcerptFallsBackToTheDocumentNameUntilReconciled(t *testing
 	if !strings.Contains(want.Text, "new plan") {
 		t.Fatalf("rendered edited excerpt = %#v; want the new plan", want)
 	}
-	// The older binary indexes no blocks, and wrote the edit's version without touching the
-	// excerpt columns, so the row still holds the version before it. It writes no freshness either,
-	// so the document's freshness row stands at that version too: a freshness at the edit's version
-	// beside a row stamped below it is a state no writer leaves.
 	if _, err := database.Pool.Exec(ctx, `delete from block_refs where artifact_id = $1`, design.ID); err != nil {
 		t.Fatalf("leave the edited document's blocks unindexed: %v", err)
 	}

@@ -1,12 +1,5 @@
 package api
 
-// TestRankAcrossProjects holds the one board order across every project: rank in byte order, then
-// created_at, then key in byte order. This file holds its moves between neighbours of any project:
-// where each lands, the events it appends, what a writer who may not see a project learns, and the
-// rollout refusal. rank_across_projects_rig_test.go holds its rig, rank_across_projects_list_test.go
-// the list orders that read the one order, rank_across_projects_lock_test.go the locks a move takes,
-// and rank_across_projects_scale_test.go the plan of a page at scale and the key's collation.
-
 import (
 	"context"
 	"net/http"
@@ -49,8 +42,6 @@ func TestRankAcrossProjects(t *testing.T) {
 	t.Run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
 }
 
-// (a) Two moves at once, of two projects, into the gap between two issues of a third: both are
-// held at the first neighbour's owner lock, then let go; each lands between its neighbours.
 func testCrossRankConcurrentGap(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	a, b := r.issue("TT", "A", 1), r.issue("TT", "M", 2)
@@ -74,13 +65,10 @@ func testCrossRankConcurrentGap(t *testing.T) {
 	r.events(before, p, q)
 }
 
-// (b) A move between two issues of two projects with equal ranks, and one where a third issue
-// of that rank lies after them, keep every other issue's place.
 func testCrossRankEqualRun(t *testing.T) {
 	for _, third := range []bool{false, true} {
 		t.Run(strconv.FormatBool(third), func(t *testing.T) {
 			r := newCrossRankRig(t, nil)
-			// One creation time: the keys order the two.
 			a, b := r.issue("AA", "M", 1), r.issue("BB", "M", 1)
 			if third {
 				r.issue("CC", "M", 2)
@@ -96,10 +84,6 @@ func testCrossRankEqualRun(t *testing.T) {
 	}
 }
 
-// (d) Each project's order, read before and after twenty moves across projects, is the same
-// apart from the moved issues; the moves take four of each project's six issues, so two stay
-// unmoved in each project and their order can show a reversal; and each move keeps every other
-// issue's place.
 func testCrossRankProjectOrders(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	projects := []string{"AA", "BB", "CC", "DD"}
@@ -143,9 +127,6 @@ func testCrossRankProjectOrders(t *testing.T) {
 	}
 }
 
-// (e) A move between equal neighbours appends one issue.updated, with its new rank, for each
-// issue whose rank it changed, beside the moved issue's own, also with a title in the write. A run
-// issue two links below a root carries that chain as its ancestors, and the others [] (events).
 func testCrossRankEvents(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	a, b, c := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("CC", "M", 3)
@@ -179,9 +160,6 @@ func testCrossRankEvents(t *testing.T) {
 	}
 }
 
-// (g) Moves that name one neighbour, whose next issue in the one order is of another project,
-// land directly next to the named neighbour: after only, before only, at both ends of the order,
-// and next to a neighbour of equal rank.
 func testCrossRankOneNeighbour(t *testing.T) {
 	for _, row := range []struct {
 		name             string
@@ -226,9 +204,6 @@ func testCrossRankOneNeighbour(t *testing.T) {
 	}
 }
 
-// (l) An equal run that holds, after the second visible neighbour, an issue of a project C the
-// writer may not see: the move succeeds, C's issue keeps its place with a new rank, its event
-// names the writer and the moved issue, and nothing the writer reads names C's issue.
 func testCrossRankHiddenRun(t *testing.T) {
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
 	createTestProject(t, rig.handler, "VISIBLE")
@@ -261,7 +236,6 @@ func testCrossRankHiddenRun(t *testing.T) {
 	r.between(moved, a, b, true)
 	r.keepsOthers(before, moved)
 	r.events(before, moved)
-	// The writer is the actor of the moved issue's own event of this write.
 	var writer model.Actor
 	if err := r.db.Pool.QueryRow(context.Background(), `select actor from events where id > $1 and type = 'issue.updated' and issue_key = $2`,
 		before.cursor, moved).Scan(&writer); err != nil {
@@ -299,9 +273,6 @@ func testCrossRankHiddenRun(t *testing.T) {
 	}
 }
 
-// (m) While a live process of a release that records no rank lock order serves, a move between
-// equal neighbours answers 409 RANK_CONTENDED and changes nothing, a move between unequal ones
-// succeeds, and once that process's heartbeat lapses the equal move succeeds.
 func testCrossRankEarlierProcess(t *testing.T) {
 	r := newCrossRankRig(t, nil)
 	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
@@ -340,13 +311,6 @@ func (r *crossRankRig) written() string {
 	return state
 }
 
-// (o) In a private project, a writer whose credential lists that project, which writes the
-// project's issues by its list and sees no other private project, moves an issue directly after
-// another of it; it is refused naming the issue itself as before; and an issue of another private
-// project answers as a key that does not exist. A writer whose credential lists no project, which
-// the access rule therefore does not let see the project, is answered its move as a move of an
-// issue that does not exist, and it changes nothing: the sight gate holds the issue its path names
-// to what the writer sees.
 func testCrossRankOwnPrivateProject(t *testing.T) {
 	const sealed, listed, unlisted = "SEALED", "a-token-naming-the-private-project", "a-token-naming-no-project"
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})

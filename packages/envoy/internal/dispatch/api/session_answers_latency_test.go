@@ -45,8 +45,6 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	const answers = "/api/v1/agents/" + answersSession + "/answers"
 
-	// A read made while the clock stands still: the Latency and the line both time it at nothing,
-	// however long the machine takes to serve it.
 	if response := dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the unheld read answered %d: %s", response.Code, response.Body.String())
 	}
@@ -68,7 +66,6 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 	go func() { responses <- dispatchRequest(t, mux, http.MethodGet, answers, nil, "alice") }()
 	began = nextInstant(t, instants, "the held read's begin")
 	waitForDatabaseLocks(t, holder, 1)
-	// The read waits behind the lock while the clock moves 900 ms, past SlowRead.
 	held := began.Add(900 * time.Millisecond)
 	fake.Set(held)
 	if !latency.Slow(held) {
@@ -140,20 +137,13 @@ func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
 	}
 }
 
-// nextInstant is the next instant the Latency's clock read, bounded by the test binary's deadline.
 func nextInstant(t *testing.T, instants <-chan time.Time, what string) time.Time {
 	t.Helper()
 	return testwait.Receive(t, "the Latency to read "+what, instants)
 }
 
-// answersRoute is the answers read's route as its access-log line names it.
 const answersRoute = "/api/v1/agents/{session_id}/answers"
 
-// requireTimedAsLogged fails unless the read of the route pattern the access log logged n-th (from
-// 0) took timed, as the line times it. The Latency times the read inside the line's own timing and
-// on the same clock, the server's fake, which moves only while the test holds a read, so the two
-// read the same moments and the line's time, its record's elapsed_ms as the access log logged it,
-// is the Latency's to the millisecond the line keeps.
 func requireTimedAsLogged(t *testing.T, records *logtest.Recorder, pattern string, n int, timed time.Duration) {
 	t.Helper()
 	var reads []int64

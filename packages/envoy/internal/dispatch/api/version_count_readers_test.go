@@ -137,22 +137,17 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	seedSparseVersions(cases[2].projDoc, "doc")
 	seedSparseVersions(cases[2].agentFile, "file")
 
-	// Cite all three issue documents from both a citing document (outgoing references) and a
-	// citing issue's comment (issue reference rows).
 	citationBody := fmt.Sprintf("# Citing\n\nSee dispatch://%s/artifact/deep-doc, dispatch://%s/artifact/sparse-doc, and dispatch://%s/artifact/no-row-doc.\n",
 		issue.Key, issue.Key, issue.Key)
 	citingDoc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citing.md", citationBody).Artifact.ID
 	createReferenceAPIComment(t, handler, citingIssue.Key, citationBody)
 
-	// Delete the no-row case's rows of artifact_version_counts, which their versions' inserts
-	// stored.
 	if _, err := database.Pool.Exec(ctx, `
 		delete from artifact_version_counts where artifact_id = any($1::uuid[])
 	`, []string{cases[2].issueDoc, cases[2].projDoc, cases[2].agentFile}); err != nil {
 		t.Fatalf("delete the rows of artifact_version_counts for the no-row case: %v", err)
 	}
 
-	// Helpers to read version_count and latest_version from a JSON artifactV2 row.
 	checkArtifactRow := func(t *testing.T, reader string, row map[string]json.RawMessage, wantCount, wantMax int) {
 		t.Helper()
 		facts := newestVersionFactsOf(t, row)
@@ -176,7 +171,6 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		return nil
 	}
 
-	// Read the list endpoints once and verify each case inside them.
 	issueReadResp := dispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")
 	if issueReadResp.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/issues/%s: %d %s", issue.Key, issueReadResp.Code, issueReadResp.Body.String())
@@ -233,10 +227,8 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			// 1. v2 issue read
 			checkArtifactRow(t, "v2 issue read", findByID(t, "v2 issue read", issueRead.Artifacts, tc.issueDoc), tc.wantCount, tc.wantMax)
 
-			// 2. v2 artifact row (issue doc, project doc, agent file)
 			for label, id := range map[string]string{
 				"v2 artifact row (issue)":   tc.issueDoc,
 				"v2 artifact row (project)": tc.projDoc,
@@ -249,16 +241,12 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 				checkArtifactRow(t, label, decodeBody[map[string]json.RawMessage](t, resp), tc.wantCount, tc.wantMax)
 			}
 
-			// 3. v2 issue artifacts list
 			checkArtifactRow(t, "v2 issue list", findByID(t, "v2 issue list", issueList.Items, tc.issueDoc), tc.wantCount, tc.wantMax)
 
-			// 4. v2 project artifacts list
 			checkArtifactRow(t, "v2 project list", findByID(t, "v2 project list", projList.Items, tc.projDoc), tc.wantCount, tc.wantMax)
 
-			// 5. v2 agent artifacts list
 			checkArtifactRow(t, "v2 agent list", findByID(t, "v2 agent list", agentList.Items, tc.agentFile), tc.wantCount, tc.wantMax)
 
-			// 6. v2 versions list total
 			for label, id := range map[string]string{
 				"v2 versions list (issue)":   tc.issueDoc,
 				"v2 versions list (project)": tc.projDoc,
@@ -274,11 +262,9 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 				}
 			}
 
-			// 7. v2 outgoing references and issue reference rows
 			checkArtifactRow(t, "v2 outgoing reference", findByID(t, "v2 outgoing reference", outRefRows, tc.issueDoc), tc.wantCount, tc.wantMax)
 			checkArtifactRow(t, "v2 issue reference rows", findByID(t, "v2 issue reference rows", issueRefRows, tc.issueDoc), tc.wantCount, tc.wantMax)
 
-			// 8. v2 rename answer
 			renamedResp := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+tc.issueDoc,
 				map[string]any{"name": "Renamed " + tc.name + ".md"}, "alice")
 			if renamedResp.Code != http.StatusOK {
@@ -288,7 +274,6 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		})
 	}
 
-	// 9. v2 upload answer (replaces an issue document and counts the new version inside the upload tx)
 	t.Run("v2 upload answer", func(t *testing.T) {
 		resp := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 			"name":    "sparse-doc",
@@ -300,7 +285,6 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 		uploaded := decodeBody[struct {
 			Artifact map[string]json.RawMessage `json:"artifact"`
 		}](t, resp)
-		// Sparse doc had versions 1 and 3 (count 2); uploading adds version 4 -> count 3, latest 4.
 		checkArtifactRow(t, "v2 upload answer", uploaded.Artifact, 3, 4)
 	})
 }

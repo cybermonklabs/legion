@@ -21,19 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// results_dependency_keys_test.go holds what one results read asks GitHub, by the key the code
-// keys each read by (dependencyKeys): one read fetches each key at most once, so two places of one
-// read that need one answer, two checks at one commit, two checks at one head, two repositories of
-// one installation, share one fetch. A fetch is the first request for its key with its pages and
-// the retries a fault caused, and its requests stay inside the page and retry bounds of its route.
-// A key a stored fact answers is not fetched at all.
-
-// dependencyRow is one row of the key table: a GitHub route the results read calls, the key the
-// code keys the read by (key, for a request the stand-in served, as the code keys it), and the
-// bounds of one fetch of it: the most pages one fetch reads, and the most tries of one page, where
-// a read retries a page GitHub timed out (githubPageAttempts in delivery/github_pages.go). applies
-// picks, of two rows of one route, the one a request is of. The comment above each row names the
-// place in the code that keys the read.
 type dependencyRow struct {
 	name, route     string
 	pages, attempts int
@@ -41,8 +28,6 @@ type dependencyRow struct {
 	key             func(r *http.Request) string
 }
 
-// The names of the key table's rows (dependencyRow.name), which a test looks a row up by, so a
-// renamed row fails to compile rather than leaving a lookup of it empty.
 const (
 	commitPullsRow   = "a commit's pull requests"
 	pullRow          = "a pull request"
@@ -56,32 +41,19 @@ const (
 	tokenRow         = "the installation's token"
 )
 
-// pageAttempts is delivery's githubPageAttempts: how many times readGitHubPage asks for one page
-// that GitHub answered with a timeout, a 502 or a 504.
 const pageAttempts = 3
 
-// dependencyKeys is the key table: every GitHub route the results read calls, keyed as the code
-// keys it.
 var dependencyKeys = []dependencyRow{
-	// Keyed by the repository and the commit: delivery.commitPullKey, and the reader's
-	// askedPulls and speculative reads, each naming a linked repository by the one spelling the read
-	// walks it by (comparisonReader.spellings). The reader's walk memo, readThroughs, adds the
-	// result's issue to that pair, the repository named as the one the result's commit is of, ""
-	// for the issue's own (readThroughKey).
 	{
 		name: commitPullsRow, route: parityPulls,
 		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullsKey(standInRepo(r), r.PathValue("sha")) },
 	},
-	// Keyed by the repository and the number: delivery.fetchPullRequestPayload, and the read's
-	// mergeTimeFills (refreshMerge).
 	{
 		name: pullRow, route: parityPull,
 		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullKey(standInRepo(r), r.PathValue("number")) },
 	},
-	// Keyed by the repository and the number: delivery.fetchCommitMessagesWithToken, up to
-	// maxCommitPages pages.
 	{
 		name: pullCommitsRow, route: parityPullCommits,
 		pages: 5, attempts: pageAttempts,
@@ -90,8 +62,6 @@ var dependencyKeys = []dependencyRow{
 			return messagesKey(standInRepo(r), number)
 		},
 	},
-	// Keyed by the repository, the branch and the commit: the reader's commits memo (onBranch) and
-	// branch_commits.
 	{
 		name: onBranchRow, route: parityCompare,
 		pages: 1, attempts: 1,
@@ -101,8 +71,6 @@ var dependencyKeys = []dependencyRow{
 			return onBranchKey(standInRepo(r), base, head)
 		},
 	},
-	// Keyed by the repository, the commit and the merge: the reader's holdAnswers (holds) and
-	// commit_holds.
 	{
 		name: holdsRow, route: parityCompare,
 		pages: 1, attempts: 1,
@@ -112,35 +80,26 @@ var dependencyKeys = []dependencyRow{
 			return holdsKey(standInRepo(r), commit, merge)
 		},
 	},
-	// Keyed by the repository: the reader's defaults memo (defaultBranchIn) and delivery.Branches'
-	// cache, a linked repository under the one spelling the read walks it by
-	// (comparisonReader.spellings).
 	{
 		name: defaultBranchRow, route: parityRepository,
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
-	// Keyed by the repository and the head commit: deriveCIResults' readAt (ciHeadKey), up to
-	// ciCheckRunPages pages.
 	{
 		name: checkRunsRow, route: parityCheckRuns,
 		pages: ciCheckRunPages, attempts: 1,
 		key: func(r *http.Request) string { return checkRunsKey(standInRepo(r), r.PathValue("sha")) },
 	},
-	// Keyed by owner/repo: the key of githubapp.Client's repository cache (installationID).
 	{
 		name: installationRow, route: parityInstallation,
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return installationKey(standInRepo(r)) },
 	},
-	// Keyed by the installation id: githubapp.Client's grants cache (installationGrant).
 	{
 		name: grantRow, route: "GET /app/installations/{id}",
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return grantKey(r.PathValue("id")) },
 	},
-	// Keyed by the installation id: githubapp.Client's tokens, while the cached token is unexpired
-	// (token).
 	{
 		name: tokenRow, route: parityToken,
 		pages: 1, attempts: 1,
@@ -148,59 +107,47 @@ var dependencyKeys = []dependencyRow{
 	},
 }
 
-// pullKey is the key of a read of repo's pull request number.
 func pullKey(repo, number string) string {
 	return "pull request " + repo + "#" + number
 }
 
-// onBranchKey is the key of a compare read asking whether branch of repo carries sha.
 func onBranchKey(repo, branch, sha string) string {
 	return fmt.Sprintf("whether %s carries %s on %s", repo, sha, branch)
 }
 
-// holdsKey is the key of a compare read asking whether commit of repo holds merge.
 func holdsKey(repo, commit, merge string) string {
 	return fmt.Sprintf("whether %s's %s holds %s", repo, commit, merge)
 }
 
-// repositoryKey is the key of a read of repo's default branch.
 func repositoryKey(repo string) string {
 	return "the repository " + repo
 }
 
-// checkRunsKey is the key of a read of the check runs at sha of repo.
 func checkRunsKey(repo, sha string) string {
 	return "the check runs of " + repo + " at " + sha
 }
 
-// installationKey is the key of the lookup of the installation covering repo.
 func installationKey(repo string) string {
 	return "the installation of " + repo
 }
 
-// grantKey is the key of a read of the grant of installation.
 func grantKey(installation string) string {
 	return "the grant of installation " + installation
 }
 
-// tokenKey is the key of the mint of a token of installation.
 func tokenKey(installation string) string {
 	return "a token of installation " + installation
 }
 
-// standInRepo is the repository a request to the stand-in names.
 func standInRepo(r *http.Request) string {
 	return r.PathValue("owner") + "/" + r.PathValue("repo")
 }
 
-// compareSides is the base and the head a compare read names.
 func compareSides(r *http.Request) (string, string) {
 	base, head, _ := strings.Cut(r.PathValue("basehead"), "...")
 	return base, head
 }
 
-// rowOf is the row of the key table a request the stand-in served under route is of, and the key
-// the row keys it by; a request of no row is keyed by its route and path.
 func rowOf(route string, r *http.Request) (string, string) {
 	for _, row := range dependencyKeys {
 		if row.route == route && (row.applies == nil || row.applies(r)) {
@@ -309,8 +256,6 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 	})
 }
 
-// wantOneFetchEach asserts that ledger fetched each key of row once, inside row's bounds, and that
-// it fetched each of twice, the keys of row the fixture asks from two places.
 func wantOneFetchEach(t *testing.T, ledger map[keyedKey]*keyedCount, row dependencyRow, twice []string) {
 	t.Helper()
 	for _, counted := range slices.SortedFunc(maps.Keys(ledger), keyedKey.compare) {
@@ -333,7 +278,6 @@ func wantOneFetchEach(t *testing.T, ledger map[keyedKey]*keyedCount, row depende
 	}
 }
 
-// keyedKey is one key of one row of the key table, or of no row, whose row is "".
 type keyedKey struct {
 	row, key string
 }
@@ -342,25 +286,17 @@ func (k keyedKey) compare(other keyedKey) int {
 	return strings.Compare(k.row+"\x00"+k.key, other.row+"\x00"+other.key)
 }
 
-// keyedCount is what one key cost a read: its fetches, its requests, and each request that went
-// past the bounds of its row (dependencyRow.pages, attempts).
 type keyedCount struct {
 	fetches, requests int
 	past              []string
-	// last is the key's last request, its page and the try of that page it was.
-	last     *standInRequest
-	attempts int
+	last              *standInRequest
+	attempts          int
 }
 
 func (c *keyedCount) String() string {
 	return fmt.Sprintf("%d fetches, %d requests", c.fetches, c.requests)
 }
 
-// ledgerOf counts requests, in the order the stand-in served them, by key: a request is a retry of
-// the one before it where that one was the same page and the stand-in served it a fault
-// delivery's retryGitHubPage asks again for (a 502 or a 504), the next page of the same fetch where
-// the one before it was the page before and answered, and else the first request of a fetch of its
-// own.
 func ledgerOf(requests []standInRequest) map[keyedKey]*keyedCount {
 	ledger := map[keyedKey]*keyedCount{}
 	for index := range requests {
@@ -396,7 +332,6 @@ func ledgerOf(requests []standInRequest) map[keyedKey]*keyedCount {
 	return ledger
 }
 
-// dependencyRowNamed is the row of the key table named name, nil for none.
 func dependencyRowNamed(name string) *dependencyRow {
 	for index := range dependencyKeys {
 		if dependencyKeys[index].name == name {
@@ -406,37 +341,19 @@ func dependencyRowNamed(name string) *dependencyRow {
 	return nil
 }
 
-// keyedGitHub is the stand-in GitHub of the fixture: parityRepo and parityLinkedRepo, each holding
-// every commit, of installation 77, whose default branch is main, answering every route of the key
-// table from its script, GET /repos/{owner}/{repo}/commits/{sha} with the commit itself under a
-// route no row names, and every other request with a 404 under no route. It keeps every request
-// it served, in order (standInRequest), keyed by the row of the key table it is of (rowOf).
 type keyedGitHub struct {
-	url string
-	mu  sync.Mutex
-	// pulls is the pull requests GitHub names for each commit, by pullsKey, a JSON array each;
-	// a commit it does not name heads none.
-	pulls map[string]string
-	// merged is the pull requests GitHub answers a read of, by pullKey; any other is a 404.
-	merged map[string]linkedMerge
-	// carries is each compare GitHub answers `behind`, by the key of its row; every other compare
-	// answers `diverged`.
-	carries map[string]bool
-	// runs is the check runs GitHub lists at each head, by checkRunsKey, all on the first page.
-	runs map[string][]map[string]any
-	// faults is the status GitHub answers each next request of a key with, in order, in the
-	// script's place.
-	faults map[string][]int
-	// lapsing makes every token GitHub mints lapse at once, inside the client's slack, so every
-	// call mints one; refusals is how many of the next mints GitHub refuses with a 500.
+	url      string
+	mu       sync.Mutex
+	pulls    map[string]string
+	merged   map[string]linkedMerge
+	carries  map[string]bool
+	runs     map[string][]map[string]any
+	faults   map[string][]int
 	lapsing  bool
 	refusals int
 	served   []standInRequest
 }
 
-// standInRequest is one request the stand-in served: the row of the key table it is of ("" for
-// none), the route it was served under, or its method and path where no route serves it, the key
-// its row keys it by, the page it asked for (1 for a route that has none) and the status served.
 type standInRequest struct {
 	row, route, key string
 	page, status    int
@@ -537,8 +454,6 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 	return g
 }
 
-// route serves pattern with serve, or with the fault the script holds for the request's key, and
-// keeps the request with the status served.
 func (g *keyedGitHub) route(mux *http.ServeMux, pattern string, serve http.HandlerFunc) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		row, key := rowOf(pattern, r)
@@ -565,21 +480,18 @@ func (g *keyedGitHub) keep(request standInRequest) {
 	g.served = append(g.served, request)
 }
 
-// mark is where the requests served from now on begin (since).
 func (g *keyedGitHub) mark() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.served)
 }
 
-// since is the requests served after mark, in order.
 func (g *keyedGitHub) since(mark int) []standInRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.served[mark:])
 }
 
-// requestedPage is the page a request asked for, 1 where it names none.
 func requestedPage(r *http.Request) int {
 	if page, err := strconv.Atoi(r.URL.Query().Get("page")); err == nil {
 		return page
@@ -587,7 +499,6 @@ func requestedPage(r *http.Request) int {
 	return 1
 }
 
-// statusKept is a response writer that keeps the status it was written with.
 type statusKept struct {
 	http.ResponseWriter
 	status int
@@ -614,44 +525,21 @@ func (a *statusKept) served() int {
 	return a.status
 }
 
-// The commits of the fixture.
 const (
-	// keyedHead is the head of pull request 41 of parityRepo, open and attributed to the issue.
-	keyedHead = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
-	// keyedMergedHead is the final head of pull request 51 of parityRepo, merged into main and
-	// attributed to the issue, whose merge commit Dispatch does not hold until it reads the pull
-	// request; keyedMerge is that merge commit.
+	keyedHead       = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1"
 	keyedMergedHead = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
 	keyedMerge      = "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3"
-	// keyedLinkedHead is the head of pull request 7 of parityLinkedRepo, open, which only the
-	// issue's link makes its own.
 	keyedLinkedHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
-	// keyedUnheaded heads no pull request Dispatch stores; GitHub names pull request 62 of
-	// parityRepo for it, open and headed there, whose title, body and branch name no issue. GitHub
-	// names the same pull request for keyedBehind, a commit behind its head.
-	keyedUnheaded = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
-	keyedBehind   = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
-	// keyedOnMain is a commit main carries, which holds keyedMerge; keyedOffMain is one main does
-	// not carry.
-	keyedOnMain  = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
-	keyedOffMain = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+	keyedUnheaded   = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
+	keyedBehind     = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+	keyedOnMain     = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
+	keyedOffMain    = "d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
 )
 
-// keyedVerification is the fixture's Verification document: k1 and k3, two `before_merge` checks;
-// c1 and c2, two checks CI proves, each by a run of its own; d1, a `default_branch` check; and m1,
-// an `after_merge` check.
 var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) + "\n" +
 	ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="go-vet"`) + "\n" +
 	parityDefaultBranchCheck + "\n" + parityAfterMergeCheck
 
-// keyedTwice is, by row of the key table, the keys the fixture's read asks from two places:
-// keyedUnheaded's pull requests from k1's pass and k3's, and from the speculative read and its
-// application; pull request 51 from d1's merge and m1's; pull request 62's commits from the
-// answers of keyedUnheaded and keyedBehind; whether main carries keyedOnMain from d1's speculative
-// read and from m1, and whether it holds keyedMerge from d1 and m1; parityRepo's default branch
-// from every place that reads it; the check runs at keyedHead from c1 and c2; the installation of
-// parityRepo from each of its reads; and installation 77's token from parityRepo and
-// parityLinkedRepo. Its grant is in no read's key: the installation lookup answers it.
 var keyedTwice = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
 	pullRow:          {pullKey(parityRepo, "51")},
@@ -664,9 +552,6 @@ var keyedTwice = map[string][]string{
 	tokenRow:         {tokenKey("77")},
 }
 
-// keyedStored is the keys a writer's read of the fixture leaves a stored fact for: pull request
-// 62's row at keyedUnheaded, pull request 51's merge commit, main's answer for keyedOnMain and
-// keyedOffMain (branch_commits) and keyedOnMain's for keyedMerge (commit_holds).
 var keyedStored = []string{
 	pullsKey(parityRepo, keyedUnheaded),
 	pullKey(parityRepo, "51"),
@@ -675,9 +560,6 @@ var keyedStored = []string{
 	holdsKey(parityRepo, keyedOnMain, keyedMerge),
 }
 
-// keyedFixture is one Dispatch of the key table's tests: its identity (the clock, the caller and
-// what the stub broker says of the writer's and the read-only token), its stand-in GitHub, the
-// process the fixture was built through, and the issue.
 type keyedFixture struct {
 	identity *parityPair
 	github   *keyedGitHub
@@ -685,22 +567,11 @@ type keyedFixture struct {
 	issue    string
 }
 
-// keyedProcess is one Dispatch process of a fixture: its server with the stub broker, and the fake
-// clock its document service runs on.
 type keyedProcess struct {
 	rig           *brokerTokenRig
 	documentClock *clocktest.Fake
 }
 
-// newKeyedFixture builds the fixture, its tokens lapsing at once where lapsing says. The issue, of
-// parityRepo, holds pull request 41 open at keyedHead, pull request 51 merged into main at
-// keyedMergedHead, and links pull request 7 of parityLinkedRepo, open at keyedLinkedHead. It holds
-// k1's passes at keyedBehind, keyedUnheaded and keyedHead, k3's at keyedUnheaded, d1's at
-// keyedOffMain and keyedOnMain and m1's at keyedOnMain. Once they are recorded, with GitHub naming no
-// pull request for any commit, GitHub names pull request 62 for keyedUnheaded and keyedBehind, and
-// answers the first read of keyedUnheaded's pull requests 502; answers pull request 51 merged as
-// keyedMerge; carries keyedOnMain on main, holding keyedMerge; and lists a passing c1 run at
-// keyedHead.
 func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing)}
@@ -738,21 +609,12 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	return fixture
 }
 
-// The commits of newRefreshedPullFixture: the final head of its pull request 52, the merge
-// commit 52 merged as, and the commit of k1's pass, which 52 carries behind its head.
 const (
 	refreshedPullHead     = "e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
 	refreshedPullMerge    = "e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
 	refreshedResultCommit = "e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
 )
 
-// newRefreshedPullFixture builds a Dispatch on the key table's stand-in whose issue, of
-// parityRepo, holds pull requests 51 and 52 merged into main and none open, and k1's pass at
-// refreshedResultCommit. 52's row holds no time of merge and was judged by the rule before this
-// build's, so a read that orders the two refreshes it from GitHub (refreshMerge). Once the pass is
-// recorded, GitHub answers 52 merged at refreshedPullHead, titled with no issue's key, and names
-// it for refreshedResultCommit, so the refresh of 52 and the discovery of the pass's commit both
-// attribute it from its commit messages (delivery's attributeHead).
 func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 	t.Helper()
 	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, false)}
@@ -785,9 +647,6 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 	return fixture
 }
 
-// process is a Dispatch process of the fixture on database, or on a database of its own where
-// database is nil: a server whose GitHub client, default-branch cache and claims start empty, on
-// the fixture's clock, stand-in and stub broker answers.
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
 	process := keyedProcess{documentClock: clocktest.New(time.Now())}
@@ -803,9 +662,6 @@ func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess
 	return process
 }
 
-// coldGrant lets the origin process's grant of installation 77 go cold while its installation of
-// parityRepo stays cached: GitHub refuses the mint of a token for another repository of that
-// installation, and the client forgets that repository and the grant (githubapp.Client.token).
 func (f *keyedFixture) coldGrant(t *testing.T) {
 	t.Helper()
 	f.github.mu.Lock()
@@ -816,8 +672,6 @@ func (f *keyedFixture) coldGrant(t *testing.T) {
 	}
 }
 
-// read is one read of the fixture's issue's results by caller on this process, once every
-// settlement and background write has landed, and the requests it made of the stand-in, in order.
 func (p keyedProcess) read(t *testing.T, f *keyedFixture, caller discoveryCaller, what string) (issueResults, []standInRequest) {
 	t.Helper()
 	settleAndQuiesce(t, p.rig, p.documentClock)
@@ -835,8 +689,6 @@ func (p keyedProcess) read(t *testing.T, f *keyedFixture, caller discoveryCaller
 	return decodeBody[issueResults](t, response), requests
 }
 
-// start begins one read of the fixture's issue's results by caller on this process, on a goroutine
-// of its own, and answers where its response arrives.
 func (p keyedProcess) start(t *testing.T, f *keyedFixture, caller discoveryCaller) <-chan *httptest.ResponseRecorder {
 	t.Helper()
 	request := f.identity.caller.presenting(t, http.MethodGet, "/api/v1/issues/"+f.issue+"/results", caller.token, nil)

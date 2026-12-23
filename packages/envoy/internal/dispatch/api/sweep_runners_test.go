@@ -14,13 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sweepRunnerSchedule uses the server's gap but does not hold any rows back to settle.
 var sweepRunnerSchedule = suggestionSchedule{minGap: suggestionOutcomeSchedule.minGap, page: suggestionOutcomePage}
 
-// The statements a pass of the suggestion sweep is recognised by, each a substring of one of its
-// queries: the cursor it holds for update (one per pass), the first pass's read of where to start
-// (startSuggestionCursor), a later pass's page (readSuggestionPage) and the three rules, which
-// run only over a page that holds something (judgeSuggestionPage).
 const (
 	cursorHeld    = "select event_id from suggestion_outcome_cursor for update"
 	firstPassRead = "select coalesce((select max(id) from events where id <= $2::bigint), 0)"
@@ -28,13 +23,11 @@ const (
 	judgingRule   = "update write_suggestions ws"
 )
 
-// sweepLeases is the pool a leased loop takes its lease on, the one cmd/dispatch gives it.
 func sweepLeases(t *testing.T, database *store.Store) *store.LeasePool {
 	t.Helper()
 	return storetest.Leases(t, database.Pool)
 }
 
-// countLeaseLines counts the lease lines carrying message for lease.
 func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
 	count := 0
 	for line := range strings.Lines(logs.String()) {
@@ -45,7 +38,6 @@ func countLeaseLines(logs *storetest.LockedLog, message, lease string) int {
 	return count
 }
 
-// countStatements counts the recorded statements holding needle.
 func countStatements(recorded []string, needle string) int {
 	count := 0
 	for _, sql := range recorded {
@@ -56,23 +48,16 @@ func countStatements(recorded []string, needle string) int {
 	return count
 }
 
-// recordedPool is a process's pool with every statement the code under test makes recorded, which
-// is how a sweep's passes are counted now that they take no lease to log.
 func recordedPool(t *testing.T, database *store.Store) (*store.Pool, *storetest.StatementRecorder) {
 	t.Helper()
 	recorder := &storetest.StatementRecorder{}
 	return storetest.Traced(t, database.Pool, recorder, nil), recorder
 }
 
-// sweepHorizon is one runner's events.Horizon, one per process as a server keeps one
-// (api.Background's EventHorizon), observing through that process's own pool.
 func sweepHorizon(pool *store.Pool) *events.Horizon {
 	return events.NewHorizon(pool)
 }
 
-// runSweep runs run on a goroutine until the test ends, and fails the test if it does not return
-// once its context ends. That wait's one bound is the test binary's deadline (testwait.Receive):
-// a run a loaded machine ends slowly passes, and one that never returns fails by name.
 func runSweep(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -141,8 +126,6 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	if cursor == nil {
 		t.Fatal("the cursor is still unset after both passes")
 	}
-	// Each runner held the cursor row for a pass of its own, and only one of the two judged: the
-	// rules ran once over the page, not once per process.
 	for runner, statements := range map[string]*storetest.StatementRecorder{"the first": firstStatements, "the second": secondStatements} {
 		if held := countStatements(statements.Statements(), cursorHeld); held == 0 {
 			t.Errorf("%s runner never held the cursor row: it made no pass of its own", runner)
@@ -179,8 +162,6 @@ func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
 	}
 }
 
-// sweepWait reports what the loop is about to wait for and the pages begun so far. Each pass in
-// these fixtures has one page, and the loop reports only after the current pass has returned.
 type sweepWait struct {
 	at    time.Time
 	armed bool
@@ -211,7 +192,6 @@ func (w sweepWait) requireRest(t *testing.T, fake *clocktest.Fake) {
 	}
 }
 
-// moveToArmedPass moves the fake to the reported timer and waits for the pass's one page.
 func moveToArmedPass(t *testing.T, what string, waits *testwait.Stream[sweepWait], fake *clocktest.Fake, gap time.Duration, pages int) sweepWait {
 	t.Helper()
 	want := fake.Now().Add(gap)

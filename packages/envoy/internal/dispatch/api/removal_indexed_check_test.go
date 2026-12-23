@@ -11,18 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// artifactColumn is one column of the catalogue that can name an artifact: the table holding it
-// and its own name, read from the catalogue rather than named by hand, so a key a later change
-// adds is read too.
 type artifactColumn struct {
 	table, column string
 }
 
 func (c artifactColumn) String() string { return c.table + "." + c.column }
 
-// catalogueColumns runs one catalogue reading: list is the statement naming each table and
-// column, count the statement counting what list must have reached. A reading that reached only
-// part of them fails here rather than passing as emptiness later.
 func catalogueColumns(t *testing.T, database *store.Store, what, list, count string) []artifactColumn {
 	t.Helper()
 	ctx := context.Background()
@@ -53,10 +47,6 @@ func catalogueColumns(t *testing.T, database *store.Store, what, list, count str
 	return read
 }
 
-// everyArtifactKey is every foreign key of the catalogue that points at artifacts(id), by the
-// table and the column holding it. A key over more than one column is left out of the listing and
-// counted all the same, so a composite key a later change adds fails the count rather than being
-// read as its first column.
 func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	t.Helper()
 	return catalogueColumns(t, database, "the foreign keys to artifacts(id)", `
@@ -123,7 +113,6 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 	}
 }
 
-// documentRowStands reads whether the document's row of artifacts stands.
 func documentRowStands(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var stands bool

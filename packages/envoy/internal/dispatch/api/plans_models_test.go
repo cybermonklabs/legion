@@ -23,8 +23,6 @@ func TestTheReadOfAProjectCountsStepsOnTheirSetModel(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	daemon := daemonSessionOf("ACME")
-	// recordSteps writes one finished implementer run of issue for each entry of models, holding
-	// its fields.
 	recordSteps := func(issue string, models ...map[string]any) {
 		t.Helper()
 		for index, fields := range models {

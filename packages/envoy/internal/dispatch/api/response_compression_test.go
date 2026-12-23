@@ -12,9 +12,6 @@ import (
 	"testing"
 )
 
-// answerUnder is a GET of target as alice, sending encoding as the request's Accept-Encoding, and
-// sending no Accept-Encoding at all when encoding is empty - which is what the command-line tool
-// and every agent client send today.
 func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *httptest.ResponseRecorder {
 	tb.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -27,7 +24,6 @@ func answerUnder(tb testing.TB, handler http.Handler, target, encoding string) *
 	return response
 }
 
-// gunzip is the bytes a gzipped answer decodes to.
 func gunzip(tb testing.TB, compressed []byte) []byte {
 	tb.Helper()
 	reader, err := gzip.NewReader(bytes.NewReader(compressed))
@@ -44,9 +40,6 @@ func gunzip(tb testing.TB, compressed []byte) []byte {
 	return decoded
 }
 
-// commentSentences are the lines a comment is built from, rotated by the comment's number so no
-// two comments are the same text: a list of identical comments would compress far better than
-// anything Dispatch holds.
 var commentSentences = []string{
 	"The deploy waits on the migration, which waits on the backfill.",
 	"Staging is green since the rollout began; production is not.",
@@ -57,8 +50,6 @@ var commentSentences = []string{
 	"That path is only reached from the importer, never the page.",
 }
 
-// issueWithComments creates one issue in its own project and posts comments comments on it, each
-// of a page's own length, so its comment list is the compressible JSON this layer exists for.
 func issueWithComments(tb testing.TB, handler http.Handler, project string, comments int) string {
 	tb.Helper()
 	writeAs(tb, handler, http.MethodPost, "/api/v1/projects",
@@ -83,7 +74,6 @@ func issueWithComments(tb testing.TB, handler http.Handler, project string, comm
 	return issue.Key
 }
 
-// writeAs posts one JSON write as alice and fails unless it is answered with want.
 func writeAs(tb testing.TB, handler http.Handler, method, target string, body any, want int) *httptest.ResponseRecorder {
 	tb.Helper()
 	data, err := json.Marshal(body)
@@ -134,7 +124,6 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 	if compressed.Body.Len() >= plain.Body.Len() {
 		t.Errorf("GET %s under gzip is %d bytes, want fewer than the %d it answers uncompressed", target, compressed.Body.Len(), plain.Body.Len())
 	}
-	// Every other header is the answer's own, and Content-Length never stands beside an encoding.
 	for name, want := range plain.Header() {
 		if name == "Content-Encoding" {
 			continue
@@ -161,11 +150,9 @@ func TestAnAnswerIsGzippedForACallerThatTakesGzip(t *testing.T) {
 func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 	t.Parallel()
 	answers := []struct {
-		name  string
-		serve http.HandlerFunc
-		code  int
-		// mediaType is the type the answer must carry, and empty for an answer with no body for
-		// a type to describe.
+		name      string
+		serve     http.HandlerFunc
+		code      int
 		mediaType string
 	}{
 		{
@@ -179,8 +166,6 @@ func TestEveryAnswerCarriesNosniffAndAMediaType(t *testing.T) {
 		{
 			name: "a handler that names none",
 			serve: func(w http.ResponseWriter, _ *http.Request) {
-				// net/http sniffs this body as text/plain; one opening with an HTML tag would
-				// sniff as text/html. Either is a type the server guessed rather than named.
 				_, _ = w.Write([]byte("<" + strings.Repeat("markup a person wrote. ", 200)))
 			},
 			code:      http.StatusOK,
@@ -392,13 +377,10 @@ func BenchmarkCompressingAnAnswer(b *testing.B) {
 		compressing(&countingWriter{header: http.Header{}}, request)
 	}
 	b.StopTimer()
-	// Reported after the loop: ResetTimer drops the metrics reported before it.
 	b.ReportMetric(float64(len(answer)), "bytes-plain")
 	b.ReportMetric(float64(measured.written), "bytes-gzip")
 }
 
-// countingWriter is a response writer that counts the bytes written to it and keeps none, so a
-// benchmark measures the compression rather than a buffer growing.
 type countingWriter struct {
 	header  http.Header
 	written int

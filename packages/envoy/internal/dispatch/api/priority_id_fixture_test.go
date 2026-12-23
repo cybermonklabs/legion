@@ -21,19 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
-// priorityIDFixturePath is the shared list of the rule's cases, read by relative path as the other
-// shared fixtures of this repository are (text/whitespace_fixture_test.go).
 const priorityIDFixturePath = "../../../../contracts/fixtures/priority-ids.json"
 
-// priorityIDCase is one case of the shared list: a title and the id a create derives from it.
-// Every title gives an id.
 type priorityIDCase struct {
 	Title string `json:"title"`
 	ID    string `json:"id"`
 }
 
-// readPriorityIDCases reads the shared list and holds it to its own shape: each case carries an
-// id, and no two cases carry one id, because the route test writes every id into one store.
 func readPriorityIDCases(t *testing.T) []priorityIDCase {
 	t.Helper()
 	raw, err := os.ReadFile(priorityIDFixturePath)

@@ -49,8 +49,6 @@ func requireHistoryPage(t *testing.T, response *httptest.ResponseRecorder, page 
 	}
 }
 
-// historyRequest serves GET target as alice, sending each of probeHeader as one value of the
-// history probe header (contracts.DispatchAgentHistoryProbeHeader), and none where it is empty.
 func historyRequest(t *testing.T, handler http.Handler, target string, probeHeader ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
@@ -310,7 +308,6 @@ func TestAgentStreamHistoryRelaysAPageWhoseTextWasCutInsideAnEmoji(t *testing.T)
 func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t *testing.T) {
 	t.Parallel()
 	memory := agentstream.NewMemory()
-	// An older host can answer replay without understanding history.
 	memory.SetResponder(plannerSessionID, true)
 	source := &historyTestSource{Memory: memory, history: func(ctx context.Context, session, cursor string) (agentstream.Frame, error) {
 		switch cursor {

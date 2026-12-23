@@ -26,19 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The step records of an issue. The Legion daemon writes each run of each step twice, at its
-// start and at its end, under one id (PUT /api/v1/issues/{key}/steps/{id}), and a person reads
-// every run of the issue (GET /api/v1/issues/{key}/steps). The rows below drive both routes over
-// the credentials a daemon and a person present, and never over the store itself.
-
-// The start and the end of the runs the rows below write.
 var (
 	stepStart = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 	stepEnd   = stepStart.Add(25 * time.Minute)
 )
 
-// stepIdentity is what every write of the implementing step of an issue's first run names, its
-// start's and its end's alike: the task, the place, the kind, the role, the type and the run.
 func stepIdentity(actor map[string]any) map[string]any {
 	return map[string]any{
 		"actor": actor, "task": "default", "step": 2, "kind": "step", "role": "implementer",
@@ -46,8 +38,6 @@ func stepIdentity(actor map[string]any) map[string]any {
 	}
 }
 
-// implementerStart is the start of that step as the daemon writes it: the identity, the agent
-// and the moment the role was entered.
 func implementerStart(actor map[string]any) map[string]any {
 	body := stepIdentity(actor)
 	body["agent"] = "legion-leg-leg-1-implementer"
@@ -55,8 +45,6 @@ func implementerStart(actor map[string]any) map[string]any {
 	return body
 }
 
-// implementerEnd is that step's end: the identity, how the run ended and when, and the model that
-// answered it.
 func implementerEnd(actor map[string]any, result string, at time.Time) map[string]any {
 	body := stepIdentity(actor)
 	body["result"] = result
@@ -65,22 +53,17 @@ func implementerEnd(actor map[string]any, result string, at time.Time) map[strin
 	return body
 }
 
-// withFields is body with the fields of more set over it, and body itself unchanged: a step's, a
-// rating's or a plan's.
 func withFields(body map[string]any, more map[string]any) map[string]any {
 	merged := maps.Clone(body)
 	maps.Copy(merged, more)
 	return merged
 }
 
-// putStep writes body as the step record id of issue over the credential the deployment
-// configured for its daemon. That credential proves no session, so the body names the writer.
 func putStep(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id, body)
 }
 
-// putStepOK is putStep for a write the row expects to land, answering the record it answered.
 func putStepOK(t *testing.T, handler http.Handler, issue, id string, body any) model.StepRecord {
 	t.Helper()
 	response := putStep(t, handler, issue, id, body)
@@ -90,7 +73,6 @@ func putStepOK(t *testing.T, handler http.Handler, issue, id string, body any) m
 	return decodeBody[model.StepRecord](t, response)
 }
 
-// readSteps reads the steps of issue as a person reads them.
 func readSteps(t *testing.T, handler http.Handler, issue string) model.IssueSteps {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
@@ -100,7 +82,6 @@ func readSteps(t *testing.T, handler http.Handler, issue string) model.IssueStep
 	return decodeBody[model.IssueSteps](t, response)
 }
 
-// stepsOf is every record the read of issue lists, task after task.
 func stepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRecord {
 	t.Helper()
 	var steps []model.StepRecord
@@ -110,7 +91,6 @@ func stepsOf(t *testing.T, handler http.Handler, issue string) []model.StepRecor
 	return steps
 }
 
-// stepOf is the run id as the read of issue lists it; a read that does not list it fails the test.
 func stepOf(t *testing.T, handler http.Handler, issue, id string) model.StepRecord {
 	t.Helper()
 	steps := stepsOf(t, handler, issue)
@@ -152,7 +132,6 @@ func TestTheDaemonWritesAStepAndAReaderReadsIt(t *testing.T) {
 	if got := asJSON(t, ended); got != asJSON(t, want) {
 		t.Fatalf("the end's answer is\n%s\nwant the record as the read lists it\n%s", got, asJSON(t, want))
 	}
-	// A record whose run never reported answers no report and no step it returned to, as null.
 	raw := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice").Body.String()
 	for _, absent := range []string{`"returned_to":null`, `"report":null`} {
 		if !strings.Contains(raw, absent) {
@@ -361,8 +340,6 @@ func TestAnUnknownIssueReadsAsTheIssueRead(t *testing.T) {
 	}
 }
 
-// recordedEvent is one record event (step.recorded, plan.recorded) as its row of events stands:
-// the owner columns and seq of the row, its actor and wake, and its payload read as P.
 type recordedEvent[P any] struct {
 	ID       int64
 	IssueKey *string
@@ -372,10 +349,6 @@ type recordedEvent[P any] struct {
 	Record   P
 }
 
-// recordedEventsOf is every event of eventType whose payload names issue, oldest first, read from
-// the events table: a record event is a row no issue owns, so no issue event list serves it, and
-// the row is found by the issue its payload names. It reads every such row, issue-owned or not, so
-// a test can hold the row to the owner it must not have.
 func recordedEventsOf[P any](t *testing.T, database *store.Store, issue, eventType string) []recordedEvent[P] {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -406,15 +379,11 @@ func recordedEventsOf[P any](t *testing.T, database *store.Store, issue, eventTy
 	return recorded
 }
 
-// stepEventsOf is every step.recorded of issue, oldest first.
 func stepEventsOf(t *testing.T, database *store.Store, issue string) []recordedEvent[model.StepRecordedEventPayload] {
 	t.Helper()
 	return recordedEventsOf[model.StepRecordedEventPayload](t, database, issue, model.StepRecordedEventType)
 }
 
-// ownedByNoIssue fails the test where a record event of issue is a row an issue owns or holds a
-// sequence of it: such a row would move the issue's last_seq, which every expected_sequence fence
-// and the unread dot read.
 func ownedByNoIssue[P any](t *testing.T, issue string, recorded []recordedEvent[P]) {
 	t.Helper()
 	for _, event := range recorded {
@@ -425,8 +394,6 @@ func ownedByNoIssue[P any](t *testing.T, issue string, recorded []recordedEvent[
 	}
 }
 
-// stepRead is the record of run id as the steps read of issue lists it, a read apart from the
-// write's own answer.
 func stepRead(t *testing.T, handler http.Handler, issue, id string) model.StepRecord {
 	t.Helper()
 	steps := stepsOf(t, handler, issue)
@@ -463,9 +430,6 @@ func TestAStepWriteAppendsItsEvent(t *testing.T) {
 	if read := stepRead(t, handler, issue, id); !reflect.DeepEqual(start.Record.StepRecord, read) {
 		t.Fatalf("the start's event carries %+v, want the record the steps read lists, %+v", start.Record.StepRecord, read)
 	}
-	// The event names the run's workflow node by its id, which a copy of the node row is keyed by,
-	// and holds what the start sent, each value read off the body (implementerStart) rather than off
-	// the steps read, which shares the event's own conversion.
 	if run := start.Record.StepRecord; run.ID != id || run.Issue != issue || run.Task != "default" || run.Step != 2 ||
 		run.Kind != "step" || run.Role != "implementer" || run.Type != "implementation" || run.Generation != 1 ||
 		run.Agent != "legion-leg-leg-1-implementer" || run.StartedAt == nil || !run.StartedAt.Equal(stepStart) ||
@@ -597,15 +561,12 @@ func TestARecordWriteRolledBackAppendsNoEventAndNoRecord(t *testing.T) {
 	}
 }
 
-// issueRowState is what a write of the issue's own row would change: the row's version (xmin),
-// its last_seq and its updated_at, read in one statement.
 type issueRowState struct {
 	Version   string
 	LastSeq   int64
 	UpdatedAt time.Time
 }
 
-// issueRowStateOf reads issueRowState of key.
 func issueRowStateOf(t *testing.T, database *store.Store, key string) issueRowState {
 	t.Helper()
 	var state issueRowState
@@ -655,8 +616,6 @@ func TestAFencedWriteAfterAStepWriteLands(t *testing.T) {
 
 	run := uuid.NewString()
 	putStepOK(t, handler, issue, run, implementerStart(daemon))
-	// The step write did append its record, so the fence below stands beside a real record event
-	// rather than beside a write that appended nothing.
 	if recorded := stepEventsOf(t, database, issue); len(recorded) != 1 || recorded[0].Record.ID != run {
 		t.Fatalf("the step write left %d step.recorded events of %s, want one of run %s", len(recorded), issue, run)
 	} else {
@@ -848,8 +807,6 @@ func TestAnEndPutTwiceKeepsItsFirstEnd(t *testing.T) {
 	}
 }
 
-// putExperiment writes body as the experiment and the variant of the run id of issue, over the
-// credential the deployment configured for its daemon.
 func putExperiment(t *testing.T, handler http.Handler, issue, id string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+id+"/experiment", body)
@@ -1009,20 +966,12 @@ func TestAStepOfAnotherIssueIsRefused(t *testing.T) {
 	}
 }
 
-// issueRecordWrite is one of the six records of an issue that only a Legion daemon writes: a
-// step, a step's rating, a step's experiment, a step's commits, a plan and the role holders. Each
-// is built with an id of its own, so the write lands as a record of its own and its read finds
-// that record.
 type issueRecordWrite struct {
-	name string
-	// path is the write's target on issue.
-	path func(issue string) string
-	// body is the write's body, naming actor as its writer.
-	body func(actor map[string]any) map[string]any
-	// refusal is the code of the 403 a writer that is not the issue's daemon is refused with.
+	name    string
+	path    func(issue string) string
+	body    func(actor map[string]any) map[string]any
 	refusal string
-	// landed fails t unless the read of issue shows what the write stored.
-	landed func(t *testing.T, handler http.Handler, issue string)
+	landed  func(t *testing.T, handler http.Handler, issue string)
 }
 
 func issueRecordWrites() []issueRecordWrite {
@@ -1106,10 +1055,6 @@ func issueRecordWrites() []issueRecordWrite {
 	}
 }
 
-// expectNoRecordWritten sends one record write and fails t unless it is refused 403 with the
-// write's code and leaves both stores as they were: the workflow store's rows (workflowRows), which
-// a step, a rating and a plan add to, and the role holders' (countRoleHolders). Each failure is
-// reported with t.Errorf, so a row shows its code and its stores together.
 func expectNoRecordWritten(t *testing.T, database *store.Store, write issueRecordWrite, send func() *httptest.ResponseRecorder) {
 	t.Helper()
 	workflow, holders := workflowRows(t, database), countRoleHolders(t, database)

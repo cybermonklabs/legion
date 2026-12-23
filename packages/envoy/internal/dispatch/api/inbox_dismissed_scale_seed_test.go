@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// seedDismissedScale builds one shape: a server on a database of its own, whose every connection
-// records what a marked request sends (dismissedScaleTrace), the pile it was asked for, the 600 undismissed threads with 300 unread among them, and the 1,000 unread threads the
-// mark-all works over. It asserts every count before the caller times anything, because a
-// measurement over a seed that did not land is worse than none.
 func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismissedScaleShape {
 	t.Helper()
 	started := time.Now()
@@ -26,8 +22,6 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 		dismissedReplies: replies, dismissedAgents: agents,
 	}
 
-	// The pile first, so the statement that writes the dismissal marks can take every row of the
-	// caller's: at this point they are the pile and nothing else.
 	if replies > 0 {
 		dismissedScaleCommentPairs(t, shape, dismissedScalePileLabel, replies, dismissedScalePileAge)
 		markDismissedScaleThreads(t, shape, replies)
@@ -37,16 +31,12 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 		markDismissedScaleAgentThreads(t, shape, agents)
 	}
 
-	// The Inbox: 540 Reply threads, 270 of them read, and 60 Agent threads, 30 of them read.
 	dismissedScaleCommentPairs(t, shape, dismissedScaleInboxLabel, dismissedScaleInboxReplies, dismissedScaleInboxAge)
 	readDismissedScaleThreads(t, shape, dismissedScaleInboxLabel, dismissedScaleReadReplies)
 	dismissedScaleMessagePairs(t, shape, dismissedScaleAgentInboxLabel, dismissedScaleInboxAgents, dismissedScaleInboxAge)
 	readDismissedScaleAgentThreads(t, shape, dismissedScaleAgentInboxLabel, dismissedScaleReadAgents)
-	// The threads Mark all read works over.
 	dismissedScaleCommentPairs(t, shape, dismissedScaleMarkLabel, dismissedScaleMarkAll, dismissedScaleMarkAge)
 
-	// Statistics, as a production table has them: without them the planner reads this seed as the
-	// 24-row fixture every other test in this package leaves behind.
 	if _, err := database.Pool.Exec(context.Background(), "vacuum analyze"); err != nil {
 		t.Fatalf("analyze %s: %v", name, err)
 	}
@@ -58,11 +48,6 @@ func seedDismissedScale(t *testing.T, name string, replies, agents int) *dismiss
 	return shape
 }
 
-// dismissedScaleCommentPairs writes count comment threads: a root by the caller and a reply by the
-// session under it, so the triggers of migrations 0095 to 0097 make the user_threads row and its
-// generated unread column, which is how e2e/inbox-threads.ts seeds the same rows in bulk. Thread g
-// is olderThan + 2g minutes old. It is written in batches so one statement never holds the whole
-// pile.
 func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label string, count, olderThan int) {
 	t.Helper()
 	ctx := context.Background()
@@ -93,7 +78,6 @@ func dismissedScaleCommentPairs(t *testing.T, shape *dismissedScaleShape, label 
 	}
 }
 
-// dismissedScaleMessagePairs writes count Agent threads, each with a direct message and a reply.
 func dismissedScaleMessagePairs(t *testing.T, shape *dismissedScaleShape, label string, count, olderThan int) {
 	t.Helper()
 	ctx := context.Background()
@@ -120,11 +104,6 @@ func dismissedScaleMessagePairs(t *testing.T, shape *dismissedScaleShape, label 
 	}
 }
 
-// markDismissedScaleThreads writes the dismissal the route writes on every Reply row the caller
-// has: the mark, and the read mark moved to it, which is what dismissInboxReplyThreads does, so
-// none of the pile counts as unread. The marks are one a minute, newest reply dismissed most
-// recently, so the Dismissed view's order is the index's own and a page 50,000 deep is a real
-// cursor rather than one timestamp's worth of ties.
 func markDismissedScaleThreads(t *testing.T, shape *dismissedScaleShape, count int) {
 	t.Helper()
 	tag, err := shape.database.Pool.Exec(context.Background(), `
@@ -149,11 +128,6 @@ func markDismissedScaleThreads(t *testing.T, shape *dismissedScaleShape, count i
 	}
 }
 
-// markDismissedScaleAgentThreads writes the Agent half's dismissal: one user_agent_thread_dismissed
-// row per root, at or after the newest reply the session wrote there, and the replies marked read
-// by id, which is what a dismissal writes so a dismissed thread counts as unread nowhere. The marks
-// are one every ten minutes, so they interleave with the Reply half's and a Dismissed page holds
-// both kinds.
 func markDismissedScaleAgentThreads(t *testing.T, shape *dismissedScaleShape, count int) {
 	t.Helper()
 	ctx := context.Background()
@@ -177,9 +151,6 @@ func markDismissedScaleAgentThreads(t *testing.T, shape *dismissedScaleShape, co
 	readDismissedScaleAgentThreads(t, shape, dismissedScaleAgentPileLabel, count)
 }
 
-// readDismissedScaleThreads marks the oldest count threads of one label read, as a person who has
-// read a thread and left it in their Inbox has them: read_through at the newest reply, so the row
-// is no longer unread and still in the Inbox.
 func readDismissedScaleThreads(t *testing.T, shape *dismissedScaleShape, label string, count int) {
 	t.Helper()
 	tag, err := shape.database.Pool.Exec(context.Background(), `
@@ -199,9 +170,6 @@ func readDismissedScaleThreads(t *testing.T, shape *dismissedScaleShape, label s
 	}
 }
 
-// readDismissedScaleAgentThreads marks the oldest count Agent threads of one label read the way
-// the Inbox marks one: the session's replies read by id, which is what leaves the root out of the
-// unread set without moving any session's own read mark.
 func readDismissedScaleAgentThreads(t *testing.T, shape *dismissedScaleShape, label string, count int) {
 	t.Helper()
 	tag, err := shape.database.Pool.Exec(context.Background(), `
@@ -222,8 +190,6 @@ func readDismissedScaleAgentThreads(t *testing.T, shape *dismissedScaleShape, la
 	}
 }
 
-// assertDismissedScaleSeed holds the seed to its counts, in the tables the triggers keep and
-// through the routes themselves, before anything is timed.
 func assertDismissedScaleSeed(t *testing.T, shape *dismissedScaleShape) {
 	t.Helper()
 	for _, counted := range []struct {
@@ -248,16 +214,12 @@ func assertDismissedScaleSeed(t *testing.T, shape *dismissedScaleShape) {
 			t.Fatalf("%s on %s: %d rows, want %d", counted.what, shape.name, got, counted.want)
 		}
 	}
-	// The routes' own reading of the same seed, both halves together: what each state answers is
-	// what the measurement then times.
 	for _, state := range []struct {
 		query string
 		total int
 	}{
 		{"?kind=reply,agent&state=inbox", dismissedScaleInboxRows()},
 		{"?kind=reply,agent&state=unread&limit=1", dismissedScaleUnreadRows()},
-		// The Dismissed view answers no count of the pile: its total is the page it holds, and the
-		// pile itself is asserted above, in the tables the marks live in.
 		{"?kind=reply,agent&state=dismissed",
 			min(shape.dismissedReplies+shape.dismissedAgents, myRepliesDismissedPage)},
 	} {

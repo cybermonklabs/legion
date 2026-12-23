@@ -44,31 +44,19 @@ import (
 )
 
 const (
-	// listedPerson is a full member the private project's access list names.
-	listedPerson = "carol@example.com"
-	// unlistedPerson is a full member the private project's access list does not name.
-	unlistedPerson = "bob"
-	// missingDocument is a document id that no artifact holds.
-	missingDocument = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
-	// missingComment is a comment id that no comment holds.
-	missingComment = "3c1b2a90-8f7e-4d6c-9b5a-4e3f2d1c0b9a"
-	// handbookQuestion is the id of the question block each project's handbook declares.
+	listedPerson     = "carol@example.com"
+	unlistedPerson   = "bob"
+	missingDocument  = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	missingComment   = "3c1b2a90-8f7e-4d6c-9b5a-4e3f2d1c0b9a"
 	handbookQuestion = "handbookq"
 )
 
-// documentPlace is one project's documents: the project, an issue of it and its spec's slug, and a
-// document of the project itself, by its id and its slug. number is the version a {number} names,
-// 1 where it is empty.
 type documentPlace struct {
 	project, issue, issueSlug, document, documentSlug, number string
 }
 
-// missingPlace names an issue, a project and a document that no row holds.
 var missingPlace = documentPlace{project: missingProject, issue: missingIssue, issueSlug: "spec", document: missingDocument, documentSlug: "handbook-md"}
 
-// path is pattern with each wildcard filled from place: an {id} is the project's document, a {key}
-// under /issues is the issue and under /projects the project, and a {slug} the issue's spec or the
-// project's document, as the {key} it stands under names one or the other.
 func (place documentPlace) path(pattern string) string {
 	key, slug := place.project, place.documentSlug
 	if strings.Contains(pattern, "/issues/{key}") {
@@ -79,9 +67,6 @@ func (place documentPlace) path(pattern string) string {
 		"{number}", number, "{session_id}", "s1", "{point}", "x", "{kind}", "document").Replace(pattern)
 }
 
-// as reads an answer about place, a spelling of missingPlace, as the same answer about private, the
-// same spelling of base's document: the document as spelled and in canonical form, the issue, the
-// project, and the pair extra names as "<from>=<to>" where it is not empty.
 func (place documentPlace) as(private, base documentPlace, extra string) *strings.Replacer {
 	pairs := []string{place.document, private.document, missingDocument, base.document, strings.ToUpper(missingDocument), strings.ToUpper(base.document),
 		missingIssue, private.issue, missingProject, private.project}
@@ -91,21 +76,15 @@ func (place documentPlace) as(private, base documentPlace, extra string) *string
 	return strings.NewReplacer(pairs...)
 }
 
-// address is the dispatch:// address of the project's own document (documentPlace.document).
 func (place documentPlace) address() string {
 	return "dispatch://" + place.project + "/artifact/" + place.documentSlug
 }
 
-// missingAs reads an answer about missingPlace as the same answer about place: each id and key of
-// missingPlace, and missingComment, written as place's, comment its document's comment.
 func (place documentPlace) missingAs(comment string) *strings.Replacer {
 	return strings.NewReplacer(missingDocument, place.document, missingComment, comment, missingIssue, place.issue,
 		missingProject, place.project)
 }
 
-// privateDocumentRig is the private-project rig with a documentPlace in each of its projects,
-// brokerTestPerson owning the private one, listedPerson on its access list and unlistedPerson
-// off it.
 type privateDocumentRig struct {
 	*privateProjectRig
 	private, public documentPlace
@@ -122,8 +101,6 @@ func newPrivateDocumentRig(t *testing.T, serving testServerOptions, options ...f
 	return rig
 }
 
-// place files an issue with a spec in project and writes a document of the project itself, which
-// declares a question block (handbookQuestion).
 func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace {
 	t.Helper()
 	key := rig.issue(t, project, "The documents of "+project, map[string]any{"spec": "# Spec\n\nThe spec of " + project + ".\n"})
@@ -141,8 +118,6 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
 }
 
-// documentPathOf is the row a route whose path names documents is held to: the one document it
-// names (documentRowOf), else the issue or the project whose documents it names, else none. The sight
 // gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
 func documentPathOf(route apiRoute) projectPath {
 	switch of := documentRowOf(route); {
@@ -157,17 +132,12 @@ func documentPathOf(route apiRoute) projectPath {
 	}
 }
 
-// namesADocument reports whether route's path names documents: an {id} the prefix layer reads as
-// an artifact, anything under /artifacts/{id}, the documents of an issue or of a project, or the
-// target of a mark, which is a document where the path's {kind} is one.
 func namesADocument(route apiRoute) bool {
 	return route.IDs != nil && route.IDs.Kind == "artifact" || strings.Contains(route.Pattern, "/artifacts/{id}") ||
 		strings.Contains(route.Pattern, "/issues/{key}/artifacts") || strings.Contains(route.Pattern, "/projects/{key}/artifacts") ||
 		strings.Contains(route.Pattern, "/marks/{kind}/{id}")
 }
 
-// targetWildcard is the wildcard of route's path that names the target the document check holds
-// it to (documentPathOf): the {key} of an issue's or a project's documents, else the {id}.
 func targetWildcard(route apiRoute) string {
 	if of := documentPathOf(route); of == projectPathIssue || of == projectPathProject {
 		return "key"
@@ -175,36 +145,17 @@ func targetWildcard(route apiRoute) string {
 	return "id"
 }
 
-// documentCaller is one of the credentials a request for a document carries: a person's sign-in at
-// a browser, that person's personal token, an agent's credential, or none at all.
 type documentCaller struct {
-	name string
-	// present names the caller on a request, as that credential is presented.
-	present func(*http.Request)
-	// anonymous is the caller that presents no credential, whom every target, hidden, public or
-	// missing, must answer alike.
+	name      string
+	present   func(*http.Request)
 	anonymous bool
-	// body is the body a write of this credential carries where the request names none of its
-	// own: the writer it names, or nothing.
-	body string
-	// session is the session the request's session parameter names, where it is not empty.
-	session string
-	// refuses is the refusal each route it names ("<method> <pattern>") answers this credential
-	// before the route reads any document, whatever document its path names.
-	refuses map[string]apicode.Code
-	// writesByIDAlone is whether a write of this credential answers a document hidden from it as a
-	// missing one only where the write's path names the document by its id (readsDocumentByID):
-	// the token whose list names the private project, which the project check holds to its
+	body      string
+	session   string
+	refuses   map[string]apicode.Code
 	// person on such a write alone (withinProjectScope). On a write that names the document by
-	// its issue's or its project's key its list alone decides, so a missing key is refused by
-	// the project check where the hidden one reaches the document check, R-33's gap left to row
-	// security.
 	writesByIDAlone bool
 }
 
-// deniedCallers are the credentials of the person the private project's access list does not name
-// - their browser and their personal token, which lists no project at all - and a request that
-// carries no credential.
 func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	token := mintPersonalToken(t, rig.handler, unlistedPerson, "the unlisted person's token", nil).Token
@@ -215,23 +166,7 @@ func (rig *privateDocumentRig) deniedCallers(t *testing.T) []documentCaller {
 	}
 }
 
-// credentialCallers are the agent credentials that do not read the private project, each as its
-// write is sent: an agent's broker token that names another project; the unlisted person's broker
-// token that names the private project, whose list covers it and whose person does not read it;
-// the deployment's shared session token, its body naming a session as the writer and naming no
-// writer at all; and the unlisted person's person-scoped broker token, its session parameter naming
-// a session other than the one it proved, and its body's actor naming one. The project check
-// refuses the token that names another project each project-scoped write of the private project's
-// document, and the token that names the private project each write naming that document by its
 // id, as a target that resolves to nothing, 403 PROJECT_SCOPE (withinProjectScope); the document
-// check answers that token's write naming the document by its issue's or its project's key as a
-// write to a missing document. The removal's scope gate refuses both named tokens the removal
-// before either check (refuses). The others reach the removal's or the restore's handler and are
-// refused there before the handler reads a document (refuses): a credential without the person
-// scope by the removal's scope gate, 403 OAUTH_SCOPE_REQUIRED; the shared token naming no writer by
-// the restore's read of its writer (correctionActor), 400 ACTOR_KIND; and the person-scoped token
-// by the removal's read of its person (actingPerson) and the restore's read of its writer, 403
-// ACTOR_SESSION_MISMATCH.
 func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller {
 	t.Helper()
 	const personScoped = "the unlisted person's person-scoped token"
@@ -266,14 +201,10 @@ func (rig *privateDocumentRig) credentialCallers(t *testing.T) []documentCaller 
 	}
 }
 
-// answer is caller's request of method at target with body, or with the body the caller's write
-// carries where body is empty, its session parameter added where the caller names one, sent
-// through the whole server, under key as its Idempotency-Key where key is not empty.
 func (rig *privateDocumentRig) answer(caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
 	return rig.answerOn(rig.handler, caller, method, target, body, key)
 }
 
-// answerOn is answer sent through handler.
 func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCaller, method, target, body, key string) *httptest.ResponseRecorder {
 	if body == "" && method != http.MethodGet {
 		body = caller.body
@@ -296,21 +227,6 @@ func (rig *privateDocumentRig) answerOn(handler http.Handler, caller documentCal
 	return response
 }
 
-// hiddenAnswerFault compares hidden, the answer for a document of a private project, with missing,
-// the answer for one that does not exist under the same input, and with notFound, the route's
-// refusal of a target that does not exist, read from a request the route takes. It names the fault
-// where hidden is neither, and answers which of the two it was. hidden must be missing in status,
-// body and every header (answerDifferences, asMissing reading missing's targets as hidden's). A
-// path that names the document by its id (byID) holds no residual: its handler reads the hidden
-// document as a missing one, so every refusal it makes before that read is the missing one's too.
-// A path that names it by its issue's or its project's key keeps the existence-only residual, which
-// row security closes: where missing is itself a refusal of the input - its status or its body is
-// not notFound's - the route refuses a missing target for its input before it reads the target and
-// refuses the hidden
-// one for its project. hidden may then carry notFound's status and body (asNotFound reading
-// notFound's targets as hidden's), and must still carry every header missing carries: those
-// headers are the same request's, at the same path, under the same Idempotency-Key once asMissing
-// reads it, so a header a route names before it reads anything - a Vary - is held there too.
 func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asMissing, asNotFound *strings.Replacer, byID bool) (fault string, residual bool) {
 	toMissing := answerDifferences(hidden, missing, asMissing)
 	if len(toMissing) == 0 {
@@ -337,9 +253,6 @@ func hiddenAnswerFault(hidden, missing, notFound *httptest.ResponseRecorder, asM
 	return fmt.Sprintf("%s; and as a missing target refused for its input: %s", strings.Join(toMissing, "; "), strings.Join(toNotFound, "; ")), false
 }
 
-// publicAnswerFault names how public, the answer a caller with no credential gets for the public
-// project's target, differs from missing, its answer for a target that does not exist, once as
-// reads missing's targets as public's: a request with no credential tells nothing of a target.
 func publicAnswerFault(public, missing *httptest.ResponseRecorder, as *strings.Replacer) string {
 	return strings.Join(answerDifferences(public, missing, as), "; ")
 }
@@ -413,13 +326,6 @@ func TestAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d GET reads of routes that name a document, %d of them answered as a missing target refused for its input", compared, residuals)
 }
 
-// documentIDSpellings are the spellings of one document id a path may carry: the canonical one
-// first; upper case, braces and 32 hex digits, which Postgres and Go's uuid parser both read as
-// that id; a hyphen after every four digits (hyphenatedEveryFour), which Postgres reads and Go's
-// parser does not; and a urn:uuid: prefix, which Go's parser reads and Postgres does not. The
-// prefix layer rewrites every spelling Go's parser reads to the canonical one
-// (canonicalizeUUIDPath), and the document check reads the rest as Postgres reads them
-// (postgresUUID).
 var documentIDSpellings = []struct {
 	name  string
 	spell func(string) string
@@ -476,9 +382,6 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 			if !strings.Contains(route.Pattern, "{id}") {
 				spellings = documentIDSpellings[:1]
 			}
-			// The route's refusal of a target that does not exist is read at the browser, whose
-			// request reaches the handler's read of the target on every route; a personal token
-			// is refused ACTOR_KIND first on the /api/v1 writes that name an actor.
 			notFoundKey := fmt.Sprintf("not-found-%d-%d", sent, index)
 			notFound := rig.answer(callers[0], route.Method, missingPlace.path(route.Pattern), cmp.Or(taken, string(routeProbeBody(route))), notFoundKey)
 			for written, body := range bodies {
@@ -528,9 +431,6 @@ func TestAWriteToAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
 	t.Logf("compared %d writes that name a document, %d of them answered as a missing target refused for its body", compared, residuals)
 }
 
-// validBodies is a body each of these writes takes, where its probe body (routeProbeBody) is one
-// its handler refuses before it reads the document, so a test that sends it reaches the handler's
-// read of the document.
 var validBodies = map[string]string{
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           `{"text_sha256":"0000"}`,
 	"POST /api/v1/artifacts/{id}/versions":                         `{"summary":"A named version"}`,
@@ -541,11 +441,6 @@ var validBodies = map[string]string{
 	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        `{"summary":"A named version"}`,
 }
 
-// answerDifferences names each way hidden, the answer for a document of a private project, differs
-// from missing, the answer for one that does not exist, once private reads the missing targets as
-// the private ones: the status, the body and every header (headerDifferences). The time a read was
-// made at (as_of) differs between any two reads, so the body is compared without it. None is one
-// answer.
 func answerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
 	var differences []string
 	hiddenBody, missingBody := readTimeField.ReplaceAllString(hidden.Body.String(), ""), readTimeField.ReplaceAllString(missing.Body.String(), "")
@@ -556,9 +451,6 @@ func answerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 	return append(differences, headerDifferences(hidden, missing, private)...)
 }
 
-// headerDifferences names each header whose values differ between hidden and missing, once private
-// reads missing's targets as hidden's. The ETag is compared where the two bodies are the same bytes,
-// since it is a hash of the body.
 func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
 	var differences []string
 	sameBody := hidden.Body.String() == missing.Body.String()
@@ -581,12 +473,8 @@ func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 	return differences
 }
 
-// readTimeField is the time a read was made at, as a list of asks answers it.
 var readTimeField = regexp.MustCompile(`"as_of":"[^"]*"`)
 
-// graphDocumentReads are the reads of the reference graph whose query names a document: by its
-// address ({document}), a block of it ({block}), the address of an issue's spec ({spec}), its id
-// ({id}), or a comment on it ({comment}), whose text belongs to it.
 var graphDocumentReads = []string{
 	"/api/v1/references?to={document}",
 	"/api/v1/references?from={document}",

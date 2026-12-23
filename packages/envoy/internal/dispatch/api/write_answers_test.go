@@ -1,10 +1,5 @@
 package api
 
-// The answer of a comment's edit, delete, resolve, reopen, accept and reject lists the mentions
-// and the delivery attempts a read of the comment lists right after it, and an issue message's
-// edit and delete list its attempts; such a write whose answer cannot be read answers an error
-// and leaves the post as it was.
-
 import (
 	"bytes"
 	"context"
@@ -18,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// writeAnswersFixture is a server whose stand-in Envoy listener knows no holder of
-// role:reviewer. A comment that mentions the role, or an issue message sent to it, writes one
-// attempt that fails "no holder for role reviewer", as
-// TestMentionedCommentDoesNotReresolveMissingRoleHolder and
-// TestTargetedMessageResolvesRolesAndEnforcesReplyBoundaries find, so every post below holds a
-// mention row and a delivery row, or a delivery row, with no live session to wait on.
 type writeAnswersFixture struct {
 	handler  http.Handler
 	database *store.Store
@@ -44,8 +33,6 @@ func newWriteAnswersFixture(t *testing.T) writeAnswersFixture {
 	return writeAnswersFixture{handler: handler, database: database}
 }
 
-// mentioningComment posts alice's comment of input on the issue, mentioning role:reviewer, and
-// waits until its attempt has settled, so no write below races the relay.
 func (f writeAnswersFixture) mentioningComment(t *testing.T, issueKey string, input map[string]any) string {
 	t.Helper()
 	input["mentions"] = []map[string]any{{"target": "role:reviewer"}}
@@ -54,7 +41,6 @@ func (f writeAnswersFixture) mentioningComment(t *testing.T, issueKey string, in
 	return created.ID
 }
 
-// jsonFields is the fields of one JSON object, each as the bytes it was written with.
 func jsonFields(t *testing.T, what string, object []byte) map[string]json.RawMessage {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -64,8 +50,6 @@ func jsonFields(t *testing.T, what string, object []byte) map[string]json.RawMes
 	return fields
 }
 
-// requireAnswerListsTheRead fails t unless the answer of write lists, in each of fields, exactly
-// what the read lists in it: the same bytes, since both are written by WriteJSON's one encoder.
 func requireAnswerListsTheRead(t *testing.T, write, read string, answer *httptest.ResponseRecorder, stored map[string]json.RawMessage, fields ...string) {
 	t.Helper()
 	answered := jsonFields(t, "the answer of "+write, answer.Body.Bytes())
@@ -80,10 +64,6 @@ func requireAnswerListsTheRead(t *testing.T, write, read string, answer *httptes
 	}
 }
 
-// requireCommentAnswerListsTheRead fails t unless answer, the 200 of write to comment id, lists
-// the mentions and the deliveries GET /api/v1/comments/{id} lists right after it. The read is
-// the control: it has to list the mention of role:reviewer and its one attempt, which proves the
-// comment holds the rows the answer must list.
 func (f writeAnswersFixture) requireCommentAnswerListsTheRead(t *testing.T, write, id string, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -110,9 +90,6 @@ func (f writeAnswersFixture) requireCommentAnswerListsTheRead(t *testing.T, writ
 	requireAnswerListsTheRead(t, write, "GET /api/v1/comments/"+id, answer, stored, "mentions", "deliveries")
 }
 
-// requireMessageAnswerListsTheRead is requireCommentAnswerListsTheRead for an issue message: the
-// answer lists the deliveries GET /api/v1/messages/{id} lists right after it, and that read lists
-// the message's one attempt.
 func (f writeAnswersFixture) requireMessageAnswerListsTheRead(t *testing.T, write, id string, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
@@ -209,13 +186,6 @@ func TestMessageCorrectionAnswersListTheDeliveriesAReadLists(t *testing.T) {
 	f.requireMessageAnswerListsTheRead(t, "DELETE "+path, message.ID, deleted)
 }
 
-// unreadableAttempt makes the post's one settled delivery attempt unreadable to Dispatch: it sets
-// the row's created_at to 'infinity', a timestamptz Postgres stores, compares and orders, which
-// pgx refuses to scan into the time.Time every read of an attempt decodes it into
-// (scanCommentDelivery, scanMessageDelivery: "cannot scan Infinity into *time.Time"). No write
-// below scans a settled attempt of its post but its answer's read - the delete settles the
-// pending ones alone, which it takes from that read (queueDeletedPostSettlement) - so that read is
-// the one it fails, wherever it runs: in the write's read phase, or on the pool after its commit.
 func (f writeAnswersFixture) unreadableAttempt(t *testing.T, attempts, owner, id string) {
 	t.Helper()
 	tag, err := f.database.Pool.Exec(context.Background(), `
@@ -229,8 +199,6 @@ func (f writeAnswersFixture) unreadableAttempt(t *testing.T, attempts, owner, id
 	}
 }
 
-// rowColumns is columns of row id of table rows as one JSON object, read straight from the
-// database: a GET of a post whose attempt is unreadable would fail on that attempt too.
 func (f writeAnswersFixture) rowColumns(t *testing.T, rows, columns, id string) string {
 	t.Helper()
 	var read string
@@ -266,7 +234,6 @@ func TestAWriteWhoseAnswerCannotBeReadDoesNotLand(t *testing.T) {
 			"body": "Reviewers, read the spec.", "target": "role:reviewer", "delivery": "btw",
 		}, "alice").ID
 	}
-	// resolvedRemark is a remark whose thread alice resolved while its attempt still read.
 	resolvedRemark := func(t *testing.T) string {
 		id := remark(t)
 		path := "/api/v1/comments/" + id + "/resolve"
@@ -298,8 +265,7 @@ func TestAWriteWhoseAnswerCannotBeReadDoesNotLand(t *testing.T) {
 		create         func(t *testing.T) string
 		method, action string
 		body           any
-		// columns show whether the write landed in the post's row.
-		columns string
+		columns        string
 	}{
 		{name: "comment delete", post: comments, create: remark, method: http.MethodDelete, columns: correction},
 		{name: "comment edit", post: comments, create: remark, method: http.MethodPatch, body: edit, columns: correction},

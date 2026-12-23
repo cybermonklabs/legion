@@ -147,9 +147,6 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	}
 }
 
-// requireRouteNames fails t naming each route of want that got, the routes what names, does not
-// hold, and each route got holds that want does not, so a set that loses one route and gains
-// another fails naming both.
 func requireRouteNames(t *testing.T, what string, got map[string]bool, want []string) {
 	t.Helper()
 	wanted := make(map[string]bool, len(want))
@@ -223,8 +220,6 @@ func TestEveryIDRouteIsNamed(t *testing.T) {
 	})
 }
 
-// routeProbePath fills a mux pattern's wildcards with well-formed placeholders so the request
-// reaches the handler's auth gate rather than a pattern mismatch.
 func routeProbePath(pattern string) string {
 	replacements := []struct{ from, to string }{
 		{"/projects/{key}", "/projects/TEST"},
@@ -248,14 +243,6 @@ func routeProbePath(pattern string) string {
 	return path
 }
 
-// routeProbeBody is the JSON body a probe sends. Every mutation that decodes before it
-// authenticates accepts `actor` (a bearer's self-identification). Kinds of route need more:
-// a review route refuses a body without a valid state (400 INVALID_REVIEW) before it reads the
-// document, so its probe is an approval; a reply route answers REPLY_FORBIDDEN to a malformed
-// reply as well as to the wrong caller, so its probe must be a complete reply to reach the caller
-// check; and a /api/v2 route whose body is a union is decoded before its handler runs, and its
-// decoder refuses a body naming no arm 400 before the authority gate judges the scope an arm needs
-// (gateV2Authorities), so its probe is an arm its decoder reads that no scope gates (unionProbe).
 func routeProbeBody(route apiRoute) string {
 	switch route.Method + " " + route.Pattern {
 	case "POST /api/v1/artifacts/{id}/reviews", "POST /api/v1/artifacts/{id}/versions/{number}/reviews":
@@ -269,11 +256,6 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
-// authRefusal reports whether a response is the server turning the caller away for what its
-// credential is: 401, or a 403 whose code names the credential (OAUTH_SCOPE_REQUIRED is a
-// credential that holds none of the row's scopes; HANDOFF_FORBIDDEN is a cookie caller on the
-// bearer-only handoff write). Other 4xx/5xx are the handler proceeding past the gate on
-// placeholder input.
 func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	switch response.Code {
 	case http.StatusUnauthorized:
@@ -291,18 +273,11 @@ func authRefusal(response *httptest.ResponseRecorder) (bool, string) {
 	return false, ""
 }
 
-// bearerOwnCookieRefusals are the bearer-only routes whose handler refuses a cookie caller with a
-// code no other route may answer it with, which authRefusal therefore does not list: the secrets
-// broker's access answers, which every caller but a verified service-account token
-// DISPATCH_ACCESS_ACCOUNTS names is refused 403 ACCESS_ACCOUNT_REQUIRED (access_answer.go). They
-// are keyed by pattern below the version prefix, as each is one row served at both versions.
 var bearerOwnCookieRefusals = map[string]apicode.Code{
 	"/access/person":             apicode.AccessAccountRequired,
 	"/projects/{key}/membership": apicode.AccessAccountRequired,
 }
 
-// refusedWithItsOwnCode reports whether route, one of bearerOwnCookieRefusals, answered response
-// with the 403 of its own code, and that code alone.
 func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) bool {
 	pattern, _ := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
 	code, own := bearerOwnCookieRefusals[pattern]
@@ -313,25 +288,15 @@ func refusedWithItsOwnCode(route apiRoute, response *httptest.ResponseRecorder) 
 	return refusalCode(response.Body.Bytes()) == want
 }
 
-// personalTokenHolding mints a personal agent token of alice's on the test store holding exactly
-// the scopes named, and answers its plaintext: the credential a scoped row admits.
 func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string) string {
 	t.Helper()
 	return personalTokenOwnedBy(t, database, "alice", scopes...)
 }
 
-// personalTokenOwnedBy mints one person's personal agent token holding exactly the scopes named.
-// The row is written straight to the table rather than minted through POST
-// /api/v1/me/agent-tokens, which is itself one of the rows under test and needs a credential of
-// this kind to call. The owner is a parameter because two owners' tokens are what tells a route
-// comparing whole identities from one comparing kind and id alone: every personal token resolves
-// with an empty id (agent_tokens.go), so only the owner tells them apart.
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
 	plaintext, hash := newAgentToken()
 	if scopes == nil {
-		// A caller that names no scope wants a token holding none, and the column is not null:
-		// an empty set, as the shared token's credential holds, rather than a null one.
 		scopes = []string{}
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -368,9 +333,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
 	withSettings := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
-	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
-	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
-	// loaded machine held past it, and the route then answered 5xx where it would have refused.
 	probe := func(t *testing.T, route apiRoute, credential string) *httptest.ResponseRecorder {
 		t.Helper()
 		request := httptest.NewRequest(route.Method, routeProbePath(route.Pattern), bytes.NewReader([]byte(routeProbeBody(route))))
@@ -382,7 +344,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		case "bearer":
 			request.Header.Set("Authorization", "Bearer agent-token")
 		default:
-			// A personal token's plaintext, presented as the person's own credential.
 			request.Header.Set("Authorization", "Bearer "+credential)
 		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
@@ -428,7 +389,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
 						expectScopeRefusal(t, route, personOnly)
 					}
-					// A settings write refuses every token without the settings scope.
 					if slices.Contains(route.OAuthScopes, model.ScopeSettings) {
 						expectScopeRefusal(t, route, personal)
 						expectScopeRefusal(t, route, withP0)

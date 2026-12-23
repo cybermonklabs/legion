@@ -17,7 +17,6 @@ func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
 	corpus := seedSearchCorpus(t, handler)
-	// All writes finish before the independent searches run.
 	message := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+corpus.issueKey+"/messages", map[string]any{
 		"body": "set LEGION_E2E_MODEL_GATEWAY_URL and the pod_safety_overlay_name_for_each_role_in_the_bundle_of_prompts_the_daemon_snapshots_at_boot_time first",
 	}, "alice")
@@ -52,8 +51,6 @@ func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	}
 }
 
-// Each pair of `)_` repetitions makes an emphasis node and two text nodes. Use just over
-// the limit, with an extra pair so the input remains over it at either end of a line.
 func markdownPastElementLimit() string {
 	return strings.Repeat(")_", 2*(pmdoc.MaxDocumentElements/3+2))
 }
@@ -129,7 +126,6 @@ func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 			}
 		})
 	}
-	// Edits share a document. Keep them sequential so each verdict reads its own result.
 	for _, edit := range []struct {
 		name string
 		op   map[string]string

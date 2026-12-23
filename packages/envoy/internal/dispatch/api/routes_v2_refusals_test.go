@@ -42,9 +42,6 @@ func TestV2Refusals(t *testing.T) {
 	})
 
 	t.Run("a parent loop and a dependency loop answer one code", func(t *testing.T) {
-		// Both loops are sent to PATCH /api/v2/issues/{key} (its parent and blocked_by members):
-		// each answers 409 ISSUE_CYCLE and leaves the issue it names as it stood, with no parent
-		// and no blocker.
 		project := tour.project(t)
 		create := func(title string, fields map[string]any) string {
 			t.Helper()

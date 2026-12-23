@@ -9,11 +9,8 @@ import (
 	"testing"
 )
 
-// readShapeField is the read_shape field of an access-log line as the log's text handler writes
-// it: quoted where its value holds `=`, a space or a quote, bare otherwise.
 var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
 
-// readShapeOf is the read_shape an access-log line names, and whether it names one.
 func readShapeOf(t *testing.T, line string) (string, bool) {
 	t.Helper()
 	match := readShapeField.FindStringSubmatch(line)
@@ -30,8 +27,6 @@ func readShapeOf(t *testing.T, line string) (string, bool) {
 	return shape, true
 }
 
-// lastAccessLine is the newest access-log line logged holds, which must be route's: the line of
-// the request a test just sent.
 func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 	t.Helper()
 	lines := accessLines(t, logged)
@@ -55,6 +50,8 @@ func lastAccessLine(t *testing.T, logged *logBuffer, route string) string {
 //
 // If this test fails because it is brittle, delete it.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	handler, _ := newTestHandlerWithStore(t)
@@ -67,8 +64,7 @@ func TestTheIssueReadV2NotesItsShape(t *testing.T) {
 	projectList := "/api/v2/projects/SHAPE/artifacts"
 	for _, row := range []struct {
 		name, target, route string
-		// shape is the read_shape the line names, "" for none.
-		shape string
+		shape               string
 	}{
 		{name: "the boot read", target: issueRead + "?exclude=artifacts", route: "/api/v2/issues/{key}", shape: "exclude=artifacts"},
 		{name: "the children read", target: issueRead + "?exclude=artifacts&include=children", route: "/api/v2/issues/{key}",

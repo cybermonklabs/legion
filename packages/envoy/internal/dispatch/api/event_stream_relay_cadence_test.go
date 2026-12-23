@@ -55,10 +55,6 @@ func TestEventGapRereadCadence(t *testing.T) {
 	}
 }
 
-// cadenceXid is the base of the transaction ids a cadenceHorizonDB script hands out: far above
-// any the test Postgres has assigned, so a scripted read of the event writers proves every real
-// observation before it, and a real read proves a scripted one only when it finds no event writer
-// open at all.
 const cadenceXid = uint64(1) << 40
 
 // A relay with nothing to publish observes nothing; an event's notification wakes one read, whose
@@ -76,15 +72,14 @@ const cadenceXid = uint64(1) << 40
 // notifies the relay.
 func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 	t.Parallel()
-	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	_, database, deps := newTestServer(t, testServerOptions{})
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
 	requireCadenceRelayAtRest(t, relay, fake, reads, settleCadenceRelay(t, relay, fake, reads), "an idle relay")
 
 	horizon.arm(eventHead(t, database)+1,
-		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 1},     // sees the event: unproven
-		cadenceObservation{writer: cadenceXid + 2, xid: cadenceXid + 2}, // no older writer is open: proves it
+		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 1},
+		cadenceObservation{writer: cadenceXid + 2, xid: cadenceXid + 2},
 	)
 	id := commitCadenceEvent(t, database)
 	if first := nextCadenceRead(t, relay, fake, reads, "the read the event's notification wakes"); first.gap != events.GapUnproven {
@@ -115,27 +110,12 @@ func TestEventStreamRelayProvesItsOwnObservationAtOnce(t *testing.T) {
 // committed, so the script never claims the write ended before it did.
 func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing.T) {
 	t.Parallel()
-	// No outbox beside the server: the relay runs on a fake clock (newRelayClock says why).
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	issue := createInteractionIssue(t, handler, "TEST", "Issue", "A spec")
 	other := createInteractionIssue(t, handler, "OTHER", "Other issue", "A spec")
-	// No write of the setup can notify the relay once its documents are settled. Only an insert
-	// into events notifies it (events_notify, migration 0107, the one notifier of dispatch_events),
-	// and only events.Broker inserts one. Each create appends its own events (project.created,
-	// issue.created) in the transaction it commits before it answers. The one event writer an
-	// issue create leaves to run past its answer is its spec's settlement: the create commits the
-	// spec's doc_settlements_pending row with its seed and then arms the settlement
-	// (docs.Service.ScheduleSettlement, after the test server's 20 ms settle window), which appends
-	// any event it writes (an artifact.version, an ask's) in the transaction that deletes that row.
-	// What else a create leaves running past its answer, its project's search term statistics
-	// (ensureSearchTermStats), appends none. So once no pending row is left, every event of the
-	// setup committed before the relay's start reads the log (firstRelayCursor) and LISTENs: none
-	// stands above its first cursor, and none of their notifications reaches it.
 	awaitNoSettlementPending(t, database)
 	relay, fake, horizon, reads := newCadenceRelay(t, deps, database)
 	subscription, _, _ := subscribeRelay(t, relay)
-	// The listener's first LISTEN wakes one catch-up read, a coalescing window later; once it has
-	// run with no wake pending, the next read is the one the higher id's commit wakes.
 	settleCadenceRelay(t, relay, fake, reads)
 
 	var low atomic.Int64
@@ -145,9 +125,9 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 		return id != 0 && database.Pool.QueryRow(context.Background(), `select exists(select 1 from events where id = $1)`, id).Scan(&visible) == nil && visible
 	}
 	horizon.arm(eventHead(t, database)+1,
-		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 1},                      // the write (cadenceXid) is open: unproven
-		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 2},                      // it is still open: held
-		cadenceObservation{writer: cadenceXid + 3, xid: cadenceXid + 3, when: committed}, // it has committed: proves both
+		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 1},
+		cadenceObservation{writer: cadenceXid, xid: cadenceXid + 2},
+		cadenceObservation{writer: cadenceXid + 3, xid: cadenceXid + 3, when: committed},
 	)
 	lowID, high, commitLow := appendOutOfOrder(t, database, events.NewBroker(), issue.Key, other.Key)
 	low.Store(lowID)
@@ -156,12 +136,9 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	if held.gap != events.GapHeld {
 		t.Fatalf("the second observation left gap %d, want %d: the write holding id %d still runs", held.gap, events.GapHeld, lowID)
 	}
-	// Each read takes one observation (Horizon.Safe), so the relay's two reads took the first two.
 	if left := horizon.left(); left != 1 {
 		t.Fatalf("the relay's two reads left %d of its 3 scripted observations, want 1: they took the first two", left)
 	}
-	// The relay publishes within a read, before it reports the read, and has no read due now, so
-	// nothing it publishes can arrive later: the subscription is read as it stands.
 	requireCadenceRelayAtRest(t, relay, fake, reads, held, "the relay holding the gap")
 	select {
 	case event := <-subscription:
@@ -189,12 +166,6 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification(t *testing
 	}
 }
 
-// awaitNoSettlementPending waits until no document of the test's own database owes a settlement:
-// doc_settlements_pending holds no row. A write that seeds or edits a document commits the row
-// with the update, and the settlement covering that update deletes it in the transaction that
-// commits the settlement's own writes, its events among them (docs' clearSettlementPending), so
-// once no row is left every settlement armed before the wait began has committed. Its one bound
-// is the test binary's deadline (testwait.Until).
 func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 	t.Helper()
 	testwait.Until(t, "every document of the setup to be settled (the documents doc_settlements_pending still names)", func() (string, bool) {
@@ -208,14 +179,6 @@ func awaitNoSettlementPending(t *testing.T, database *store.Store) {
 	})
 }
 
-// newCadenceRelay is a relay on a server of its own whose horizon observes through a
-// cadenceHorizonDB, with production's coalescing window (eventStreamRelay.window, which a zero
-// coalesce gives eventRelayCoalesce) and an hour for its fallback timer, both on the relayClock it
-// returns (eventStreamRelay.clock), on which every wait of its listener runs too
-// (pglisten.Listener.Clock). A test moves that clock past each coalescing window the relay arms,
-// and sets no window of its own. reads receives each read the relay's generation makes, once that
-// read's re-read is scheduled (eventStreamRelay.afterRead). Its cleanup ends the relay's lifetime
-// and waits for the generation's goroutines to return (testwait.Returns).
 func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStreamRelay, *relayClock, *cadenceHorizonDB, <-chan relayRead) {
 	t.Helper()
 	horizon := &cadenceHorizonDB{Pool: database.Pool}
@@ -239,21 +202,12 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	return relay, fake, horizon, reads
 }
 
-// wakePending reports whether a notification waits for the relay's running generation (its wake
-// signal is set), which the generation answers with a read next.
 func wakePending(relay *eventStreamRelay) bool {
 	relay.mu.Lock()
 	defer relay.mu.Unlock()
 	return relay.generation != nil && len(relay.generation.wake) > 0
 }
 
-// passCoalescingWindow moves fake to the end of the relay's coalescing window when the relay has
-// armed one, a timer due window from the fake's present (run's sleep before a notification's
-// read), asking and moving under one hold of the fake's lock (SetWhen). It moves nothing while a
-// statement of the relay's listener is in flight, so no move ends a LISTEN, a ping or a close,
-// as relayClock's own moves do not; the window is under the listener's ping timeout, so a
-// statement that starts between that reading and the move is not ended by the move either. It
-// answers the deadlines it read and whether it moved.
 func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, bool) {
 	if fake.inFlight() > 0 {
 		return fake.Armed(), false
@@ -264,9 +218,6 @@ func passCoalescingWindow(fake *relayClock, window time.Duration) ([]time.Time, 
 	})
 }
 
-// nextCadenceRead takes the relay's next read, moving fake past the relay's coalescing window when
-// the relay arms one before it: a notification's read waits that window unless the read before it
-// found a gap held. Its one bound is the test binary's deadline (testwait.Until).
 func nextCadenceRead(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead, what string) relayRead {
 	t.Helper()
 	var taken relayRead
@@ -284,10 +235,6 @@ func nextCadenceRead(t *testing.T, relay *eventStreamRelay, fake *relayClock, re
 	return taken
 }
 
-// settleCadenceRelay takes the reads of the relay's start, moving fake past each coalescing window
-// it arms, until a read leaves no immediate re-read, no notification is pending and no read is
-// left untaken, and returns that read. The relay's start and the catch-up its listener's LISTEN
-// wakes are over then. Its one bound is the test binary's deadline (testwait.Until).
 func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead) relayRead {
 	t.Helper()
 	var last relayRead
@@ -306,17 +253,6 @@ func settleCadenceRelay(t *testing.T, relay *eventStreamRelay, fake *relayClock,
 	return last
 }
 
-// requireCadenceRelayAtRest fails the test when the relay has a read due after last, the read it
-// reported last: an immediate re-read (last left a gap unproven), a notification pending, or a
-// timer of the relay's own armed on fake short of its fallback (relay.gapFallback, an hour); or
-// when it reported a read after last. Its generation reads only when one of the first three comes
-// due (eventStreamRelay.run), so a relay with none observes nothing until a notification, however
-// long it is left. The relay's listener waits on the same clock (pglisten.Listener.Clock), and its
-// contexts, its statements and its wait for a notification, are not the relay's reads: they are
-// set apart (relayOwnArmed), and every other deadline armed is held to the fallback, the relay's
-// coalescing window, its retry and its fallback, the listener's redial backoff and any context the
-// relay itself arms among them. relayClock counts a context as the listener's only when
-// internal/pglisten arms it (relayClock.WithTimeout), so no wait of the relay's passes for one.
 func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *relayClock, reads <-chan relayRead, last relayRead, what string) {
 	t.Helper()
 	if last.gap == events.GapUnproven {
@@ -335,14 +271,6 @@ func requireCadenceRelayAtRest(t *testing.T, relay *eventStreamRelay, fake *rela
 	}
 }
 
-// relayOwnArmed answers every deadline armed on fake that none of the relay's listener's contexts
-// holds: the relay's own sleeps (its coalescing window and its read's retry), any context that
-// code outside internal/pglisten arms (relayClock.WithTimeout), and what NewTimer armed (the gap's
-// fallback re-read, or the listener's redial backoff). It reads as awaitOneTimer does, once no
-// statement of the listener is in flight and with the clock's generation unmoved between the
-// count of statements and the copy of the counted waits, and reads again otherwise, so a statement
-// that starts and ends between its reads is never taken for a timer of the relay's. what names the
-// relay in the wait. Its one bound is the test binary's deadline (testwait.Until).
 func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
 	t.Helper()
 	return testwait.Until(t, what+": the deadlines armed beside its listener's contexts, none of the listener's statements in flight (the deadlines armed)", func() ([]time.Time, bool) {
@@ -375,10 +303,6 @@ func relayOwnArmed(t *testing.T, fake *relayClock, what string) []time.Time {
 	})
 }
 
-// cadenceHorizonDB observes through the real pool, so the relay starts and reads as it does in
-// production. Once armed, each observation that sees an id at or above from has its transaction id
-// and the oldest event writer its read found replaced by the next scripted observation's, so the
-// test decides which observation proves which.
 type cadenceHorizonDB struct {
 	*store.Pool
 
@@ -387,9 +311,6 @@ type cadenceHorizonDB struct {
 	script []cadenceObservation
 }
 
-// cadenceObservation is one scripted transaction id and the oldest event writer's transaction id
-// its read finds. when, if set, holds it back until it answers true: an observation taken before
-// then keeps its real values.
 type cadenceObservation struct {
 	writer, xid uint64
 	when        func() bool
@@ -401,7 +322,6 @@ func (db *cadenceHorizonDB) arm(from int64, script ...cadenceObservation) {
 	db.from, db.script = from, script
 }
 
-// left is how many scripted observations are still to be taken.
 func (db *cadenceHorizonDB) left() int {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -418,7 +338,6 @@ func (db *cadenceHorizonDB) Acquire(ctx context.Context) (cadenceConn, error) {
 	return cadenceConn{HorizonConn: conn, db: db}, nil
 }
 
-// cadenceConn is a connection of a cadenceHorizonDB's pool.
 type cadenceConn struct {
 	events.HorizonConn
 	db *cadenceHorizonDB
@@ -428,9 +347,6 @@ func (c cadenceConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchR
 	return &cadenceResults{BatchResults: c.HorizonConn.SendBatch(ctx, batch), db: c.db}
 }
 
-// cadenceResults is an observation's results with its two rows rewritten (cadenceRow): the mark's,
-// read first, and then the event writers'. scripted is the scripted observation the mark's row
-// took, which the writers' row answers.
 type cadenceResults struct {
 	pgx.BatchResults
 	db       *cadenceHorizonDB
@@ -443,11 +359,6 @@ func (r *cadenceResults) QueryRow() pgx.Row {
 	return cadenceRow{Row: r.BatchResults.QueryRow(), results: r, writers: r.rows == 2}
 }
 
-// cadenceRow scans one row of an observation. The mark's row (A, its created_at and X) has X
-// rewritten with the next scripted observation's when the script is armed and A is at or above
-// its from; the event writers' row then answers that observation's writer. A scripted
-// observation never proves itself: its writer is at or below its X, so the script alone decides
-// which observation proves which, whatever the test Postgres is doing.
 type cadenceRow struct {
 	pgx.Row
 	results *cadenceResults
@@ -481,8 +392,6 @@ func (row cadenceRow) Scan(dest ...any) error {
 	return nil
 }
 
-// commitCadenceEvent commits one ownerless event in a transaction of its own, taking its
-// transaction id first as Broker.Append does, and returns its id. Its insert notifies the relay.
 func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	ctx := t.Context()
@@ -508,8 +417,6 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// requireRelayPublishes requires the relay to publish exactly ids, in order. Each wait's one
-// bound is the test binary's deadline (testwait.Receive).
 func requireRelayPublishes(t *testing.T, subscription <-chan relayedEvent, ids ...int64) {
 	t.Helper()
 	for _, id := range ids {

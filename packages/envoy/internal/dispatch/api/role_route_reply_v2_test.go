@@ -9,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// replyMessageV2 is replyMessage on /api/v2: one reply callback on attempt 1 of message, as
-// session's host makes it, at POST /api/v2/messages/{id}/replies.
 func (rig *roleRouteReplies) replyMessageV2(t *testing.T, message model.Message, session string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}
@@ -18,8 +16,6 @@ func (rig *roleRouteReplies) replyMessageV2(t *testing.T, message model.Message,
 	return bearerRequest(t, rig.handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/replies", reply)
 }
 
-// replyCommentV2 is replyComment on /api/v2: one reply callback on attempt 1 of comment's one
-// mention, at POST /api/v2/comments/{id}/replies.
 func (rig *roleRouteReplies) replyCommentV2(t *testing.T, comment mentionedCommentRead, session string, reply map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	reply["actor"] = map[string]any{"kind": "session", "id": session}

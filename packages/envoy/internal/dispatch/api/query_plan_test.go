@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// planWithoutSeqScans is the plan Postgres builds for statement with sequential scans off, in a
-// transaction of its own. A test fixture holds a handful of rows, which is read fastest whole
-// however the statement is written, so without that setting the planner answers a sequential
-// scan whatever indexes exist and the plan says nothing about the statement. With it, a read
-// that no index serves still shows up: as a scan carrying no index condition.
 func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
 	ctx := context.Background()

@@ -11,26 +11,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// The carry of an approval (docs/approval_carry.go) writes an approval in the person's name, so
-// the form gate judges the version it would approve, as it judges a person's own Approve. A
-// version whose text breaks the form takes no carried approval: the person approves it, or not,
-// through a judged route. Both kinds of carry go through the gate: the person's answer to an ask
-// block, whose version changes only the block's server-owned attributes (R5's case), and a version
-// whose text is the approved text again.
-
-// carryBlock is a decision block whose first option is a statement of The Spec in the form of an
-// entry line, which the form reads wherever it stands.
 func carryBlock(statement string) string {
 	return fmt.Sprintf(":::ask{#which urgency=\"med\" multiple=\"false\"}\nWhich statement does this spec keep?\n\n"+
 		"- **%s** `keep-comments` · under: `dispatch` · check: none\n- Keep it: The spec keeps the statement.\n:::\n", statement)
 }
 
-// carrySpec is a spec of one statement.
 func carrySpec(statement string) string {
 	return "# Spec\n\n:::requirement{#keep}\n" + statement + "\n:::\n"
 }
 
-// approvedVersions is each version of the document that a review approves.
 func approvedVersions(t *testing.T, tree specFormTree, artifactID string) []int {
 	t.Helper()
 	var versions []int
@@ -42,11 +31,6 @@ func approvedVersions(t *testing.T, tree specFormTree, artifactID string) []int 
 	return versions
 }
 
-// answeredUnderTheRoot is a spec whose version 2 holds a decision block whose option is
-// statement, which the person approves outside every root. The issue then moves under the root,
-// and the person answers the block: the version the answer writes, version 3, changes only the
-// block's server-owned attributes, so the carry would approve it (R5's case). It answers the tree
-// and the spec's id once version 3 is written.
 func answeredUnderTheRoot(t *testing.T, statement string) (specFormTree, string) {
 	t.Helper()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", settle: 20 * time.Millisecond})
@@ -122,9 +106,6 @@ func TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer(t *testing.T) {
 	}
 }
 
-// requireNoCarryOver judges the version a carry wrote: the read of version 3 names the fault's
-// rule, and the only approved version is approved, which the person approved. Each part fails on
-// its own, so a build that breaks both shows both.
 func requireNoCarryOver(t *testing.T, tree specFormTree, artifactID string, fault formFault, approved int) {
 	t.Helper()
 	findings := specFormReadAtVersion(t, tree, artifactID, 3).Findings
@@ -197,7 +178,6 @@ func TestTheRestoreCarryApprovesNoVersionThatBreaksTheFormForEachFixture(t *test
 	})
 }
 
-// specFormReadAtVersion is GET /api/v1/artifacts/{id}/spec-form?version=N as alice reads it.
 func specFormReadAtVersion(t *testing.T, tree specFormTree, artifactID string, version int) specFormRead {
 	t.Helper()
 	response := dispatchRequest(t, tree.handler, "GET", fmt.Sprintf("/api/v1/artifacts/%s/spec-form?version=%d", artifactID, version), nil, "alice")

@@ -29,28 +29,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sendWholeBodyThenRead posts body to target over a connection of its own, sending all of it
-// before it reads a byte of the answer, as WebKit and Firefox send an upload: an answer the server
-// writes while body is still unread, and closes the connection after, never reaches such a client.
 func sendWholeBodyThenRead(t *testing.T, address, target string, header http.Header, body []byte) (*http.Response, []byte) {
 	t.Helper()
 	return sendPartOfBody(t, address, target, header, len(body), body).answer()
 }
 
-// heldBackBody is a POST over a connection of its own whose head and the first part of whose body
-// are sent, the rest held back until the test sends it: a body still arriving over a slow link, or
-// one that has stopped.
 type heldBackBody struct {
 	t          *testing.T
 	connection net.Conn
 	reader     *bufio.Reader
-	// sent is how many bytes of the request, head and body, the client has sent.
-	sent int
+	sent       int
 }
 
-// sendPartOfBody posts a body of size bytes to target, sending its head and first, and none of
-// the rest. The connection gives up on the server at the shared wait's bound (testwait.Context),
-// so an answer that never comes fails its read by name rather than hanging the binary.
 func sendPartOfBody(t *testing.T, address, target string, header http.Header, size int, first []byte) *heldBackBody {
 	t.Helper()
 	connection, err := net.Dial("tcp", address)
@@ -77,7 +67,6 @@ func sendPartOfBody(t *testing.T, address, target string, header http.Header, si
 	return &heldBackBody{t: t, connection: connection, reader: bufio.NewReader(connection), sent: head.Len() + len(first)}
 }
 
-// finish sends the rest of the body and reads the answer.
 func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	b.t.Helper()
 	if _, err := b.connection.Write(rest); err != nil {
@@ -86,7 +75,6 @@ func (b *heldBackBody) finish(rest []byte) (*http.Response, []byte) {
 	return b.answer()
 }
 
-// answer reads the first answer the server writes, an interim 1xx included.
 func (b *heldBackBody) answer() (*http.Response, []byte) {
 	b.t.Helper()
 	response, err := http.ReadResponse(b.reader, nil)
@@ -101,8 +89,6 @@ func (b *heldBackBody) answer() (*http.Response, []byte) {
 	return response, answer
 }
 
-// closedByServer reports whether the server closed the connection: the next read meets the
-// connection's end, rather than a byte or the shared wait's bound.
 func (b *heldBackBody) closedByServer() bool {
 	b.t.Helper()
 	bound, _ := testwait.Context(b.t).Deadline()
@@ -113,9 +99,6 @@ func (b *heldBackBody) closedByServer() bool {
 	return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
 }
 
-// deadlineListener is a test server's listener whose connections keep each read deadline the
-// server sets off the socket until the test reaches it, and record what the server does on them
-// (deadlineConn).
 type deadlineListener struct {
 	net.Listener
 	mu    sync.Mutex
@@ -137,7 +120,6 @@ func (l *deadlineListener) Accept() (net.Conn, error) {
 	return recorded, nil
 }
 
-// of is the server's end of the connection whose client end is at local, once it is accepted.
 func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 	t.Helper()
 	return testwait.Until(t, "the server to accept the connection from "+local.String(), func() (*deadlineConn, bool) {
@@ -148,36 +130,16 @@ func (l *deadlineListener) of(t *testing.T, local net.Addr) *deadlineConn {
 	})
 }
 
-// netHTTPAbort is the read deadline net/http sets to end a read it keeps in the background
-// (aLongTimeAgo), one the wall clock is long past: on a socket it ends a read at once.
 var netHTTPAbort = time.Unix(1, 0)
 
-// deadlineConn is a server connection whose read deadlines the test decides. The server computes
-// each from the drain's clock (Deps.BodyDrainClock), a fake that stands at the moment the test
-// judges the deadline from, while a socket judges a deadline on the wall clock, which no test
-// moves: so the connection keeps every deadline the server sets off the socket, which reads with
-// none, until the test says the drain's clock has reached it (reach), and from then puts each on
-// the socket as one already passed. No deadline, and net/http's abort of a read (netHTTPAbort), go
-// on the socket as they are set.
-//
-// It records the deadline in effect each time a read ends at its deadline - whatever was set
-// before the read, and whatever replaced it before the read ended, the deadline that ended the
-// read - and what the server has done that the test reads before it reaches a deadline: how many
-// bytes it read, whether a read of its own waits on the socket, and how many bytes it began to
-// write.
 type deadlineConn struct {
 	net.Conn
-	mu sync.Mutex
-	// deadline is the read deadline last set on the connection; ended is deadline at each read
-	// that ended at its deadline, in the order they ended.
-	deadline time.Time
-	ended    []time.Time
-	// read is how many bytes the server has read, reading whether a read of the server's waits on
-	// the socket, and written how many bytes the server has handed the socket to send.
+	mu            sync.Mutex
+	deadline      time.Time
+	ended         []time.Time
 	read, written int
 	reading       bool
-	// reached says the test has reached the server's deadline (reach).
-	reached bool
+	reached       bool
 }
 
 func (c *deadlineConn) Read(p []byte) (int, error) {
@@ -224,9 +186,6 @@ func (c *deadlineConn) CloseWrite() error {
 	return c.Conn.(*net.TCPConn).CloseWrite()
 }
 
-// onSocketLocked is the read deadline the socket takes for the one in effect: no deadline and
-// net/http's abort as they are, and any other none until the test reaches it, one already passed
-// from then.
 func (c *deadlineConn) onSocketLocked() time.Time {
 	switch {
 	case c.deadline.IsZero() || c.deadline.Equal(netHTTPAbort):
@@ -238,9 +197,6 @@ func (c *deadlineConn) onSocketLocked() time.Time {
 	}
 }
 
-// reach is the drain's clock reaching the read deadline in effect: the socket takes it as one
-// already passed, so a read waiting at it ends at once, as does every later read under a deadline
-// the server sets.
 func (c *deadlineConn) reach() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -248,11 +204,6 @@ func (c *deadlineConn) reach() {
 	_ = c.Conn.SetReadDeadline(c.onSocketLocked())
 }
 
-// awaitWaitingAt waits until a read of the server's waits on the socket under the read deadline
-// want with every byte the client sent (sent) read: the server waits for the rest of a body that
-// does not come, and only the deadline can end that wait. It fails at once on what would let the
-// server answer before the test reaches the deadline: an answer the server began to write, or a
-// read with every byte read that waits under another deadline.
 func (c *deadlineConn) awaitWaitingAt(t *testing.T, want time.Time, sent int) {
 	t.Helper()
 	testwait.Until(t, "the server to wait for the stalled body under the read deadline "+deadlineStamp(want), func() (string, bool) {
@@ -272,12 +223,6 @@ func (c *deadlineConn) awaitWaitingAt(t *testing.T, want time.Time, sent int) {
 	})
 }
 
-// judge says what is wrong with the deadlines that ended the connection's reads, or "" when nothing
-// is: at least one read ended under want, the deadline the drain set, and none ended under another.
-// A read ended under no deadline, or under net/http's abort (netHTTPAbort), is net/http's and is
-// passed over. Each comparison is between values, not with a clock read when the test looks: a
-// deadline that replaced the drain's before a read ended there fails, however long the machine
-// took to run either.
 func (c *deadlineConn) judge(want time.Time) string {
 	c.mu.Lock()
 	ended := slices.Clone(c.ended)
@@ -300,7 +245,6 @@ func (c *deadlineConn) judge(want time.Time) string {
 	return ""
 }
 
-// deadlineStamp writes a read deadline as its clock time, or "none" for no deadline.
 func deadlineStamp(at time.Time) string {
 	if at.IsZero() {
 		return "none"
@@ -308,7 +252,6 @@ func deadlineStamp(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// refusalCode is the code of a JSON refusal's body, or "" for any other body.
 func refusalCode(body []byte) string {
 	var refusal struct {
 		Code string `json:"code"`
@@ -317,7 +260,6 @@ func refusalCode(body []byte) string {
 	return refusal.Code
 }
 
-// createClosedIssue creates an issue in the project createArtifactIssue made, and closes it.
 func createClosedIssue(t *testing.T, handler http.Handler) model.Issue {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Closed"}, "alice")
@@ -348,8 +290,6 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	running := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
 
-	// The first upload under the key runs in this process and stops at the file store, so the key
-	// stays in flight while the repeats below arrive.
 	file := bytes.Repeat([]byte("a"), 24<<20)
 	first := make(chan sentUpload, 1)
 	go func() { first <- sendUpload(t, handler, running.Key, "running-upload", file) }()
@@ -415,7 +355,6 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 	}
 }
 
-// endlessBody is a request body of n bytes that holds none of them in memory.
 func endlessBody(n int64) *countingBody {
 	return &countingBody{Reader: io.LimitReader(repeatedByte('a'), n)}
 }
@@ -442,8 +381,6 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	handler, database, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
 	open := createArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	// A first upload under the key that is still running: a row in flight, inside its lease, held
-	// for the request the repeat inside the limit sends again.
 	const uploadPattern = "/api/v1/issues/{key}/artifacts"
 	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", endlessBody(keyedBodyMax))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
@@ -542,8 +479,6 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}
 }
 
-// holdKeyInFlight leaves login's key held by a first request to path that is still running: a row
-// in flight, inside its lease, judged by digest.
 func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, digest string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -554,9 +489,6 @@ func holdKeyInFlight(t *testing.T, database *store.Store, login, key, path, dige
 	}
 }
 
-// heldFirstRun is a key's first run in TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived: it
-// says it is running, waits for its release, and answers 201, or 503 when it fails. A later run of
-// the key answers at once.
 type heldFirstRun struct {
 	running chan struct{}
 	release chan struct{}
@@ -564,7 +496,6 @@ type heldFirstRun struct {
 	once    sync.Once
 }
 
-// keyedAnswered is what a client read back from a keyed write.
 type keyedAnswered struct {
 	status int
 	body   string
@@ -641,8 +572,6 @@ func TestARepeatFoundInFlightIsJudgedOnceItsBodyHasArrived(t *testing.T) {
 			release := sync.OnceFunc(func() { close(first.release) })
 			testcleanup.Add(t, release)
 			firstAnswer := make(chan keyedAnswered, 1)
-			// The first request carries the shared wait's bound itself, not a timeout taken from it:
-			// a goroutine that starts past the bound would take a negative timeout, which is none.
 			ctx := testwait.Context(t)
 			go func() {
 				status, body, _, err := keyedPostContext(ctx, server, path, `{"n":1}`, judged.key)

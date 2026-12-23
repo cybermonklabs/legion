@@ -21,9 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// tieTime is one of the two times the spec tie compares, read from the
-// store and never from a time a writer passed: the event that wrote it, and the database's clock
-// at that write, which a failure prints and no comparison reads.
 type tieTime struct {
 	event int64
 	at    time.Time
@@ -36,9 +33,6 @@ func (t tieTime) String() string {
 	return "no event, the database's clock at " + t.at.Format(time.RFC3339Nano)
 }
 
-// laterThan reports whether later was written after earlier, by the event sequence alone. Every
-// tie state this test writes carries the event that wrote it, so one that carries none fails the
-// test, printing both, and is never ordered by the clock instead.
 func laterThan(t *testing.T, later, earlier tieTime) bool {
 	t.Helper()
 	if later.event == graphstore.NoEvent || earlier.event == graphstore.NoEvent {
@@ -47,9 +41,6 @@ func laterThan(t *testing.T, later, earlier tieTime) bool {
 	return later.event > earlier.event
 }
 
-// versionWrittenBy is the event that wrote version number of the document: its artifact.version,
-// or for version 1 the document's artifact.created or the issue.created of the issue whose spec it
-// is (docs' versionEventID), and that version's created_at, which the database's clock wrote.
 func versionWrittenBy(t *testing.T, database *store.Store, artifactID string, number int) tieTime {
 	t.Helper()
 	var written tieTime
@@ -71,9 +62,6 @@ func versionWrittenBy(t *testing.T, database *store.Store, artifactID string, nu
 	return written
 }
 
-// textChangedAt is the text-change time of a spec node: the event that wrote the version in which
-// the block's text last changed (document_blocks.changed_version), with that version's created_at.
-// No field of the node says whether its text changed since anything.
 func textChangedAt(t *testing.T, database *store.Store, document decisionDocument, block string) tieTime {
 	t.Helper()
 	var changed int
@@ -85,12 +73,10 @@ func textChangedAt(t *testing.T, database *store.Store, document decisionDocumen
 	return versionWrittenBy(t, database, document.id, changed)
 }
 
-// shapedTime is a shaped tuple's own time: the event it carries, with its at.
 func shapedTime(tuple graphstore.Tuple) tieTime {
 	return tieTime{event: tuple.SourceEvent, at: tuple.At}
 }
 
-// shapedInto is every shaped tuple the store states now into the block address.
 func shapedInto(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
 	held, err := graphstore.CurrentIn(context.Background(), database.Pool, refs.BlockNodeKind, address, []string{refs.TupleShaped})
@@ -100,7 +86,6 @@ func shapedInto(t *testing.T, database *store.Store, address string) []graphstor
 	return held
 }
 
-// tuplesText prints tuples as the failures of this file name them.
 func tuplesText(tuples []graphstore.Tuple) string {
 	if len(tuples) == 0 {
 		return "none"
@@ -113,8 +98,6 @@ func tuplesText(tuples []graphstore.Tuple) string {
 	return strings.Join(parts, "; ")
 }
 
-// requireShapedFrom fails unless the store states, of the shaped tuples into address, exactly one
-// from each of the near ends want names, written kind:id, and no other, printing what it found.
 func requireShapedFrom(t *testing.T, database *store.Store, what, address string, want ...string) map[string]graphstore.Tuple {
 	t.Helper()
 	held := shapedInto(t, database, address)
@@ -134,8 +117,6 @@ func requireShapedFrom(t *testing.T, database *store.Store, what, address string
 	return byNear
 }
 
-// requireShapedBacklinks fails unless GET /api/v1/references?to= of address answers, under the
-// kind shaped, exactly the near ends want names, written kind:id.
 func requireShapedBacklinks(t *testing.T, handler http.Handler, what, reference string, want ...string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(reference), nil, "alice")
@@ -167,9 +148,6 @@ func requireShapedBacklinks(t *testing.T, handler http.Handler, what, reference 
 	t.Logf("%s: the backlink read of %s answers %v under shaped", what, reference, shaped)
 }
 
-// textAtTheTie is the text the store held for the block of document when the tuple was written:
-// the latest document_block_texts row of the block at or before the newest version whose writing
-// event is no later than the tuple's own.
 func textAtTheTie(t *testing.T, database *store.Store, document decisionDocument, block string, tuple graphstore.Tuple) string {
 	t.Helper()
 	ctx := context.Background()
@@ -205,7 +183,6 @@ func textAtTheTie(t *testing.T, database *store.Store, document decisionDocument
 	return *text
 }
 
-// shapedHistory is every shaped tuple the node ever stated, asserted or retracted.
 func shapedHistory(t *testing.T, database *store.Store, address string) []graphstore.Tuple {
 	t.Helper()
 	history, err := graphstore.History(context.Background(), database.Pool, refs.BlockNodeKind, address, refs.TupleShaped)
@@ -233,7 +210,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	spec := readDecisionDocument(t, database, issue.Key, "spec")
 	pointer := func(block string) string { return "dispatch://" + issue.Key + "/spec#b-" + block }
 
-	// The person's decision: an ask shaping the first and the fourth requirement, answered by bob.
 	uploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\""+pointer("r1")+" "+pointer("r4")+"\"}\n"+
 		"Which transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	settleIssue(t, documents, issue.Key)
@@ -241,7 +217,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	answerDecisionBlock(t, handler, askID, "bob", []string{"REST"}, "Plain HTTP until a client streams.", nil)
 	ask := graphstore.KindAsk + ":" + askID
 
-	// The agent's decision, shaping the first three, written by an agent's session.
 	agentUpload := func(what, content string) {
 		t.Helper()
 		path := "/api/v1/issues/" + issue.Key + "/artifacts"
@@ -258,13 +233,7 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
 	d1 := refs.BlockNodeKind + ":" + choices.address("d1")
 
-	// The fourth requirement, which the answered ask alone shaped: one tuple, from the ask's node
-	// and not the ask's block node; the node holds the person's answer, its words and its
-	// selection, as the store holds them, and the backlink read answers the ask.
 	fourth := requireShapedFrom(t, database, "the fourth requirement", spec.address("r4"), ask)[ask]
-	// The ask's node holds no question: the question stays on the asks row, and the node holds
-	// the answer, its selection and who gave it (asks.Settle). So the decision's question is read
-	// off the row of the node's ask, and the person's answer off the node.
 	var question string
 	if err := database.Pool.QueryRow(ctx, `select question from asks where id = $1::uuid`, askID).Scan(&question); err != nil {
 		t.Fatalf("read the question of the ask at the tie's near end: %v", err)
@@ -284,13 +253,10 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	}
 	requireShapedBacklinks(t, handler, "the fourth requirement", pointer("r4"), ask)
 
-	// The first requirement, which the ask and the agent's decision both shaped: one tuple from
-	// each, and the backlink read answers both.
 	first := requireShapedFrom(t, database, "the first requirement", spec.address("r1"), ask, d1)
 	requireShapedBacklinks(t, handler, "the first requirement", pointer("r1"), ask, d1)
 	tie := first[d1]
 
-	// The tie stands across versions, and the text-change time moves with the text alone.
 	changedBefore := textChangedAt(t, database, spec, "r1")
 	if !laterThan(t, shapedTime(tie), changedBefore) {
 		t.Fatalf("the tie's own time %s is not later than the text-change time %s of the requirement it shaped", shapedTime(tie), changedBefore)
@@ -315,9 +281,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	}
 	t.Logf("the first requirement's text changed at %s, after the tie's %s: the shaped text changed since the decision", changedAfter, shapedTime(tie))
 
-	// The tie belongs to the versions the decision covers: the version that left the requirement
-	// alone was written after the decision and holds its tie, and a decision written after that
-	// version ties to no node of it.
 	covered := versionWrittenBy(t, database, spec.id, untouched.Number)
 	if laterThan(t, shapedTime(tie), covered) {
 		t.Fatalf("the tie's own time %s is later than %s, which wrote version %d the decision covers", shapedTime(tie), covered, untouched.Number)
@@ -331,8 +294,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 			shapedTime(later), covered, untouched.Number)
 	}
 
-	// The fourth requirement goes in a new version: the ask's tie to it stands, its node is gone,
-	// and the store still holds the words it had when the tie was written.
 	editSpec(t, handler, issue.Key, []map[string]any{{"op": "delete", "block": "r4"}})
 	if changed := textChangedAt(t, database, spec, "r1"); changed != changedAfter {
 		t.Fatalf("the version that deleted the fourth requirement left the first one's text alone and moved its text-change time from %s to %s",
@@ -349,8 +310,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 		t.Fatalf("the store holds the fourth requirement's text %q at the version its tie was written at, want the words it had then, Four.", text)
 	}
 
-	// The tie follows coverage and not placement: a move of d1 writes no shaped tuple, and a
-	// retarget of its pointer moves the tie and writes no part_of.
 	for _, requirement := range []string{"r1", "r2", "r3"} {
 		requireShapedFromIncluding(t, database, "before the move", spec.address(requirement), d1)
 	}
@@ -388,8 +347,6 @@ func TestAShapedTupleTiesADecisionToEachSpecNodeItShaped(t *testing.T) {
 	}
 }
 
-// requireShapedFromIncluding fails unless the store states one shaped tuple from near into
-// address, among whatever others, printing every tuple it found there.
 func requireShapedFromIncluding(t *testing.T, database *store.Store, what, address, near string) {
 	t.Helper()
 	held := shapedInto(t, database, address)

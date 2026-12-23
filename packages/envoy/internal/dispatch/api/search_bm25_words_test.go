@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// conditionWordsQuery is the words of conditionPhrase as the read's candidates test them, its
-// phrase's words joined by AND (searchBM25ConditionWordsQuery).
 const conditionWordsQuery = `'lantern' & 'keeper'`
 
-// conditionWordsDefinition is the words function's text and settings as pg_proc holds them.
 func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *store.Store) (source string, settings []string) {
 	tb.Helper()
 	if err := database.Pool.QueryRow(ctx, `select p.prosrc, coalesce(p.proconfig, '{}')
@@ -27,17 +24,8 @@ func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *stor
 	return source, settings
 }
 
-// conditionWordsStatement finds the statement of the words function's loop in its source, the one
-// statement it runs on search_items.
 var conditionWordsStatement = regexp.MustCompile(`(?s)for kind, item in (select .*? from public\.search_items s .*?) loop`)
 
-// conditionWordsPlan is the plan of the words function's own statement for conditionWordsQuery to
-// most rows, as the function runs it: PostgreSQL never inlines a function that sets a setting, so
-// it plans the function's statement on its own, under the read's settings (searchBM25ReadPlanSettings)
-// and then the function's own (pg_proc.proconfig). With own false it is planned under the read's
-// settings alone, as the statement would be planned in the read's text. The statement is the
-// function's loop from pg_proc with its two arguments written in, or, with generic, left as
-// parameters and planned as PL/pgSQL plans it once it keeps a generic plan.
 func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Store, most int, own, generic bool) json.RawMessage {
 	tb.Helper()
 	source, settings := conditionWordsDefinition(tb, ctx, database)
@@ -69,7 +57,6 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	if strings.Contains(statement, "condition") || strings.Contains(statement, "most") {
 		tb.Fatalf("the words function's statement still names condition or most: %s", statement)
 	}
-	// The simple protocol sends the text as written, so pgx binds nothing to a generic plan's $1.
 	results, err := tx.Conn().PgConn().Exec(ctx, explain+statement).ReadAll()
 	if err != nil || len(results) != 1 || len(results[0].Rows) != 1 {
 		tb.Fatalf("explain the words function's statement %q: %v", statement, err)
@@ -77,8 +64,6 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	return explaintest.OnePlan(tb, results[0].Rows[0][0])
 }
 
-// requireWordsThroughGIN holds plan, a plan of the words statement, to reading search_items by one
-// bitmap heap scan whose bitmap index scans read searchItemsSearchIndex alone, and by no other read.
 func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	tb.Helper()
 	var heap int
@@ -99,9 +84,6 @@ func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	}
 }
 
-// requireConditionFirstByCtid holds a plan of the bm25 read of a query that writes a condition to
-// reading the condition-first rows of each kind of kinds by ctid from the condition's candidates
-// alone (searchBM25CandidatesOf).
 func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
 	tb.Helper()
 	runs := bm25ConditionRuns(tb, plan)
@@ -117,9 +99,6 @@ func requireConditionFirstByCtid(tb testing.TB, name string, plan json.RawMessag
 	}
 }
 
-// requireWordsReadByTheFunction holds plan, a plan of a narrow bm25 read of a query that writes a
-// condition, to reading its condition's candidates through the words function alone: the CTE of the
-// candidates holds one scan of searchConditionWordsFunction and no read of search_items.
 func requireWordsReadByTheFunction(tb testing.TB, name string, plan json.RawMessage) {
 	tb.Helper()
 	nodes := explaintest.Nodes(tb, plan)
@@ -242,8 +221,6 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 		func(tb testing.TB) { check(tb, "the control", leakedMem, leakedBitmaps, leakedSeqscans) })
 }
 
-// writeLanternComments writes n comments on w's issue that hold both words of conditionPhrase
-// apart, so they are the condition's candidates and none meets it, and analyzes search_items.
 func writeLanternComments(t *testing.T, ctx context.Context, w *searchAtCutWorld, n int) {
 	t.Helper()
 	if _, err := w.database.Pool.Exec(ctx, `insert into comments (issue_key, author, body)

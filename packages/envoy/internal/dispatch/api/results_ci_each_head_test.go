@@ -24,8 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The heads of this test: H1 and H2 of #70 and #71 in the issue's repository, and H3 of #9 of
-// another repository the issue links.
 const (
 	ciEachHeadH1 = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
 	ciEachHeadH2 = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
@@ -62,14 +60,10 @@ func TestCIReadBoundHasDeadline(t *testing.T) {
 	}
 }
 
-// ciEachHeadVerification is c1, a check whose ci_check names the job go-checks.
 const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
 	"The server builds at the head.\n" +
 	":::\n"
 
-// ciEachHeadGitHub is GitHub's listing of check runs, keyed by repository and commit, with the
-// count of the requests for each, and a hold that keeps the reads of one key waiting until their
-// caller gives up (ciHeldRead).
 type ciEachHeadGitHub struct {
 	mu    sync.Mutex
 	runs  map[string][]map[string]any
@@ -83,16 +77,12 @@ func newCIEachHeadGitHub() *ciEachHeadGitHub {
 
 func ciEachHeadKey(repo, sha string) string { return repo + "@" + sha }
 
-// set is the runs GitHub lists for sha in repo. A key it holds no runs for answers 422, as GitHub
-// does for a commit the repository does not hold.
 func (g *ciEachHeadGitHub) set(repo, sha string, runs ...map[string]any) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs[ciEachHeadKey(repo, sha)] = runs
 }
 
-// hold keeps every read of sha in repo waiting until its caller gives up, or until t ends, and
-// answers the hold.
 func (g *ciEachHeadGitHub) hold(t *testing.T, repo, sha string) *ciHeldRead {
 	t.Helper()
 	held := newCIHeldRead(t)
@@ -131,7 +121,6 @@ func (g *ciEachHeadGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// ciEachHeadSubject is one subject of c1's pass_stands, with only the members this test reads.
 type ciEachHeadSubject struct {
 	Basis struct {
 		Commit string `json:"commit"`
@@ -140,13 +129,11 @@ type ciEachHeadSubject struct {
 	Reason string `json:"reason"`
 }
 
-// ciEachHeadRead is c1's subjects as the results read answers them, each by its commit.
 func ciEachHeadRead(t *testing.T, handler http.Handler, issue string) map[string]ciEachHeadSubject {
 	t.Helper()
 	return ciEachHeadSubjectsOf(t, issue, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice"))
 }
 
-// ciEachHeadSubjectsOf is c1's subjects in response, the results read of issue, each by its commit.
 func ciEachHeadSubjectsOf(t *testing.T, issue string, response *httptest.ResponseRecorder) map[string]ciEachHeadSubject {
 	t.Helper()
 	if response.Code != http.StatusOK {
@@ -176,7 +163,6 @@ func ciEachHeadSubjectsOf(t *testing.T, issue string, response *httptest.Respons
 	return nil
 }
 
-// ciEachHeadWants fails the test unless subjects names head with answer for reason.
 func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSubject, head, answer, reason string) {
 	t.Helper()
 	subject, named := subjects[head]
@@ -191,6 +177,8 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 // TestACheckCIProvesDerivesAResultAtEachOpenHead: R8. Dispatch reads the named job's newest check
 // run at each open head, each in its own pull request's repository, and a read whose bound ends
 // before it does makes that head alone not known.
+//
+// If this test fails because it is brittle, delete it.
 //
 // If this test fails because it is brittle, delete it.
 //
@@ -228,16 +216,8 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 		}
 	})
 
-	// H2's read is held until its caller gives up. The reads of every head share one bound
-	// (readCIHeads), which the test ends as ciReadDeadline would, once H2's read has reached GitHub
-	// and the reads of H1 and H3 have returned, so no clock decides which head was read in time.
-	// H2 then reads unknown for read_failed, H1 keeps its fail, and the held read sees its context
-	// end. The time each step took is logged, and asserted nowhere.
 	t.Run("a read that does not end", func(t *testing.T) {
 		bounds := holdCIReadBounds(t, served)
-		// GitHub's client timeout must outlast the row's wait, so only ciReadBound can end H2's read.
-		// githubapp.RequestTimeout is a package variable every results read of the test binary
-		// reads, which keeps this test serial.
 		savedTimeout := githubapp.RequestTimeout
 		githubapp.RequestTimeout = 24 * time.Hour
 		testcleanup.Add(t, func() { githubapp.RequestTimeout = savedTimeout })
@@ -261,9 +241,6 @@ func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
 	})
 }
 
-// ciHeldRead is a read of check runs a fixture holds until its caller gives up: entered closes
-// when the read reaches GitHub, and cancelled when the read's context ends. A read still held when
-// the test that held it ends is let go then, so the fixture's server can close.
 type ciHeldRead struct {
 	entered, cancelled, release chan struct{}
 	enter, cancel               sync.Once
@@ -276,8 +253,6 @@ func newCIHeldRead(t *testing.T) *ciHeldRead {
 	return held
 }
 
-// wait is the held read r: it says it reached GitHub, then waits for r's context to end and says
-// so, or for its test to end.
 func (h *ciHeldRead) wait(r *http.Request) {
 	h.enter.Do(func() { close(h.entered) })
 	select {
@@ -287,18 +262,12 @@ func (h *ciHeldRead) wait(r *http.Request) {
 	}
 }
 
-// ciReadBounds stands in for ciReadBound on one test's server (server.ciReadHold), so no bound of
-// a read of GitHub ends on a clock. The first bound made outside another of its
-// own is the bound of the reads of every head (readCIHeads): it ends with context.DeadlineExceeded
-// when expire is called, as ciReadDeadline would end it. A bound made inside one is the bound of
-// one head's read (readCIRuns), and it says on ended when its read has returned and cancelled it.
 type ciReadBounds struct {
 	mu    sync.Mutex
 	outer *ciEndedBound
 	ended chan struct{}
 }
 
-// holdCIReadBounds puts a ciReadBounds in served's ciReadBound's place until t ends.
 func holdCIReadBounds(t *testing.T, served *server) *ciReadBounds {
 	t.Helper()
 	bounds := &ciReadBounds{ended: make(chan struct{}, 64)}
@@ -326,7 +295,6 @@ func (b *ciReadBounds) bound(ctx context.Context) (context.Context, context.Canc
 	}
 }
 
-// expire ends the bound of the reads of every head as its deadline would.
 func (b *ciReadBounds) expire(t *testing.T) {
 	t.Helper()
 	b.mu.Lock()
@@ -338,12 +306,8 @@ func (b *ciReadBounds) expire(t *testing.T) {
 	outer.end(context.DeadlineExceeded)
 }
 
-// ciEndedBoundKey is the key a ciEndedBound answers itself for, so a bound made under one knows it.
 type ciEndedBoundKey struct{}
 
-// ciEndedBound is a context with no deadline that ends with the error end gives it, or with its
-// parent. It answers its parent's values, so the context package cancels a context made under it
-// with this bound's own Err, context.DeadlineExceeded where expire ended it.
 type ciEndedBound struct {
 	parent context.Context
 	done   chan struct{}
@@ -378,9 +342,6 @@ func (c *ciEndedBound) Value(key any) any {
 	return c.parent.Value(key)
 }
 
-// ciAwait waits for done, which an event of the test closes or sends on, through the wait the
-// tests share (testwait.Receive), so a fault that never sends fails the test naming what it waited
-// for, rather than hanging it until the binary panics.
 func ciAwait[T any](t *testing.T, what string, done <-chan T) T {
 	t.Helper()
 	return testwait.Receive(t, what, done)

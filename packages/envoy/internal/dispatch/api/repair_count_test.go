@@ -28,8 +28,6 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 		repairs      = "envoy_dispatch_document_repairs_total"
 	)
 	registry := metrics.New()
-	// settle: past the run, so no settlement of a document the test corrupts runs between the
-	// corruption and the upload and fails its room, which would answer the upload 503.
 	handler, database, deps := newTestServer(t, testServerOptions{files: filestest.NewMemory(), metrics: registry, settle: pastTheRun})
 	fileSample := counterSampleLine(t, registry, unguardedFileReplacementsMetric)
 	counted := func(after string, wantReplacements, wantRepairs int) {
@@ -50,8 +48,6 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 	counted("the server's start", 0, 0)
 	issue := createInteractionIssue(t, handler, "COUNT", "Replacements and repairs", roleDocumentSpec)
 	counted("an issue's creation", 0, 0)
-	// upload stores content under name on the issue, naming the token precondition holds (none
-	// where it is nil), and requires the answer's status and, where code is not empty, its code.
 	upload := func(what, name, content string, precondition map[string]string, status int, code string) {
 		t.Helper()
 		body := map[string]any{"name": name, "content": content}
@@ -86,8 +82,6 @@ func TestAnUnguardedReplacementIsCountedApartFromARepair(t *testing.T) {
 	upload("an upload over newer content", "newer.md", "replaced\n", nil, http.StatusConflict, "DOC_NEWER_CONTENT")
 	counted("an upload over newer content", 1, 0)
 
-	// The first stored tree outside the schema the document service lists, the one its reader
-	// refuses.
 	corrupt := docs.OutsideSchemaCorruptionsForTest[0].Corrupt
 	rolled := seedUploadedDocument(t, handler, issue.Key, "rolled.md", "before\n")
 	rolledRepair := seedUploadedDocument(t, handler, issue.Key, "rolled-repair.md", "before\n")

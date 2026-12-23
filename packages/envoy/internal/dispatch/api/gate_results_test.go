@@ -26,12 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// gateCheck is k1, a before_merge check, and gateCheckReworded the same check after its words
-// moved. gateBranchCheck, gateBranchCheckReworded and gateBranchCICheck are gateCheck,
-// gateCheckReworded and ciEachHeadVerification naming gateBranch, the branch a row opens pull
-// request #70 on. While no check of an issue names branches, a check that names no branch and has
-// no result at the head keeps no pull request out (the owner's interim, gateResultsOf), so a row
-// that holds a check to the rule of a pass at the head names a branch.
 const (
 	gateCheck               = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's head.\n:::\n"
 	gateCheckReworded       = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe gate answers at the pull request's current head alone.\n:::\n"
@@ -42,18 +36,11 @@ const (
 		"The server builds at the head.\n:::\n"
 )
 
-// gateCIJobCheck is k1, a check CI proves from the go-checks job, and gateCIOKCheck the same check
-// proved from ci-ok's run, as a Verification document written before contracts.CIOKEvidenceEnd
-// still holds it (gateRig.holdCIOKCheck).
 const (
 	gateCIJobCheck = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\nThe server builds at the head.\n:::\n"
 	gateCIOKCheck  = ":::check{#k1 negative_control=\"A build whose server does not build.\" ci_check=\"ci-ok\"}\nThe server builds at the head.\n:::\n"
 )
 
-// gateRig is an issue of acme/widgets with the Verification document verification, whose pull
-// request #70 is open at headCommit, on a server whose GitHub answers check runs from github, and
-// the merge bot's GateReader on that server's Deps. evidence is the snapshot's checks readinessAt
-// hands the gate, as the bot hands the window's view of the asked pull request.
 type gateRig struct {
 	handler    http.Handler
 	served     *server
@@ -76,16 +63,11 @@ func (r gateRig) gitHubRequests() []string {
 	return slices.Clone(r.requests.all)
 }
 
-// newGateRig is the gate's rig of an issue of acme/widgets whose Verification document is
-// verification; the App's installation covers acme/widgets and each of more. Its document service
-// admits a browser peer, the one writer that can still give a check a ci_check naming ci-ok
-// (holdCIOKCheck).
 func newGateRig(t *testing.T, verification string, more ...string) gateRig {
 	t.Helper()
 	return newGateRigServing(t, verification, nil, more...)
 }
 
-// newGateRigServing is newGateRig whose GitHub also answers routes.
 func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, more ...string) gateRig {
 	t.Helper()
 	github := newCIEachHeadGitHub()
@@ -121,7 +103,6 @@ func newGateRigServing(t *testing.T, verification string, routes []gitHubRoute, 
 	return r
 }
 
-// pass records a pass of check at commit, and answers its id.
 func (r gateRig) pass(t *testing.T, check, commit string) string {
 	t.Helper()
 	response := recordResult(t, r.handler, r.issue, resultBody(check, "pass", commit, nil))
@@ -131,12 +112,6 @@ func (r gateRig) pass(t *testing.T, check, commit string) string {
 	return decodeBody[recordedResult](t, response).Result.ID
 }
 
-// holdCIOKCheck gives k1 of the rig's Verification document, uploaded as gateCIJobCheck, the
-// ci_check ci-ok (gateCIOKCheck), as a document that held it before contracts.CIOKEvidenceEnd
-// still holds it. No route writes a new ci_check naming ci-ok (docs' ciCheckRuleCIOK), and
-// settlement keeps one only where the document's newest version from before then held it (docs'
-// ciOKBaseline). So the uploaded version is given that ci_check and dated a day before then, and
-// a browser peer writes it into the live document, which the gate reads.
 func (r gateRig) holdCIOKCheck(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
@@ -159,14 +134,11 @@ func (r gateRig) holdCIOKCheck(t *testing.T) {
 	}
 }
 
-// head stores the pull request number of the rig's repository on branch at commit, attributed to
-// the rig's issue: open, or merged at mergedAt.
 func (r gateRig) head(t *testing.T, number int, branch, commit string, mergedAt *time.Time) {
 	t.Helper()
 	r.headIn(t, r.repo, number, branch, commit, mergedAt)
 }
 
-// headIn is head for a pull request of repo.
 func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit string, mergedAt *time.Time) {
 	t.Helper()
 	now := time.Now()
@@ -186,8 +158,6 @@ func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit st
 	}
 }
 
-// readinessAt is the gate's answer for pull request number of the rig's issue at head, and the
-// bot's readiness from it (botReadiness).
 func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.IssueResults, mergebot.Readiness) {
 	t.Helper()
 	results, err := r.gate.ResultsAt(t.Context(), r.issue, head, r.repo, r.base, number, r.evidence)
@@ -197,9 +167,6 @@ func (r gateRig) readinessAt(t *testing.T, head string, number int) (mergebot.Is
 	return results, botReadiness(r.issue, head, number, results)
 }
 
-// botReadiness is Ready's answer from results for pull request number of issue at head, a pull
-// request whose every other fact holds: the window frees it, it is approved and mergeable, and
-// ci-ok passed at head.
 func botReadiness(issue, head string, number int, results mergebot.IssueResults) mergebot.Readiness {
 	pr := gatePullRequest(issue, head, number)
 	return mergebot.Ready(pr, mergewindow.Admission{Number: number, Head: head, Kind: mergewindow.Free}, results, nil, nil, "main", mergewindow.ApprovalCheck{})
@@ -233,27 +200,18 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 	ready, resultsNotPassed := mergebot.Readiness{Ready: true}, mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 	for _, row := range []struct {
 		name, verification, head string
-		// number is the pull request the bot asks about, #70 where it is 0.
-		number int
-		// arrange records the results of the case.
-		arrange func(t *testing.T, r gateRig)
-		// evidence is the snapshot's checks of the pull request at head (gateRig.evidence).
-		evidence mergebot.SnapshotChecks
-		// want is the bot's readiness, and failing the checks the gate's answer fails.
-		want    mergebot.Readiness
-		failing []string
-		// errorNames, where it is set, is the pull request the gate's error names instead of an
-		// answer: one the issue holds no head of, which the bot leaves out as facts not read.
-		errorNames string
-		// stale is the stored and asked heads the gate's answer names, where the bot asks at a
-		// head that is not the pull request's stored open head.
-		stale *mergebot.StaleHead
+		number                   int
+		arrange                  func(t *testing.T, r gateRig)
+		evidence                 mergebot.SnapshotChecks
+		want                     mergebot.Readiness
+		failing                  []string
+		errorNames               string
+		stale                    *mergebot.StaleHead
 	}{
 		{name: "a pass at the current head", verification: gateCheck, head: headCommit, want: ready,
 			arrange: func(t *testing.T, r gateRig) { r.pass(t, "k1", headCommit) }},
 		{name: "a pass at an older head", verification: gateBranchCheck, head: newHeadCommit, want: resultsNotPassed, failing: []string{"k1"},
 			arrange: func(t *testing.T, r gateRig) {
-				// r.head stores #70 at headCommit, so it comes before the write of the newer head.
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.pass(t, "k1", headCommit)
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
@@ -278,8 +236,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 				r.head(t, 70, gateBranch, headCommit, nil)
 				r.github.set("acme/widgets", headCommit, completedRun(81, "go-checks", "success"))
 			}},
-		// Keep the check unscoped so the gate uses the snapshot, not the ordinary
-		// GitHub read. The interim admits the PR but does not give k1 a pass.
 		{name: "a check whose ci_check names ci-ok, offered the snapshot's passing ci-ok", verification: gateCIJobCheck, head: headCommit,
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}},
 			want:     ready, failing: []string{"k1"},
@@ -319,26 +275,17 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			evidence: mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
 			want:     resultsNotPassed, failing: []string{"c1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 moved to newHeadCommit after the window's snapshot at headCommit, so headCommit
-				// heads no pull request of the issue, and the gate reads no run there (not_derived_at).
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
 		{name: "a check that names no branch, with no result at a head that is not the pull request's stored open head", verification: gateCheck, head: headCommit,
 			want: resultsNotPassed, failing: []string{"k1"}, stale: &mergebot.StaleHead{Stored: newHeadCommit, Asked: headCommit},
 			arrange: func(t *testing.T, r gateRig) {
-				// #70 moved to newHeadCommit after the window's snapshot at headCommit: a stale head is no
-				// missing result, so the gate fails k1 there and the interim waives none of it.
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, newHeadCommit, "open", r.issue)
 			}},
-		// Under the one applicability rule the gate reads the stored head of the pull request it is
-		// asked about, so for #70, which the issue no longer holds, it answers an error naming
-		// acme/widgets#70, and the bot leaves #70 out as facts not read: the interim lets no such
-		// pull request in.
 		{name: "a check CI proves that names no branch, of an issue the gate reads no head of", verification: ciEachHeadVerification, head: headCommit,
 			evidence:   mergebot.SnapshotChecks{Head: headCommit, Successful: []string{mergebot.CIOKCheck}, Running: []string{"go-checks"}},
 			errorNames: "acme/widgets#70",
 			arrange: func(t *testing.T, r gateRig) {
-				// With no link or declaration, the issue holds no head for the gate to read.
 				writeHead(t, r.served.deps.Store, "acme/widgets", 70, headCommit, "open", "")
 				if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `delete from issue_external_links where issue_key = $1 and url = 'https://github.com/acme/widgets/pull/70'`, r.issue); err != nil {
 					t.Fatal(err)
@@ -384,10 +331,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			}
 		})
 	}
-	// With the window's snapshot in place of GitHub at the head, the gate's read gives a check that
-	// names no branch no read_failed at an open pull request's head, so this case gives
-	// gateResultsOf that answer at the head, as
-	// TestTheGateLeavesTheResultsUnreadWhereAReadAtThePullRequestFailed does, and Ready its results.
 	t.Run("a check that names no branch, whose read at the head failed", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
@@ -399,11 +342,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
 		}
 	})
-	// The gate's read answers a check CI proves absent only for a ci-ok run that proves no check
-	// (ciOKProvesNothing): the window's snapshot answers a name it holds no run of as
-	// snapshot_undecided. A Verification document takes no new check naming ci-ok (docs'
-	// ciCheckRuleCIOK), as results_ci_ok_test.go says, so this case gives gateResultsOf that answer at
-	// the head, a check that a document written before that rule holds, and Ready its results.
 	t.Run("a check CI proves that names no branch, whose run at the head is absent", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CICheck: mergebot.CIOKCheck,
@@ -415,11 +353,6 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want c1 failing, the results read, and the pull request ready", results, readiness)
 		}
 	})
-	// A Verification document takes no check whose `ci_repo` breaks the rule (docs' ciRepoRule), so
-	// this case gives gateResultsOf the answer of such a check, of a document written before that
-	// rule, with no result at the pull request's stored open head, and Ready its results. The
-	// interim marks none of it: the one applicability rule holds such a check failed at every pull
-	// request until its `ci_repo` is fixed, and the answer names the check and the value.
 	t.Run("a check that names no branch, with an unreadable ci_repo and no result at the stored head", func(t *testing.T) {
 		t.Parallel()
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
@@ -497,12 +430,8 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 	}
 }
 
-// gatePartHeads are the heads of the part rig's open pull requests (newPartCIGateRig), by number.
 var gatePartHeads = map[int]string{70: headCommit, 71: newHeadCommit, 72: ciEachHeadH3}
 
-// newPartCIGateRig is newGateRig with p1 and c1, a check CI proves, both naming the part's branch:
-// #70, open on it, is a part and c1's one subject; #71 is open on the whole issue's branch and #72
-// on another. Each head's go-checks run passed, and p1 passed at #70's head.
 func newPartCIGateRig(t *testing.T) gateRig {
 	t.Helper()
 	const partBranch, wholeBranch, otherBranch = "legion/GATE-1-p1", "legion/GATE-1", "legion/GATE-1-other"
@@ -649,7 +578,6 @@ func TestTheGateUsesTheRequestedRepositoryWhenParentAndForkShareAPullRequestNumb
 	}
 	requireRefusal("before the parent is stored")
 
-	// The same commit is also the final head of the parent's pull request, on a non-Legion branch.
 	const parentBranch = "widget-fix"
 	merged := time.Now()
 	if err := delivery.UpsertPullRequestHead(ctx, pool, nil, delivery.PullRequestHead{
@@ -728,8 +656,6 @@ func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 		{name: "a ci_repo check spelled with .git", check: "c1", verification: ciRepoCheck("acme/widgets.git")},
 		{name: "a ci_repo check spelled in capitals with .GIT", check: "c1", verification: ciRepoCheck("Acme/Widgets.GIT")},
 		{name: "a ci_repo check spelled with spaces around it", check: "c1", verification: ciRepoCheck(" acme/widgets ")},
-		// A blank ci_repo names no repository, so the check applies to a pull request of every
-		// repository, and the gate requires it at the other repository's pull request too.
 		{name: "a blank ci_repo", check: "c1", verification: ciRepoCheck(" "), other: []string{"c1"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -820,8 +746,6 @@ func recordAssigneeGateAcceptance(t *testing.T, r gateRig, head string) {
 	recordAssigneeGateAcceptanceOf(t, r, 70, head)
 }
 
-// recordAssigneeGateAcceptanceOf records the issue assignee's passed acceptance of pull request
-// number of the rig's repository at head.
 func recordAssigneeGateAcceptanceOf(t *testing.T, r gateRig, number int, head string) {
 	t.Helper()
 	if _, err := r.served.deps.Store.Pool.Exec(t.Context(), `update issues set assignee = 'alice' where key = $1`, r.issue); err != nil {

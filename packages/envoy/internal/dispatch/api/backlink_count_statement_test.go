@@ -41,12 +41,9 @@ func TestBacklinkCountEqualsTodaysStatement(t *testing.T) {
 	twice := refs.WithCountStatement(ctx, refstest.BlockTuplesTwice(t))
 	for _, reader := range []model.Actor{seed.Author, seed.Reader} {
 		for _, count := range []struct {
-			kind     string
-			ids      []string
-			excluded []string
-			// blockTupleSource says a block-tuples arm counts a source of the count, so the
-			// control, which reads that arm twice, must count otherwise. The citing ask is cited
-			// by nothing.
+			kind             string
+			ids              []string
+			excluded         []string
 			blockTupleSource bool
 		}{
 			{kind: "issue", ids: []string{issues.Issue}, blockTupleSource: true},

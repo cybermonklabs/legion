@@ -16,8 +16,6 @@ func TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded(t *testing.T) {
 	seedPeople(t, db, "alice")
 	bot := mergebotstore.New(db.Pool)
 	staging := landingStaging(t, db)
-	// #5's row is written the day it is refused; #6's two days before, so no time of its write
-	// names the day: the row is on it as a row open at its start; #7's is not refused.
 	today, earlier := intendMerge(t, bot, staging, 5), intendMerge(t, bot, staging, 6)
 	writtenDaysAgo(t, db, earlier)
 	before := databaseClock(t, db)

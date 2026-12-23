@@ -1,12 +1,5 @@
 package api
 
-// v1_ask_bytes_test.go verifies that every /api/v1 ask read, every /api/v1 ask write answer and
-// GET /api/v1/references/questions with no tag keep their wire bytes. The goldens under
-// testdata/v1-ask-bytes/ were written by this test at the base commit of the change with -update;
-// putting scope_artifact_id on model.Ask fails it, naming each route whose bytes moved. A write
-// answer's golden holds those bytes with the write_recipients member after them, which the
-// recipients layer adds to every write's answer (write_recipients.go).
-
 import (
 	"bytes"
 	"fmt"
@@ -32,9 +25,6 @@ var (
 	v1AgeSecondsPattern    = regexp.MustCompile(`"age_seconds":[0-9]+`)
 )
 
-// v1Normalizer replaces each id, issue key, event id and timestamp in one /api/v1 answer with its
-// place, without decoding or re-encoding the JSON, so key order, key presence, whitespace and
-// every other byte stay as the route wrote them.
 type v1Normalizer struct {
 	fixed [][2]string
 }
@@ -92,7 +82,6 @@ func TestTheV1AskAnswersKeepTheirBytes(t *testing.T) {
 		answers = append(answers, captured{file: file, route: route, body: append([]byte(nil), got.Body.Bytes()...)})
 	}
 
-	// Writes: open (anchored issue ask and project-document ask), patch, hand-on, answer, resolve, decline.
 	openedAnchored := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which mooring?",
 		"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
@@ -152,7 +141,6 @@ func TestTheV1AskAnswersKeepTheirBytes(t *testing.T) {
 	}, "alice")
 	record("write-decline.json", "POST /api/v1/asks/{id}/decline", declinedRes, http.StatusOK)
 
-	// Reads: single ask (block, anchored, answered), issue asks, artifact asks, open asks, question map with no tag.
 	record("get-ask-block.json", "GET /api/v1/asks/{id} (block)",
 		dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+blockAsk, nil, "alice"), http.StatusOK)
 	record("get-ask-anchored.json", "GET /api/v1/asks/{id} (anchored)",

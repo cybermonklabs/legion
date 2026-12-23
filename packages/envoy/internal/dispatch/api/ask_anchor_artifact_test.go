@@ -69,7 +69,6 @@ func TestAskRoutesAnswerOverAnAnchorArtifactIDThatNamesNoDocument(t *testing.T) 
 	}
 }
 
-// askHits are a search response's ask hits, by ask id.
 func askHits(response displaymodel.SearchResponse) map[string]displaymodel.SearchResult {
 	hits := map[string]displaymodel.SearchResult{}
 	for _, result := range response.Results {
