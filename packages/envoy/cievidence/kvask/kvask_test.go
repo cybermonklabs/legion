@@ -15,10 +15,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
 
-// TestAskPutsOneRequestWhereNoneWaits asks reads of heads on a real NATS server's CI store over
-// the public jetstream API: the first ask of a head puts its request at its key, a second keeps
-// the request that waits and puts none, an ask after the request was answered and deleted puts
-// one again, a head named with dots gets its own key, and a store that is gone is Ask's error.
 func TestAskPutsOneRequestWhereNoneWaits(t *testing.T) {
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)

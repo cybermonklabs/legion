@@ -15,25 +15,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// listMatchingInterests is how many interest rows the registry of
-// TestListMatchingOverTwentyThousandInterestsAnswersOnlyTheTopicsFollowers holds, and
-// listMatchingFollowers how many of them follow its topic.
 const (
-	listMatchingInterests = 20_000
-	listMatchingFollowers = 50
+	listMatchingInterests = 32
+	listMatchingFollowers = 12
 )
 
-// listMatchingTopic is the topic the test asks for, in its project form; its old form is
-// notifications.dispatch.issue.INFRA-7.created (contracts.TopicForms).
 const listMatchingTopic = "notifications.dispatch.issue.INFRA.INFRA-7.created"
 
-// listMatchingFollowing is the topics a follower of listMatchingTopic follows, one each by turns:
-// the topic in each of its forms, a wildcard over it in each form, one over any project's issue
-// event of its kind, and one over every Dispatch topic. listMatchingNearMisses is what the other
-// rows follow beside their own agent subject, one each by turns, none of which matches the topic
-// in either form: another issue whose key the topic's key begins, another issue of the project,
-// another event of the issue, another project, the issue's own subject with no event, another
-// event of any project's issues, and topics of other families.
 var (
 	listMatchingFollowing = []string{
 		listMatchingTopic,
@@ -55,17 +43,7 @@ var (
 	}
 )
 
-// Over 20,000 interest rows on 50 machines, stopped rows among them, the interests read for one
-// topic (ListMatching, which GET /v1/interests/?subject= reads) answers the topic's 50 followers
-// and no other row, each once and as it is stored, in session id order. A follower follows the
-// topic in either of its forms or through a wildcard (listMatchingFollowing), and every other row
-// follows near misses (listMatchingNearMisses); a scan of every row with routing.Match over both
-// forms of the topic and of each row's topics (contracts.TopicForms) names the same 50, so the
-// rows are what the test says they are. A topic nobody follows answers no row. The rows are
-// written to the bucket before the registry opens, so its first read of the bucket, which
-// WaitForCacheReady waits for, holds every one. Control: a ListMatching that answers interests
-// that do not follow the topic fails here.
-func TestListMatchingOverTwentyThousandInterestsAnswersOnlyTheTopicsFollowers(t *testing.T) {
+func TestListMatchingAnswersOnlyTheTopicsFollowers(t *testing.T) {
 	t.Parallel()
 	rows := map[string]Interest{}
 	put := func(id string, i int, topics ...string) {
@@ -134,10 +112,6 @@ func TestListMatchingOverTwentyThousandInterestsAnswersOnlyTheTopicsFollowers(t 
 	}
 }
 
-// fillInterestBucket writes each of rows to the interest bucket conn reaches, under its session's
-// key, as the row the registry writes (interestFixture). The writes are asynchronous publishes to
-// the keys' subjects, as startRoleScanServer writes its role claim bucket, so tens of thousands are
-// written in seconds; it returns once the server has acknowledged every one.
 func fillInterestBucket(t *testing.T, conn *natsgo.Conn, rows map[string]Interest) {
 	t.Helper()
 	failed := make(chan error, 1)

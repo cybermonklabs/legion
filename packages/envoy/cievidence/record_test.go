@@ -16,7 +16,6 @@ var (
 	observedAt = time.Date(2026, 12, 7, 11, 21, 0, 0, time.UTC)
 )
 
-// everyFieldRun is a check run with every field set, as a webhook or a read gives one.
 func everyFieldRun(id int64) cievidence.CheckRun {
 	return cievidence.CheckRun{
 		ID: id, AppID: 15368, AppSlug: "github-actions", Name: "envoy-go (leg 5)",
@@ -29,7 +28,6 @@ func everyFieldRun(id int64) cievidence.CheckRun {
 	}
 }
 
-// everyFieldStatus is a commit status with every field set, in state.
 func everyFieldStatus(context string, id int64, state cievidence.StatusState) cievidence.Status {
 	return cievidence.Status{
 		ID: id, Context: context, State: state, CreatedAt: observedAt.Add(time.Duration(id) * time.Second),
@@ -86,16 +84,6 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // gives, pending among them, to every field the contract names for it, each kept through a
 // revision under the names a reader reads.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
-	type wireStatus struct {
-		Context      string    `json:"context"`
-		State        string    `json:"state"`
-		CreatedAt    time.Time `json:"created_at"`
-		TargetURL    string    `json:"target_url"`
-		Description  string    `json:"description"`
-		CreatorLogin string    `json:"creator_login"`
-		CreatorID    int64     `json:"creator_id"`
-		ID           int64     `json:"id"`
-	}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
@@ -105,25 +93,29 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndCreator(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			decoded := decode(t, revision, text).Record.Statuses[0]
-			if decoded != status {
-				t.Fatalf("the status read back is %+v, want %+v", decoded, status)
+			if got := decode(t, revision, text).Record.Statuses; len(got) != 1 || got[0] != status {
+				t.Fatalf("the statuses read back are %+v, want one entry %+v", got, status)
 			}
 			var members struct {
 				Record struct {
-					Statuses []wireStatus `json:"statuses"`
+					Statuses []map[string]any `json:"statuses"`
 				} `json:"record"`
 			}
 			plain := inflate(t, text)
 			if err := json.Unmarshal(plain, &members); err != nil {
 				t.Fatal(err)
 			}
-			want := wireStatus{
-				Context: status.Context, State: string(state), CreatedAt: status.CreatedAt,
-				TargetURL: status.TargetURL, Description: status.Description,
-				CreatorLogin: status.CreatorLogin, CreatorID: status.CreatorID, ID: status.ID,
+			want := map[string]any{
+				"context":       status.Context,
+				"state":         string(state),
+				"created_at":    status.CreatedAt.Format(time.RFC3339Nano),
+				"target_url":    status.TargetURL,
+				"description":   status.Description,
+				"creator_login": status.CreatorLogin,
+				"creator_id":    float64(status.CreatorID),
+				"id":            float64(status.ID),
 			}
-			if got := members.Record.Statuses; len(got) != 1 || got[0] != want {
+			if got := members.Record.Statuses; len(got) != 1 || !reflect.DeepEqual(got[0], want) {
 				t.Errorf("wire statuses = %+v, want one entry %+v", got, want)
 			}
 		})
@@ -169,7 +161,13 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 		}
 	}
 	runs[0].Read.Boundary++
-	if runs[1].Read.Boundary != answer.Read.Boundary || decoded.Read.Boundary != answer.Read.Boundary {
-		t.Errorf("changing one returned read point changed another: runs = %+v, answer = %+v", runs, decoded.Read)
+	if got := runs[1].Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing the first run's read boundary changed the second run to %d", got)
+	}
+	if got := decoded.Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing a returned boundary changed the decoded answer's boundary to %d", got)
+	}
+	if got := decoded.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
 	}
 }

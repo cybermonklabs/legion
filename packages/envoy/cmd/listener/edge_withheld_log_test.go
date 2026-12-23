@@ -16,21 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// withheldPayloadMark is written into every withheld frame's payload, so a log line that held any
-// of the payload's bytes would hold it.
 const withheldPayloadMark = "WITHHELD-PAYLOAD-MARK"
 
-// withheldFrameCase is one frame the edge withholds from a session of PRIV on its own agent
-// subject, and the reason it is withheld for.
 type withheldFrameCase struct {
 	name   string
 	data   []byte
 	reason string
 }
 
-// withheldFrameCases is a Dispatch frame of another project (rule 1), a Dispatch frame the edge
-// cannot place in a project (rule 1's second reason), and a role-marked frame whose role mark is
-// another project's (the role-mark rule), each carrying withheldPayloadMark in its payload.
 func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -46,8 +39,6 @@ func withheldFrameCases(t *testing.T) []withheldFrameCase {
 	}
 }
 
-// withheldCount is envoy_edge_github_withheld_total{reason} as met's /metrics renders it, 0 for no
-// series.
 func withheldCount(t *testing.T, met *metrics.Registry, reason string) int64 {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -55,10 +46,6 @@ func withheldCount(t *testing.T, met *metrics.Registry, reason string) int64 {
 	return max(counterValue(t, recorder.Body.String(), `envoy_edge_github_withheld_total{reason="`+reason+`"}`), 0)
 }
 
-// requireWithheldLine fails the test unless logged holds exactly one line at INFO whose message
-// begins with message, naming session, subject and reason, and unless no line of logged holds
-// withheldPayloadMark: a withheld frame is logged with its subject and reason and none of its
-// content.
 func requireWithheldLine(t *testing.T, logged, message, subject, reason string) {
 	t.Helper()
 	lines := edgeLogLines(logged, "INFO", message)
@@ -73,15 +60,6 @@ func requireWithheldLine(t *testing.T, logged, message, subject, reason string) 
 	}
 }
 
-// TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted holds rule 4's trace at the edge: a
-// frame the edge withholds from a session is acknowledged undelivered, logged with the session, its
-// subject and the reason, and none of its payload, and counted in envoy_edge_github_withheld_total
-// under that reason, so a send withheld there leaves a trace the operator can find. It holds both
-// places the edge withholds a frame: the session relay, whose loop answers a dropped frame
-// (frameDrop) with acknowledgeWithheld, and the relay socket (relaySocket.forward). The frames are a
-// Dispatch frame of another project, a Dispatch frame the edge cannot place in a project, and a frame
-// carrying another project's role mark, each with a mark in its payload; the control is a Dispatch
-// frame of the token's project, which passes, unlogged and uncounted.
 func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
