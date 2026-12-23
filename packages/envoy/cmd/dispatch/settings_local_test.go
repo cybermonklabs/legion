@@ -86,6 +86,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_DEV_SIGNIN_SHARED_KEY": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": "harness-secret"}, "DISPATCH_DEV_SIGNIN_SHARED_KEY")
+		refusedWith(t, map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": " "}, "DISPATCH_DEV_SIGNIN_SHARED_KEY")
 		devKey := func(t *testing.T, shared string) auth.SigningKeys {
 			t.Helper()
 			boot, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DISPATCH_DEV_SIGNIN_SHARED_KEY": shared}))

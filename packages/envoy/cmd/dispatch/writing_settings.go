@@ -298,14 +298,12 @@ func refuseQuotaNoCallFits(env settingValues, problems *settingProblems) {
 				var names []string
 				if spec.listed {
 					deployment = testModelsSetting
-					entries, err := testModelsForReading(env)
+					entries, err := testModelsOfKind(env, spec.soleKind)
 					if err != nil {
 						return nil
 					}
 					for _, entry := range entries {
-						if entry.kind == spec.soleKind {
-							names = append(names, entry.id)
-						}
+						names = append(names, entry.id)
 					}
 				} else {
 					names = append(names, strings.TrimSpace(env.get(deployment)))
@@ -344,22 +342,49 @@ func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) 
 }
 
 func modelSignInReader(env settingValues) string {
-	var standIn string
-	_ = usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
-	if standIn != "" {
+	unrecorded := env
+	unrecorded.view = nil
+	if standIn, _ := usableStandIn(unrecorded); standIn != "" {
+		switch azureModelReader(unrecorded) {
+		case "":
+		case testModelsSetting:
+			_ = env.get("DISPATCH_TEST_MODEL_URL")
+		default:
+			_, _ = usableStandIn(env)
+		}
 		return ""
 	}
-	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
-	if kind == modelKindAzure {
-		return rewriteDefineModelSpec.prefix + "KIND=azure"
+	reader := azureModelReader(env)
+	if reader != "" {
+		_, _ = usableStandIn(env)
 	}
-	entries, _ := testModelsForReading(env)
-	for _, entry := range entries {
-		if entry.kind == modelKindAzure {
+	return reader
+}
+
+func azureModelReader(env settingValues) string {
+	kindSetting := rewriteDefineModelSpec.prefix + "KIND"
+	if kind, _ := env.fact(kindSetting, nil); strings.TrimSpace(kind) != modelKindAzure {
+		if entries, _ := testModelsOfKind(env, modelKindAzure); len(entries) > 0 {
 			return testModelsSetting
 		}
 	}
+	if kind, _ := modelGroupKind(env, rewriteDefineModelSpec); kind == modelKindAzure {
+		return kindSetting + "=azure"
+	}
 	return ""
+}
+
+func usableStandIn(env settingValues) (string, error) {
+	const name = "DISPATCH_TEST_MODEL_URL"
+	if raw, _ := env.fact(name, nil); strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	var standIn string
+	if hooks, _ := env.fact("DISPATCH_TEST_HOOKS", nil); hooks != "1" {
+		return "", usableTestHook(env, name, &standIn)
+	}
+	err := testHookURL(env, name, &standIn)
+	return standIn, err
 }
 
 func signInHasNoReader(env settingValues, problems *settingProblems) {
@@ -391,10 +416,7 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			if usableDevEmbedder(env) != "1" {
-				return nil
-			}
-			if modelSignInReader(env) != "" {
+			if !usableDevEmbedder(env) || modelSignInReader(env) != "" {
 				return nil
 			}
 			return fmt.Errorf("%s set, but DISPATCH_DEV_EMBEDDER=1: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
@@ -404,20 +426,23 @@ func signInHasNoReader(env settingValues, problems *settingProblems) {
 				return nil
 			}
 			place, _ := env.fact("DISPATCH_EMBEDDER", nil)
-			if strings.TrimSpace(place) != embed.PlaceAzure && modelSignInReader(env) != "" {
+			groups := env
+			if strings.TrimSpace(place) == embed.PlaceAzure {
+				groups.view = nil
+			}
+			if modelSignInReader(groups) != "" {
 				return nil
 			}
 			if strings.TrimSpace(env.get("DISPATCH_EMBEDDER")) == embed.PlaceAzure {
 				return nil
 			}
-			return fmt.Errorf("%s set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(readAzureSignIn(env).set, ", "))
+			return fmt.Errorf("%s set, but DISPATCH_EMBEDDER is not azure and no model group's kind is azure: the shared Azure sign-in is read by an azure embedder and by each azure model group", strings.Join(azureSignInPresent(env), ", "))
 		})
 	}
 	kind, _ := modelGroupKind(env, rewriteDefineModelSpec)
-	entries, _ := testModelsForReading(env)
-	listedAzure := slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == modelKindAzure })
-	var standIn string
-	standInErr := usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+	azureEntries, _ := testModelsOfKind(env, modelKindAzure)
+	listedAzure := len(azureEntries) > 0
+	standIn, standInErr := usableStandIn(env)
 	neededBy := modelSignInReader(env)
 	testHooks := env.get("DISPATCH_TEST_HOOKS") == "1"
 	signIn.require(problems, func(accepted func(string) bool) bool {
@@ -533,7 +558,10 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 			if modelGroupValue(env, spec, field) == "" {
 				return nil
 			}
-			kind, _ := modelGroupKind(env, spec)
+			kind := spec.soleKind
+			if kind == "" {
+				kind, _ = modelGroupKind(env, spec)
+			}
 			if rules := modelKinds[kind]; slices.Contains(rules.notRead, field) {
 				return fmt.Errorf("%s set, but %sKIND is %s: %s", name, prefix, kind, rules.why)
 			}
@@ -579,26 +607,24 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 			if modelGroupValue(env, spec, field) == "" {
 				return nil
 			}
-			var standIn string
-			_ = usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
-			if standIn != "" {
+			if standIn, _ := usableStandIn(env); standIn != "" {
 				return fmt.Errorf("%s set beside DISPATCH_TEST_MODEL_URL: the stand-in model takes the place of the group's endpoint and credential, so set one or the other", name)
 			}
 			return nil
 		})
 	}
 	set := settingsSet(env, prefix)
+	listed := false
 	if spec.listed {
 		refuseUnlistedTestModelKind(env, spec, problems)
+		entries, _ := testModelsOfKind(env, spec.soleKind)
+		listed = len(entries) > 0
 	}
-	entries, _ := testModelsForReading(env)
-	listed := slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == spec.soleKind })
 	needed := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"}
 	if spec.listed {
 		needed = []string{"ENDPOINT", "TOKENS_PER_MINUTE"}
 	}
-	var standIn string
-	standInErr := usableTestHook(env, "DISPATCH_TEST_MODEL_URL", &standIn)
+	standIn, standInErr := usableStandIn(env)
 	if standIn != "" || standInErr != nil {
 		needed = slices.DeleteFunc(needed, func(field string) bool { return field == "ENDPOINT" })
 	} else if cmp.Or(spec.soleKind, group.Kind) == modelKindAnthropic {
@@ -614,7 +640,7 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 		}
 	}
 	problems.setTogether(members, func(accepted func(string) bool) bool {
-		return spec.listed && listed && accepted(testModelsSetting)
+		return listed && accepted(testModelsSetting)
 	}, func(missing []string) error {
 		if spec.listed && len(set) == 0 {
 			return fmt.Errorf("%s names an %s model, but no %s* setting is set: %s group is set whole or not at all", testModelsSetting, spec.soleKind, prefix, spec.whose)
@@ -691,11 +717,29 @@ func parseTestModels(env settingValues) ([]testModelEntry, error) {
 	return entries, nil
 }
 
-func testModelsForReading(env settingValues) ([]testModelEntry, error) {
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+func testModelsOfKind(env settingValues, kind string) ([]testModelEntry, error) {
+	list, _ := env.fact(testModelsSetting, nil)
+	hooks, _ := env.fact("DISPATCH_TEST_HOOKS", nil)
+	if namesTestModelKind(list, kind) {
+		hooks = env.get("DISPATCH_TEST_HOOKS")
+	}
+	if hooks != "1" {
 		return nil, nil
 	}
-	return parseTestModels(env)
+	entries, err := parseTestModels(env)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(entries, func(entry testModelEntry) bool { return entry.kind != kind }), nil
+}
+
+func namesTestModelKind(list, kind string) bool {
+	for _, entry := range strings.Split(list, ",") {
+		if _, entryKind, _ := strings.Cut(entry, "="); strings.TrimSpace(entryKind) == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveTestModels(env settingValues, problems *settingProblems) map[string]modelGroup {
@@ -737,11 +781,11 @@ func refuseUnlistedTestModelKind(env settingValues, spec modelGroupSpec, problem
 			if strings.TrimSpace(env.get(name)) == "" {
 				return nil
 			}
-			entries, err := testModelsForReading(env)
+			entries, err := testModelsOfKind(env, spec.soleKind)
 			if err != nil {
 				return nil
 			}
-			if !slices.ContainsFunc(entries, func(entry testModelEntry) bool { return entry.kind == spec.soleKind }) {
+			if len(entries) == 0 {
 				return fmt.Errorf("%s set, but %s names no %s model", name, testModelsSetting, spec.soleKind)
 			}
 			return nil

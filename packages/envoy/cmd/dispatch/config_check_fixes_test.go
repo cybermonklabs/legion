@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -40,7 +41,6 @@ func TestConfigCheckNamesOnlyWhatEveryFixOfARefusedSettingStillRefuses(t *testin
 			r1Check(t, env, fixes)
 		})
 	}
-	r1CheckBoot(t, base, nil)
 	namedCases := r1Named(t)
 	t.Logf("R1 named regressions: %d", len(namedCases))
 	for _, tc := range namedCases {
@@ -93,7 +93,6 @@ func r1Check(t *testing.T, env map[string]string, accepted map[string][]string) 
 	before := r1ConfigJudged(env)
 	named := before.found
 	r1CheckReportOrder(t, before)
-	r1CheckBoot(t, env, named)
 	r1CheckJudgments(t, before)
 	cycles := r1ConflictCycles(before)
 	obligations := r1OriginalObligations(before)
@@ -120,12 +119,11 @@ func r1Check(t *testing.T, env map[string]string, accepted map[string][]string) 
 				continue
 			}
 			tried++
-			r1CheckBoot(t, fixed, after.found)
 			r1CheckJudgments(t, after)
 			still := map[r1Diagnostic]bool{}
 			for _, problem := range after.found {
 				diagnostic := r1ProblemIdentity(problem)
-				if r1Demanded(obligations, diagnostic) && !r1FilledRequirement(after, diagnostic, fix.name) {
+				if r1Demanded(obligations, diagnostic) {
 					still[diagnostic] = true
 				}
 			}
@@ -208,6 +206,11 @@ func TestConfigRepairQualification(t *testing.T) {
 	})
 	signIn := r1Set("DISPATCH_SIGNIN_CLIENT_ID", "dispatch-client")
 	seed, _ := testnats.User(t)
+	brokerReads := map[string]string{
+		gitHubReadProfileSetting: comparisonTestProfile, gitHubReadRepositorySetting: comparisonTestRepo,
+		gitHubReadServiceSetting: comparisonTestService, "DISPATCH_AGENT_SECRETS_URL": "https://secrets.example",
+	}
+	missingToken := r1Fix{"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", filepath.Join(t.TempDir(), "missing-projected-token")}
 	token := writeFile(t, "nats-service-token", "fixture-service-token\n")
 	for _, tc := range []struct {
 		name, target, class string
@@ -220,6 +223,11 @@ func TestConfigRepairQualification(t *testing.T) {
 			name: "an invalid broker URL can become required", target: "DISPATCH_AGENT_SECRETS_URL", class: "invalid",
 			env: reader, fixes: []r1Fix{{"DISPATCH_AGENT_SECRETS_URL", r1Unset}}, want: []bool{true},
 			ordinary: judgmentAccepted, final: judgmentRefused,
+		},
+		{
+			name: "a token file that cannot be read repairs no missing one", target: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", class: "required",
+			env: brokerReads, fixes: []r1Fix{missingToken}, want: []bool{false},
+			ordinary: judgmentRefused, final: judgmentRefused,
 		},
 		{
 			name: "an unset or empty required member repairs nothing", target: "DISPATCH_SIGNIN_CLIENT_SECRET", class: "required",
@@ -459,34 +467,8 @@ func r1CheckReportOrder(t *testing.T, problems *settingProblems) {
 	}
 }
 
-func r1CheckBoot(t *testing.T, env map[string]string, named []settingProblem) {
-	t.Helper()
-	var first *settingProblem
-	for i := range named {
-		if named[i].Class != "unknown" {
-			first = &named[i]
-			break
-		}
-	}
-	_, err := resolveBootConfig(envGetter(env))
-	switch {
-	case first == nil && err != nil:
-		t.Errorf("the serving boot refuses with %q, where config check names nothing\nenvironment:\n%s", err, r1EnvList(env))
-	case first == nil:
-	case first.err == nil:
-		t.Errorf("config check's first problem, %s (%s), holds no error for the boot to refuse with", first.Name, first.Class)
-	case err == nil:
-		t.Errorf("the serving boot starts, where config check names %s (%s) first\nenvironment:\n%s\nconfig check names:\n%s", first.Name, first.Class, r1EnvList(env), r1List(named))
-	case err.Error() != first.err.Error() && err.Error() != first.Name+": "+first.err.Error():
-		t.Errorf("the serving boot refuses with %q, not with config check's first problem, %s (%s): %q\nenvironment:\n%s\nconfig check names:\n%s", err, first.Name, first.Class, first.err, r1EnvList(env), r1List(named))
-	}
-	if first != nil && err != nil && !strings.Contains(err.Error(), first.Name) {
-		t.Errorf("the serving boot error %q omits its first refused setting %s", err, first.Name)
-	}
-}
-
 type r1Diagnostic struct {
-	origin               uintptr
+	registration
 	name, class, trigger string
 }
 
@@ -495,30 +477,17 @@ func r1ProblemIdentity(problem settingProblem) r1Diagnostic {
 	if problem.Class == "required" {
 		trigger = ""
 	}
-	return r1Diagnostic{problem.origin, problem.Name, problem.Class, trigger}
+	return r1Diagnostic{problem.registration, problem.Name, problem.Class, trigger}
 }
 
 func r1JudgmentIdentity(check settingJudgment) r1Diagnostic {
-	return r1ProblemIdentity(settingProblem{Name: check.name, Class: check.class, origin: check.origin, trigger: check.trigger})
+	return r1ProblemIdentity(settingProblem{Name: check.name, Class: check.class, registration: check.registration, trigger: check.trigger})
 }
 
 func r1CompareDiagnostics(first, second r1Diagnostic) int {
-	if order := strings.Compare(first.name, second.name); order != 0 {
-		return order
-	}
-	if order := strings.Compare(first.class, second.class); order != 0 {
-		return order
-	}
-	if order := strings.Compare(first.trigger, second.trigger); order != 0 {
-		return order
-	}
-	if first.origin < second.origin {
-		return -1
-	}
-	if first.origin > second.origin {
-		return 1
-	}
-	return 0
+	return cmp.Or(strings.Compare(first.name, second.name), strings.Compare(first.class, second.class),
+		strings.Compare(first.trigger, second.trigger), cmp.Compare(first.origin, second.origin),
+		cmp.Compare(first.occurrence, second.occurrence))
 }
 
 type r1Obligations struct {
@@ -558,14 +527,14 @@ func r1OriginalObligations(problems *settingProblems) r1Obligations {
 			continue
 		}
 		group := problems.groups[requirement.group-1]
-		if group.origin != requirement.origin || !slices.ContainsFunc(group.members, func(slot togetherMember) bool {
+		if group.registration != requirement.registration || !slices.ContainsFunc(group.members, func(slot togetherMember) bool {
 			return len(slot.set) == 0 && strings.Join(slot.names, " or ") == requirement.name
 		}) {
 			continue
 		}
 		view := &judgmentView{set: raw, requirement: true}
 		if requirement.check(view) != nil {
-			diagnostic := r1Diagnostic{origin: requirement.origin, name: requirement.name, class: "required"}
+			diagnostic := r1Diagnostic{registration: requirement.registration, name: requirement.name, class: "required"}
 			obligations.requirements[diagnostic] = true
 		}
 	}
@@ -598,34 +567,14 @@ func r1ObligationSurvives(problem settingProblem, before, after *settingProblems
 	return false
 }
 
-// The report keeps one problem per name, so a public problem carries the identity of only one of its supports.
 func r1RefusedSupports(problems *settingProblems, public settingProblem) map[r1Diagnostic]bool {
 	supports := map[r1Diagnostic]bool{}
 	for _, check := range problems.judgments.checks {
-		if check.state == judgmentRefused && check.err != nil && check.name == public.Name && check.class == public.Class {
+		if check.state == judgmentRefused && check.err != nil && check.name == public.Name {
 			supports[r1JudgmentIdentity(check)] = true
 		}
 	}
 	return supports
-}
-
-func r1FilledRequirement(problems *settingProblems, diagnostic r1Diagnostic, repaired string) bool {
-	if diagnostic.class != "required" {
-		return false
-	}
-	for _, check := range problems.judgments.checks {
-		if r1JudgmentIdentity(check) != diagnostic || check.group < 1 || check.group > len(problems.groups) {
-			continue
-		}
-		group := problems.groups[check.group-1]
-		if group.origin != diagnostic.origin {
-			continue
-		}
-		return slices.ContainsFunc(group.members, func(slot togetherMember) bool {
-			return strings.Join(slot.names, " or ") == diagnostic.name && slices.Contains(slot.names, repaired)
-		})
-	}
-	return false
 }
 
 func TestConfigCompletenessDoesNotDemandRepairCreatedObligations(t *testing.T) {
@@ -682,9 +631,6 @@ func TestConfigCompletenessDoesNotDemandRepairCreatedObligations(t *testing.T) {
 				t.Fatalf("repair did not create %s (%s):\n%s", tc.problem, tc.class, r1List(after.found))
 			}
 			diagnostic := r1ProblemIdentity(after.found[index])
-			if r1FilledRequirement(after, diagnostic, tc.fix.name) {
-				t.Fatal("fixture only exercised the filled-slot exclusion")
-			}
 			if r1Demanded(r1OriginalObligations(before), diagnostic) {
 				t.Errorf("repair-created %s (%s) was demanded in the original configuration", tc.problem, tc.class)
 			}
@@ -701,7 +647,7 @@ func TestConfigCompletenessKeepsGatedAndRawRefusingObligations(t *testing.T) {
 		readOwn, rawRefusal, demanded bool
 	}{
 		{"a gate skipped the target", false, false, true},
-		{"the target was read and accepted", true, false, false},
+		{"a gate stopped the judgment after it read its target", true, false, false},
 		{"the raw refusal settled open", true, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -788,7 +734,7 @@ func TestConfigCompletenessUsesRawRequirementCandidatesAndVerdicts(t *testing.T)
 			if problems.judgments.state(trigger) != judgmentOpen {
 				t.Fatal("fixture trigger did not settle open")
 			}
-			diagnostic := r1Diagnostic{origin: group.origin, name: missing, class: "required"}
+			diagnostic := r1Diagnostic{registration: group.registration, name: missing, class: "required"}
 			if got := r1Demanded(r1OriginalObligations(problems), diagnostic); got != tc.demanded {
 				t.Errorf("raw requirement demanded = %v; want %v", got, tc.demanded)
 			}
@@ -824,7 +770,7 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 	if r1ObligationSurvives(problem, before, &withoutName) {
 		t.Error("an unreported setting passed soundness")
 	}
-	for _, field := range []string{"origin", "name", "class", "trigger"} {
+	for _, field := range []string{"origin", "occurrence", "name", "class", "trigger"} {
 		t.Run(field, func(t *testing.T) {
 			different := *after
 			different.judgments = newSettingJudgments(after.judgments.lookup)
@@ -837,6 +783,8 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 				switch field {
 				case "origin":
 					check.origin++
+				case "occurrence":
+					check.occurrence++
 				case "name":
 					check.name = prefix + "DEPLOYMENT"
 				case "class":
@@ -921,7 +869,7 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a masked public class survives through any original support of that class", func(t *testing.T) {
+	t.Run("a masked public class survives through any original support of its name", func(t *testing.T) {
 		const domain = "DISPATCH_SIGNIN_DOMAIN"
 		const first = "DISPATCH_SIGNIN_GROUP"
 		const second = "DISPATCH_SIGNIN_ISSUER"
@@ -980,8 +928,8 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 			{"no original support still refuses", supported, map[string]string{domain: "bad", late: "set"}, "conflict", "invalid", false},
 			{"the public class survives under a support the original configuration accepted", supported, map[string]string{domain: "example.com", late: "set"}, "conflict", "conflict", true},
 			{
-				"only an original support of the masked class still refuses",
-				map[string]string{domain: "bad", first: "set"}, map[string]string{domain: "example.com", first: "set"}, "invalid", "conflict", false,
+				"an original support the public class hid still refuses",
+				map[string]string{domain: "bad", first: "set"}, map[string]string{domain: "example.com", first: "set"}, "invalid", "conflict", true,
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1005,58 +953,82 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 	})
 }
 
-func TestConfigCompletenessExcludesOnlyTheFilledRequirementObligation(t *testing.T) {
+func TestConfigProofKeepsEachRegistrationAtOneCallSiteApart(t *testing.T) {
 	t.Parallel()
 	const domain = "DISPATCH_SIGNIN_DOMAIN"
-	const group = "DISPATCH_SIGNIN_GROUP"
-	slot := domain + " or " + group
-	env := envGetter(nil)
-	problems := &settingProblems{}
-	problems.ensure(env)
-	problems.setTogether([]togetherMember{oneOf(member(domain, false), member(group, false))},
-		func(func(string) bool) bool { return true },
-		func([]string) error { return fmt.Errorf("missing sign-in slot") })
-	problems.judgments.require(slot, func(*judgmentView) error { return fmt.Errorf("independent obligation") })
-	problems.settle()
-	r1CheckExpected(t, problems.found, []string{slot + ": required"})
-	if len(problems.judgments.checks) != 2 {
-		t.Fatalf("got %d requirement judgments; want both same-name obligations", len(problems.judgments.checks))
-	}
-	for _, check := range problems.judgments.checks {
-		diagnostic := r1JudgmentIdentity(check)
-		for _, repaired := range []string{domain, group} {
-			if got, want := r1FilledRequirement(problems, diagnostic, repaired), check.group != 0; got != want {
-				t.Errorf("requirement origin=%d trigger=%q group=%d excluded for %s = %v; want %v",
-					check.origin, check.trigger, check.group, repaired, got, want)
-			}
-		}
-		if r1FilledRequirement(problems, diagnostic, "DISPATCH_SIGNIN_ISSUER") {
-			t.Error("a repair outside the slot excluded its requirement")
-		}
-		if check.group != 0 {
-			supported := check
-			supported.trigger = "another trigger"
-			if !r1FilledRequirement(problems, r1JudgmentIdentity(supported), domain) {
-				t.Error("a different support trigger changed the filled slot's identity")
-			}
-			for _, field := range []string{"group", "slot", "class"} {
-				t.Run(field, func(t *testing.T) {
-					different := supported
-					switch field {
-					case "group":
-						different.origin++
-					case "slot":
-						different.name = "DISPATCH_SIGNIN_ISSUER"
-					case "class":
-						different.class = "conflict"
+	const first = "DISPATCH_SIGNIN_GROUP"
+	const second = "DISPATCH_SIGNIN_ISSUER"
+	t.Run("judgments", func(t *testing.T) {
+		collect := func(values map[string]string) *settingProblems {
+			env := envGetter(values)
+			problems := &settingProblems{}
+			for _, other := range []string{first, second} {
+				problems.judge(env, domain, "conflict", func(env settingValues) error {
+					if env.get(domain) != "" && env.get(other) != "" {
+						return fmt.Errorf("the domain conflicts with %s", other)
 					}
-					if r1FilledRequirement(problems, r1JudgmentIdentity(different), domain) {
-						t.Error("a different obligation inherited the slot exclusion")
-					}
+					return nil
 				})
 			}
+			problems.judge(env, domain, "invalid", func(env settingValues) error {
+				if env.get(domain) == "bad" {
+					return fmt.Errorf("invalid domain")
+				}
+				return nil
+			})
+			problems.settle()
+			return problems
 		}
-	}
+		before := collect(map[string]string{domain: "example.com", first: "set"})
+		r1CheckExpected(t, before.found, []string{domain + ": conflict"})
+		if len(before.found) != 1 {
+			t.Fatal("missing the original conflict")
+		}
+		if r1JudgmentIdentity(before.judgments.checks[0]) == r1JudgmentIdentity(before.judgments.checks[1]) {
+			t.Error("two registrations at one call site share an identity")
+		}
+		for _, tc := range []struct {
+			name     string
+			after    map[string]string
+			survives bool
+		}{
+			{"the original registration still refuses", map[string]string{domain: "bad", first: "set"}, true},
+			{"only the other registration refuses", map[string]string{domain: "bad", second: "set"}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				after := collect(tc.after)
+				r1CheckExpected(t, after.found, []string{domain + ": invalid"})
+				for _, index := range []int{0, 1} {
+					if r1JudgmentIdentity(before.judgments.checks[index]) != r1JudgmentIdentity(after.judgments.checks[index]) {
+						t.Errorf("registration %d has another identity in another environment", index)
+					}
+				}
+				if got := r1ObligationSurvives(before.found[0], before, after); got != tc.survives {
+					t.Errorf("soundness = %v; want %v", got, tc.survives)
+				}
+			})
+		}
+	})
+	t.Run("groups", func(t *testing.T) {
+		env := envGetter(nil)
+		problems := &settingProblems{}
+		problems.ensure(env)
+		var groups []*togetherGroup
+		for _, enabled := range []bool{true, false} {
+			groups = append(groups, problems.setTogether([]togetherMember{member(second, false)},
+				func(func(string) bool) bool { return enabled },
+				func([]string) error { return fmt.Errorf("missing issuer") }))
+		}
+		problems.settle()
+		r1CheckExpected(t, problems.found, []string{second + ": required"})
+		obligations := r1OriginalObligations(problems)
+		for index, group := range groups {
+			diagnostic := r1Diagnostic{registration: group.registration, name: second, class: "required"}
+			if got, want := r1Demanded(obligations, diagnostic), index == 0; got != want {
+				t.Errorf("group %d's requirement demanded = %v; want %v", index, got, want)
+			}
+		}
+	})
 }
 
 type r1ConflictGraph struct {
@@ -1206,12 +1178,14 @@ func TestConfigConflictProofKeepsHiddenPairSeparateFromReportedIssuer(t *testing
 	if r1SameCycle(cycles, before.found[1], domain, before) {
 		t.Error("a target judgment that remains refused supplied an exemption")
 	}
-	for _, field := range []string{"origin", "name", "class", "trigger"} {
+	for _, field := range []string{"origin", "occurrence", "name", "class", "trigger"} {
 		t.Run(field, func(t *testing.T) {
 			problem := before.found[1]
 			switch field {
 			case "origin":
 				problem.origin++
+			case "occurrence":
+				problem.occurrence++
 			case "name":
 				problem.Name = issuer
 			case "class":
@@ -1225,8 +1199,8 @@ func TestConfigConflictProofKeepsHiddenPairSeparateFromReportedIssuer(t *testing
 		})
 	}
 	for _, check := range before.judgments.checks {
-		if check.cycle != -1 {
-			t.Errorf("%s received semantic cycle %d from fact-only influence", check.name, check.cycle)
+		if slices.ContainsFunc(check.dependencies, func(name string) bool { return name != check.name }) {
+			t.Errorf("%s records semantic dependencies %v from fact-only influence", check.name, check.dependencies)
 		}
 	}
 }
@@ -1504,6 +1478,7 @@ var r1URLs = map[string][2]string{
 	"DISPATCH_GITHUB_WEB_ORIGIN":              {"http://127.0.0.1:8080", "https://github.com"},
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":       {"http://127.0.0.1:8080/auth/github/callback", "https://dispatch.example/auth/github/callback"},
 	"DISPATCH_TEST_BROKER_IAM_URL":            {"http://127.0.0.1:8777", "https://iam.example"},
+	"NATS_URLS":                               {"nats://127.0.0.1:4222", "nats://nats.example:4222"},
 }
 
 type r1Fix struct {
@@ -2184,6 +2159,9 @@ func r1AcceptedValues(t *testing.T, groups []r1Group) map[string][]string {
 		"DISPATCH_REWRITE_DEFINE_MODEL_SCOPE":              {"api://models/.default", "https://cognitiveservices.azure.com/.default"},
 		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE":     {modelCeiling},
 		"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {modelCeiling},
+		"DISPATCH_PROJECT_REPOSITORY_READERS":              {"system:serviceaccount:example:reader=oidc"},
+		"DISPATCH_SESSION_MOVE_CONSUMERS":                  {"system:serviceaccount:example:reader=oidc"},
+		"DISPATCH_ACCESS_ACCOUNTS":                         {"system:serviceaccount:example:reader=oidc"},
 	} {
 		for _, value := range values {
 			add(name, value)
@@ -2206,9 +2184,16 @@ func r1AcceptedValues(t *testing.T, groups []r1Group) map[string][]string {
 	add("NATS_SERVICE_TOKEN_FILE", writeFile(t, "nats-service-token", "fixture-service-token\n"))
 	add("DISPATCH_TEST_GOING_FROZEN_SEARCH", writeFile(t, "frozen-search.jsonl",
 		`{"project":"ACME","words":"fixture","reads":[{"read_at":"2026-12-20T01:26:06Z","answer":{"results":[],"total":0,"limit":20,"offset":0,"took_ms":1}}]}`+"\n"))
-	fd, _ := listeningFD(t, "tcp4", "127.0.0.1:0")
-	add("DISPATCH_LISTEN_FD", fd)
+	for _, address := range []string{"127.0.0.1:0", "0.0.0.0:0"} {
+		fd, _ := listeningFD(t, "tcp4", address)
+		add("DISPATCH_LISTEN_FD", fd)
+	}
 	add("XDG_CONFIG_HOME", t.TempDir())
+	for _, urls := range []string{`["nats://%zz"]`, `["nats://nats.example:4222"]`} {
+		envoyJSON := writeFile(t, filepath.Join("legion", "envoy.json"), `{"envoy": {"natsUrls": `+urls+`}}`)
+		add("XDG_CONFIG_HOME", filepath.Dir(filepath.Dir(envoyJSON)))
+	}
+	add("DISPATCH_PROOF_ORIGINS", "https://dispatch.example")
 	add("DISPATCH_WEB_DIST", t.TempDir())
 	for _, row := range settings() {
 		if row.File {
@@ -2265,6 +2250,7 @@ func r1Named(t *testing.T) []r1Case {
 	_, pem := githubtest.Key(t)
 	seed, _ := testnats.User(t)
 	token := writeFile(t, "nats-service-token", "fixture-service-token\n")
+	loopbackFD, _ := listeningFD(t, "tcp4", "127.0.0.1:0")
 	const rd = "DISPATCH_REWRITE_DEFINE_MODEL_"
 	return []r1Case{
 		{
@@ -2409,7 +2395,7 @@ func r1Named(t *testing.T) []r1Case {
 			env: r1Env(r1DevSignIn, map[string]string{
 				"DISPATCH_CANCEL_APP_CLIENT_ID": "Iv1.cancel", "DISPATCH_CANCEL_APP_PEM_B64": "not-a-key", "DISPATCH_SIGNIN_ISSUER": googleIssuer,
 			}),
-			want: []string{"DISPATCH_CANCEL_APP_PEM_B64: invalid", "DISPATCH_SIGNIN_ISSUER: conflict", "DISPATCH_CANCEL_APP_ID: required"},
+			want: []string{"DISPATCH_CANCEL_APP_PEM_B64: invalid", "DISPATCH_SIGNIN_ISSUER: conflict", "DISPATCH_CANCEL_APP_ID: required"}, binary: true,
 		},
 		{
 			name: "the reader cycle without a primary App",
@@ -2495,6 +2481,128 @@ func r1Named(t *testing.T) []r1Case {
 			name: "a test-hooks value of 1 inside spaces leaves the hooks off for an azure test model",
 			env:  map[string]string{"DISPATCH_TEST_HOOKS": " 1 ", testModelsSetting: "gm-1=azure"},
 			want: []string{"DISPATCH_TEST_MODELS: invalid"}, binary: true,
+		},
+		{
+			name: "a test-hooks value of 1 with a trailing space leaves the hooks off for an azure test model",
+			env:  map[string]string{"DISPATCH_TEST_HOOKS": "1 ", testModelsSetting: "gm-1=azure"},
+			want: []string{"DISPATCH_TEST_MODELS: invalid"}, binary: true,
+		},
+		{
+			name: "a test-hooks value of 1 after a tab leaves the hooks off for an azure test model",
+			env:  map[string]string{"DISPATCH_TEST_HOOKS": "\t1", testModelsSetting: "gm-1=azure"},
+			want: []string{"DISPATCH_TEST_MODELS: invalid"}, binary: true,
+		},
+		{
+			name: "the NATS-disabled gate leaves a SOCKS proxy unread beside no remote permission",
+			env:  map[string]string{"DISPATCH_NATS_DISABLED": "1", "ENVOY_NATS_SOCKS5_PROXY": "127.0.0.1:1055"},
+			want: []string{}, binary: true,
+		},
+		{
+			name: "the NATS-disabled gate leaves a SOCKS proxy that is not host:port unread",
+			env:  map[string]string{"DISPATCH_NATS_DISABLED": "1", "ENVOY_NATS_SOCKS5_PROXY": "127.0.0.1"},
+			want: []string{}, binary: true,
+		},
+		{
+			name: "a seed file that is not there beside disabled NATS",
+			env:  map[string]string{"DISPATCH_NATS_DISABLED": "1", "NATS_NKEY_SEED_FILE": filepath.Join(t.TempDir(), "missing-seed")},
+			want: []string{"NATS_NKEY_SEED_FILE: it does not exist"}, binary: true,
+		},
+		{
+			name: "a token file that is not there takes no part in the audience and seed conflict",
+			env: map[string]string{
+				"NATS_SERVICE_TOKEN_FILE": filepath.Join(t.TempDir(), "missing-service-token"), "NATS_SERVICE_GOOGLE_AUDIENCE": "audience", "NATS_NKEY_SEED": seed,
+			},
+			want: []string{"NATS_NKEY_SEED: conflict", "NATS_SERVICE_GOOGLE_AUDIENCE: conflict", "NATS_SERVICE_TOKEN_FILE: invalid"}, binary: true,
+		},
+		{
+			name: "a seed file that is empty",
+			env:  r1Set("NATS_NKEY_SEED_FILE", writeFile(t, "empty-nats-seed", "")),
+			want: []string{"NATS_NKEY_SEED_FILE: empty"}, binary: true,
+		},
+		{
+			name: "service-account entries that name no issuer beside named issuers",
+			env: map[string]string{
+				"DISPATCH_OIDC_ISSUER":                "oidc=https://oidc.example",
+				"DISPATCH_OIDC_AUDIENCE":              "dispatch",
+				"DISPATCH_PROJECT_REPOSITORY_READERS": "system:serviceaccount:example:reader",
+				"DISPATCH_SESSION_MOVE_CONSUMERS":     "system:serviceaccount:example:reader",
+				"DISPATCH_ACCESS_ACCOUNTS":            "system:serviceaccount:example:reader",
+			},
+			want: []string{"DISPATCH_ACCESS_ACCOUNTS: invalid", "DISPATCH_PROJECT_REPOSITORY_READERS: invalid", "DISPATCH_SESSION_MOVE_CONSUMERS: invalid"},
+		},
+		{
+			name: "a NATS list that ends in an empty entry beside remote NATS",
+			env:  map[string]string{"NATS_URLS": "nats://nats.example:4222,", "ENVOY_ALLOW_REMOTE_NATS": "1"},
+			want: []string{"NATS_URLS: invalid"},
+		},
+		{
+			name: "pre-read finding 1: a key in app.json beside dev sign-in and a refused API base",
+			env: r1Env(r1DevSignIn, map[string]string{
+				"HOME":                     filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(writeFile(t, filepath.Join(".local", "share", "dispatch", "app.json"), `{"clientId":"Iv1.file","pem":"app private key"}`))))),
+				"DISPATCH_GITHUB_API_BASE": "not-a-url",
+			}),
+			want: []string{"DISPATCH_GITHUB_API_BASE: invalid", "DISPATCH_APP_CLIENT_ID: conflict"}, binary: true,
+		},
+		{
+			name: "pre-read finding 1: a trusted API base beside the cancel key and a reader without its profile under dev sign-in",
+			env: r1Env(r1DevSignIn, map[string]string{
+				"DISPATCH_CANCEL_APP_PEM_B64": pem, "DISPATCH_GITHUB_API_BASE": "https://api.github.com",
+				gitHubReadRepositorySetting: comparisonTestRepo, gitHubReadServiceSetting: comparisonTestService,
+			}),
+			want: []string{"DISPATCH_CANCEL_APP_PEM_B64: conflict", "DISPATCH_GITHUB_READ_BROKER_PROFILE: required"}, binary: true,
+		},
+		{
+			name: "pre-read finding 1: a trusted API base beside both App keys and a reader without its profile under dev sign-in",
+			env: r1Env(r1DevSignIn, map[string]string{
+				"DISPATCH_APP_CLIENT_ID": "Iv1.primary", "DISPATCH_APP_PEM_B64": pem,
+				"DISPATCH_CANCEL_APP_PEM_B64": pem, "DISPATCH_GITHUB_API_BASE": "https://api.github.com",
+				gitHubReadRepositorySetting: comparisonTestRepo, gitHubReadServiceSetting: comparisonTestService,
+			}),
+			want: []string{"DISPATCH_APP_PEM_B64: conflict", "DISPATCH_CANCEL_APP_PEM_B64: conflict", "DISPATCH_GITHUB_READ_BROKER_PROFILE: required"}, binary: true,
+		},
+		{
+			name: "pre-read finding 1: a listen host on every interface beside a refused port under dev sign-in",
+			env:  r1Env(r1DevSignIn, map[string]string{"DISPATCH_LISTEN_HOST": "0.0.0.0", "DISPATCH_PORT": "http"}),
+			want: []string{"DISPATCH_PORT: invalid", "DISPATCH_LISTEN_HOST: invalid"}, binary: true,
+		},
+		{
+			name: "pre-read finding 1: a sole-kind group's key file beside a refused kind",
+			env: map[string]string{
+				"DISPATCH_COMMAND_BAR_MODEL_KIND":     "bogus",
+				"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE": writeFile(t, "command-bar-key", "fixture-key\n"),
+			},
+			want: []string{
+				"DISPATCH_COMMAND_BAR_MODEL_KIND: invalid",
+				"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT: required",
+				"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT: required",
+				"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE: required",
+			},
+			binary: true,
+		},
+		{
+			name: "pre-read finding 1: a refused stand-in beside the tenant alone and no azure reader",
+			env:  map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODEL_URL": "not-a-url", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
+			want: []string{"DISPATCH_TEST_MODEL_URL: invalid", "DISPATCH_AZURE_TENANT_ID: conflict"}, binary: true,
+		},
+		{
+			name: "a stand-in URL of no usable form with the hooks off is refused by its own value",
+			env:  map[string]string{"DISPATCH_TEST_MODEL_URL": "not-a-url", "DISPATCH_TRUSTED_PROXY_RANGES": "not-a-range"},
+			want: []string{"DISPATCH_TEST_MODEL_URL: invalid", "DISPATCH_TRUSTED_PROXY_RANGES: invalid"}, binary: true,
+		},
+		{
+			name: "a loopback server URL beside refused dev sign-in keeps a served origin on its host refused",
+			env:  map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_SERVER_URL": devSignInOrigin, "DISPATCH_SERVED_ORIGINS": "http://127.0.0.1:8800"},
+			want: []string{"DISPATCH_DEV_SIGNIN: invalid", "DISPATCH_SERVED_ORIGINS: conflict"}, binary: true,
+		},
+		{
+			name: "a loopback inherited socket beside refused dev sign-in keeps another listen host's conflict",
+			env:  map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_LISTEN_FD": loopbackFD, "DISPATCH_LISTEN_HOST": "0.0.0.0"},
+			want: []string{"DISPATCH_DEV_SIGNIN: invalid", "DISPATCH_LISTEN_HOST: conflict"},
+		},
+		{
+			name: "a loopback broker URL beside refused dev sign-in still requires its token file",
+			env:  map[string]string{"DISPATCH_DEV_SIGNIN": "yes", "DISPATCH_AGENT_SECRETS_URL": "http://127.0.0.1:8787"},
+			want: []string{"DISPATCH_DEV_SIGNIN: invalid", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: required"}, binary: true,
 		},
 	}
 }

@@ -120,15 +120,13 @@ func checkSignInSettings(env settingValues, problems *settingProblems) {
 		if value == "" || checkDomainShape(value) != nil {
 			return nil
 		}
-		mode := strings.TrimSpace(view.get("DISPATCH_IDENTITY"))
-		if mode != "" && mode != "cookie" {
+		if other, _ := view.fact(group, nil); strings.TrimSpace(other) == "" {
 			return nil
 		}
-		value, _ = view.fact(group, nil)
-		if strings.TrimSpace(value) != "" {
-			return errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
+		if mode := strings.TrimSpace(view.get("DISPATCH_IDENTITY")); mode != "" && mode != "cookie" {
+			return nil
 		}
-		return nil
+		return errors.New("DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain")
 	})
 	problems.judge(env, domain, "conflict", func(view settingValues) error {
 		value := strings.TrimSpace(view.get(domain))

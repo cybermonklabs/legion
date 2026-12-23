@@ -285,15 +285,15 @@ func testHookURL(env settingValues, name string, target *string) error {
 	if raw == "" {
 		return nil
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
-	}
 	if err := credentialURLRefusal(name, "a stand-in's URL", raw); err != nil {
 		return err
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
 		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
+	}
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
+		return testHooksRequired(name)
 	}
 	*target = raw
 	return nil

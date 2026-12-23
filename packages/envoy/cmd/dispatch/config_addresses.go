@@ -87,10 +87,14 @@ func collectAddressJudgments(env settingValues, problems *settingProblems) {
 		})
 	}
 	problems.judge(env, "DISPATCH_SERVER_URL", "invalid", func(env settingValues) error {
-		if env.get("DISPATCH_DEV_SIGNIN") != "1" {
+		_, set := env.lookup("DISPATCH_SERVER_URL")
+		if !set && env.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
 		_, err := routes.DevSignInOrigin(problems.serverURL(env))
+		if err == nil || set && env.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
 		return err
 	})
 }

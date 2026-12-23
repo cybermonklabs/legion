@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -37,6 +38,11 @@ func TestSettingJudgmentsKeepIndependentRefusalsAndCloseCycles(t *testing.T) {
 			reads   []string
 			refuses bool
 		}{{"cause", nil, true}, {"open", []string{"cause"}, false}, {"a", []string{"b", "open"}, true}, {"b", []string{"a"}, true}}, map[string]judgmentState{"cause": judgmentRefused, "open": judgmentOpen, "a": judgmentOpen, "b": judgmentOpen}},
+		{"a cycle opens its clean member beside its refusing one", []struct {
+			target  string
+			reads   []string
+			refuses bool
+		}{{"a", []string{"b"}, true}, {"b", []string{"a"}, false}}, map[string]judgmentState{"a": judgmentRefused, "b": judgmentOpen}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set := newSettingJudgments(func(string) (string, bool) { return "", false })
@@ -80,6 +86,28 @@ func TestSettingJudgmentsRequirementsDoNotReverseTheirTrigger(t *testing.T) {
 	}
 	if got := set.state("companion"); got != judgmentRefused {
 		t.Errorf("companion state = %v; want refused", got)
+	}
+}
+
+func TestSettingJudgmentsRequirementCycleExportsARefusingReaderAsOpen(t *testing.T) {
+	t.Parallel()
+	set := newSettingJudgments(func(string) (string, bool) { return "", false })
+	set.check("trigger", "invalid", func(*judgmentView) error { return nil })
+	set.check("reader", "invalid", func(view *judgmentView) error {
+		view.get("companion")
+		return errors.New("refused")
+	})
+	set.require("companion", func(view *judgmentView) error {
+		if view.accepted("reader") || view.accepted("trigger") {
+			return errors.New("missing companion")
+		}
+		return nil
+	})
+	set.settle()
+	for name, want := range map[string]judgmentState{"trigger": judgmentAccepted, "reader": judgmentOpen, "companion": judgmentRefused} {
+		if got := set.state(name); got != want {
+			t.Errorf("%s state = %v; want %v", name, got, want)
+		}
 	}
 }
 
@@ -163,6 +191,48 @@ func TestSettingJudgmentsRequirementsPropagateWithoutEnablingOutsideCycles(t *te
 			}
 			if !tc.secondTrigger && set.state("d") == judgmentRefused {
 				t.Error("a reader of required b enabled an outside requirement for d")
+			}
+		})
+	}
+}
+
+func TestSettingJudgmentsOpenReaderSupportsNoCircularRequirement(t *testing.T) {
+	t.Parallel()
+	for _, reverse := range []bool{false, true} {
+		t.Run(map[bool]string{false: "forward", true: "reverse"}[reverse], func(t *testing.T) {
+			set := newSettingJudgments(func(string) (string, bool) { return "", false })
+			requirement := func(name, trigger string) func() {
+				return func() {
+					set.require(name, func(view *judgmentView) error {
+						if view.accepted(trigger) {
+							return errors.New("required")
+						}
+						return nil
+					})
+				}
+			}
+			registrations := []func(){
+				func() { set.check("x", "invalid", func(*judgmentView) error { return nil }) },
+				func() { set.check("a", "invalid", func(view *judgmentView) error { view.get("r"); return nil }) },
+				func() { set.check("a", "invalid", func(view *judgmentView) error { view.get("b"); return nil }) },
+				requirement("r", "x"),
+				requirement("b", "a"),
+			}
+			if reverse {
+				slices.Reverse(registrations)
+			}
+			for _, register := range registrations {
+				register()
+			}
+			set.settle()
+			var named []string
+			for _, check := range set.checks {
+				if check.state == judgmentRefused {
+					named = append(named, check.name)
+				}
+			}
+			if !slices.Equal(named, []string{"r"}) || set.state("a") != judgmentOpen {
+				t.Errorf("named %v, a=%v; want only r required and a open", named, set.state("a"))
 			}
 		})
 	}

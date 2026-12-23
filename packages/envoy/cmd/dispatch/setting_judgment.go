@@ -11,6 +11,11 @@ const (
 	judgmentRefused
 )
 
+type registration struct {
+	origin     uintptr
+	occurrence int
+}
+
 type settingJudgment struct {
 	name, class  string
 	err          error
@@ -18,16 +23,15 @@ type settingJudgment struct {
 	dependencies []string
 	facts        []judgmentFact
 	state        judgmentState
-	cycle        int
-	origin       uintptr
-	trigger      string
-	group        int
+	registration
+	trigger string
+	group   int
 }
 
 type judgmentRequirement struct {
-	name    string
-	check   func(*judgmentView) error
-	origin  uintptr
+	name  string
+	check func(*judgmentView) error
+	registration
 	trigger string
 	group   int
 }
@@ -96,15 +100,6 @@ func (v *judgmentView) accepted(name string) bool {
 	return !exists || state == judgmentAccepted
 }
 
-func (s *settingJudgments) check(name, class string, check func(*judgmentView) error) {
-	view := &judgmentView{set: s}
-	err := check(view)
-	s.checks = append(s.checks, settingJudgment{
-		name: name, class: class, err: err, reads: view.reads,
-		dependencies: view.dependencies, facts: view.facts, cycle: -1,
-	})
-}
-
 func (s *settingJudgments) require(name string, check func(*judgmentView) error) {
 	s.requirements = append(s.requirements, judgmentRequirement{name: name, check: check})
 }
@@ -118,20 +113,18 @@ func (s *settingJudgments) state(name string) judgmentState {
 
 func (s *settingJudgments) refresh(name string) {
 	state := judgmentAccepted
-	pending := false
 	for _, index := range s.byName[name] {
 		switch s.checks[index].state {
 		case judgmentRefused:
 			s.states[name] = judgmentRefused
 			return
-		case judgmentPending:
-			pending = true
 		case judgmentOpen:
 			state = judgmentOpen
+		case judgmentPending:
+			if state == judgmentAccepted {
+				state = judgmentPending
+			}
 		}
-	}
-	if pending {
-		state = judgmentPending
 	}
 	s.states[name] = state
 }
@@ -193,8 +186,8 @@ func (s *settingJudgments) settle() {
 			continue
 		}
 		s.checks = append(s.checks, settingJudgment{
-			name: requirement.name, class: "required", err: err, reads: view.reads, cycle: -1,
-			origin: requirement.origin, trigger: requirement.trigger,
+			name: requirement.name, class: "required", err: err, reads: view.reads,
+			registration: requirement.registration, trigger: requirement.trigger,
 			group:        requirement.group,
 			dependencies: view.dependencies,
 		})
@@ -208,14 +201,13 @@ func (s *settingJudgments) settleGraph() {
 	s.states = make(map[string]judgmentState)
 	for index := range s.checks {
 		check := &s.checks[index]
-		check.state, check.cycle = judgmentPending, -1
+		check.state = judgmentPending
 		s.byName[check.name] = append(s.byName[check.name], index)
 		if check.group != 0 {
 			s.byGroup[check.group] = append(s.byGroup[check.group], index)
 		}
 		s.states[check.name] = judgmentPending
 	}
-	cycle := 0
 	for {
 		for s.propagate() {
 		}
@@ -231,7 +223,7 @@ func (s *settingJudgments) settleGraph() {
 		refuses := slices.ContainsFunc(component, func(index int) bool { return s.checks[index].err != nil })
 		for _, index := range component {
 			check := &s.checks[index]
-			check.state, check.cycle = judgmentAccepted, cycle
+			check.state = judgmentAccepted
 			switch {
 			case hasRequirement && check.class != "required":
 				check.state = judgmentOpen
@@ -244,7 +236,6 @@ func (s *settingJudgments) settleGraph() {
 		for _, index := range component {
 			s.refresh(s.checks[index].name)
 		}
-		cycle++
 	}
 }
 

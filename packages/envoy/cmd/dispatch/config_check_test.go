@@ -1041,10 +1041,7 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a dev embedder flag of no form beside an Azure embedder with no credential", map[string]string{
 			"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models",
 			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "0",
-		}, []string{
-			"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid",
-			"DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required", "DISPATCH_AZURE_TENANT_ID: required",
-		}},
+		}, []string{"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: invalid", "DISPATCH_DEV_EMBEDDER: invalid", azureCredentialChoice + ": required"}},
 		{"a place of no form beside an Azure key and a row of the keyless sign-in",
 			map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key", "DISPATCH_AZURE_TENANT_ID": "tenant-id"},
 			[]string{"DISPATCH_AZURE_EMBED_KEY: conflict", "DISPATCH_AZURE_TENANT_ID: conflict", "DISPATCH_EMBEDDER: invalid"}},
@@ -1062,8 +1059,8 @@ func TestConfigCheckJudgesEachSetValueBesideARefusedChoice(t *testing.T) {
 		{"a dev embedder flag of no form beside the azure place's deployment",
 			map[string]string{"DISPATCH_DEV_EMBEDDER": "yes", "DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_DEPLOYMENT": "embed-v-4-0"},
 			[]string{
-				"DISPATCH_DEV_EMBEDDER: invalid", "DISPATCH_AZURE_CLIENT_ID: required", "DISPATCH_AZURE_EMBED_ENDPOINT: required",
-				"DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: required", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE: required", "DISPATCH_AZURE_TENANT_ID: required",
+				"DISPATCH_DEV_EMBEDDER: invalid", "DISPATCH_AZURE_EMBED_ENDPOINT: required", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE: required",
+				azureCredentialChoice + ": required",
 			}},
 		{"a place of no form beside an Azure key and the keyless sign-in an azure group reads",
 			azureGroup(rewriteDefineModel, map[string]string{"DISPATCH_EMBEDDER": "cohere", "DISPATCH_AZURE_EMBED_KEY": "embed-key"}),
@@ -1264,6 +1261,13 @@ func TestConfigCheckNamesACompanionOnlyBesideATakenSetting(t *testing.T) {
 			"DISPATCH_GITHUB_READ_REPOSITORY: invalid\n"},
 		{"a comparison repository alone", map[string]string{"DISPATCH_GITHUB_READ_REPOSITORY": comparisonTestRepo},
 			"DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\n"},
+		{"the azure place with no credential", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+		}, azureCredentialChoice + ": required\n"},
+		{"the azure place beside the keyless sign-in's tenant alone", map[string]string{
+			"DISPATCH_EMBEDDER": "azure", "DISPATCH_AZURE_EMBED_ENDPOINT": "https://embed.example/models", "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "300000",
+			"DISPATCH_AZURE_TENANT_ID": "tenant-id",
+		}, "DISPATCH_AZURE_CLIENT_ID: required\nDISPATCH_AZURE_FEDERATED_TOKEN_FILE: required\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"}

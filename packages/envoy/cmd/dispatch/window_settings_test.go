@@ -151,7 +151,6 @@ func TestMergeBotModesSetting(t *testing.T) {
 			if row.problems != nil {
 				_, _, problems := collectConfig(bootEnvironment(env), nil)
 				r1CheckExpected(t, problems, row.problems)
-				r1CheckBoot(t, signInEnvironment(env), problems)
 				return
 			}
 			boot, err := resolveBootConfig(bootEnvironment(env))

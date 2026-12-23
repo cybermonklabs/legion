@@ -69,8 +69,15 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	problems.judge(env, "DISPATCH_VERDICT_APP_ID", "invalid", func(view settingValues) (err error) {
-		boot.VerdictAppID, err = verdictAppID(view, problems.logger)
-		return err
+		if strings.TrimSpace(view.get("DISPATCH_VERDICT_APP_ID")) != "" {
+			boot.VerdictAppID, err = verdictAppID(view, problems.logger)
+			return err
+		}
+		view.fact("DISPATCH_REVIEWER_APP_ID", nil)
+		unrecorded := view
+		unrecorded.view = nil
+		boot.VerdictAppID, _ = verdictAppID(unrecorded, problems.logger)
+		return nil
 	})
 	problems.judge(env, "DISPATCH_REDELIVERY_HOOK", "invalid", func(view settingValues) (err error) {
 		boot.RedeliveryHook, err = redeliveryHook(view)
@@ -90,7 +97,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeWindowWorkerURL = mergeWindowWorkerURL(env, problems)
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", mergeWindowQueueCapsWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")) == "" {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")) == "" || mergeWindowQueueCapsWithoutRepos(view) != nil {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -99,7 +106,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	})
 	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", mergeBotModesWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_BOT_MODES", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_MODES")) == "" {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_MODES")) == "" || mergeBotModesWithoutRepos(view) != nil {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -109,7 +116,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.MergeBotGroupSizes = collectMergeBotSizes(env, problems)
 	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", mergeBotStacksWithoutRepos)
 	problems.judge(env, "DISPATCH_MERGE_BOT_STACKS", "invalid", func(view settingValues) (err error) {
-		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_STACKS")) == "" {
+		if strings.TrimSpace(view.get("DISPATCH_MERGE_BOT_STACKS")) == "" || mergeBotStacksWithoutRepos(view) != nil {
 			return nil
 		}
 		repos, _ := mergeWindowRepos(view, false)
@@ -187,7 +194,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return nil
 	})
 	problems.judge(env, "DISPATCH_DEV_SIGNIN_SHARED_KEY", "conflict", func(view settingValues) error {
-		if strings.TrimSpace(view.get("DISPATCH_DEV_SIGNIN_SHARED_KEY")) != "" && view.get("DISPATCH_DEV_SIGNIN") != "1" {
+		if view.get("DISPATCH_DEV_SIGNIN_SHARED_KEY") != "" && view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return errors.New("DISPATCH_DEV_SIGNIN_SHARED_KEY is read only with DISPATCH_DEV_SIGNIN=1, by the processes of one local harness; unset it, and set DISPATCH_SIGNING_KEY to give a deployment's processes one key")
 		}
 		return nil
@@ -373,7 +380,7 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 	var sizes mergebot.GroupSizes
 	problems.judge(env, name, "invalid", func(view settingValues) error {
 		raw := strings.TrimSpace(view.get(name))
-		if raw == "" {
+		if raw == "" || mergeBotGroupSizesWithoutRepos(view) != nil {
 			return nil
 		}
 		modes, _ := mergeBotModeValues(view)
@@ -434,32 +441,10 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 	}, func([]string) error {
 		return errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
 	})
-	problems.judge(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", "invalid", func(view settingValues) error {
-		if strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
-			return nil
-		}
-		password, err := fileSetting(view, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
-		config.Schema.Password = password
-		if err != nil {
-			return err
-		}
-		return nil
-	})
-	problems.judge(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD", "invalid", func(view settingValues) error {
-		if strings.TrimSpace(view.get("DISPATCH_CLICKHOUSE_URL")) == "" {
-			return nil
-		}
-		reader, err := fileSetting(view, "DISPATCH_CLICKHOUSE_READ_USER")
-		if err != nil || reader == "" {
-			return nil
-		}
-		password, err := fileSetting(view, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
-		config.Read.Password = password
-		if err != nil {
-			return err
-		}
-		return nil
-	})
+	config.Schema.Password, _ = fileSetting(env, "DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD")
+	if config.Read.User != "" {
+		config.Read.Password, _ = fileSetting(env, "DISPATCH_CLICKHOUSE_READ_PASSWORD")
+	}
 	if config.URL == "" || config.Schema.User == "" {
 		return telemetry.Config{}
 	}
@@ -517,7 +502,8 @@ func resolveRUMConfig(env settingValues, localFixture bool) (*routes.RUMConfig, 
 		{siteSetting, &config.Site},
 		{"DISPATCH_RUM_ENV", &config.Env},
 	} {
-		*setting.target = strings.TrimSpace(env.get(setting.name))
+		value, _ := env.fact(setting.name, nil)
+		*setting.target = strings.TrimSpace(value)
 		if *setting.target == "" {
 			missing = append(missing, setting.name)
 		}
@@ -588,33 +574,35 @@ func devSignInFence(env settingValues, problems *settingProblems) {
 	}
 	problems.judge(env, "DISPATCH_LISTEN_FD", "invalid", func(view settingValues) error {
 		descriptor, set := view.lookup("DISPATCH_LISTEN_FD")
-		if !set || view.get("DISPATCH_DEV_SIGNIN") != "1" {
+		if !set {
 			return nil
 		}
 		socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
-		if err != nil || routes.LoopbackHostPort(socket.Addr().String()) {
+		if err != nil || routes.LoopbackHostPort(socket.Addr().String()) || view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: %s, must be on 127.0.0.1 or [::1]", socket)
 	})
 	problems.judge(env, "DISPATCH_LISTEN_HOST", "invalid", func(view settingValues) error {
+		host := listenHost(view)
+		if routes.LoopbackIP(host) || view.get("DISPATCH_DEV_SIGNIN") != "1" {
+			return nil
+		}
 		if _, set := view.lookup("DISPATCH_LISTEN_FD"); set {
 			return nil
 		}
-		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
-			return nil
-		}
-		if routes.LoopbackIP(listenHost(view)) {
-			return nil
-		}
-		address, _ := listenAddress(view)
+		view.fact("DISPATCH_PORT", nil)
+		unrecorded := view
+		unrecorded.view = nil
+		address, _ := listenAddress(unrecorded)
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 is for a loopback server only: DISPATCH_LISTEN_HOST=%q (listen address %q) must be 127.0.0.1 or [::1]", view.get("DISPATCH_LISTEN_HOST"), address)
 	})
 	problems.judge(env, "DATABASE_URL", "invalid", func(view settingValues) error {
-		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
+		err := loopbackDatabase(strings.TrimSpace(view.get("DATABASE_URL")))
+		if err == nil || view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
-		return loopbackDatabase(strings.TrimSpace(view.get("DATABASE_URL")))
+		return err
 	})
 	problems.judge(env, "DISPATCH_SIGNING_KEY", "conflict", func(view settingValues) error {
 		if strings.TrimSpace(view.get("DISPATCH_SIGNING_KEY")) != "" && view.get("DISPATCH_DEV_SIGNIN") == "1" {
@@ -630,20 +618,17 @@ func devSignInFence(env settingValues, problems *settingProblems) {
 	})
 	problems.judge(env, "DISPATCH_AGENT_SECRETS_URL", "invalid", func(view settingValues) error {
 		value := strings.TrimSpace(view.get("DISPATCH_AGENT_SECRETS_URL"))
-		if value != "" && view.get("DISPATCH_DEV_SIGNIN") == "1" && !routes.LoopbackURL(value) {
+		if value != "" && !routes.LoopbackURL(value) && view.get("DISPATCH_DEV_SIGNIN") == "1" {
 			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 decides credential requests on this machine's secrets broker only: DISPATCH_AGENT_SECRETS_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(value))
 		}
 		return nil
 	})
 	problems.judge(env, "ENVOY_URL", "invalid", func(view settingValues) error {
-		if view.get("DISPATCH_DEV_SIGNIN") != "1" {
-			return nil
-		}
 		value := strings.TrimSpace(view.get("ENVOY_URL"))
 		if value == "" {
 			value = defaultEnvoyURL
 		}
-		if routes.LoopbackURL(value) {
+		if routes.LoopbackURL(value) || view.get("DISPATCH_DEV_SIGNIN") != "1" {
 			return nil
 		}
 		return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 delivers through this machine's Envoy listener only: ENVOY_URL=%q must name 127.0.0.1, [::1] or localhost", redact.URL(value))

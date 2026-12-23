@@ -14,6 +14,8 @@ import (
 
 const testAzureKey = "azure-key-value"
 
+const azureCredentialChoice = "DISPATCH_AZURE_CLIENT_ID or DISPATCH_AZURE_EMBED_KEY or DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_FEDERATED_TOKEN_FILE or DISPATCH_AZURE_TENANT_ID"
+
 func azureEmbedEnvironment(overrides map[string]string) map[string]string {
 	values := map[string]string{
 		"DISPATCH_EMBEDDER":                      "azure",
@@ -106,6 +108,8 @@ func TestResolveBootConfigRefusesEveryEmbedderShapeItCannotUse(t *testing.T) {
 		{"a negative quota", quota("-300000"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="-300000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("300k"), []string{`DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE="300k" ` + quotaShape}},
+		{"azure without a credential", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_KEY": ""}),
+			[]string{"DISPATCH_EMBEDDER=azure needs a credential: the key (DISPATCH_AZURE_EMBED_KEY_FILE or DISPATCH_AZURE_EMBED_KEY), or the keyless sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE)"}},
 		{"both credential forms", azureEmbedEnvironment(withOverrides(azureKeyless, map[string]string{"DISPATCH_AZURE_EMBED_KEY": testAzureKey})),
 			[]string{"DISPATCH_AZURE_EMBED_KEY", "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"}},
 		{"the key and part of the keyless sign-in", azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "client-id"}),
@@ -293,6 +297,16 @@ func TestAnUnreadableAzureKeyKeepsSignInJudgmentOpen(t *testing.T) {
 		"DISPATCH_AZURE_EMBED_KEY_FILE": missing,
 	})), map[string]string{"DISPATCH_AZURE_EMBED_KEY_FILE": "it does not exist"})
 	resolveWith(t, azureEmbedEnvironment(azureKeyless))
+}
+
+func TestAnAzureEmbedderNeedsOneCredentialAndTheWholeSignInOnlyOnceBegun(t *testing.T) {
+	t.Parallel()
+	noCredential := map[string]string{"HOME": t.TempDir(), "DISPATCH_AZURE_EMBED_KEY": ""}
+	refusedWithProblems(t, azureEmbedEnvironment(noCredential), map[string]string{azureCredentialChoice: "required"})
+	refusedWithProblems(t, azureEmbedEnvironment(withOverrides(noCredential, map[string]string{"DISPATCH_AZURE_TENANT_ID": "tenant-id"})), map[string]string{
+		"DISPATCH_AZURE_CLIENT_ID":            "required",
+		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "required",
+	})
 }
 
 func TestAnAzureKeyBesideTheKeylessSignInConflictsWhateverReadsTheSignIn(t *testing.T) {
