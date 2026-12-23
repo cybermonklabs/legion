@@ -67,8 +67,11 @@ private theorem exactCommitKeepsNudge (r : Runner Original) (n id transport : Na
   apply Classical.byContradiction
   intro different
   rcases R9BSilent.workNudgeChangeHasWriter r n id different with nudged | ⟨_, applied⟩
-  · change (r.event n).capturedFleet = some (.base (.engine (.engine (.nudgeArchitect id)))) at nudged
-    cases label.symm.trans nudged
+  · have seen : timedEvent (r.event n) = some (.base (.work (.answer transport))) := by
+      generalize r.event n = event at label ⊢
+      cases event <;> first | exact label | cases label
+    change timedEvent (r.event n) = some (.base (.engine (.engine (.nudgeArchitect id)))) at nudged
+    cases seen.symm.trans nudged
   · rw [applied] at label
     cases label
 
