@@ -2,8 +2,10 @@
 
 - `upgrade-row-r2.ts`
 
-  the R2 cases of [`upgrade-row.sh`](./upgrade-row.md), T, B0, B1, B2 and B3: a person's Send written before a restart, its write receipt and whether it is handed over again, on real Claude Code with this checkout's claude-envoy and no daemon.
-  Its subcommand runs a case's Dispatch proxy (`dispatch-proxy`), and it exports the gates `upgrade-row.ts read` judges those Sends by.
+  the R2 cases of [`upgrade-row.sh`](./upgrade-row.md), on real Claude Code with this checkout's claude-envoy and no daemon.
+  T, B0, B1, B2 and B3: a person's Send written before a restart, its write receipt and whether it is handed over again.
+  TW, TC, TG, VN, VB and VG: a person's Send no restart decides, what Dispatch stores of it and what the card's own rule reads over that, in a terminal session whose mod polls no more, once its session has ended for good, and beside a released bridge that holds it behind a held turn ([A Send no restart decides](#a-send-no-restart-decides)).
+  Its subcommands run a case's Dispatch proxy (`dispatch-proxy`), watch Dispatch's record of a Send (`watch-attempt`), read it once (`snapshot`) and sample the case's processes (`sample-procs`), and it exports the gates `upgrade-row.ts read` judges those Sends by.
   Manual, never CI: it runs in a build Job, as `upgrade-row.sh` does.
 
 ```sh
@@ -11,9 +13,18 @@ UPGRADE_ROW_CASES=T,B0,B1,B2,B3 UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT=<ch
   UPGRADE_ROW_TMUX_SRC=<tmux sources> \
   LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
   bash scripts/e2e/upgrade-row.sh     # → "upgrade row: B0/A0 PASS, …, T/restart PASS", exit 0
+
+UPGRADE_ROW_CASES=TW,TC,TG,VN,VB,VG UPGRADE_ROW_PIN=2.1.311 UPGRADE_ROW_OLD_ROOT=<checkout of legion-v30.48.0> \
+  UPGRADE_ROW_TMUX_SRC=<tmux sources> \
+  LEGION_TEST_PG_DSN='postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable' \
+  bash scripts/e2e/upgrade-row.sh     # → "upgrade row: TC/A0 PASS, TC/W PASS, …, VN/session PASS", exit 0
 ```
 
-T needs no `UPGRADE_ROW_OLD_ROOT`; B0, B1, B2 and B3 need a checkout whose `claude-bridge` takes no receipts and names no attempt rows, which the run checks by its sources naming neither `LEGION_CLAUDE_INBOX_RECEIPTS` nor `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS`.
+T, TW, TC and TG need no `UPGRADE_ROW_OLD_ROOT`; B0, B1, B2, B3, VN, VB and VG need a checkout whose `claude-bridge` takes no receipts and names no attempt rows, which the run checks by its sources naming neither `LEGION_CLAUDE_INBOX_RECEIPTS` nor `LEGION_CLAUDE_INBOX_ATTEMPT_ROWS`.
+Every released bridge is one, `legion-v30.48.0`'s among them, and so is `main`'s merge base.
+Run each case on both pins, 2.1.310 and 2.1.311.
+In a build Job the old checkout goes in as the second ref, as [`upgrade-row.md`](./upgrade-row.md#in-a-build-job) says, here `--second-ref <legion-v30.48.0's commit>` with only the tmux sources as an input.
+TC, TG and VG end their session for real, so the run gives its listener and Dispatch short session windows when it runs any of them, and refuses to run a daemon case beside them, whose server beats too seldom for those windows.
 
 ## The cases
 
@@ -65,13 +76,47 @@ The anchors make it through the ordinary gates' LOST (no model request) and TWIC
 | staging | the session came back live after the first restart; for T/S1 and B3/S1 the proxy held a write-receipt post of S1 before it; for B2/S3 Dispatch's log holds an accept of S3 answered 2xx (`POST /api/v1/messages/<id>/deliveries/<n>/accept`), the driver saw the old bridge's line holding S3 for its next step (`queued.json`), and Claude Code had written no row of S3, each before the kill; else the Send reads UNSTAGED |
 | `<case>/restart` | each restart the case stages (two in B1, one in T, B0, B2 and B3) came back live at the listener, advertising `steer`, and in Dispatch, on the same session |
 
-No claude-envoy log decides a verdict, and no model request decides one of the gates above: a resumed conversation can put a row from before the restart in one user message with a later input, so only the transcript's rows tell a second hand-over; the table still lists each Send's model requests.
+In T, B0, B1, B2 and B3 no claude-envoy log decides a verdict, and no model request decides one of the gates above: a resumed conversation can put a row from before the restart in one user message with a later input, so only the transcript's rows tell a second hand-over; the table still lists each Send's model requests.
 An anchor's model requests still count: T's A0 is answered before the restart, and A1 is the later input itself, so a joined user message adds a request of neither.
 Whether and when an accept or a reply came is read from Dispatch's log, not its record, which leaves `accepted_at` and `reply_id` empty even where the accept or the reply landed; the record does keep a reply's `reply_reason`.
 
 S2's row in B1 and B2 also gives the kill's gap after S2's first transcript row, against claude-envoy's wait for a Send's row (`ROW_SYNC_WAIT_MS`, 10 s at the final core): the bridge answers S2's line taken as Claude Code writes that row, which starts the wait, and the R2 rows' control, a patch kept with the matrix's legacy rig controls outside this repository, fails S2's one run only where the kill comes inside it, so a control S2 passes past it reads as a pass on timing.
 
+## A Send no restart decides
+
+| case | the session | the Send judged | gate |
+| :--- | :--- | :--- | :--- |
+| TW | as T, with no restart: once A0 is answered, Claude Code is stopped by its exact pid (`freeze_if … STOP`), and the driver waits past the mod's held poll (`MOD_POLL_HOLD_MS`, 5 s), so that poll has answered empty and no new one comes, while the claude-envoy server below Claude Code runs on | W, sent then: a request handed to a held poll would go at once, so each offer waits in the mod link's queue instead and fails not sent at `MOD_REQUEST_TIMEOUT_MS`, 30 s (`ModRequestNotSentError`), having written nothing; after two offers Claude Code is continued by the same pid, and what it then does with W is recorded | waiting |
+| TC | as TW, until W's second offer fails, when the stopped Claude Code is killed by the same pid with the server below it, so the session ends | W | cleared |
+| TG | as T, with no restart and the receipt fault armed | S, sent while the session is idle, which the mod writes and the model answers; once the case's proxy holds S's write receipt, Claude Code is killed by its exact pid with the server below it: after the hand-over, before any receipt reaches Dispatch | gone |
+| VG | as B0, with no restart and the receipt fault armed | S, as in TG, written by the released bridge and taken by its words; that bridge is killed with Claude Code and the server below it | gone |
+| VN | as B0, with no restart | G, sent while F's turn is held at the stand-in, so the released bridge holds G's line for its next step; F is released at once, F's step ends, and the bridge writes G as the step after it | not taken |
+| VB | as VN | B, held so, with F held on past B's bound, so B's cannot-tell posts while B's write to the bridge is still open; then F is released, the bridge writes B and answers it taken, and the plugin's write receipt of B is held at the case's proxy, sent on alone, and read as Dispatch stores it before any later receipt lands | bound |
+
+| gate | judged on |
+| :--- | :--- |
+| waiting (TW/W) | staged where W went more than 5 s after the stop, and Claude Code stayed stopped and the server alive from W to the continue (`procs.jsonl`); the server's relay failed at least two frames of W not sent (its stderr); Dispatch's log holds at least two offers, each a 2xx handoff record and then its 2xx clear, and the watch saw two handoff times stored in turn, each cleared (`handoff` back to `pending`, `handed_over_at` null) before the next; every read from the accept to the continue holds `write_receipt` `pending`, no `write_receipt_expired_at`, `held_reason`, `reply_id`, `withdrawn_at` or `reply_reason`, and no failed state; no read while Dispatch listed the session reads "Not delivered" by the card's rule; the read past the first offer, the session listed, reads `pending` and the waiting line, "Waiting for the session to confirm a transcript write or store a reply."; no model request carried W while Claude Code was stopped |
+| cleared (TC/W) | as waiting up to the kill, staged too where the kill came after an offer's clear and not while a later offer's record stood; then, the session gone from Dispatch's list, the read past the gone deadline reads `unconfirmed` and "Not delivered: the session ended without confirming a transcript write or storing a reply." by the card's rule, Dispatch recorded the attempt's expiry, and no model request ever carried W |
+| gone (TG/S, VG/S) | staged where the proxy held a write receipt of S before the end and no receipt of S reached Dispatch; the read past the gone deadline holds `handoff` `recorded` with `handed_over_at` before the end, the session is gone from Dispatch's list, and the card's rule reads `pending` with the undecided input's held line, "Held: the session has not confirmed whether this message arrived. Sending it again may run it twice.", never "Not delivered"; the read holds `write_receipt` `pending` with no expiry, reply, withdrawal or failure |
+| not taken (VN/G) | staged where the bridge was seen holding G for its next step before F's release; UNSTAGED where no frame of G failed with the released bridge's exact not-taken words, "Claude Code ended the step without taking the delivery", since that run is VB's branch; else exactly one model request carries G, at most one transcript row holds its words, the bridge's log shows G offered to it once, and G settles with the written receipt of its words row (one receipt post, no reply) or the cannot-tell at its bound (one reply post, reason `transcript_unread`, at least 30 s after the accept), and never failed or withdrawn |
+| bound (VB/B) | staged where the bridge held B for its next step before F's release and Claude Code wrote no row of B before that release; UNSTAGED where the bridge answered B not taken, VN's branch; else one cannot-tell reply posts at least 30 s after the accept and before F's release, and an attempt carries `transcript_unread`; then a write receipt of B whose body carries `taken.reason` `row_unsaved` posts, answered 2xx; the read once Dispatch stored it holds `write_receipt` `taken` with that reason, and the card's rule reads `taken` with "Taken by the session; its transcript record is not saved yet. It was not sent again."; one model request carries B, and at most one row holds its words |
+| `<case>/session` | for TC, TG and VG: the listener and Dispatch ran with one gone horizon under an hour, read from each one's environment (`session-windows.json`), and Dispatch stopped listing the session within twice that horizon and 15 s of the end; for TW, VN and VB nothing |
+
+The card's rule is `attemptOutcome` and `attemptLines` of `packages/dispatch/web/src/features/conversation/attempt-outcome.ts`, which `upgrade-row.ts read` imports, applied to a read of Dispatch's stored attempt, with the session gone where Dispatch's list of sessions (`GET /api/v1/agents`) no longer names it, which is how the card itself learns it.
+The rig runs no browser, so these gates read the line the card's rule gives, not a drawn card; a run in which the module cannot be imported fails each of them.
+Reads are taken through the case: `watch-attempt` records each change of the Send's latest attempt every 100 ms, and Dispatch's list every second, and `snapshot` reads both at a named point, the waiting read (TW), the gone read (TC, TG, VG) and the taken read (VB).
+
+TC, TG and VG end their session for real, so Dispatch itself decides that it is gone and runs its gone deadline: the listener and Dispatch run with `ENVOY_SESSION_LIVE_WINDOW=10s` and `ENVOY_SESSION_GONE_HORIZON=30s`, and the listener with `ENVOY_SESSION_REAP_INTERVAL=1s`, the windows [`claude-served-rows.sh`](./claude-served-rows.md) gives them, while every R2 case's server beats every second (`ENVOY_HEARTBEAT_MS`).
+A daemon's pane beats every 90 s, so the run refuses a daemon case beside these.
+The gone read comes twice the horizon and 15 s after the end, and in TC once Dispatch has failed W, if that comes first.
+
+TC's kill comes as the server logs W's second failed frame, read every 0.1 s: the clear of that offer's record goes out as its refusal arrives, before the frame fails, and the next offer comes only after the listener's nak delay, so the kill falls between that clear and the next record; a kill that misses that gap reads UNSTAGED.
+The released bridge answers a written line not taken only where the step ends before Claude Code echoes it, which no rig of the driver's chooses, so VN and VB each read which branch happened from the not-taken words the plugin's relay logs.
+TW records what Claude Code does with W once it continues in the row's facts and judges none of it: the mod polls again, so a later offer reaches Claude Code.
+
 ## Evidence
 
 Under `UPGRADE_ROW_EVIDENCE`, each R2 case's `case-<name>/` holds `case.json`, `sends/`, `dispatch-proxy.jsonl` (every write request through the proxy), `restart.json` (each restart's kill, what the hold held then, and the resume), `killed.txt`, `plugin-data-before-restart-<n>/`, `plugin-data/`, `transcript.jsonl`, `dispatch-thread.json`, `mcp.json.txt` and `plugin-stderr-<pid>.log`.
 T adds `terminal.log`, the pane's output; B0 to B3 add `bridge.log`, both bridges' stdout and stderr in B3, and B2 `queued.json`.
+TW, TC and TG keep T's files but `restart.json` and `plugin-data-before-restart-<n>/`, and VN, VB and VG B0's but those, and each adds `facts.json` (what the driver recorded: the stop, the Send, the continue, the end, when Dispatch stopped listing the session, the bridge's hold and F's release), `watch/attempt-<label>.jsonl`, each `snapshot-<label>-<point>.json`, and in TW and TC `procs.jsonl`, the samples of Claude Code and the server.
+Where a case ends its session, the evidence's root holds `session-windows.json`, the windows the listener and Dispatch each ran with.

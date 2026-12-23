@@ -46,10 +46,13 @@ import {
   unstagedByAbort,
 } from "./lib/upgrade-row-case";
 import {
+  type AttemptRead,
+  type CardRead,
   ONCE_SENDS,
   ONE_RUN_SENDS,
   onceVerdict,
   oneRunVerdict,
+  type ProcSample,
   R2_RESTARTS,
   RECEIPT_SENDS,
   type ReceiptFacts,
@@ -57,6 +60,10 @@ import {
   readRestart,
   receiptVerdict,
   restartTiming,
+  SEND_CASES,
+  SEND_GATES,
+  sendCaseVerdict,
+  sendVerdict,
   UNTOLD_SENDS,
   untoldVerdict,
 } from "./upgrade-row-r2";
@@ -999,6 +1006,9 @@ const DELIVERY_FIELDS = [
   "withdrawn_at",
   "duplicate",
   "created_at",
+  "handoff",
+  "handed_over_at",
+  "taken",
 ] as const;
 type Delivery = Partial<Record<(typeof DELIVERY_FIELDS)[number], unknown>>;
 type Row = {
@@ -1032,6 +1042,8 @@ type Row = {
   staging?: string;
   // S2 in B1 and B2: how long after its first row the kill came, against ROW_SYNC_WAIT_MS.
   timing?: string;
+  // A Send no restart decides (SEND_GATES): what its gate read.
+  facts?: Record<string, unknown>;
 };
 type CaseVerdict = { case: string; verdict: string; gate: boolean; detail: unknown };
 // The case whose rows record what the pane did, judged by no Send gate: the current plugin behind a
@@ -1181,11 +1193,22 @@ function movedStaging(
   return `staged: ${legacy} accepted it at ${accept.time} and posted its moved-Send reply at ${reply.time}; the first later call: ${later ? `${later.agent} ${later.method} ${later.path} at ${later.time}` : "none"}`;
 }
 
+/** What the driver recorded of a case of a Send no restart decides (`facts.json`, upgrade-row.sh's
+ *  `fact`): the times it stopped, ended or released something, and what it saw then. */
+function drivenFacts(dir: string): Record<string, unknown> {
+  const path = join(dir, "facts.json");
+  const read: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  return typeof read === "object" && read !== null ? Object.fromEntries(Object.entries(read)) : {};
+}
+
 async function readTable(args: string[]) {
   const evidence = flag(args, "--evidence");
   const dispatch = flag(args, "--dispatch");
   const user = flag(args, "--user");
   let outcome: ((delivery: unknown) => string) | undefined;
+  // The card's rule over a stored attempt: its outcome and the lines it reads as, the session gone
+  // as Dispatch's list of sessions says, which is how the card itself learns it.
+  let cardRule: ((delivery: Record<string, unknown>, sessionGone: boolean) => CardRead) | undefined;
   let outcomeError: string | undefined;
   // The dashboard's own rule names each attempt's outcome. It is imported at run time so a module
   // of the web app that cannot load outside its build leaves the table with the raw fields.
@@ -1193,10 +1216,13 @@ async function readTable(args: string[]) {
     const rules = await import(
       "../../packages/dispatch/web/src/features/conversation/attempt-outcome.ts"
     );
-    outcome = (delivery) =>
-      rules.attemptOutcome(
-        rules.deliveryOutcome(delivery as Parameters<typeof rules.deliveryOutcome>[0])
-      );
+    type Stored = Parameters<typeof rules.deliveryOutcome>[0];
+    outcome = (delivery) => rules.attemptOutcome(rules.deliveryOutcome(delivery as Stored));
+    cardRule = (delivery, sessionGone) => {
+      const read = { ...rules.deliveryOutcome(delivery as Stored), sessionGone };
+      const said = rules.attemptOutcome(read);
+      return { outcome: said, lines: rules.attemptLines(said, read) };
+    };
   } catch (error) {
     outcomeError = String(error);
   }
@@ -1297,6 +1323,24 @@ async function readTable(args: string[]) {
       );
       legacy = `claude-envoy/${String(field(readJson(join(dir, "case.json")), "legacyPackage"))}`;
     }
+    // What a case of a Send no restart decides recorded: the driver's facts, its Dispatch proxy's
+    // exchanges, its claude-envoy servers' stderr, its bridge's log and its process samples.
+    const sendCase = SEND_CASES[caseDir.slice("case-".length)] !== undefined;
+    const linesOf = (path: string) =>
+      existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
+    const driven = sendCase ? drivenFacts(dir) : {};
+    const exchanges = sendCase
+      ? jsonLines(join(dir, "dispatch-proxy.jsonl")).filter(
+          (each) => field(each, "kind") === "exchange"
+        )
+      : [];
+    const stderr = sendCase
+      ? readdirSync(dir)
+          .filter((name) => /^plugin-stderr-.*\.log$/.test(name))
+          .flatMap((name) => linesOf(join(dir, name)))
+      : [];
+    const bridgeLog = sendCase ? linesOf(join(dir, "bridge.log")) : [];
+    const procs = jsonLines(join(dir, "procs.jsonl")) as ProcSample[];
     for (const sent of sends) {
       const turns = requests.filter(
         (request) => request.main && request.lastUserTokens?.includes(sent.token)
@@ -1416,6 +1460,7 @@ async function readTable(args: string[]) {
         replies.every((reply) => reply.body === MOVED_ACCEPTED_SEND_REPLY);
       let verdict: string;
       let timing: string | undefined;
+      let sendFacts: Record<string, unknown> | undefined;
       const unsettled = unstagedByAbort(abort, settled, Number(sent.acceptedAt ?? sent.firstTryAt));
       if (!sent.id) verdict = "NOT SENT";
       else if (unsettled !== undefined) verdict = unsettled;
@@ -1458,6 +1503,56 @@ async function readTable(args: string[]) {
           if (sent.label === "S2") timing = restartTiming(facts);
         } else if (UNTOLD_SENDS[key]) verdict = untoldVerdict(facts);
         else verdict = onceVerdict(facts);
+      } else if (SEND_GATES[key] !== undefined) {
+        const id = String(sent.id);
+        const postsOf = (prefix: string, suffix: string) =>
+          calls
+            .filter(
+              (call) =>
+                call.method === "POST" && call.path.startsWith(prefix) && call.path.endsWith(suffix)
+            )
+            .map(({ time, at, status }) => ({ time, at, status }));
+        const attempts = `/api/v2/messages/${id}/deliveries/`;
+        const reads: Record<string, AttemptRead> = {};
+        for (const name of readdirSync(dir)) {
+          const point = /^snapshot-([^-]+)-(.+)\.json$/.exec(name);
+          if (point?.[1] === sent.label && point[2] !== undefined)
+            reads[point[2]] = readJson(join(dir, name)) as AttemptRead;
+        }
+        const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+        const judged = sendVerdict(key, {
+          id,
+          deliveries,
+          posts: {
+            accept: postsOf(`/api/v1/messages/${id}/deliveries/`, "/accept"),
+            handoffs: postsOf(attempts, "/handoffs"),
+            clears: postsOf(attempts, "/handoff-clears"),
+            receipts: postsOf(attempts, "/write-receipts"),
+            replies: postsOf(`/api/v1/messages/${id}/reply`, "/reply"),
+          },
+          proxied: exchanges
+            .filter((each) => String(field(each, "path")).includes(`/messages/${id}/`))
+            .map((each) => ({
+              at: Number(field(each, "at")),
+              path: String(field(each, "path")),
+              body:
+                typeof field(each, "body") === "string" ? String(field(each, "body")) : undefined,
+              status: number(field(each, "status")),
+              heldAt: number(field(each, "heldAt")),
+            })),
+          watch: jsonLines(join(dir, "watch", `attempt-${sent.label}.jsonl`)) as AttemptRead[],
+          reads,
+          driven,
+          stderr,
+          bridged: bridgeLog.filter((line) => line.includes(id)),
+          requests: turns.map((request) => request.at),
+          rows: transcriptRows,
+          procs,
+          windows: readJson(join(evidence, "session-windows.json")),
+          card: cardRule ?? outcomeError ?? "attempt-outcome.ts was not read",
+        });
+        verdict = judged.verdict;
+        sendFacts = judged.facts;
       } else if (expected === "cannot-tell")
         verdict =
           reached === 0 && !written && latestOutcome === "not-yet-known"
@@ -1550,6 +1645,7 @@ async function readTable(args: string[]) {
         decidedBy,
         ...(staging === undefined ? {} : { staging }),
         ...(timing === undefined ? {} : { timing }),
+        ...(sendFacts === undefined ? {} : { facts: sendFacts }),
       });
     }
   }
@@ -1577,6 +1673,22 @@ async function readTable(args: string[]) {
           ? "PASS"
           : `UNSTAGED: ${live} of the case's ${restarts} restart(s) came back live`;
       cases.push({ case: name, verdict, gate: verdict === "PASS", detail: record ?? null });
+      continue;
+    }
+    // A case of a Send no restart decides registers no claim either: where it ends its session,
+    // the short horizon in force stands in that gate's place.
+    if (SEND_CASES[name] !== undefined) {
+      const windows = readJson(join(evidence, "session-windows.json"));
+      const driven = drivenFacts(join(evidence, caseDir));
+      const verdict = sendCaseVerdict(name, windows, driven);
+      cases.push({
+        case: name,
+        verdict,
+        gate: verdict === "PASS",
+        detail: SEND_CASES[name]?.endsSession
+          ? { windows: windows ?? null, killedAt: driven.killedAt, goneAt: driven.goneAt }
+          : { endsSession: false },
+      });
       continue;
     }
     if (name === RECORDED_CASE) {
