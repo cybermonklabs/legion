@@ -467,6 +467,9 @@ func (p *storingPublisher) PublishEachWithin(_ context.Context, item contracts.E
 	return nil
 }
 
+// MaxPayload knows no server limit, since the writer stores each envelope itself.
+func (p *storingPublisher) MaxPayload(context.Context) (int64, bool) { return 0, false }
+
 // refusingRecorder is the webhook handler's CI recorder for a delivery that records no CI state.
 type refusingRecorder struct{}
 

@@ -1,9 +1,9 @@
 // Core messages a service sends and waits for on the client's connection, outside any stream:
 // Send hands one to the connection, Flush confirms the Sends made before it on the connection it
-// flushes, MaxPayload is the server's limit for one, and AwaitPublication waits for the next one
-// published on a subject. The catch-up service sends a run's frames back to back and confirms them
-// with one flush before its answer, and wakes a waiting read at the next notification on the
-// subject it reads.
+// flushes, ObservedMaxPayload is the server's limit for one, and AwaitPublication waits for the
+// next one published on a subject. The catch-up service sends a run's frames back to back and
+// confirms them with one flush before its answer, and wakes a waiting read at the next
+// notification on the subject it reads.
 
 package bus
 
@@ -68,11 +68,11 @@ func (c *Client) flushBound(ctx context.Context) (context.Context, context.Cance
 	return context.WithTimeout(ctx, cmp.Or(c.requestWait, flushWait))
 }
 
-// MaxPayload is the server's limit for one message, its headers and data together: the limit the
-// client last observed on a connect or reconnect of its connection (maxPayload), read with no lock,
-// or the connection's own reading of the server's limit where the client observed none, and 0 for
-// a client that holds no connection.
-func (c *Client) MaxPayload() int64 {
+// ObservedMaxPayload is the server's limit for one message, its headers and data together: the
+// limit the client last observed on a connect or reconnect of its connection (maxPayload), read
+// with no lock, or the connection's own reading of the server's limit where the client observed
+// none, and 0 for a client that holds no connection.
+func (c *Client) ObservedMaxPayload() int64 {
 	if limit := c.maxPayload.Load(); limit > 0 {
 		return limit
 	}

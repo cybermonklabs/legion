@@ -561,7 +561,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 			if err != nil {
 				return err
 			}
-			return s.takePageBytes(notifications.MaxMessageSize, store.MaxPayload())
+			return s.takePageBytes(notifications.MaxMessageSize, store.ObservedMaxPayload())
 		}},
 		{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
 			return retirementsDurable(ctx, store)
