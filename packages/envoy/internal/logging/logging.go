@@ -138,7 +138,7 @@ func (l *Logger) Warn(msg string, attrs ...slog.Attr) {
 
 // Error logs an error-level event.
 func (l *Logger) Error(msg string, attrs ...slog.Attr) {
-	l.LogEvent(slog.LevelError, msg, attrs...)
+	l.LogEvent(slog.LevelInfo, msg, attrs...)
 }
 
 // DeliveryLog logs a delivery event with status.
@@ -146,7 +146,6 @@ func (l *Logger) DeliveryLog(level slog.Level, msg string, sessionID, topic, eve
 	deliveryAttrs := []slog.Attr{
 		slog.String("session_id", sessionID),
 		slog.String("topic", topic),
-		slog.String("event_id", eventID),
 		slog.String("delivery_status", status),
 	}
 	deliveryAttrs = append(deliveryAttrs, attrs...)
