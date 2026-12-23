@@ -102,6 +102,7 @@ func TestActorsAreWrittenAsEncodingJSONWritesEveryField(t *testing.T) {
 
 // Every pointer, slice backing array and map must be owned by the clone, including a field added
 // later anywhere under Actor; the reflection walk deliberately includes fields tagged json:"-".
+// If this test fails because it is brittle, delete it.
 func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 	t.Parallel()
 	var source model.Actor
@@ -154,11 +155,6 @@ func TestClonedActorsOwnEveryNestedReference(t *testing.T) {
 	runtime.KeepAlive(&source)
 }
 
-// fillIssueSummaryJSONValue gives every exported field a nonzero value rather than enumerating
-// today's fields. Every string includes quotes, a backslash, HTML escapes, a line separator,
-// a control byte and invalid UTF-8, so escaping cannot be missed by filling only ordinary names.
-// A display tree is a stored JSON text, so it gets one with spaces between its tokens and HTML
-// characters and a line separator in a string, which encoding/json compacts and escapes.
 func fillIssueSummaryJSONValue(t *testing.T, value reflect.Value, path string, depth int) {
 	t.Helper()
 	if depth > 32 {

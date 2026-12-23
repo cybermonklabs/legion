@@ -63,18 +63,12 @@ func writeLink(out *strings.Builder, written, _, _ string) {
 
 var issueKey = regexp.MustCompile(text.IssueKeyShape)
 
-// wholeKey reports whether the key that stands from start to end of text is a whole token: no
-// letter, digit or mark that joins it to a path, an address, a name or a variable - / : - _ . #
-// @ $ - stands before it, and no letter, digit, - _ or / after it. So a key is not read inside a
-// longer key, DEMO-30 or XDEMO-3, a reference, DEMO-3/spec or dispatch://DEMO-3, or an address,
-// https://x/DEMO-3, which a link written in its place would break.
 func wholeKey(text string, start, end int) bool {
 	before, _ := utf8.DecodeLastRuneInString(text[:start])
 	after, _ := utf8.DecodeRuneInString(text[end:])
 	return !joinsKey(before, "/:-_.#@$") && !joinsKey(after, "-_/")
 }
 
-// No rune, at the text's start or end, joins a key.
 func joinsKey(r rune, marks string) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(marks, r)
 }

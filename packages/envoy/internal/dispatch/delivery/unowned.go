@@ -12,26 +12,9 @@ type UnownedIssue struct {
 	Title string `json:"title"`
 }
 
-// The reads of the open P0 issues: the issues not done whose resolved priority is 0 (J1 of
-// dispatch://INFRA-5793). They descend by refs.IssueInheritingDescent, which holds the stop and the
-// depth cap of the descent, from two seeds, the issues whose own priority is 0: the open ones, and
-// the done ones, which pass P0 to an open child all the same. So they read those few issues and the
-// issues under them, where a climb would start from every issue. Each seed repeats the predicate of
-// the partial index that holds it as its migration spells it, issues_open_p0 (20261117100010) for
-// the open ones and issues_done_p0 (20261127112234) for the done ones, so the planner proves each
-// index from the statement's own clauses and reads it whole, and no other row of issues, for its
-// seeds. Both are read, so neither is left for a later release to drop. The status, the claim, the
-// route and a project are each a filter over what the descent reaches. A read of one project starts
-// from every project's P0 issues too: an issue takes the priority of an issue of another project
-// above it, so one project's open P0 issues are not all under its own, and Postgres computes a
-// recursive term whole, so the project filter never narrows the seeds.
 const (
-	// openP0Predicate is issues_open_p0's predicate (migration 20261117100010), which the
-	// descent's open seeds repeat.
 	openP0Predicate = `priority = 0 and status <> 'done'`
 
-	// doneP0Predicate is issues_done_p0's predicate (migration 20261127112234), which the
-	// descent's done seeds repeat.
 	doneP0Predicate = `priority = 0 and status = 'done'`
 
 	openP0Rule = `status <> 'done'`

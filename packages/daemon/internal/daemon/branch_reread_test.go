@@ -100,6 +100,7 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 		{name: "case 2: GitHub holds no other open pull request on the branch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var draft int
 			r := newStepRecordsRigSeeded(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
 				func(r *stepRecordsRig, created createdIssue, spec string) bool {
@@ -124,7 +125,17 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 			})
 			// What must not come comes after the first notice, if at all: a second notice of the
 			// close, or the other kind.
-			time.Sleep(liveSettle)
+			testwait.Until(t, "the outbox to hold no row of "+r.key, func() ([]string, bool) {
+				rows, err := r.st.Pool().Query(context.Background(), "select kind from outbox where issue = $1 order by id", r.key)
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				kinds, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+				}
+				return kinds, len(kinds) == 0
+			})
 			others, unmerged := r.architectNotices(r.key, "pr-closed-others-open"), r.architectNotices(r.key, "pr-closed-unmerged")
 			if tc.ownOpen {
 				if len(unmerged) != 0 || r.pullState(liveRepo, r.number) != string(record.PullRequestOpen) {

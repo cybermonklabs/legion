@@ -26,22 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// newWorkflowHarness serves the daemon's routes with the workflow of cfg deciding every fact they
-// apply, a completion through the workflow core's runner over the same engine
-// (Options.Completions), over a real Postgres and the GitHub stand-in a completing implementer
-// reads; the routes read which role works each place of a task's line from record.PlaceRole, as
-// the daemon's do, and judge a plan against cfg's deployment (Options.Deployment), as the workflow
-// does, as the daemon wires both. The workflow judges sign_off and close_root before they write in
-// Dispatch (Options.Acceptance), as the daemon wires it. It answers the engine the test applies its
-// own facts with — a settlement, a status a person set, a failed claim — and the recorder of every
-// fact the routes applied.
 func newWorkflowHarness(t *testing.T, cfg workflow.Config) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	return newWorkflowHarnessWith(t, cfg, nil)
 }
 
-// newWorkflowHarnessWith is newWorkflowHarness whose server options with, where given, changes
-// before the server is made: a test's reader of a repository's role files (Options.RepositoryRoles).
 func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Options)) (*harness, *workflow.Engine, *factRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -66,11 +55,6 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 	return h, engine, facts
 }
 
-// worksTask hands c's claim the task deliver names (its Claim is c's) and starts its turn on that
-// task, as a start row's delivery and the turn the agent takes on it do: worksLook's look of a
-// production check and worksRetro's retro after a close. The turn the claim is in ends first,
-// which retires the task it held: a machine refuses a second delivery while one is pending, so
-// the outbox's delivery waits for that anyway. It answers the claim's machine.
 func (c liveClaim) worksTask(t *testing.T, deliver supervise.RequestDeliver) *supervise.Machine {
 	t.Helper()
 	machine, ok := c.h.supervisor.Machine(c.token)
@@ -93,11 +77,6 @@ func (c liveClaim) worksTask(t *testing.T, deliver supervise.RequestDeliver) *su
 	return machine
 }
 
-// worksLook hands c's claim the task of look of the production check opened at openedAt and starts
-// its turn, as the look's own start row does (workflow's startLook: a task of no phase carrying
-// the look, the check instance and the look id the record holds for that look, when it holds
-// one), by worksTask. The turn match this drives is what the owed route reads (owedBy). The report
-// route reads none of it: it takes a report's look from the report's look id alone (checkReport).
 func (c liveClaim) worksLook(t *testing.T, look int, openedAt time.Time) {
 	t.Helper()
 	var lookID string
@@ -118,10 +97,6 @@ func (c liveClaim) worksLook(t *testing.T, look int, openedAt time.Time) {
 	}
 }
 
-// newCheckLookClaim is the live claim of role on key whose worker took look of key's production
-// check, the check seedCheck records, in a turn of the look's own task: the claim a report comes
-// from in production. The report route reads none of that turn, and records a report that gives
-// checkLookID however the turn stands.
 func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, look int) liveClaim {
 	t.Helper()
 	c := newLiveClaim(t, h, key, role)
@@ -129,12 +104,6 @@ func newCheckLookClaim(t *testing.T, h *harness, key string, role claim.Role, lo
 	return c
 }
 
-// mergedCloseBehindATestingTurn drives the reviewer's trace as far as the close. A child's pull
-// request merges while the child is still in testing, before it reaches merging, and a person
-// sets the issue done from Dispatch while the tester's testing turn is still running: the close
-// spares the check's role (workflow's linger.go, `except = e.checkRole()`), opens the tester's
-// production check and starts look 1 behind that running turn. It answers the harness, its
-// record of every fact the routes applied, and the tester's claim with the machine that holds it.
 func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveClaim, *supervise.Machine) {
 	t.Helper()
 	now := time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
@@ -157,7 +126,6 @@ func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveC
 	tester := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleTester)
 	takeTask(t, h, tester.token, "outbox:testing-1", "Continue Workflow. Issue: LEGION-209. Phase: testing.", 1, 1)
 
-	// The person's done reaches the daemon while that turn runs.
 	applyEntryFact(t, h, engine, "done", intake.DispatchIssue{Key: "LEGION-209", Status: "done", Title: "LEGION-209", ResolvedRepo: "acme/widgets"})
 	opened := recordedCheck(t, h, "LEGION-209")
 	if !opened.Open() || opened.Role != claim.RoleTester || opened.Looks != 1 || !opened.LookOpen {
@@ -170,10 +138,6 @@ func mergedCloseBehindATestingTurn(t *testing.T) (*harness, *factRecorder, liveC
 	return h, facts, tester, machine
 }
 
-// theCheckIsUntouched is what a refused completion leaves behind on LEGION-209's check, whichever
-// refusal it is and whether or not the completion names the check: the refusal is written before
-// the fact is applied, so no report of any kind reached the workflow, no check event is recorded
-// as processed, and the check still stands open at look 1 with the look open.
 func theCheckIsUntouched(t *testing.T, h *harness, facts *factRecorder) {
 	t.Helper()
 	for _, fact := range facts.recorded() {
@@ -190,10 +154,6 @@ func theCheckIsUntouched(t *testing.T, h *harness, facts *factRecorder) {
 	}
 }
 
-// namesTheRuleAndNoLookID fails the test unless message, the refusal of a done issue's completion
-// that names no check, says that nothing was recorded and that a report gives check_opened_at and
-// look_id from the task of its look, and holds neither the look id of key's check nor the old
-// pointer to read_record, which serves no look id.
 func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 	t.Helper()
 	for _, want := range []string{"checkOpenedAt", "recorded nothing", intake.LookIDRule} {
@@ -215,6 +175,7 @@ func namesTheRuleAndNoLookID(t *testing.T, h *harness, key, message string) {
 // CHECK_LOOK_NOT_SERVED, which says that a report gives check_opened_at and look_id from the
 // task of its look. It records nothing and leaves the check untouched.
 func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 1 {
 		t.Fatalf("the tester's delivery after the close is %+v, want the testing task still confirmed and pending: the look's start waits for it", p)
@@ -223,7 +184,6 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 		t.Fatalf("the tester serves check look %+v, want none: its live assignment is the testing task's", look)
 	}
 
-	// The testing turn ends with the verdict a check report also names.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		Report: tester.report("test", 1)}), http.StatusConflict, "CHECK_LOOK_NOT_SERVED")
 	namesTheRuleAndNoLookID(t, h, "LEGION-209", message)
@@ -243,6 +203,7 @@ func TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck(t *tes
 // issue runs no phase for the verdict to complete either: it is refused CHECK_LOOK_NOT_SERVED,
 // before the phase path, with nothing recorded and the check left open at its look.
 func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t *testing.T) {
+	t.Parallel()
 	h, facts, tester, machine := mergedCloseBehindATestingTurn(t)
 	ctx := context.Background()
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
@@ -287,17 +248,15 @@ func TestATestingVerdictBehindAnUnreadLooksTaskIsNoReportOnTheProductionCheck(t 
 // claim that is not the retro's agent, and a look's report that left out checkOpenedAt where only
 // that retro is open, name that agent rather than saying no role has anything to report.
 func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *testing.T) {
+	t.Parallel()
 	retroReport := retroReportBy("")
 	for _, tc := range []struct {
-		name string
-		// check is the tester's production check open on the issue, and retro the implementer's
-		// retro after the close open on its run.
+		name         string
 		check, retro bool
-		// role is the session that completes.
-		role  claim.Role
-		req   HandoffCompleteRequest
-		wants []string
-		never []string
+		role         claim.Role
+		req          HandoffCompleteRequest
+		wants        []string
+		never        []string
 	}{
 		{name: "the plugin's done branch, which sends no commit", check: true, role: claim.RoleImplementer,
 			req:   HandoffCompleteRequest{Summary: "production carries it", Verdict: "pass"},
@@ -357,14 +316,8 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 		})
 	}
 
-	// INFRA-5602's s20, driven through the workflow's own close: the agent the close keeps for the
-	// retro is mid-turn in another phase, and that turn's completion is of a phase the done issue no
-	// longer runs. It is refused with nothing recorded, naming the retro, whose task the outbox
-	// queued behind the running turn; once that turn ends, the retro's own turn reports it.
 	t.Run("a turn of another phase after the close", func(t *testing.T) {
 		h, facts, implementer := closedBehindAnImplementingTurn(t)
-		// The setup's own routes applied facts (the owner's plan); what this subtest holds is
-		// every fact recorded after them.
 		before := len(facts.recorded())
 		since := func() []intake.Fact { return facts.recorded()[before:] }
 		machine, ok := h.supervisor.Machine(implementer.token)
@@ -395,7 +348,6 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("the implementer's row after the refusal = %+v, want no completion recorded", *row)
 		}
 
-		// The turn ends, and the retro's task the close queued behind it is the next turn's.
 		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
 			t.Fatalf("end the implementing turn: %v", err)
 		}
@@ -410,13 +362,6 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 	})
 }
 
-// closedBehindAnImplementingTurn drives a root's run as far as its close while the implementer's
-// turn of implementing runs (INFRA-5602's s20). LEGION-208's owner gives its plan, `implementer
-// reviewer`, and its first step starts as the admission pass starts it, which starts the run; the
-// implementer takes its implementing task, and a person sets the issue done while that turn runs.
-// The run had no retro, so the close keeps the implementer, the agent of the retro on main, for
-// the retro it owes, whose start waits behind the running turn. It answers the harness, its
-// record of every fact the routes applied, and the implementer's claim.
 func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, liveClaim) {
 	t.Helper()
 	const root = "LEGION-208"
@@ -450,7 +395,6 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 	implementer := newLiveClaim(t, h, root, claim.RoleImplementer)
 	takeStart(t, h, implementer.token, root, claim.RoleImplementer)
 
-	// The person's done reaches the daemon while that turn runs.
 	applyEntryFact(t, h, engine, "done", intake.DispatchIssue{Key: root, Status: "done", Title: root, ResolvedRepo: "acme/widgets"})
 	return h, facts, implementer
 }
@@ -463,6 +407,7 @@ func closedBehindAnImplementingTurn(t *testing.T) (*harness, *factRecorder, live
 // task of its look. Both ways of having no open check read alike: a check its last report closed,
 // and an issue with no check row at all. Nothing of the call is recorded either way.
 func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		check func(t *testing.T, h *harness)
@@ -506,6 +451,7 @@ func TestACompletionOfADoneIssueWithNoOpenProductionCheckIsRefused(t *testing.T)
 // daemon refuses one rather than dropping the field unread, before any fact is applied, and the
 // same completion without a time is taken.
 func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -530,6 +476,7 @@ func TestAPhaseCompletionNamingAWakeIsRefused(t *testing.T) {
 // claim serves: the claim's turn is on look 1's task, the record is at look 2, and the report
 // that gives look 2's id is recorded on look 2, with the check it named.
 func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -548,6 +495,7 @@ func TestACheckReportCarriesTheLookItsIDNamesNotTheLookTheClaimServes(t *testing
 // open check's current look and the rule in the one sentence the engine's refusal gives too
 // (intake.AnotherCheckOpen), and holds neither look id.
 func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
@@ -574,6 +522,7 @@ func TestACheckReportOfAReplacedChecksLookIsRefused(t *testing.T) {
 }
 
 func TestAReportOfTheFirstOfTwoOpenChecksClosesTheFirst(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), ProductionCheckRole: claim.RoleImplementer, ProductionCheckBound: 336 * time.Hour,
 		Clock: func() time.Time { return checkOpenedAt.Add(2 * time.Hour) }})

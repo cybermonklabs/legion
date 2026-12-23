@@ -41,8 +41,7 @@ func TestAWorkingCopyDirectoryThatHoldsAFullStopAndASpaceIsWrittenWhole(t *testi
 	for _, tc := range []struct {
 		name string
 		kept string
-		// at is where the daemon's working copy line stands in the kept task.
-		at int
+		at   int
 	}{
 		{name: "a start", kept: task(composed, at, record.PhaseRow{}, "")},
 		{name: "a resume", kept: resumeText(composed, at)},

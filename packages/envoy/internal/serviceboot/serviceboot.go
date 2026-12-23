@@ -56,8 +56,6 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 			return
 		case <-signals:
 		}
-		// Stop waits for pending deliveries. A signal already put on the channel would not
-		// take its default disposition, so handle it before the first cancellation is visible.
 		signal.Stop(signals)
 		select {
 		case <-signals:

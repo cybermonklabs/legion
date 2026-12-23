@@ -132,11 +132,20 @@ func freshRepositoryRows(t *testing.T, eventStore *telemetrytest.Store, stream, 
 // since nothing writes that table now, shows legion_reader PRIV's rows; and the views as they were
 // before the repository filter (the GitHub view keeping a row of no project, the CI tables read
 // whole) show them too.
-func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing.T) {
+func testPrivateRepositoryReads(t *testing.T, eventStore *telemetrytest.Store) {
 	ctx := t.Context()
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	eventStore.Migrate(t)
+	eventStore.MigrateSchema(t)
+	admin := eventStore.Client(telemetrytest.Admin)
+	for _, table := range []string{"bus", "project_visibility", "project_visibility_ranked", "github_deliveries", "ci_jobs", "ci_runs", "ci_markers"} {
+		if err := admin.Exec(ctx, "TRUNCATE TABLE events."+table+" SYNC"); err != nil {
+			t.Fatalf("clear events.%s: %v", table, err)
+		}
+	}
+	if err := admin.Exec(ctx, "DROP USER IF EXISTS "+telemetrytest.Reader.User+", "+telemetrytest.DispatchReader.User); err != nil {
+		t.Fatalf("clear the reader logins: %v", err)
+	}
 	eventStore.GrantReaders(t)
+	eventStore.StartReader(t)
 	database, err := store.Open(ctx, telemetrytest.DispatchDatabaseURL(t))
 	if err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
@@ -245,7 +254,6 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	eventStore.Settle(t)
 	seen("after PRIV and PUB are made private by events that name no repository", "['acme/loose-repo']")
 
-	admin := eventStore.Client(telemetrytest.Admin)
 	for _, lane := range repositoryLanes {
 		before := "SELECT * FROM events." + lane.table
 		if lane.table == "github_deliveries" {

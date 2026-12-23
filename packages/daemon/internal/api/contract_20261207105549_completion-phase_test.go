@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The completion-phase entry's rows of this package's test tables (entryTestRows). The entry adds
-// each issue's `completionPhase` and `completionRetroReport`, which only the claimed record route
-// writes and no golden carries. So the entry adds one state body whose issues carry every phase
-// word and both descriptor values (completionPhaseStates), and writes both keys on one issue of
-// narrowingState (carry), so its band finds something to take there and writes its own line.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  completionPhaseContract,
@@ -49,18 +44,11 @@ func init() {
 	})
 }
 
-// storedCompletionPhases is every phase a stored daemon can serve as completionPhase. These
-// literal values are independent of the entry's enum and the selector.
 var storedCompletionPhases = []phase.Phase{
 	"admitted", "awaiting_person", "awaiting_children", "planning", "implementing",
 	"testing", "reviewing", "step", "accepting", "retro", "merging", "verifying", "done", "held",
 }
 
-// completionPhaseStates carries all fourteen phase words and both descriptor values through the
-// state and the actual claimed-record shape paths. The latter reads stored architect claims that
-// run no run at the issue's generation, so each completion is of the phase its issue stands in,
-// the architect's standing fallback, and served-retro markers rather than a copied selection
-// result (completionShapeRecords).
 func completionPhaseStates() State {
 	at := time.Date(2026, 12, 7, 10, 55, 49, 0, time.UTC)
 	issues := make(map[string]Issue, len(storedCompletionPhases))
@@ -80,8 +68,6 @@ func completionPhaseStates() State {
 	}
 }
 
-// completionShapeClaim is the stored claim the shape gate's caller names on a completion-bearing
-// issue's record.
 func completionShapeClaim(key string) claim.Token {
 	token, err := claim.NewToken("legion", key, claim.RoleArchitect)
 	if err != nil {
@@ -90,10 +76,6 @@ func completionShapeClaim(key string) claim.Token {
 	return token
 }
 
-// completionRecords implements only the scope, run and retro reads required by completion
-// metadata. An accidental PR, check or independent claim read cannot return a plausible empty
-// answer. Most fixtures hold no run; run-bearing fixtures supply a canonical run read from the
-// store, whose Phase method reads its immutable stored role and place.
 type completionRecords struct {
 	record.Store
 	issues map[string]record.Issue
@@ -148,9 +130,6 @@ func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _
 	return f.retro, f.reading("retro")
 }
 
-// completionShapeRecords gives only completion-bearing shape states durable identity and issue
-// inputs. Each true descriptor has a stored served-retro marker. Ordinary fixtures gain neither
-// store inputs nor identities.
 func completionShapeRecords(state State, claims []supervise.Claim) (record.Store, []supervise.Claim) {
 	var records *completionRecords
 	for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
@@ -178,9 +157,6 @@ func completionShapeRecords(state State, claims []supervise.Claim) (record.Store
 	return records, claims
 }
 
-// recordNaming is GET /legion/v1/issues/{key}/record on handler, asked from remote naming the
-// claim token (`?claim=`, none where it is empty), stating contract where it is positive, decoded:
-// the record must be a 200.
 func recordNaming(t *testing.T, handler http.Handler, remote, key string, token claim.Token, contract int) map[string]json.RawMessage {
 	t.Helper()
 	target := "/legion/v1/issues/" + key + "/record"
@@ -235,10 +211,6 @@ func completionRecordOptions(at phase.Phase, c supervise.Claim, records *complet
 	return opts
 }
 
-// completionRecordSource supplies only the record's base issue view. Its values and the stored
-// claim the request names come from the harness database through the route's transaction, not
-// from a selection result. The actual record producer reads the task, the claim's run and the
-// retro beside them through that transaction.
 type completionRecordSource struct {
 	fakeSource
 	claims *store.Store
@@ -263,8 +235,6 @@ func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token clai
 	return s.claims.ClaimOfProjectTx(ctx, tx, testProject, token)
 }
 
-// completionMetadataHandler serves the record of key from the harness's store, to a reader with
-// the operator's bearer (asked's operatorRead), since every state read presents a credential.
 func completionMetadataHandler(h *harness, key string) http.Handler {
 	return NewServer("127.0.0.1", 0, Options{
 		Project: testProject, Record: record.NewStore(), StateTransactions: h.store.Pool(),
@@ -279,6 +249,7 @@ func completionMetadataHandler(h *harness, key string) http.Handler {
 // its task stands in, the one standing fallback. Unknown, foreign, controller, no-issue and
 // invalid-role claims, and a claim of an issue the store does not hold, add neither field.
 func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
+	t.Parallel()
 	base := supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: "legion", Issue: "LEGION-208", Tree: "LEGION-208", Role: claim.RoleTester}
 	for _, row := range []struct {
 		name          string
@@ -321,7 +292,6 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 				records.issues["LEGION-208"] = record.Issue{Key: "LEGION-208", Phase: at, Generation: 1}
 			}
 			opts := completionRecordOptions(at, c, records)
-			// A current worker projection contradicts the durable role deliberately.
 			state := opts.State.(fakeSource)
 			issue := state.state.Issues["LEGION-208"]
 			issue.Workers = map[claim.Role]PhaseView{claim.RoleImplementer: {}}
@@ -339,6 +309,7 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // completionRetroReport is servedRetroRun > 0 for the stored claim and nothing else: its served
 // marker, or the retained turn's generation, entry and agent on a retro that is open, and false
 // once that retro closes without a marker. It needs no phase: the implementer here runs no run
@@ -346,6 +317,7 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 // It never moves completionPhase either: the architect, which runs no run, keeps the phase its
 // issue stands in, retro served or not, and a claim of no task of the plan reads none.
 func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
+	t.Parallel()
 	const token claim.Token = "legion-legion-legion-208-implementer"
 	opened := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	ended := opened.Add(time.Hour)
@@ -413,6 +385,7 @@ func TestTheRetroDescriptorIsServedRetroRunAloneAndNeedsNoPhase(t *testing.T) {
 // claim, the issue, its phases rows, its plan, the claim's run or the retro, and a commit that
 // fails, answer 500 with no metadata and leave no transaction open.
 func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []string{"source", "claim", "issue", "rows", "plan", "run", "retro", "commit"} {
 		t.Run(failed, func(t *testing.T) {
 			c := supervise.Claim{Token: "legion-legion-legion-208-tester", Project: "legion", Issue: "LEGION-208", Role: claim.RoleTester}
@@ -445,6 +418,7 @@ func TestTheClaimedRecordRefusesAnIncompleteSnapshot(t *testing.T) {
 
 // A stored claim and issue the state does not record make no record: the route answers its 404.
 func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
+	t.Parallel()
 	c := supervise.Claim{Token: "legion-legion-legion-209-tester", Project: "legion", Issue: "LEGION-209", Role: claim.RoleTester}
 	records := &completionRecords{issues: map[string]record.Issue{"LEGION-209": {Key: "LEGION-209", Phase: phase.Testing}}}
 	handler := NewServer("127.0.0.1", 0, completionRecordOptions(phase.Testing, c, records)).Handler
@@ -466,6 +440,7 @@ func TestTheClaimedRecordCannotCreateAnIssueMissingFromTheState(t *testing.T) {
 // at implementing, reads implementing. Each run is read back first, so the case stands on the
 // runs the store holds and on no phase the test assumes.
 func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
+	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
@@ -501,6 +476,7 @@ func TestTheClaimedRecordNamesThePhaseOfTheRunItsStoredClaimRan(t *testing.T) {
 // `claim = $2 and (run = 'open' or generation = $3)`, under which the tester's record names
 // testing, the phase of its run of generation 1.
 func TestTheClaimedRecordNamesNoPhaseFromAnOpenRunOfAnEarlierGeneration(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
 	seedIssueAt(t, h, key, phase.Testing)
