@@ -1,4 +1,4 @@
-import Engine.Contracts
+import Engine.Proofs.R9A.FreshStart
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -22,10 +22,11 @@ private theorem pendingResultWithPut {s t : TimedFleet.State} {id : SessionId} {
     (prior : s.pendingUnanswered) (settled : a.phase ≠ .pending)
     (attempts : (NativeDuties.world t).daemon.attempts = put (NativeDuties.world s).daemon.attempts id (some a))
     (results : ∀ j, j ≠ id → t.results j = s.results j) : t.pendingUnanswered := by
-  apply nonPendingWriter prior
+  apply nonPendingWriter (written := id) prior
   · intro b found
     rw [attempts] at found
-    have same : a = b := Option.some.inj (by simpa [put] using found)
+    have written : (some a : Option Attempt) = some b := by simpa [put] using found
+    have same : a = b := Option.some.inj written
     subst b
     exact settled
   · intro j different
@@ -77,7 +78,10 @@ private theorem typedPreservesPending {s t f g z z' p e} (edge : NativeDuties.St
     (prior : f.pendingUnanswered) : g.pendingUnanswered := by
   cases edge <;> try exact prior
   case delivery => expose_names; cases duty <;> exact prior
-  case finalized => expose_names; exact finalizationPreservesPending recorded prior
+  case finalized =>
+    expose_names
+    have frame := finalizationPreservesPending recorded prior
+    exact frame
 
 private theorem drainPreservesPending {s t f g p e issue} (edge : NativeDrain.Step s f p e t g)
     (identified : e.cutoverIssue = some issue) (prior : f.pendingUnanswered) : g.pendingUnanswered := by
@@ -106,7 +110,9 @@ private theorem composedPreservesPending {s t : RuleRunner.State} {p e} (edge : 
   case applyStop => exact stopPreservesPending _ _ prior
   case expireQueue =>
     apply pendingResultWithPut prior (by intro impossible; cases impossible) rfl
-    intro j different; simp [NativeTiming.expireQueue, put, different]
+    intro j different
+    change (put s.fleet.results _ (some (.queueExpired s.fleet.now))) j = s.fleet.results j
+    rw [put, ite_eq_right different]
   case workerClock =>
     expose_names
     cases move <;> try exact prior
@@ -128,7 +134,7 @@ private theorem composedPreservesPending {s t : RuleRunner.State} {p e} (edge : 
     apply pendingResultWithPut prior (by intro impossible; cases impossible) rfl
     intro j different
     unfold NativeTiming.retireOlder
-    split <;> simp [NativeTiming.mapDaemon, put, different]
+    split <;> simp [put, different]
   case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 /-- The composed run cannot leave a pending attempt with a recorded
@@ -151,5 +157,18 @@ theorem bootedPendingResultsEmpty (r : Runner Original) (boot : Boots r) (n : Na
       exact composedPreservesPending (by simpa only [Runner.policy, ite_self] using actual.1) prior
 
 #print axioms bootedPendingResultsEmpty
+
+/-- A raw pending attempt is backed by its own unanswered start ticket,
+not the ticket of an earlier or newer reader. -/
+theorem pendingAttemptHasTicket (r : Runner Original) (boot : Boots r) (n id : Nat)
+    (key : EscalationKey) (role : Role)
+    (pending : (world (r.state n)).daemon.attempts id = some ⟨key, role, .pending⟩) :
+    ∃ ticket, (timed (r.state n)).pending id ticket ∧ ticket.key = key ∧ ticket.role = role := by
+  obtain ⟨ticket, canonical, sameKey, sameRole⟩ :=
+    R9A.attemptTicketMatches r boot n id ⟨key, role, .pending⟩ pending
+  refine ⟨ticket, ⟨canonical, bootedPendingResultsEmpty r boot n id _ pending rfl, ?_⟩, sameKey, sameRole⟩
+  simpa only [sameKey, sameRole] using pending
+
+#print axioms pendingAttemptHasTicket
 
 end Engine.V7.Contracts.Proofs.R9
