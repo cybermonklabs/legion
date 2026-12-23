@@ -58,6 +58,11 @@ private theorem finalizationFrame (r : Runner Original) (n : Nat) :
 private theorem policyOriginal (r : Runner Original) (n : Nat) : r.policy n = Original := by
   simp [Runner.policy]
 
+private theorem originalNoSelfPass (r : Runner Original) (n : Nat) :
+    decide ((r.policy n).fleet = .acceptsSelfPass) = false := by
+  rw [policyOriginal]
+  decide
+
 private theorem neverLosesImplementer {s t : NativeFinalization.State} {f next p e}
     (step : NativeFinalization.Step s f p e t next) (key : DeliveryKey) (task who : Nat)
     (known : s.isImplementer key task who) : t.isImplementer key task who := by
@@ -128,7 +133,7 @@ theorem independentPass (r : Runner Original) (input : InputTrace) : Independent
   obtain ⟨check, _, observed⟩ := (projectedTrainApproval r input n key).mp approved
   have move : NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet (r.owner n)
       (.approve key check) (r.state (n+1)).native.finalization (r.state (n+1)).fleet := by
-    simpa only [policyOriginal] using observed
+    simpa only [originalNoSelfPass] using observed
   have approval := (move.approvalAt_iff key check).mpr rfl
   have sealed : (r.state (n+1)).native.finalization.approvals key = some check := approval.2
   have evidence := move.approvedEvidenceAt approval
@@ -295,12 +300,12 @@ private theorem publicationHistory (r : Runner Original) (input : InputTrace) (b
     have event := publishHasLabel step label
     have actual : NativeFinalization.Step (r.state p).native.finalization (r.state p).fleet (r.owner p)
         (.publish key result) (r.state (p+1)).native.finalization (r.state (p+1)).fleet := by
-      simpa only [policyOriginal] using (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
+      simpa only [originalNoSelfPass] using (r.nativeStepAt p _ event (by intro action eq; cases eq)).finalizationEffect
     have round : (TrainResult.ofNative result).native = result := by cases result <;> rfl
     obtain ⟨m, before, recorded, _⟩ := finalizationHistory r input boot p key result actual.publishEffects.2.1
     refine ⟨p, earlier, (projectedFinalizationPublication r input p key _).mpr ?_, m, before, recorded⟩
     rw [round]
-    exact ⟨event, actual⟩
+    exact ⟨event, by rw [originalNoSelfPass]; exact actual⟩
 
 private theorem observedOutcome (r : Runner Original) (input : InputTrace) (n : Nat) (key : DeliveryKey)
     (result : TrainResult)
@@ -514,7 +519,8 @@ private theorem eventuallyPublish (r : Runner Original) (input : InputTrace) (bo
       obtain ⟨m, after, free⟩ := quiet k lower
       have atLeast := Nat.le_trans lower after
       have durable := forwardRow cells stable (n+1) m atLeast result.native entry.2
-      obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled _ _ key result.native durable (absent m atLeast)
+      obtain ⟨next, publish⟩ := NativeFinalization.Step.publishEnabled (r.state m).native.finalization
+        (r.state m).fleet key result.native durable (absent m atLeast)
       refine ⟨m, after, .finalization (.publish key result.native), _, rfl, ?_, quietUrgent r m _ free⟩
       rw [policyOriginal]
       exact .finalization _ trivial publish (tracks m atLeast))
@@ -542,7 +548,7 @@ theorem trainProgress (r : Runner Original) (input : InputTrace) (boot : Boots r
   obtain ⟨check, approvedLabel, observed⟩ := (projectedTrainApproval r input n key).mp approved
   have approval : NativeFinalization.Step (r.state n).native.finalization (r.state n).fleet (r.owner n)
       (.approve key check) (r.state (n+1)).native.finalization (r.state (n+1)).fleet := by
-    simpa only [policyOriginal] using observed
+    simpa only [originalNoSelfPass] using observed
   obtain ⟨_, _, _, _, row, _, arrives, _, _⟩ := approval.approveEffects
   have attached : (r.state (n+1)).keepsMode (timed (r.state (n+1))) := by
     have after {s t : RuleRunner.State} {rules : Rules} {p event}
