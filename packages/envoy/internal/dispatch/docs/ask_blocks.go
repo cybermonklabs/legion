@@ -594,6 +594,29 @@ func (r *settlementReconciliation) changedTree() bool {
 	return len(r.repairs) > 0
 }
 
+// repairedBlocks is the ordinals of the top-level blocks of tree holding a block one of r's
+// repairs names, ascending: the blocks the repairs it made in place may have changed.
+func (r *settlementReconciliation) repairedBlocks(tree *pmdoc.Node) []int {
+	named := make(map[string]struct{}, len(r.repairs))
+	for _, repair := range r.repairs {
+		named[repair.blockID] = struct{}{}
+	}
+	var ordinals []int
+	for index, block := range tree.Children {
+		held := false
+		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
+			if id := node.ID(); id != "" {
+				_, held = named[id]
+			}
+			return !held
+		})
+		if held {
+			ordinals = append(ordinals, index)
+		}
+	}
+	return ordinals
+}
+
 // repairLive makes the reconciliation's repairs on live, the document as it stands when settlement
 // writes them, which a peer may have edited since settlement read the tree it reconciled, and
 // reports whether any changed it. A repair lands on the first block carrying its id - the holder

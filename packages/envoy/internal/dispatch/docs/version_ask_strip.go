@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -105,7 +106,14 @@ func (s *Service) storableVersionRendering(ctx context.Context, tx pgx.Tx, artif
 	if err != nil || len(stripped) == 0 {
 		return rendered, err
 	}
-	return spliceStrippedBlocks(rendered, stripped)
+	out, err := spliceStrippedBlocks(rendered, stripped)
+	if err != nil {
+		return renderedTree{}, err
+	}
+	// The blocks the strip changed are the version's blocks whose stored text is not the rendering
+	// of the state's (versionState.transformed).
+	out.state = rendered.state.withOrdinals(slices.Sorted(maps.Keys(stripped)))
+	return out, nil
 }
 
 // askBlockRead is one ask block the strip may change: the top-level block holding it, as the

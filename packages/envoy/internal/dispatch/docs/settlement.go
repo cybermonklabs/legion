@@ -92,9 +92,11 @@ type settlement struct {
 	carried map[string]model.Actor
 	// reconciled is the tree the ask blocks are reconciled on, the stamp's when it stamped ids;
 	// versioned is the one the version is rendered from, read again after the repairs when the
-	// settlement wrote any.
+	// settlement wrote any, and versionedState the state it was read from, which the version
+	// records (versionState), nil where no read names one.
 	reconciled     *pmdoc.Node
 	versioned      *pmdoc.Node
+	versionedState *versionState
 	reconciliation settlementReconciliation
 	// readHead is the head of the document's stored history this settlement read under the
 	// document's lock, before it stored anything (readLocked). snapshotCursor is the head the
@@ -747,6 +749,20 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
 		}
 		st.versioned = versionRead.tree
+	}
+	// The state the version's tree was read from. A settlement that wrote nothing into the room
+	// versions its first read: the tree as read, or as its reconciliation repaired it in place,
+	// whose repairs no write took into the room and whose blocks are then the version's blocks
+	// transformed from the state's (versionState.transformed). A stamp read off the room that
+	// wrote nothing names no read the state was taken at.
+	switch {
+	case len(st.slots) > 0:
+		st.versionedState = versionRead.state
+	case st.versioned == st.read:
+		st.versionedState = versionRead.state
+		if st.reconciliation.changedTree() {
+			st.versionedState = versionRead.state.withOrdinals(st.reconciliation.repairedBlocks(st.versioned))
+		}
 	}
 	// The version's authors, taken once the room's updates it holds are stored, and the head it
 	// records (doc_update_version), through which every one of them is stored. The head counts

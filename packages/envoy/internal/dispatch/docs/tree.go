@@ -398,6 +398,25 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 // and the shared automatic rebuild (rebuildUpload) puts back the tree and the margin its fork
 // holds. held and margin nil are encodeDocumentTree.
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+	doc, err := documentOfTree(tree, held, margin)
+	if err != nil {
+		return nil, err
+	}
+	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
+}
+
+// encodeVersionedTree is encodeDocumentTreeHolding with the versionState of the document it
+// encodes: what the version a seed of tree is written beside records (SeedText, RebuildDocument).
+func encodeVersionedTree(tree, held *pmdoc.Node, margin map[string]any) ([]byte, *versionState, error) {
+	doc, err := documentOfTree(tree, held, margin)
+	if err != nil {
+		return nil, nil, err
+	}
+	return crdt.EncodeStateAsUpdateV1(doc, nil), versionStateOf(doc), nil
+}
+
+// documentOfTree is a document of its own holding tree, as encodeDocumentTreeHolding encodes it.
+func documentOfTree(tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -409,7 +428,7 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 	}); err != nil {
 		return nil, err
 	}
-	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
+	return doc, nil
 }
 
 // errDocUnloaded is returned for a room whose live document is not resident (evicted, or never

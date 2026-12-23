@@ -915,9 +915,11 @@ func foldTreesAtVersions(ctx context.Context, tx pgx.Tx, artifactID string, fold
 func treeFromStoredMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, state *StoredTree) error {
 	var markdown string
 	var stamp *int
+	// The version's text where its row holds it whole (versions.IsWhole), and "" otherwise.
 	switch err := tx.QueryRow(ctx, `
-		select coalesce(markdown, ''), renderer_version from artifact_versions
-		where artifact_id = $1 and doc_update_version = $2 order by number limit 1
+		select coalesce(case when `+versions.IsWhole("v")+` then `+versions.TextOf("v")+` end, ''), v.renderer_version
+		  from artifact_versions v
+		 where v.artifact_id = $1 and v.doc_update_version = $2 order by v.number limit 1
 	`, artifactID, state.Cursor).Scan(&markdown, &stamp); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil

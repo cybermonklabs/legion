@@ -46,7 +46,7 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 	}
 	var hasMarkdown bool
 	var stamp, declared *int
-	if err := tx.QueryRow(ctx, `select v.markdown is not null, v.renderer_version, `+versions.SchemaVersionOf("v")+`
+	if err := tx.QueryRow(ctx, `select `+versions.IsWhole("v")+`, v.renderer_version, `+versions.SchemaVersionOf("v")+`
 		from artifact_versions v where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&hasMarkdown, &stamp, &declared); err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
@@ -63,19 +63,17 @@ func approvedCarryVersion(ctx context.Context, logger *slog.Logger, tx pgx.Tx, a
 		rereadKeep(ctx, tx, version, entry)
 		return carryInput{approvedText: entry.text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
 	}
-	var stored *string
-	if err := tx.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1 and number = $2`, artifactID, number).Scan(&stored); err != nil {
+	// The version holds its whole text (versions.IsWhole, above), which Text reads as it stands.
+	stored, err := versions.Text(ctx, tx, artifactID, number)
+	if err != nil {
 		return carryInput{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	if stored == nil {
-		return carryInput{}, false, nil
-	}
-	version.stored = *stored
+	version.stored = stored.Text
 	entry, err := rereadFacts(ctx, tx, version)
 	if err != nil {
 		return carryInput{}, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return carryInput{approvedText: *stored, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
+	return carryInput{approvedText: stored.Text, approvedOtherRenderer: pmdoc.OtherRenderer(stamp), facts: func() (*rereadEntry, error) { return entry, nil }}, true, nil
 }
 
 func (input carryInput) approvedSide() (*rereadEntry, error) {

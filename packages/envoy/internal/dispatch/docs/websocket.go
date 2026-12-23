@@ -834,12 +834,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	default:
 		askBlocks = askBlockIDs(rendered.tree)
 	}
-	// The totals a version stored of this rendering, which the room keeps through each commit's
-	// splice, so the agent edit after browser changes measures no block it does not touch
-	// (roomTotalsOf). A read that fails leaves the room without them: an edit of its rendering
-	// then reads them itself, or owes them (loadHeldTotals).
+	// The totals a version stored of this rendering, or the latest version's taken by the delta
+	// of the blocks changed since it, which the room keeps through each commit's splice, so the
+	// agent edit after browser changes measures no block it does not touch (roomTotalsOf). A read
+	// that fails leaves the room without them: an edit of its rendering then reads them itself,
+	// or owes them (loadHeldTotals).
 	if renderErr == nil && rendered.rendering != nil {
-		withTotals, err := roomTotalsOf(ctx, rooms, room, rendered.rendering)
+		withTotals, err := roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
 		if err != nil {
 			s.log().Warn("dispatch: a room loaded without its rendering's stored totals", "room", room, "error", LoggedError(err))
 		}

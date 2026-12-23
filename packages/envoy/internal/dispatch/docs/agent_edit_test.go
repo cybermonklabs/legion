@@ -2178,6 +2178,10 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 		name     string
 		document string
 		tree     *pmdoc.Node
+		// written says version 1 is the raw-SQL fixture's (createDocument), as a build before the
+		// version states wrote it: no row records its state. Every other row's version 1 is the one
+		// document creation writes (createdEditCostDocument).
+		written bool
 		// prepare leaves the room as the row needs it and answers nothing; the edit follows.
 		prepare func(t *testing.T, service *Service, artifactID string)
 		ops     []model.EditOp
@@ -2192,13 +2196,47 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
-				// The document's first version is the one createDocument wrote, which stamps
-				// no renderer version: this row is the plain warm edit, whose latest version
-				// this renderer version wrote, so it pays no re-read of that version.
+				// The document's latest version is this renderer version's: this row is the plain
+				// warm edit, which pays no re-read of that version.
 				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
 			},
 			ops:  editAlpha,
 			want: map[string]string{"path": "warm", "room_resident": "true"},
+		},
+		{
+			name:     "a warm edit ahead of a version that records no state",
+			document: document,
+			written:  true,
+			prepare: func(t *testing.T, service *Service, artifactID string) {
+				// Version 1 is the raw-SQL fixture's, which records no state, and the stored
+				// document holds the row's seed past it. Its totals are stored, as the index pass
+				// of a later build stores them, so the room's load is ahead of a version whose
+				// totals stand, and what it lacks is that version's state.
+				ctx := context.Background()
+				stampLatestVersionRenderer(t, service, artifactID, pmdoc.RendererVersion)
+				markdown := versionMarkdown(t, service.store, artifactID, 1)
+				tree, err := pmdoc.ParseRendering(markdown)
+				if err != nil {
+					t.Fatalf("parse version 1: %v", err)
+				}
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the totals write: %v", err)
+				}
+				defer tx.Rollback(ctx)
+				if _, err := recordVersionTotals(ctx, tx, artifactID, 1, markdown, tree, nil); err != nil {
+					t.Fatalf("store version 1's totals: %v", err)
+				}
+				if err := tx.Commit(ctx); err != nil {
+					t.Fatalf("commit version 1's totals: %v", err)
+				}
+				if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+					t.Fatalf("load the document's room: %v", err)
+				}
+			},
+			ops:    editAlpha,
+			want:   map[string]string{"path": "warm", "whole_renders": "1"},
+			causes: wholeCauseNoVersionState,
 		},
 		{
 			name:     "a cold edit",
@@ -2262,6 +2300,13 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("load the document's room: %v", err)
 				}
+				// Document creation stamps its version with this renderer version: the row's
+				// version is one no renderer stamped, as an older build's create left it.
+				if _, err := service.store.Pool.Exec(context.Background(), `
+					update artifact_versions set renderer_version = null where artifact_id = $1
+				`, artifactID); err != nil {
+					t.Fatalf("clear the latest version's renderer stamp: %v", err)
+				}
 			},
 			ops:    editAlpha,
 			want:   map[string]string{"path": "warm", "whole_renders": "1"},
@@ -2282,12 +2327,18 @@ func TestAnAgentEditLogsItsPath(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			logs, logger := testLogger(slog.LevelInfo)
-			service, artifactID := newTestServiceTo(t, logger)
-			service.settle = stagedAhead
-			// Match document creation: version 1 already has an index. Otherwise this edit
-			// also renders that raw-SQL fixture version to date its previously unindexed text.
-			if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
-				t.Fatalf("index the fixture's first version: %+v", tick)
+			var service *Service
+			var artifactID string
+			if row.written {
+				service, artifactID = newTestServiceTo(t, logger)
+				service.settle = stagedAhead
+				// Match document creation: version 1 already has an index. Otherwise this edit
+				// also renders that raw-SQL fixture version to date its previously unindexed text.
+				if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+					t.Fatalf("index the fixture's first version: %+v", tick)
+				}
+			} else {
+				service, artifactID = createdEditCostDocument(t, logger)
 			}
 			if row.tree != nil {
 				pmdoc.EnsureBlockIDs(row.tree)

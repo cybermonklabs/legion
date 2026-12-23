@@ -1,0 +1,413 @@
+package docs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+// What each version records of the Yjs state its text was rendered from
+// (document_version_states), and the totals a room loaded ahead of the latest version takes from
+// it. A room loaded from stored state that holds changes no version holds - a person's browser
+// edits stored and never settled, then the room unloaded and loaded again - renders a markdown no
+// version stored the totals of. The latest version's row names its state vector and delete set:
+// the items inserted since the vector and the deletes outside the set name the top-level blocks
+// changed since (crdt.YXmlFragment.ChildrenHolding), one walk of the fragment's children places
+// each in the version and in the load (crdt.YXmlFragment.EachChildItem), and the version's
+// totals less the records of the version blocks the change replaced, measured from the bytes the
+// version stored for each (versions.TextCuts), plus the records of the load's blocks in their place
+// are the load's totals (pmdoc.Layout.WithTotalsSince). No other block is read, rendered or
+// measured, so the agent edit after the load stays in proportion to its change.
+//
+// The row's other half is what the version's render recorded of its blocks (pmdoc.VersionBlocks)
+// and the ordinals of the blocks whose stored text a writer's transform made other than the
+// rendering of the state, which the load counts as changed. A version with no row - one written
+// before the table existed - leaves a load ahead of it no totals: the agent edit that follows
+// measures every block, counted with the cause "no version state", until a version with a row is
+// written.
+
+// wholeCauseNoVersionState marks the measure of every block an agent edit makes where its room
+// loaded ahead of a latest version that records no state (document_version_states), or a state that
+// does not describe the load: one its state does not dominate, or whose blocks the load's walk does
+// not count.
+const wholeCauseNoVersionState = "no version state"
+
+// totalsWholeSite is the site the agent edit counts its measure of every block at, where the room
+// it reads holds no totals for a cause other than an owed block index (layoutRendering.totalsCause).
+const totalsWholeSite = "measureTotals"
+
+// versionState is what a version write records of the Yjs state the version's text was rendered
+// from: its state vector (crdt.EncodeStateVector) and delete set (crdt.EncodeIDSet), and the
+// ordinals of the top-level blocks whose stored text the writer made other than the rendering of
+// that state's block (storableVersionTree's strip), ascending.
+type versionState struct {
+	stateVector []byte
+	deleteSet   []byte
+	transformed []int
+}
+
+// versionStateOf is the versionState of doc, a document no one else writes - one a version write
+// decoded or built for itself - read outside any transaction of it.
+func versionStateOf(doc *crdt.Doc) *versionState {
+	return &versionState{stateVector: crdt.EncodeStateVector(doc.StateVector()), deleteSet: crdt.EncodeIDSet(crdt.DeleteSetFromDoc(doc))}
+}
+
+// versionStateIn is the versionState of the state txn has left, read under the lock it holds.
+func versionStateIn(txn *crdt.Transaction) *versionState {
+	return &versionState{stateVector: crdt.EncodeStateVector(txn.StateVector()), deleteSet: crdt.EncodeIDSet(txn.DeleteSet())}
+}
+
+// versionStateInView is the versionState of the document view reads, read under the lock its
+// Apply holds.
+func versionStateInView(view *crdt.ApplyView) *versionState {
+	return &versionState{stateVector: crdt.EncodeStateVector(view.StateVector()), deleteSet: crdt.EncodeIDSet(view.DeleteSet())}
+}
+
+// withTransformed is state with the ordinals of the top-level blocks of before, the tree the state
+// holds, that stored, the tree the version renders, holds as other nodes: a transform takes a fresh
+// node for each block it changes and keeps every other (storableVersionTree). A transform that
+// left another number of blocks leaves no state to record, since no ordinal of the stored text
+// names a block of the state's.
+func (state *versionState) withTransformed(before, stored *pmdoc.Node) *versionState {
+	if state == nil || before == stored {
+		return state
+	}
+	if before == nil || stored == nil || len(before.Children) != len(stored.Children) {
+		return nil
+	}
+	var transformed []int
+	for index, block := range stored.Children {
+		if block != before.Children[index] {
+			transformed = append(transformed, index)
+		}
+	}
+	return state.withOrdinals(transformed)
+}
+
+// withOrdinals is state with transformed, ascending, as the ordinals of the blocks the writer
+// transformed.
+func (state *versionState) withOrdinals(transformed []int) *versionState {
+	if state == nil {
+		return nil
+	}
+	out := *state
+	out.transformed = transformed
+	return &out
+}
+
+// writeVersionState is the versionState of the state write's transaction stands at: read inside a
+// speculation on the document its operations run on, with its updates as priors and no change of
+// its own, as readWriteState reads its tree, so it is that state and no later commit of the room.
+func (s *Service) writeVersionState(ctx context.Context, write *liveWrite) (*versionState, error) {
+	doc, err := s.operationDocument(ctx, write)
+	if err != nil {
+		return nil, err
+	}
+	var state *versionState
+	if _, _, _, err := s.speculateWrite(ctx, write, doc, func(txn *crdt.Transaction) error {
+		state = versionStateIn(txn)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
+
+// storeVersionState stores, with version number of artifactID, the versionState its write took of
+// the state its text, markdown, was rendered from, and what layout, the layout of that rendering,
+// recorded of its blocks (pmdoc.Layout.VersionBlocks). A write that took no state, or holds no
+// layout of markdown, stores nothing: a load ahead of the version then finds no row.
+func storeVersionState(ctx context.Context, tx pgx.Tx, artifactID string, number int, markdown string, layout *pmdoc.Layout, state *versionState) error {
+	if state == nil {
+		return nil
+	}
+	blocks, held := layout.VersionBlocks(markdown)
+	if !held {
+		return nil
+	}
+	ends, spreads, flags := blocks.Encode()
+	return writeExec(ctx, tx, "store a version's state", `
+		insert into document_version_states (artifact_id, version, renderer_version, state_vector, delete_set, block_ends, spread_blocks, transformed_blocks, render_flags)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		artifactID, number, pmdoc.RendererVersion, state.stateVector, state.deleteSet, ends, spreads, pmdoc.EncodeOrdinals(state.transformed), flags)
+}
+
+// latestVersionState is document artifactID's latest version as a load ahead of it reads it: its
+// number, the row its write stored of its state (nil where it stored none), and the totals this
+// build stored of its text (nil where none).
+type latestVersionState struct {
+	number int
+	state  *storedVersionState
+	totals *pmdoc.DocumentTotals
+}
+
+// storedVersionState is a document_version_states row.
+type storedVersionState struct {
+	rendererVersion int
+	stateVector     []byte
+	deleteSet       []byte
+	ends, spreads   []byte
+	transformed     []byte
+	flags           int16
+}
+
+// readLatestVersionState reads artifactID's latest version (latestVersionState), and false where
+// the document has no version.
+func readLatestVersionState(ctx context.Context, q store.Queryer, artifactID string) (latestVersionState, bool, error) {
+	var latest latestVersionState
+	var renderer *int
+	var flags *int16
+	var state storedVersionState
+	var totals []byte
+	err := q.QueryRow(ctx, `
+		select v.number, s.renderer_version, s.state_vector, s.delete_set, s.block_ends, s.spread_blocks,
+		       s.transformed_blocks, s.render_flags, t.totals
+		  from artifact_versions v
+		  left join document_version_states s on s.artifact_id = v.artifact_id and s.version = v.number
+		  left join lateral (
+		        select t.totals from document_version_totals t
+		         where t.artifact_id = v.artifact_id
+		           and t.markdown_sha256 = `+versions.TextSHA256Of("v")+`
+		           and t.schema_version = $2 and t.renderer_version = $3
+		  ) t on true
+		 where v.artifact_id = $1
+		 order by v.number desc
+		 limit 1`,
+		artifactID, pmdoc.SchemaVersion(), pmdoc.RendererVersion).Scan(&latest.number, &renderer, &state.stateVector, &state.deleteSet,
+		&state.ends, &state.spreads, &state.transformed, &flags, &totals)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return latestVersionState{}, false, nil
+	}
+	if err != nil {
+		return latestVersionState{}, false, fmt.Errorf("read the state of document %s's latest version: %w", artifactID, versions.WrapReadError(err))
+	}
+	if renderer != nil && flags != nil {
+		state.rendererVersion, state.flags = *renderer, *flags
+		latest.state = &state
+	}
+	if totals != nil {
+		var decoded pmdoc.DocumentTotals
+		if err := json.Unmarshal(totals, &decoded); err != nil {
+			return latestVersionState{}, false, fmt.Errorf("decode the stored totals of document %s's latest version: %w", artifactID, err)
+		}
+		latest.totals = &decoded
+	}
+	return latest, true, nil
+}
+
+// totalsAheadOf is rendering, a load's rendering of doc, whose tree is tree, holding the totals of
+// its blocks taken from the latest version's by the delta of the blocks changed since that version
+// (pmdoc.Layout.WithTotalsSince), where no version stored the totals of rendering itself. A latest
+// version whose own totals are not stored leaves rendering as it is: its block index is owed, and
+// the agent edit that measures every block counts that measure as the owed index
+// (measureOwedIndexTotals). Where the totals cannot be taken it answers rendering holding the cause
+// that edit counts its measure with: wholeCauseNoVersionState where the version recorded no state
+// or one that does not describe doc, wholeCauseOtherRenderer where another renderer wrote the row,
+// and the cause a room's splice declines for where the delta is not exact.
+//
+// doc is read with no lock of its own taken (crdt.YXmlFragment.ChildrenHolding, EachChildItem):
+// the caller holds it where nothing else writes it, a room's document before its load publishes
+// it or a cold write's private document.
+func totalsAheadOf(ctx context.Context, q store.Queryer, artifactID string, doc *crdt.Doc, tree *pmdoc.Node, rendering *layoutRendering) (*layoutRendering, error) {
+	latest, held, err := readLatestVersionState(ctx, q, artifactID)
+	if err != nil || !held {
+		return rendering, err
+	}
+	declined := func(cause string) (*layoutRendering, error) {
+		out := *rendering
+		out.totalsCause = cause
+		return &out, nil
+	}
+	switch {
+	case latest.totals == nil:
+		return rendering, nil
+	case latest.state == nil:
+		return declined(wholeCauseNoVersionState)
+	case latest.state.rendererVersion != pmdoc.RendererVersion:
+		return declined(wholeCauseOtherRenderer)
+	}
+	change, ok := changeSinceVersion(doc, latest.state)
+	if !ok || change.versionBlocks != change.blocks.Blocks() || change.loadBlocks != len(tree.Children) {
+		return declined(wholeCauseNoVersionState)
+	}
+	cuts := make([]versions.Cut, len(change.removed))
+	for at, ordinal := range change.removed {
+		from, length := change.blocks.Cut(ordinal)
+		cuts[at] = versions.Cut{From: from, Length: length}
+	}
+	read, err := versions.TextCuts(ctx, q, artifactID, latest.number, cuts)
+	if err != nil {
+		return rendering, fmt.Errorf("read the changed blocks of document %s's version %d: %w", artifactID, latest.number, err)
+	}
+	if len(read) != len(cuts) {
+		return declined(wholeCauseNoVersionState)
+	}
+	old := make(map[int]string, len(read))
+	for at, ordinal := range change.removed {
+		old[ordinal] = string(read[at])
+	}
+	layout, cause := rendering.layout.WithTotalsSince(rendering.markdown, func(index int) (*pmdoc.Node, error) {
+		if index < 0 || index >= len(tree.Children) {
+			return nil, pmdoc.ErrSchema
+		}
+		return tree.Children[index], nil
+	}, change.blocks, *latest.totals, change.runs, func(ordinal int) (string, bool) {
+		own, found := old[ordinal]
+		return own, found
+	})
+	if cause != "" {
+		return declined(cause)
+	}
+	return layoutRenderingWith(rendering.markdown, rendering.offsets, layout), nil
+}
+
+// versionChange is the change from a version's state to a document's: the runs from the version's
+// top-level blocks to the document's (pmdoc.BlockRun), the ordinals of the version blocks the runs
+// change or delete, ascending, the version's blocks as its row recorded them, and how many blocks
+// the walk found live in the version and in the document.
+type versionChange struct {
+	runs                      []pmdoc.BlockRun
+	removed                   []int
+	blocks                    pmdoc.VersionBlocks
+	versionBlocks, loadBlocks int
+}
+
+// changeSinceVersion is the change from the state row records to doc's, and false where the row
+// does not decode or doc's state does not hold the version's. A top-level block changed since the
+// version is one that holds an item inserted since the version's state vector or deleted since its
+// delete set; IDs that lead to no block of the fragment - an item of another root, or one collected
+// with a parent deleted at or before the version - change no block's rendering and are left out. A
+// block of the version whose stored text its writer transformed is changed too.
+func changeSinceVersion(doc *crdt.Doc, row *storedVersionState) (versionChange, bool) {
+	stateVector, err := crdt.DecodeStateVectorV1(row.stateVector)
+	if err != nil {
+		return versionChange{}, false
+	}
+	deleteSet, err := crdt.DecodeIDSet(row.deleteSet)
+	if err != nil {
+		return versionChange{}, false
+	}
+	blocks, err := pmdoc.DecodeVersionBlocks(row.ends, row.spreads, row.flags)
+	if err != nil {
+		return versionChange{}, false
+	}
+	transformed, err := pmdoc.DecodeOrdinals(row.transformed)
+	if err != nil {
+		return versionChange{}, false
+	}
+	now := doc.StateVector()
+	for client, clock := range stateVector {
+		if now.Clock(client) < clock {
+			return versionChange{}, false
+		}
+	}
+	since, err := crdt.ContentIDsFromUpdateV1(crdt.EncodeStateAsUpdateV1(doc, stateVector))
+	if err != nil {
+		return versionChange{}, false
+	}
+	fragment := doc.GetXmlFragment(fragmentName)
+	changed := changedChildren(fragment, crdt.MergeIDSets(since.Inserts, crdt.ExcludeIDSet(crdt.DeleteSetFromDoc(doc), deleteSet)))
+	change := versionChange{blocks: blocks}
+	live := versionLiveness{stateVector: stateVector, deleteSet: deleteSet, ranges: map[crdt.ClientID][]crdt.IDRange{}}
+	next, ok := 0, true
+	eachChildRun(fragment, func(run childRun) bool {
+		before := live.count(run)
+		if change.versionBlocks+int(before) > blocks.Blocks() {
+			ok = false
+			return false
+		}
+		if run.deleted {
+			// Each child of a deleted run that was live in the version is a version block the
+			// change deleted.
+			for range before {
+				change.removed = append(change.removed, change.versionBlocks)
+				change.versionBlocks++
+				change.runs = pmdoc.AppendBlockRun(change.runs, pmdoc.BlockDeleted, 1)
+			}
+			return true
+		}
+		if run.length != 1 {
+			ok = false
+			return false
+		}
+		edit := pmdoc.BlockInserted
+		if before == 1 {
+			edit = pmdoc.BlockKept
+			for next < len(transformed) && transformed[next] < change.versionBlocks {
+				next++
+			}
+			if changed.HasID(run.id) || (next < len(transformed) && transformed[next] == change.versionBlocks) {
+				edit = pmdoc.BlockChanged
+				change.removed = append(change.removed, change.versionBlocks)
+			}
+			change.versionBlocks++
+		}
+		change.loadBlocks++
+		change.runs = pmdoc.AppendBlockRun(change.runs, edit, 1)
+		return true
+	})
+	return change, ok
+}
+
+// childRun is one item of a fragment's child list: the ID of its first clock, the clocks it spans,
+// one child each, and whether it is deleted. A live child is one clock; a deleted run can be any
+// number, merged into one item by collection or by a peer's encoding.
+type childRun struct {
+	id      crdt.ID
+	length  uint64
+	deleted bool
+}
+
+// eachChildRun calls fn for each item of fragment's child list in order, deleted ones included
+// (crdt.YXmlFragment.EachChildItem), until fn returns false: the one place the walk reads ygo's
+// child items, one call for each item whatever the clocks it spans.
+func eachChildRun(fragment *crdt.YXmlFragment, fn func(childRun) bool) {
+	fragment.EachChildItem(func(id crdt.ID, length uint64, deleted bool) bool {
+		return fn(childRun{id: id, length: length, deleted: deleted})
+	})
+}
+
+// changedChildren is the clocks of fragment's children that hold an item ids covers
+// (crdt.YXmlFragment.ChildrenHolding); IDs that lead to no child are left out.
+func changedChildren(fragment *crdt.YXmlFragment, ids *crdt.IDSet) *crdt.IDSet {
+	children, _ := fragment.ChildrenHolding(ids)
+	return children
+}
+
+// versionLiveness answers how many clocks of a run were live in a version: below its state
+// vector's clock and outside its delete set, by range arithmetic over the delete set's ranges of
+// the run's client, read once for each client.
+type versionLiveness struct {
+	stateVector crdt.StateVector
+	deleteSet   *crdt.IDSet
+	ranges      map[crdt.ClientID][]crdt.IDRange
+}
+
+// count is |run's clocks ∩ [0, the version's clock of its client) \ the version's delete set|.
+func (v versionLiveness) count(run childRun) uint64 {
+	start := run.id.Clock
+	end := min(start+run.length, v.stateVector.Clock(run.id.Client))
+	if end <= start {
+		return 0
+	}
+	ranges, read := v.ranges[run.id.Client]
+	if !read {
+		ranges = v.deleteSet.Ranges(run.id.Client)
+		v.ranges[run.id.Client] = ranges
+	}
+	live := end - start
+	at := sort.Search(len(ranges), func(i int) bool { return ranges[i].Clock+ranges[i].Len > start })
+	for ; at < len(ranges) && ranges[at].Clock < end; at++ {
+		live -= min(ranges[at].Clock+ranges[at].Len, end) - max(ranges[at].Clock, start)
+	}
+	return live
+}

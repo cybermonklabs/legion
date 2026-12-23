@@ -1526,7 +1526,7 @@ func (s *Service) recordIndexedTotals(ctx context.Context, artifactID string) (b
 	if !holdsRendering(stored, stamp, declared, markdown) {
 		return false, nil
 	}
-	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
+	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, tree, nil); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -1561,7 +1561,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
-	if err := recordVersionTotals(ctx, tx, artifactID, version, markdown, totalsTree, nil); err != nil {
+	if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, totalsTree, nil); err != nil {
 		return model.Event{}, err
 	}
 	// The index's writes precede the read of what they leave unstamped. Sealing the queue also

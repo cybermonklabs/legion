@@ -133,7 +133,10 @@ type liveOperation struct {
 	// spec is what this operation's speculation read of the document it ran on: the state
 	// vector once the change had run, its clock sum and the struct count the decode refusal
 	// weighs (speculation, refuseUndecodable).
-	spec     speculation
+	spec speculation
+	// state is the Yjs state the operation's change left, read in that speculation: the state its
+	// recorded rendering is the rendering of (liveWrite.versionState).
+	state    *versionState
 	updates  [][]byte
 	recorded bool
 	// touched is what this operation did to the document's own blocks, read from its batch or
@@ -217,14 +220,16 @@ func (op *liveOperation) abandon() {
 
 // change runs mutate inside this operation's one speculation (speculateOperation), which leaves
 // the document it ran on byte for byte as it found it and answers the update the change made:
-// the update the record appends, and the state vector and struct count the refusals read. A
-// panic in mutate is the operation's error (recoverMutation), and marks the operation panicked;
-// the speculation restores the document before the panic leaves it, so nothing of the change
-// stands anywhere. The speculation runs on the document openLiveOperation chose unless the room
-// committed past the read point since (speculateWrite), and the operation then runs on the one
-// chosen again.
+// the update the record appends, the state vector and struct count the refusals read, and the
+// Yjs state the change left (versionStateIn), which a version of the operation's rendering
+// records. A panic in mutate is the operation's error (recoverMutation), and marks the operation
+// panicked; the speculation restores the document before the panic leaves it, so nothing of the
+// change stands anywhere. The speculation runs on the document openLiveOperation chose unless the
+// room committed past the read point since (speculateWrite), and the operation then runs on the
+// one chosen again.
 func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn *crdt.Transaction) error) (err error) {
 	defer recoverMutation(op.logger, op.write.artifactID, &err, &op.panicked)
+	var state *versionState
 	doc, update, read, err := s.speculateWrite(ctx, op.write, op.doc, func(txn *crdt.Transaction) error {
 		if err := mutate(txn); err != nil {
 			return err
@@ -235,6 +240,7 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 		if hook := s.afterSpeculativeMutation.Load(); hook != nil && *hook != nil {
 			(*hook)()
 		}
+		state = versionStateIn(txn)
 		return nil
 	})
 	if err != nil {
@@ -242,6 +248,7 @@ func (op *liveOperation) change(ctx context.Context, s *Service, mutate func(txn
 	}
 	op.doc = doc
 	op.spec = read
+	op.state = state
 	// The mark the operation opened with was copied before the write's first speculation, which
 	// is where the read point's pending-delete flag is read (speculateOperation): a first
 	// operation's copy holds that flag unset, and the room's commit note leads its proof with
@@ -289,6 +296,9 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		if update, version, err = s.rebuildUpload(ctx, op, rendered.tree); err != nil {
 			return err
 		}
+		// The stored history is now the seed of the rendered tree, which the write's private
+		// document holds alone, so that seed's state is the one the rendering is of.
+		op.state = versionStateOf(op.doc)
 	} else {
 		var err error
 		if update, err = mergeUpdates(op.updates); err != nil {
@@ -325,6 +335,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// the transaction's next operation moves the fork, and it records its own, and splices its
 	// blocks into the layout this one leaves (spliceInto).
 	op.write.tree, op.write.markdown, op.write.offsets, op.write.layout, op.write.token = rendered.tree, rendered.markdown, rendered.offsets, rendered.layout, rendered.token
+	op.write.versionState = op.state
 	op.write.noRenderingCause = ""
 	// The update joins the write's own before the version write runs, so every step of that
 	// write that reads the write's state - the anchor refresh, which streams the document with
@@ -1162,40 +1173,41 @@ func mergeUpdates(updates [][]byte) ([]byte, error) {
 // of a text alone is the round trip's too, in the same words, and the seed makes these before any
 // check that reads the database.
 func SeedRendering(markdown string) (string, error) {
-	seeded, _, err := seedRendering(markdown)
+	seeded, _, _, err := seedRendering(markdown)
 	return seeded.markdown, err
 }
 
 // seedRendering is the part of SeedText that reads the text alone: its parse over no live
 // document, as an upload is taken, with the read-back that parse made (parseWrittenReplacing), its
-// asks held to their content rule, its render with each block's offsets, that rendering weighed
-// against the limits one document holds, against no rendering before it, and its check blocks held
-// to the text-only rules of `ci_check`, `ci_repo` and `branches`. SeedText and SeedRendering share
-// it, so the two refuse a text alike and store the same rendering of it, and the text is parsed
-// once and rendered once.
-func seedRendering(markdown string) (renderedTree, pmdoc.WrittenReadBack, error) {
+// asks held to their content rule, its render with each block's offsets and its layout, that
+// rendering weighed against the limits one document holds, against no rendering before it, and its
+// check blocks held to the text-only rules of `ci_check`, `ci_repo` and `branches`. SeedText and
+// SeedRendering share it, so the two refuse a text alike and store the same rendering of it, and
+// the text is parsed once and rendered once. The layout is what the seed's version records of its
+// blocks (storeVersionState); the rendering the seed hands on holds none, as a seed's always has.
+func seedRendering(markdown string) (renderedTree, *pmdoc.Layout, pmdoc.WrittenReadBack, error) {
 	tree, read, err := parseWrittenReplacing(nil, markdown)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
 	if err := validateWrittenAskBlocks(tree); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, &ErrInvalidAskBlock{Reason: err}
 	}
-	canonical, offsets, err := renderTreeWithOffsets(tree)
+	canonical, offsets, layout, err := renderTreeWithLayout(tree)
 	if err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
 	if err := weighRendering("", canonical); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
 	checks := checkBlockNodes(tree)
 	if err := refuseCICheckText(introducedCIChecks(checks, nil)); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
 	if err := refuseCheckBranches(checks, nil); err != nil {
-		return renderedTree{}, pmdoc.WrittenReadBack{}, err
+		return renderedTree{}, nil, pmdoc.WrittenReadBack{}, err
 	}
-	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, read, nil
+	return renderedTree{tree: tree, markdown: canonical, offsets: offsets}, layout, read, nil
 }
 
 // ReplacementRendering is the markdown the most permissive replacement of a whole document stores
@@ -1236,7 +1248,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
 	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
-	seeded, read, err := seedRendering(markdown)
+	seeded, layout, read, err := seedRendering(markdown)
 	if err != nil {
 		return Stored{}, err
 	}
@@ -1253,10 +1265,13 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
 		return Stored{}, err
 	}
-	update, err := encodeDocumentTree(seeded.tree)
+	// The seed's state is what the version the caller queues of its rendering records
+	// (Ledger.QueueVersion, versionState).
+	update, state, err := encodeVersionedTree(seeded.tree, nil, nil)
 	if err != nil {
 		return Stored{}, fmt.Errorf("seed live document tree: %w", err)
 	}
+	seeded.state = state
 	owes := !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree)
 	appendCtx := ctx
 	if !owes {
@@ -1270,7 +1285,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// settlement that indexes the seeded ask blocks needs to know who wrote them. The ledger
 	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
-	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
+	ledgerFrom(ctx).seeded(artifactID, seeded, layout, actor, owes)
 	// The parse read its markdown back already, to refuse a document that reads back otherwise;
 	// the rest of the request reads the rendering through that parse rather than making a second
 	// one of it (Ledger.ReadBackOf).
@@ -3655,11 +3670,14 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 			return renderedTree{}, authorCapture{}, fmt.Errorf("warm live document: %w", err)
 		}
 	}
+	// The state the tree is read from, which the version records (versionState): the stored
+	// document's, or the room's at its read point, which read holds.
 	var tree *pmdoc.Node
+	var taken *versionState
 	if fromStore {
-		tree, err = s.storedTree(ctx, room)
+		tree, taken, err = s.storedVersionTree(ctx, room)
 	} else if err = ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err == nil {
-		tree, err = stateTree(read)
+		tree, taken, err = stateTree(read)
 	}
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -3678,14 +3696,15 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if fromStore {
 		capture = capture.withoutInflight(actor)
 	}
-	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
-		return renderedTree{}, authorCapture{}, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	versioned, err := storableVersionTree(ctx, tx, room, tree)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, head: &stored}, capture, nil
+	markdown, offsets, err := documentMarkdownWithOffsets(versioned)
+	if err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	return renderedTree{tree: versioned, markdown: markdown, offsets: offsets, head: &stored, state: taken.withTransformed(tree, versioned)}, capture, nil
 }
 
 // storableVersionTree is tree, the document artifactID a version write takes without settling it
@@ -3933,7 +3952,8 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if rendering, reused := s.reuseRendering(write, "capture"); reused {
 		// The rendering says which of its ask blocks the strip would change, from the attributes
 		// its offsets carry, so a version whose ask blocks a version may keep their attributes on
-		// costs it no read and no render (storableVersionRendering).
+		// costs it no read and no render (storableVersionRendering). The state it is the rendering
+		// of came with it (liveWrite.versionState).
 		stored, err := s.storableVersionRendering(ctx, tx, room, write, rendering)
 		if err != nil {
 			return renderedTree{}, authorCapture{}, err
@@ -3941,6 +3961,11 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 		return stored, capture, nil
 	}
 	valid, err := s.readForkTree(ctx, write)
+	if err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	// The state the version's text is the rendering of, which the version records (versionState).
+	state, err := s.writeVersionState(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -3952,13 +3977,28 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, capture, nil
+	return renderedTree{tree: tree, markdown: markdown, offsets: offsets, state: state.withTransformed(valid.Node(), tree)}, capture, nil
 }
 
 // storedTree is the tree of artifactID's stored document at its head, for a version whose room
 // stands behind that head (captureLiveTextAndAuthors, prevalidationTree with no room resident).
 func (s *Service) storedTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	return s.storedWithUpdates(ctx, artifactID, nil)
+}
+
+// storedVersionTree is storedTree with the versionState of the stored document it read, which a
+// version taken from the store records (captureLiveTextAndAuthors).
+func (s *Service) storedVersionTree(ctx context.Context, artifactID string) (*pmdoc.Node, *versionState, error) {
+	loaded, err := s.loadStoredDocument(ctx, artifactID)
+	if err != nil {
+		return nil, nil, err
+	}
+	countWholeRead("treeOf")
+	tree, err := treeOf(loaded.Doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tree, versionStateOf(loaded.Doc), nil
 }
 
 // storedWithUpdates is the tree of artifactID's stored document at its head with unstored merged
@@ -4224,6 +4264,9 @@ type renderedTree struct {
 	// (versions.Stored.SchemaVersion), which admits that markdown before a parse of it
 	// (versions.Stored.Tree); 0 for a rendering this build made.
 	declared int
+	// state is what the writer took of the Yjs state tree was read from, which the version
+	// records (storeVersionState), and nil where it took none.
+	state *versionState
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:
@@ -4289,8 +4332,14 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 	// The totals of this rendering, which the next edit of it reads rather than measuring a block
 	// it does not touch: an agent edit's as its splice carried them, any other writer's measured
-	// here (version_totals.go).
-	if err := recordVersionTotals(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout); err != nil {
+	// here (version_totals.go). The state the rendering was read from is recorded beside them, with
+	// what that render recorded of its blocks, so a room loaded ahead of this version takes its
+	// totals by the delta of the blocks changed since (version_states.go).
+	layout, err := recordVersionTotals(ctx, tx, artifactID, version.Number, markdown, tree, rendered.layout)
+	if err != nil {
+		return versionWriteResult{}, err
+	}
+	if err := storeVersionState(ctx, tx, artifactID, version.Number, markdown, layout, rendered.state); err != nil {
 		return versionWriteResult{}, err
 	}
 	// The version's references, its mentions' excerpts and its blocks are indexed from the render

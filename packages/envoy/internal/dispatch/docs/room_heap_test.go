@@ -284,7 +284,7 @@ func prepareHeapFixture(t *testing.T, service *Service, issueNumber int, markdow
 	ctx := context.Background()
 	// Templates supply only text and encoded state to the measured trials. Seed them unowed,
 	// without an edit or settlement, and read their canonical text through a real room.
-	rendered, _, err := seedRendering(markdown)
+	rendered, _, _, err := seedRendering(markdown)
 	if err != nil {
 		t.Fatalf("render fixture template: %v", err)
 	}

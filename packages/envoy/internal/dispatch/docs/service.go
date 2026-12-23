@@ -2179,11 +2179,12 @@ func (credit settlementVersionCredit) versionActor() model.Actor {
 	return credit.actor
 }
 
-// settlementRead is one read of a settlement's room (readSettlementTree): the tree, the commit
-// position it is the room at, and the credit sequence the in-flight credits its version lists are
-// bounded by (settlementCredit).
+// settlementRead is one read of a settlement's room (readSettlementTree): the tree, the state it
+// was read from (versionState), the commit position it is the room at, and the credit sequence
+// the in-flight credits its version lists are bounded by (settlementCredit).
 type settlementRead struct {
 	tree    *pmdoc.Node
+	state   *versionState
 	point   roomPoint
 	through uint64
 }
@@ -2208,14 +2209,14 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 	if afterTake != nil {
 		afterTake(room)
 	}
-	tree, point, settles, err := s.treePoint(room, doc)
+	tree, taken, point, settles, err := s.treePoint(room, doc)
 	if settles && followUp {
 		s.scheduleSettle(room)
 	}
 	if err != nil {
 		return settlementRead{}, err
 	}
-	return settlementRead{tree: tree, point: point, through: through}, nil
+	return settlementRead{tree: tree, state: taken, point: point, through: through}, nil
 }
 
 // settlementCredit is whom a settlement's version of read, a read of room, lists
