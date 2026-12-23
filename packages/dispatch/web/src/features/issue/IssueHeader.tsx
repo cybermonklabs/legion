@@ -1,6 +1,6 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 
 import {
   AGENT_LIST_REFILLING,
@@ -14,6 +14,7 @@ import {
 import { mergeIssue } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { readWithinBound } from "../../api/read-bound";
 import type {
   Artifact,
   ExternalLink,
@@ -127,6 +128,7 @@ export function IssueHeader({
 }): ReactNode {
   const queryClient = useQueryClient();
   const [editingTitle, setEditingTitle] = useState(false);
+  const returningTitleFocus = useRef(false);
   const [routeEditing, setRouteEditing] = useState(false);
   const [parentEditing, setParentEditing] = useState(false);
   const [routeUnread, setRouteUnread] = useState<{ route: string; seq: number } | null>(null);
@@ -149,9 +151,8 @@ export function IssueHeader({
     inline: true,
     label: (sessionId) =>
       `${agentText.sessionText(sessionId, subscriberList.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${issue.key}`,
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] });
-    },
+    reread: () =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", issue.key] })),
   });
   const releaseClaim = useKeyedWrite({
     method: "DELETE",
@@ -161,6 +162,14 @@ export function IssueHeader({
     onSuccess: (next) => {
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (next === null) {
+        return readWithinBound(
+          queryClient.invalidateQueries(
+            { queryKey: ["issue", issue.key] },
+            { cancelRefetch: false }
+          )
+        );
+      }
     },
   });
   const attention = useRef<HTMLDivElement>(null);
@@ -181,16 +190,21 @@ export function IssueHeader({
       drafts.onIssueSettled(error);
     },
     onSuccess: (next, input) => {
+      let reread: Promise<void> | undefined;
       if (next === null) {
         if (input.route !== undefined) {
           setRouteUnread({ route: input.route ?? "", seq: issue.last_seq });
         }
-        void queryClient.invalidateQueries({ queryKey: ["issue", issue.key] });
+        reread = queryClient.invalidateQueries(
+          { queryKey: ["issue", issue.key] },
+          { cancelRefetch: false }
+        );
       } else {
         mergeIssue(queryClient, next);
       }
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
+      if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
   const labelsMutation = useKeyedWrite({
@@ -245,6 +259,7 @@ export function IssueHeader({
     routeUnread.route !== (issue.route ?? "");
   const pendingStatus =
     checkingStatus ?? (statusSaving ? updateIssue.variables?.status : undefined);
+  const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
   const [statusOpen, setStatusOpen] = useState(false);
@@ -303,10 +318,9 @@ export function IssueHeader({
       }));
     },
   });
-  const saveTitleOnEnter = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === "Enter") {
-      event.currentTarget.blur();
-    }
+  const saveTitle = () => {
+    drafts.requestTitleSubmit();
+    setEditingTitle(false);
   };
   const cancelRouteEdit = () => {
     drafts.discardRoute();
@@ -517,10 +531,7 @@ export function IssueHeader({
                 className={`min-w-0 flex-1 rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight outline-none md:py-0 ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
                 disabled={isClosed}
                 maxLength={ISSUE_TITLE_MAX}
-                onBlur={() => {
-                  drafts.requestTitleSubmit();
-                  setEditingTitle(false);
-                }}
+                onBlur={saveTitle}
                 onChange={(event) => drafts.writeTitle(event.target.value)}
                 onKeyDown={(event) => {
                   if (inputMethodKey(event)) return;
@@ -529,7 +540,11 @@ export function IssueHeader({
                     setEditingTitle(false);
                     return;
                   }
-                  saveTitleOnEnter(event);
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    returningTitleFocus.current = true;
+                    saveTitle();
+                  }
                 }}
                 ref={focusOnMount}
                 value={drafts.title}
@@ -549,13 +564,24 @@ export function IssueHeader({
                     aria-label="Edit title"
                     className={`absolute inset-0 cursor-text rounded-lg border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
                     onClick={() => setEditingTitle(true)}
+                    ref={(node) => {
+                      if (node === null || !returningTitleFocus.current) return;
+                      node.focus();
+                      returningTitleFocus.current = false;
+                    }}
                     type="button"
                   />
                 )}
               </div>
             )}
             <PinButton
-              disabled={updateState.isPending}
+              busy={
+                updateState.isPending
+                  ? updateState.variables
+                    ? "Pinning issue…"
+                    : "Unpinning issue…"
+                  : undefined
+              }
               label={state.pinned ? "Unpin issue" : "Pin issue"}
               onClick={() => pinGuard.guard(() => updateState.mutate(!state.pinned))}
               pinned={state.pinned}
@@ -587,6 +613,7 @@ export function IssueHeader({
                 options={selectableStatuses}
                 searchLabel="Search statuses"
                 triggerClassName="flex cursor-pointer items-center self-stretch rounded-full px-2 outline-none sm:px-3 xl:px-2 refused:cursor-not-allowed refused:opacity-50"
+                triggerDescribedBy={statusSaving ? statusSavingId : undefined}
                 value={shownStatus}
               >
                 <span className="flex items-center gap-2">
@@ -682,6 +709,7 @@ export function IssueHeader({
                 onUnsubscribe={(sessionId) => unsubscribe.mutate(sessionId)}
                 ownerLabel={issue.key}
                 subscribers={subscriberList}
+                unsubscribing={unsubscribe.isPending ? unsubscribe.variables : undefined}
               />
             ) : null}
             {referencesOpen ? (
@@ -735,7 +763,11 @@ export function IssueHeader({
         </p>
       )}
       {statusSaving ? (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`} role="status">
+        <span
+          className={`mt-1 block text-xs ${textMutedOnSurface}`}
+          id={statusSavingId}
+          role="status"
+        >
           {pendingStatus === "done"
             ? "Closing…"
             : pendingStatus === "backlog" && isClosed

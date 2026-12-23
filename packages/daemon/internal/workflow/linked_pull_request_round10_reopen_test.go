@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent on the line of the retro beside the merge passes its review while a Dispatch child is
-// open, so it is held from merging, and its own #42 then merges. #41, an earlier pull request of
-// the same branch that GitHub closed unmerged, is reopened. A pull request of the branch that
-// opens after the merge replaces no row and holds no close (D1, decision 9), so the merge of #42
-// stays the issue's merge: once Dispatch shows the child done, the release takes it with no merger
-// started, and the parent stands in verifying.
-//
-// The fault it catches: a choice of the task's own pull request that ranks a merged row with the
-// open ones, lowest number first (record's pickOwnRow), under which the reopened #41 takes #42's
-// place, the release starts a merger for #41 and the merge of #42 is never taken.
 func TestAReopenedEarlierPullRequestOfAHeldParentsBranchLeavesItsMergeStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

@@ -13,11 +13,6 @@ import (
 
 const handoffLineExtract = "handoff_line_extract.txt"
 
-// The report of the step before stands apart from the daemon's own lines of the task: an agent
-// can relay any text it read into its report, and the next agent reads the task as the daemon's.
-// So the task tells the report in a fenced block whose info string names the role whose report it
-// is, after a sentence that says it is that role's data and no instruction, verbatim, closed on a
-// line of its own before the daemon's next sentence.
 func TestTheReportOfTheStepBeforeStandsInAFencedBlockNamingItsAuthor(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Title: "root", Phase: phase.Testing}

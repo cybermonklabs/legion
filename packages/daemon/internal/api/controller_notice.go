@@ -8,18 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// ControllerNoticeRequest is `POST /legion/v1/controller/notice`'s body: the controller's grant,
-// and the outbox key a controller notice's Envoy delivery names (record.SendKey: the row's
-// record.OutboxPublishKey, with the count of the listener's refusals after it from the first, or
-// record.OutboxKey, the form of a release before it).
 type ControllerNoticeRequest struct {
 	GrantID string `json:"grantId"`
 	Key     string `json:"key"`
 }
 
-// ControllerNoticeResponse is the notice the daemon published under the key, as the publish
-// carried it (the outbox's markedNotice), and the issue its row was of. Notice is carried whole,
-// a document whose keys are the notice's own, so no contract shapes it (identityAnswer).
 type ControllerNoticeResponse struct {
 	Issue  string          `json:"issue"`
 	Notice json.RawMessage `json:"notice"`
@@ -50,9 +43,6 @@ func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "NOTICE_READ_FAILED", err.Error())
 		return
 	}
-	// A key with the row's id and another created_at names a row of another store, restored or
-	// cloned, whose ids count on from the same number; any attempt's count of refusals reads the
-	// row's newest publish. A key of a release before names the id alone.
 	if found && !createdAt.IsZero() {
 		_, kept, _, read := record.ParseOutboxKey(notice.Key)
 		found = read && kept.Equal(createdAt)

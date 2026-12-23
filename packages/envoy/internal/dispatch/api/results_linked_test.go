@@ -43,16 +43,6 @@ func recordStored(t *testing.T, handler http.Handler, issue, check, commit strin
 	return decodeBody[recordedResult](t, recorded).Result
 }
 
-// A read of the issue's own repository that did not answer — a rate limit, a 5xx — does not keep
-// the record from the links. A result at a commit only a linked repository holds is stored with
-// that repository, as it is where GitHub proves the issue's own repository does not hold the
-// commit, and its pull requests are read through that repository; so the results read compares
-// the `after_merge` result with that repository's branches and it stands at one. Stored with
-// none, it would be compared in the issue's own repository, where GitHub answers 404 for the
-// commit, and read unknown with read_failed for good. A result at a commit no linked repository
-// holds is stored with none and read through the issue's own repository, as it was before the
-// links were read, and nothing is refused: GitHub proved nothing about the issue's own
-// repository.
 func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -105,13 +95,6 @@ func TestAFailedReadOfTheIssuesOwnRepositoryStillReadsTheLinks(t *testing.T) {
 	}
 }
 
-// A `before_merge` result whose commit only a linked repository holds is read through that
-// repository when the results are read, as the record reads it through. A pull request the
-// issue links there that opens at that commit after the record, with no event reaching Dispatch
-// for it, is learned at the next read, and the result stands at its head, which names the linked
-// repository; the issue's own pull request names none. Asked of the issue's own repository, the
-// read would name no pull request for such a commit on any read, and the result would stand at
-// another commit for good.
 func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing.T) {
 	t.Parallel()
 	const pushedCommit = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c"
@@ -158,12 +141,6 @@ func TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository(t *testing
 	}
 }
 
-// A `before_merge` result whose commit a linked repository holds is decided by that repository
-// when it heads none of the pull requests compared with, as its record and its read-through are:
-// the read asked acme/tools for the commit's pull requests and GitHub named none, so the result
-// is at another commit. The issue's own repository, which the App cannot read, has nothing to
-// say about a commit of acme/tools, and read through it the result would stand unknown, with the
-// reason that Dispatch cannot read the repository, for good.
 func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T) {
 	t.Parallel()
 	const oldCommit = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
@@ -192,12 +169,6 @@ func TestABeforeMergeResultAtALinkedCommitIsDecidedByThatRepository(t *testing.T
 	}
 }
 
-// One record reads at most linkedPullRequestReads linked pull requests, so an issue's links,
-// which nothing bounds, cannot spend a GitHub call each on one record. An issue linking an open
-// pull request in each of one repository more than the bound, the last of which holds the
-// commit, has the bound's worth read, one pull request and one commit read of each repository,
-// and the last left unread: the result is refused, the refusal names the repositories it asked
-// and not the one it left, and says how many linked pull requests the bound left unread.
 func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 	t.Parallel()
 	const commit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
@@ -247,15 +218,6 @@ func TestARecordReadsAtMostTheBoundOfLinkedPullRequests(t *testing.T) {
 	}
 }
 
-// A refusal names at most linkedPullRequestReads of the linked pull requests Dispatch could not
-// read, and counts the rest, so the number of links a person writes does not set the size of the
-// refusal's text. An issue linking twelve pull requests of one repository the App is not
-// installed on reads none of them, since GitHub's answer about the first is its answer about every
-// pull request of that repository, and the refusal names the first ten in the order the record
-// meets the links and says two more. The pull requests are numbered from 101, so that order,
-// which the links' text sets, is their numbers' too.
-//
-// The negative control is the list left uncut, which names all twelve.
 // If this test fails because it is brittle, delete it.
 func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *testing.T) {
 	t.Parallel()
@@ -302,18 +264,6 @@ func TestARefusalNamesAtMostTheBoundOfLinkedPullRequestsDispatchCannotRead(t *te
 	}
 }
 
-// A linked pull request of a repository whose name GitHub's naming rule refuses is set aside and
-// named. The issue links a pull request of `acme/.git`, which the links' own pattern takes, since
-// GitHub's names take `.git`, and which refs.SplitGitHubRepo refuses, since the name is empty
-// once a trailing `.git` is trimmed: so Dispatch asks GitHub nothing about it, and the repository
-// counts for nothing, as one Dispatch cannot read does. The commit no repository holds is refused
-// 400 RESULT_COMMIT_UNKNOWN, and the refusal names the repository it set aside and that GitHub's
-// naming rule refuses its name, and does not name it as a repository Dispatch could not read,
-// which a grant of the App would not mend.
-//
-// The negative control is the refusal as linkCannotCount left it, which read the name rule's
-// answer as one about a repository Dispatch cannot read and then kept only such repositories, so
-// the refusal said nothing of the link at all.
 // If this test fails because it is brittle, delete it.
 func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 	t.Parallel()
@@ -348,16 +298,6 @@ func TestARefusalNamesALinkedRepositoryGitHubsNamingRuleRefuses(t *testing.T) {
 	}
 }
 
-// A result's dry run judges a commit of a linked repository as the record does, because the two
-// share one judgement (readResultRequest): a commit only the linked repository holds is taken, a
-// commit no repository holds is refused 400 RESULT_COMMIT_UNKNOWN, a linked read that did not
-// answer is refused 502 GITHUB_UNREADABLE, and a linked repository the App cannot read is named in
-// the refusal. Each dry run answers what the record of the same body then answers, word for word,
-// and stores nothing. A dry run that skipped the linked reads would answer a line where the
-// record refuses, and tell a role its result will be taken when it will not.
-//
-// The negative control is a dry run that asks no repository about the commit: it answers 200 in
-// the three refused rows.
 func TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"

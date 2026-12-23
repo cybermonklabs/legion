@@ -162,11 +162,6 @@ func (f suggestionToDelete) deleteAndFindTheWords(t *testing.T) (model.Comment, 
 	}](t, read).Comment, giving
 }
 
-// Row 1 of the ruling. A browser edit changed some of an insert's words under its mark, an anchor
-// refresh moved the anchor's quote to the words as retyped, and a later browser edit took the
-// words and the mark out of the document. The quote is no longer the suggestion's replace_with, so
-// no fact of the row's text tells it from document text; the kind the create stored says it is an
-// insert's, and the delete empties it.
 func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	fixture := orphanedInsertSuggestion(t, true, false)
@@ -181,10 +176,6 @@ func TestDeletingAnOrphanedInsertSuggestionABrowserRetypedLeavesNoneOfItsWords(t
 	}
 }
 
-// Row 2 of the ruling. A replace suggestion's quote is document text, which stays in the document
-// whatever the delete does, so the delete of one whose mark a browser edit took out keeps it. Its
-// replace_with is the very text it quotes: that is the one replace whose quote the rule for a row
-// with no stored kind empties, so only the stored kind keeps it.
 func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)
@@ -218,10 +209,6 @@ func TestDeletingAnOrphanedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	}
 }
 
-// Row 3 of the ruling. A row made before the create stored the kind holds none, and the delete of
-// its orphaned suggestion takes the rule it had before: the quote goes when it is the suggestion's
-// replace_with, byte for byte, and stays otherwise, as the words of an insert a browser retyped
-// stay, which no fact of such a row tells from document text.
 func TestDeletingAnOrphanedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -252,9 +239,6 @@ func TestDeletingAnOrphanedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *t
 	}
 }
 
-// The create stores the kind of the suggestion's mark - a browser mark's own, and replace for the
-// mark a quote anchor writes - and no answer carries it: every read decodes the column into
-// model.Suggestion, which has no kind, and so does the comment.created event the create wrote.
 func TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -376,13 +360,6 @@ func rejectedSuggestion(t *testing.T, kind string, retyped, legacy bool) suggest
 	return suggestionToDelete{handler: handler, database: database, issueKey: issue.Key, comment: comment, quote: quote}
 }
 
-// Row 1 of the ruling of 16:33Z. A browser edit changed some of an insert's words under its mark,
-// an anchor refresh moved the anchor's quote to the words as retyped, and a reject took the words
-// and the mark out of the document. The quote is no longer the suggestion's replace_with, so only
-// the kind the create stored, which the reject kept, says it is the comment's own words, and the
-// delete empties it: neither the delete's answer, the comment's read, the comment.deleted it
-// stores nor any event of the comment the event log reads, its creation's and its reject's
-// included, gives any of them.
 func TestDeletingARejectedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "insert", true, false)
@@ -397,10 +374,6 @@ func TestDeletingARejectedInsertSuggestionLeavesNoneOfItsWords(t *testing.T) {
 	}
 }
 
-// Row 2 of the ruling of 16:33Z. A replace suggestion's quote is document text, which its reject
-// left in the document, so the delete of a rejected replace keeps it. Its replace_with is the very
-// text it quotes, the one quote the rule for a row with no stored kind empties, so only the kind
-// the reject kept keeps it.
 func TestDeletingARejectedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "replace", false, false)
@@ -429,10 +402,6 @@ func TestDeletingARejectedReplaceSuggestionKeepsItsQuote(t *testing.T) {
 	}
 }
 
-// Row 3 of the ruling of 16:33Z. A row made before the create stored the kind holds none, and the
-// delete of its rejected suggestion takes the rule the delete of an orphaned one takes: the quote
-// goes when it is the suggestion's replace_with, byte for byte, as the words of an insert no
-// browser retyped are.
 func TestDeletingARejectedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *testing.T) {
 	t.Parallel()
 	fixture := rejectedSuggestion(t, "insert", false, true)
@@ -447,11 +416,6 @@ func TestDeletingARejectedSuggestionOfARowWithNoStoredKindComparesItsQuote(t *te
 	}
 }
 
-// An accept and a reject write the suggestion column back as the create wrote it, with the kind
-// it stored, which the delete of a rejected suggestion reads (deleteComment), and no answer of a
-// decided suggestion carries that kind, as no answer of a pending one does
-// (TestASuggestionStoresTheKindOfItsMarkAndNoAnswerCarriesIt): neither the decision's own answer,
-// the read, the comment list nor the stored suggestion.accepted or suggestion.rejected.
 func TestADecidedSuggestionKeepsTheKindOfItsMarkAndNoAnswerCarriesIt(t *testing.T) {
 	t.Parallel()
 	for _, action := range []string{"accept", "reject"} {

@@ -14,19 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A listing summary or a view of an issue admission does not record is older than an issue fact
-// of it the daemon applied only when that fact was applied: an event, or a view intake let
-// through. A reading that decides nothing is no such fact: the periodic turn's re-read of an issue
-// a recorded issue waits on reads Dispatch's last sequence of the issue, and Dispatch raises that
-// sequence for a comment, a document edit, an ask or a claim, none of which reaches admission as
-// an issue fact. So after the turn read the issue at 6 with no issue fact of it applied, a summary
-// or a view at 5 still records it: a listing the consumer has caught up with (the boot's or a
-// recovery's), a summary Reconcile held that the consumer's position releases, and a view of an
-// admission event. Before, the turn's reading raised the sequence each of the three was compared
-// with, so each recorded nothing, and nothing listed the issue again.
-//
-// Control, in the same table: an event at 6 that recorded nothing (its repository unread) holds
-// back each of the three at 5.
 func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-READ"
@@ -87,11 +74,6 @@ func TestOnlyAnAppliedIssueFactHoldsBackAnOlderListingOrView(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// Reconcile answers the key of each summary it found older than an issue fact of its issue the
-// daemon applied, so a recovery keeps that issue in the scope of its next pass, and it finds it so
-// whether or not the consumer has reached its target: a stale summary is answered before it could
-// be held, since release, which would apply a held one later, answers nothing. A summary no older
-// than any applied fact is not answered.
 func TestReconcileAnswersEachSummaryOlderThanAnAppliedFact(t *testing.T) {
 	t.Parallel()
 	const stale, fresh = "LEGION-STALE", "LEGION-FRESH"

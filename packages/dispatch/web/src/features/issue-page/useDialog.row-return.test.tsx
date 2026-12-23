@@ -48,7 +48,7 @@ function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
     return () => document.removeEventListener("keydown", openOnK);
   }, []);
   return (
-    <>
+    <main>
       <div
         {...{ [DIALOG_RETURN_ATTRIBUTE]: marked ? "" : undefined }}
         onBlur={(event) => {
@@ -82,7 +82,7 @@ function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
           }}
         />
       ) : null}
-    </>
+    </main>
   );
 }
 
@@ -134,11 +134,11 @@ test("a dialog closed after its act has gone gives the focus to the act's row", 
   }
 });
 
-test("with no marked ancestor the focus goes to the body, as before", async () => {
+test("with no marked ancestor or preceding control the focus goes to the region's own stop", async () => {
   const { unmount } = await closeAfterTheActWent({ marked: false });
   try {
     expect(
-      document.body,
+      screen.getByRole("main"),
       `the palette's close left the focus on ${document.activeElement?.tagName}`
     ).toHaveFocus();
   } finally {

@@ -127,8 +127,6 @@ func (c *latencyCalls) exact(t *testing.T, keys []string) {
 	}
 }
 
-// A held batch proves concurrency by arrival order rather than a wall-clock speed threshold.
-// Cancellation releases every held fetch and leaves no claims for work never applied.
 func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 	t.Parallel()
 	for _, branch := range []bool{false, true} {

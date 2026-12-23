@@ -33,12 +33,6 @@ func unmergedHeadOf(t *testing.T, rig *waitRig, issue string) (heads []string, c
 	return heads, carried
 }
 
-// The close never closes over a task's passed head that no merged head holds; the issue moves on
-// to a next change whose input is that head, which its architect plans (LEGION 2026-12-18 15:49Z,
-// INFRA-3570; Close.Unmerged.unmerged_starts_change). A root that merged reads its checks, every one
-// passing, and the read names t passed at h1 unmerged: no done is written, the next change starts,
-// carrying one reason of kind unmerged_head at h1, and its notice names t and h1. Its control: the
-// same read with every passed head merged closes the root on its checks.
 func TestTheJudgeStartsTheNextChangeWithTheUnmergedHead(t *testing.T) {
 	t.Parallel()
 	read := func(unmerged []record.UnmergedHead) *waitRig {
@@ -96,11 +90,6 @@ func TestAWithdrawalCannotDiscardAnUnmergedTaskHead(t *testing.T) {
 	notClosedByItself(t, rig, waitRoot)
 }
 
-// The change an unmerged head starts waits for the issue's open runs, as every next change does
-// (Close.Unmerged.unmerged_waits_for_runs): LEGION-208 runs to merging and merges, its retro beside
-// the merge never reports, and a read past the hour names t passed at h1 unmerged. No change starts
-// and nothing closes while the retro's run is open; the retro's report ends it, and the change
-// starts then, carrying h1.
 func TestTheUnmergedHeadsChangeWaitsForOpenRuns(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

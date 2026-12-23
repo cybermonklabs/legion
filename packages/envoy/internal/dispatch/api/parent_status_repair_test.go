@@ -1,12 +1,3 @@
-// parent_status_repair_test.go holds the tests of the start-up repair of rule 1, a closed issue
-// has no open issue below it: at each start, in each project that
-// DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, each closed issue with an open issue below it moves
-// to in_progress, written as a child's reopen writes each closed issue above it
-// (TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress), and the start logs how
-// many it moved. No link changes, no held issue moves, and a second start changes nothing. The
-// tests run it over the chains captured from a deployment on 2026-11-20, stored with neutral keys
-// (testdata/parent-status-repair/chains.jsonl), and over a few rows beside them for the cases the
-// chains lack.
 package api
 
 import (
@@ -222,11 +213,6 @@ func requireLoggedReopened(t *testing.T, records []slog.Record, reopened int) {
 	}
 }
 
-// TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress: at a start that lists both of the
-// fixture's projects, each closed issue with an open issue below it moves to in_progress and holds
-// no closed_at, a closed issue over another closed one over an open one included (ACME-921). No
-// link changes, no held issue moves, no other status moves, and a closed issue with nothing open
-// below it stays closed. The start logs, at INFO, how many issues it reopened.
 func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -236,9 +222,6 @@ func TestTheRepairMovesEachClosedIssueOverAnOpenOneToInProgress(t *testing.T) {
 	requireLoggedReopened(t, records, len(repairMoved))
 }
 
-// TestTheRepairTouchesOnlyTheListedProjects: at a start that lists ACME alone, the repair moves
-// ACME's closed issues over open ones to in_progress and leaves every issue of ZETA as loaded,
-// its closed issues over open children among them.
 func TestTheRepairTouchesOnlyTheListedProjects(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -273,8 +256,6 @@ func TestReopenCommentsDoNotNameIssuesOfAnotherProject(t *testing.T) {
 	checkCrossProject(t, storedComments(t, other.database, parent), child)
 }
 
-// TestASecondStartRepairsNothing: the repair runs at every start, and a start after one that
-// repaired the fixture changes nothing: no row, no event and no comment is written.
 func TestASecondStartRepairsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -285,13 +266,6 @@ func TestASecondStartRepairsNothing(t *testing.T) {
 	assertUnchanged(t, "a second start's repair", repaired, databaseFingerprint(t, rig.database))
 }
 
-// TestTheRepairWritesWhatAReopenWrites: each issue the repair moves gets what a reopen writes: an
-// issue.updated of Dispatch's system actor whose payload holds the fields the daemon's
-// decodeDispatchEvent reads (packages/daemon/internal/intake/decode.go) - the key, status
-// in_progress, the parent kept, and changed status and closed_at - and, where it has a parent, a
-// child.status on that parent from done to in_progress. An ask the issue's close withdrew is open
-// again: here an issue filed and asked on through the routes, closed over its open child while
-// the rule was off.
 func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -374,11 +348,6 @@ func TestTheRepairWritesWhatAReopenWrites(t *testing.T) {
 	}
 }
 
-// TestTwoStartsTogetherRepairEachIssueOnce: two processes start together, each with a store pool
-// of its own on the one database, and both run the repair, which takes no lease. Each start answers
-// no error, and each issue the repair moves gets one issue.updated to in_progress, not one from
-// each process: the reopen's owner locks on the issues above put the two passes' reopens of one
-// chain one after the other, and the second finds the issue open and writes nothing.
 func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -418,9 +387,6 @@ func TestTwoStartsTogetherRepairEachIssueOnce(t *testing.T) {
 	}
 }
 
-// TestTheRepairWaitsForItsSetting: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no
-// project sends no statement through the store, so it reads nothing and writes no row, event or
-// comment.
 func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -439,9 +405,6 @@ func TestTheRepairWaitsForItsSetting(t *testing.T) {
 	rig.requireIssues(t, rig.loaded)
 }
 
-// TestAStartRefusesAProjectNoneHas: a start whose DISPATCH_PARENT_STATUS_RULE_PROJECTS names a
-// project that no row has is refused with an error that names the setting and that key, and
-// writes nothing, the issues of the projects it names beside it included.
 func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -454,8 +417,6 @@ func TestAStartRefusesAProjectNoneHas(t *testing.T) {
 	assertUnchanged(t, "a start refused for a missing project", before, databaseFingerprint(t, rig.database))
 }
 
-// A failed reopen must not stop the pass from repairing unrelated issues or let the server serve
-// with the rule still broken. The trigger fails both ACME-921 and ACME-922's planned reopen.
 func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)
@@ -502,10 +463,6 @@ func TestARepairReportsFailureAfterRepairingItsOtherIssues(t *testing.T) {
 	}
 }
 
-// TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead: the pass reads its candidates once,
-// and another process serves meanwhile, so the last open issue below a candidate can close between
-// that read and the reopen. The reopen reads again under the candidate's owner lock and leaves it
-// closed, writing nothing: no reopen, no event and no comment.
 func TestARepairLeavesAnIssueWhoseOpenIssueClosedSinceItsRead(t *testing.T) {
 	t.Parallel()
 	rig := newRepairRig(t)

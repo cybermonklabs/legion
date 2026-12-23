@@ -19,12 +19,6 @@ func versionSummaries(t *testing.T, read string, body []byte) []string {
 	return summaries
 }
 
-// Every read of a document's versions, made while a version of it is named after an accepted
-// suggestion's body and again after the suggestion's author deletes the suggestion. One
-// suggestion is accepted on an issue's spec and one on a project document, which a second project
-// document cites. Before the delete each read gives the body as the version's name; after it each
-// gives none of the body, and the version under the name an accept gives a suggestion with no
-// body.
 func TestEveryReadOfADocumentsVersionsNamesTheAcceptedVersionAsTheDeleteRenamedIt(t *testing.T) {
 	t.Parallel()
 	_, handler, _ := browserDocumentService(t)

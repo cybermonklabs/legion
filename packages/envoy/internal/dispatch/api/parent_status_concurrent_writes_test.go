@@ -82,9 +82,6 @@ func (c *raceCodes) add(key string) {
 	c.counts[key]++
 }
 
-// TestRuleOneHoldsUnderConcurrentWrites races pairs of writes that could each leave a closed issue
-// of a listed project over an open one, over many fresh trees, and checks rule 1 after each race.
-// ACME is listed and OTHR is not.
 func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

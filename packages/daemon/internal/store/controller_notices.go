@@ -9,29 +9,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PublishedControllerNoticeRetention is how long the daemon keeps a controller notice it
-// published (published_controller_notices): Envoy's stream keeps a
-// message 72 hours (contracts.DeliveryDuplicateWindow, the stream's max age), so no delivery that
-// names a notice's key reaches the controller after its row is gone.
 const PublishedControllerNoticeRetention = 72 * time.Hour
 
-// PublishedNotice is one controller notice as the daemon published it: the issue its outbox row
-// was of, the project key for a notice of no one issue, the payload the publish carried, and the
-// key that payload names, "" for a payload that names none.
 type PublishedNotice struct {
 	Issue   string
 	Payload []byte
 	Key     string
 }
 
-// RetainControllerNotice records notice, the payload the outbox publishes for its controller
-// notice row id of issue, for project, the daemon's Dispatch project key, at at, in a transaction
-// of its own, before the publish, so the controller's read-back of a delivery always finds it. A
-// row the record holds already, an earlier attempt's, takes at and notice as its newest publish's:
-// a row an earlier release published names the key of that release in its payload, and its next
-// publish names the key of this one (record.SendKey), which the read-back compares. The same
-// transaction deletes the project's records published longer than
-// PublishedControllerNoticeRetention before at.
 func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id int64, issue string, notice []byte, at time.Time) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from published_controller_notices where project = $1 and published_at < $2`,
@@ -48,11 +33,6 @@ func RetainControllerNotice(ctx context.Context, pool TxPool, project string, id
 	})
 }
 
-// PublishedControllerNotice is the controller notice the daemon of project published under outbox
-// row id within PublishedControllerNoticeRetention before now, and false where it published none
-// for project's controller: a row of another project's daemon in a store they share, and one past
-// its retention, are none. Whether the key a delivery names is this row's is its caller's to read
-// from the notice's Key, since the key's form is record's, which this package cannot import.
 func PublishedControllerNotice(ctx context.Context, pool TxPool, project string, id int64, now time.Time) (PublishedNotice, bool, error) {
 	type found struct {
 		notice PublishedNotice

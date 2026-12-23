@@ -76,8 +76,6 @@ func TestAStartOfATaskNamesItsBranch(t *testing.T) {
 	})
 }
 
-// A start of an issue with no plan rows names no branch: the issue stands at admitted, as a
-// generation with no plan rows and no task started does (seedAt).
 func TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

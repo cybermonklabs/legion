@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// The columns loop-seed-check reads from Dispatch's markdown-schema tables.
 const loopDispatchTestSchema = `
 create table public.issues (key text primary key);
 create table public.artifacts (id uuid primary key);
@@ -45,8 +44,6 @@ func storeLoopDispatchWrites(t *testing.T, pool *pgxpool.Pool, writes []seedDisp
 	}
 }
 
-// Three proposals and parts; alpha supplies eight comment rows and beta two. Their text budgets
-// are 24,000 and 9,000 bytes. Alpha's three review pages sum to 6,111 bytes and share one index.
 var wantLoopSeedReadback = loopFound{
 	Issues: 3, CommentRows: 10, ThreadBytes: 33_000, Parts: 3, ReviewPages: 3, ReviewPageBytes: 6111, ReviewIndexes: 1,
 }
@@ -88,7 +85,6 @@ func TestLoopSeedCheckLive(t *testing.T) {
 	byPath := loopSeedWritesByPath(t, writes)
 	page := byPath["page.0000.0000"].id
 	root := byPath["thread.0000.000.000000"].id
-	// An unmapped reply puts the part over its margin limit without entering the seed's comment totals.
 	seedTestExec(t, pool, `insert into public.artifact_versions (artifact_id, number, markdown) values ($1, 2, repeat('x', $2))`,
 		page, loopMarkdownCap+1)
 	seedTestExec(t, pool, `insert into public.comments (id, body, reply_to) values (gen_random_uuid(), repeat('y', $2), $1)`,
@@ -115,7 +111,6 @@ func TestLoopSeedCheckLive(t *testing.T) {
 		t.Errorf("the over-cap seed failed %d checks, want 2:\n%s", failed, &report)
 	}
 
-	// Giving the over-size page an over-size margin as well must not count it twice.
 	seedTestExec(t, pool, `insert into public.comments (id, body, anchor) values
 		(gen_random_uuid(), repeat('y', $2), jsonb_build_object('artifact_id', $1::text))`, page, loopMarginCap+1)
 	if got := readLoopSeedDB(t, pool, loopSeedTestID).OverCap; got != 2 {
@@ -232,7 +227,6 @@ func TestLoopSeedExportFromAWrittenSeed(t *testing.T) {
 		}
 	}
 
-	// Read which roots Dispatch was actually asked to resolve, not the planner's status inventory.
 	open, resolved := []string{}, []string{}
 	for i := range 4 {
 		root := byPath[fmt.Sprintf("thread.0000.000.%06d", i)].id
@@ -357,7 +351,6 @@ func TestLoopSeedWriteLiveResume(t *testing.T) {
 	}
 }
 
-// cutLoopSeedIDs stops the first run just after its first thread root commits, before its reply.
 type cutLoopSeedIDs struct {
 	loopIDMap
 	cancel context.CancelFunc
@@ -377,7 +370,6 @@ func (s cutLoopSeedIDs) put(ctx context.Context, kind, path, local string) error
 func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 	pool, dsn := seedTestDB(t)
 	plan := loopSeedDBPlan()
-	// Every thread in this fixture resolves so the expected request keys need no status shuffle.
 	plan.Proposals[0].LiveIDs, plan.Proposals[0].Met = 0, 4
 	wantPaths := []string{
 		"project", "issue.0000", "part.0000.000", "thread.0000.000.000000",
@@ -413,7 +405,7 @@ func TestLoopSeedWriteLiveResumesAPartWrittenProposal(t *testing.T) {
 	if err := w.run(t.Context(), 3); err != nil {
 		t.Fatal(err)
 	}
-	all := loopSeedWritesByPath(t, s.writes()) // Also rejects duplicate writes across the two runs.
+	all := loopSeedWritesByPath(t, s.writes())
 	if len(all) != len(wantPaths) {
 		t.Errorf("the two runs sent %d distinct requests, want %d", len(all), len(wantPaths))
 	}
