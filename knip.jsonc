@@ -134,9 +134,7 @@
       ]
     },
     "packages/pi-shared": {
-      "entry": [
-        "test/attempt-orders-models.ts"
-      ]
+      "entry": ["test/attempt-orders-models.ts"]
     },
     "packages/pi-legion": {
       "entry": [

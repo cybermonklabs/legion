@@ -1,4 +1,4 @@
-import { readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { readlinkSync, realpathSync } from "node:fs";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { untilTrue } from "./row-waits";
 
@@ -26,21 +26,5 @@ export async function untilRunning(pid: number, program: string, end: number): P
       seen = readlinkSync(`/proc/${pid}/exe`);
     } catch {}
     return seen === want || `it runs ${seen || "nothing"}`;
-  });
-}
-
-export async function untilExecDone(pid: number, program: string, end: number): Promise<void> {
-  const want = realpathSync(hostTool(program) ?? program);
-  await untilTrue(`pid ${pid} to finish its exec of ${want}`, end, () => {
-    let exe = "";
-    let environ = 0;
-    try {
-      exe = readlinkSync(`/proc/${pid}/exe`);
-      environ = exe === want ? readFileSync(`/proc/${pid}/environ`).length : 0;
-    } catch {}
-    return (
-      (exe === want && environ > 0) ||
-      `its exe link read ${exe || "nothing"} and its environ ${environ} bytes`
-    );
   });
 }

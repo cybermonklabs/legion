@@ -1,6 +1,6 @@
 # lib/upgrade-row-case.sh and lib/upgrade-row-case.ts
 
-Per-case helpers of [`upgrade-row.sh`](../upgrade-row.md), apart from it so their rows run without a whole run.
+Per-case helpers of [`upgrade-row.sh`](../upgrade-row.md).
 
 `pane_claude_of PROCESSES ISSUE` prints the start record, from the monitor's `processes.jsonl`, of ISSUE's pane's Claude Code, or `null`.
 That is the newest Claude Code of ISSUE whose argv names its session, whose parent is a `legion claude-bridge` of the record, and whose pid is still the process the record started ([`lib/process-tree.sh`](./process-tree.md)'s `proc_start`).
@@ -17,8 +17,3 @@ A failure's words go on stdin, never as an argument, since they can hold whateve
 `lib/upgrade-row-case.ts` reads both for `upgrade-row.ts read`.
 In a case that stopped short, each Send that no quiet came between its post and the stop reads `UNSTAGED`, whatever its own verdict would be, as its time to reach the model, and what the case's later steps would have done with it, never came; a Send a quiet settled keeps its own verdict.
 The case itself reads `UNSTAGED` and holds no result that counts, and the run exits non-zero, so the case runs again, unless the stop is a defect of the upgrade itself, as B3's is where this checkout's bridge does not come back after `--resume` ([`upgrade-row-r2.md`](../upgrade-row-r2.md)).
-
-[`lib/upgrade-row-case.test.ts`](../../lib/upgrade-row-case.test.ts) runs the pick against live and exited processes: a child of the pane's Claude Code that exited and is the newest start that names the session, the same child still alive, a Claude Code under a shell it ran, one under a `legion` process other than `claude-bridge`, and two generations, with the earlier gone and with it still alive.
-It also runs `upgrade-row.ts monitor` over a bridge that a pass reads before its exec, and the pick over what the monitor records of it.
-The empty environment and the empty argv it runs through `notYetExeced` and `firstSight` alone: a live process the run starts shows an empty argv only in the instant of an exec, and an empty environment then or where it was started with none, which names no run and so leaves no record to read.
-It runs the stop against the helpers' own files, and against the rig's own `fail` and EXIT trap, cut from `upgrade-row.sh`, for a case that `fail` stopped and for one a command stopped under `set -e`.
