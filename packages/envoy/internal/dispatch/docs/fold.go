@@ -83,10 +83,10 @@ const foldBufferBytes = 32 << 20
 const foldsAtOnce = store.RoomsPoolSize
 
 type foldLog struct {
-	through persistence.Version
-	rows    int
-	bytes   int64
-	cuts *guardedCuts
+	through        persistence.Version
+	rows           int
+	bytes          int64
+	cuts           *guardedCuts
 	compactionRows []foldedRow
 }
 

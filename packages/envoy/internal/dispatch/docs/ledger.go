@@ -96,15 +96,15 @@ type Ledger struct {
 	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
-	askParts map[string]refs.ItemIndex
-	askBlocks map[string]map[string]model.Ask
-	owedAuthors map[string]map[string]model.Actor
-	askAuthors map[string]map[string]model.Actor
-	restored []string
-	settledAsks map[string]asks.Settled
-	preparation *Preparation
-	settleReads map[string]*asks.HeldAnswerRead
-	partReads   map[string]*refs.ItemIndexRead
+	askParts     map[string]refs.ItemIndex
+	askBlocks    map[string]map[string]model.Ask
+	owedAuthors  map[string]map[string]model.Actor
+	askAuthors   map[string]map[string]model.Actor
+	restored     []string
+	settledAsks  map[string]asks.Settled
+	preparation  *Preparation
+	settleReads  map[string]*asks.HeldAnswerRead
+	partReads    map[string]*refs.ItemIndexRead
 	owners       map[string]artifactOwner
 	lockedOwners map[string]lockedOwner
 	// kept for one release: roll-window-attributes

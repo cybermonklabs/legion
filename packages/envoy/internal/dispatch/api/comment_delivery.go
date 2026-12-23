@@ -823,6 +823,11 @@ const (
 	CommentClaimQueuedApplicationName  = "dispatch-comment-claim-queued" // claimQueuedMention
 )
 
+type mentionKey struct {
+	comment, target string
+	attempt         int
+}
+
 // writeHoldingCommentOwners runs write in a transaction of its own over the attempts named, which
 // commits where write answers commit. Each write of an attempt raises its list's watermark at
 // commit, in a deferred trigger, on the list's one comment_watermarks row (migrations

@@ -262,6 +262,7 @@ go_test(
         "block_index_older_read_test.go",
         "block_index_roll_owner_lock_test.go",
         "block_index_test.go",
+        "block_index_window_xid_test.go",
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
@@ -734,6 +735,20 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_EDIT_REBUILD_REFUSALS),
+        "-test.v",
+    ],
+    deadline = 120,
+    tags = [],
+)
+
+# The window arm's xid test builds without the race detector, which docs_test runs under.
+# keep
+go_test_part(
+    name = "docs_norace_xid_window_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(["TestXidWindowBlockIndexWindowArm"]),
         "-test.v",
     ],
     deadline = 120,

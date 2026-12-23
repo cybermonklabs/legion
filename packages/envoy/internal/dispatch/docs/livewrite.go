@@ -18,34 +18,34 @@ import (
 )
 
 type liveWrite struct {
-	artifactID string
-	state      *roomState
-	ownerClosed bool
-	deletes int64
-	clientID crdt.ClientID
-	fork     *crdt.Doc
-	point    roomPoint
-	forkSeq  uint64
-	forkHold *roomHold
-	cold     bool
-	prepared *preparedDocument
-	rebuilt   bool
-	rebuiltAt int
-	updates   [][]byte
-	renderings []publishedRendering
-	versions []persistence.Version
-	flushed  *RoomFlush
-	shadow *roomShadow
-	tree     *pmdoc.Node
-	markdown string
-	offsets  []pmdoc.BlockOffset
-	forkMarkdown *string
-	forkRead forkReadMark
-	anchorsTree *pmdoc.Node
-	readTree *pmdoc.Node
-	credits    map[string]model.Actor
-	creditedBy map[string]persistence.Version
-	actor      *model.Actor
+	artifactID         string
+	state              *roomState
+	ownerClosed        bool
+	deletes            int64
+	clientID           crdt.ClientID
+	fork               *crdt.Doc
+	point              roomPoint
+	forkSeq            uint64
+	forkHold           *roomHold
+	cold               bool
+	prepared           *preparedDocument
+	rebuilt            bool
+	rebuiltAt          int
+	updates            [][]byte
+	renderings         []publishedRendering
+	versions           []persistence.Version
+	flushed            *RoomFlush
+	shadow             *roomShadow
+	tree               *pmdoc.Node
+	markdown           string
+	offsets            []pmdoc.BlockOffset
+	forkMarkdown       *string
+	forkRead           forkReadMark
+	anchorsTree        *pmdoc.Node
+	readTree           *pmdoc.Node
+	credits            map[string]model.Actor
+	creditedBy         map[string]persistence.Version
+	actor              *model.Actor
 	creditSeq          uint64
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
@@ -366,24 +366,24 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 var ErrPreparationStale = errors.New("docs: the document state prepared before the transaction no longer stands")
 
 type Preparation struct {
-	service *Service
+	service   *Service
 	documents map[string]*preparedDocument
-	order []string
-	ledger *Ledger
-	admitted int64
-	dry bool
+	order     []string
+	ledger    *Ledger
+	admitted  int64
+	dry       bool
 }
 
 type preparedDocument struct {
-	artifactID  string
-	needsStored bool
-	stored      bool
-	doc         *crdt.Doc
-	stamp       DocumentStamp
-	err         error
-	verify      *preparedMark
-	rebuild     *preparedRebuild
-	delta *preparedDelta
+	artifactID        string
+	needsStored       bool
+	stored            bool
+	doc               *crdt.Doc
+	stamp             DocumentStamp
+	err               error
+	verify            *preparedMark
+	rebuild           *preparedRebuild
+	delta             *preparedDelta
 	adopted, keepBase bool
 }
 

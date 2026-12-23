@@ -406,12 +406,12 @@ func stubEmbedCertificate(hosts []string, now time.Time) (tls.Certificate, []byt
 
 type stubEmbedOptions struct {
 	listen, certOut string
-	key string
-	hosts []string
+	key             string
+	hosts           []string
 	throttleControl bool
 	throttleEvery   int
-	queryVectors map[string][]float32
-	lg           *log.Logger
+	queryVectors    map[string][]float32
+	lg              *log.Logger
 }
 
 type stubEmbed struct {

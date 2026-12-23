@@ -78,7 +78,7 @@ func splitStaging(t *testing.T, s *mergebotstore.Store, p *store.Pool) (mergebot
 	g := group(t, p, holdsRepo, day)
 	record(t, s, g)
 	parent := mergebot.Staging{Repo: g.Repo, ID: newID(t), Group: g.ID, BaseSHA: g.BaseSHA, Members: g.Members[:2]}
-	if ok, err := s.StartStaging(t.Context(), parent); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), parent, nil); err != nil || !ok {
 		t.Fatalf("start the split: %t, %v", ok, err)
 	}
 	half := []int{parent.Members[0].Number}
@@ -122,7 +122,7 @@ var holdSites = []holdSite{
 		holdings: []string{thisBuild, earlierBuild},
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			old := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}}
-			if ok, err := s.StartStaging(t.Context(), old); err != nil || !ok {
+			if ok, err := s.StartStaging(t.Context(), old, nil); err != nil || !ok {
 				t.Fatalf("start the staging in flight: %t, %v", ok, err)
 			}
 			end := fmt.Sprintf(`update merge_bot_stagings set verdict = 'leaves', ended_at = now(), ended_mode = 'land' where repo = 'acme/widgets' and id = '%s'`, old.ID)
@@ -133,7 +133,7 @@ var holdSites = []holdSite{
 					earlierBuild: writer("commit", end),
 				},
 				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					ok, err := s.StartStaging(ctx, next)
+					ok, err := s.StartStaging(ctx, next, nil)
 					return answered(ok, err, "the start once the staging in flight ended")
 				},
 				wrote: func(t *testing.T) {
@@ -148,7 +148,7 @@ var holdSites = []holdSite{
 		holdings: []string{thisBuild, earlierBuild},
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			g := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}}
-			if ok, err := s.StartStaging(t.Context(), g); !ok || err != nil {
+			if ok, err := s.StartStaging(t.Context(), g, nil); !ok || err != nil {
 				t.Fatalf("StartStaging = %v, %v", ok, err)
 			}
 			if ok, err := s.RecordStagingBuild(t.Context(), g.Repo, g.ID, "sha", "tree", []string{"c1", "sha"}); !ok || err != nil {
@@ -223,7 +223,7 @@ var holdSites = []holdSite{
 					earlierBuild: writer("rollback", stagingRow(parent.ID)),
 				},
 				call: func(ctx context.Context, s *mergebotstore.Store) error {
-					changed, err := s.ConsumeStagingHalf(ctx, holdsRepo, parent.ID, half)
+					changed, err := s.ConsumeStagingHalf(ctx, holdsRepo, parent.ID, half, nil)
 					return answered(changed, err, "the consumption")
 				},
 				wrote: func(t *testing.T) {
@@ -363,7 +363,7 @@ var holdSites = []holdSite{
 		holdings: []string{thisBuild, earlierBuild},
 		setup: func(t *testing.T, s *mergebotstore.Store, p *store.Pool) holdRun {
 			g := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}}
-			if ok, err := s.StartStaging(t.Context(), g); err != nil || !ok {
+			if ok, err := s.StartStaging(t.Context(), g, nil); err != nil || !ok {
 				t.Fatalf("start the staging: %t, %v", ok, err)
 			}
 			return holdRun{
@@ -448,7 +448,7 @@ func landingInFlight(t *testing.T, s *mergebotstore.Store) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{Repo: holdsRepo, ID: newID(t), Group: newID(t), BaseSHA: "base",
 		Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
-	if ok, err := s.StartStaging(t.Context(), g); err != nil || !ok {
+	if ok, err := s.StartStaging(t.Context(), g, nil); err != nil || !ok {
 		t.Fatalf("start the landing's staging: %t, %v", ok, err)
 	}
 	if ok, err := s.EndStaging(t.Context(), holdsRepo, g.ID, 0, 0, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); err != nil || !ok {

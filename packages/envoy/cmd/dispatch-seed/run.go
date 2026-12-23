@@ -41,8 +41,8 @@ type seedRun struct {
 
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
 
-	issueOwed bool
-	issueSearchOwed bool
+	issueOwed          bool
+	issueSearchOwed    bool
 	documentSearchOwed bool
 
 	subject subjects

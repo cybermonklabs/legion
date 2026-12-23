@@ -51,7 +51,10 @@ _RECIPE_SHARDS = 4
         install = False,
         script = None,
     )
-    for shard in range(1, _RECIPE_SHARDS + 1)
+    for shard in range(
+        1,
+        _RECIPE_SHARDS + 1,
+    )
 ]
 
 exports_files(

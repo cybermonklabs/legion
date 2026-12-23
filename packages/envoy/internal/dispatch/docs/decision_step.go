@@ -86,17 +86,17 @@ import (
 // 1 rolls back that batch, and is logged with its reason and tried again at the next tick.
 // kept for one release: decisions-step
 type DecisionStep struct {
-	database *store.Store
-	commit   string
-	logger   *slog.Logger
+	database  *store.Store
+	commit    string
+	logger    *slog.Logger
 	documents *Service
 	// kept for one release: decisions-step
 	tickStarted time.Time
 	// kept for one release: decisions-step
-	backfillStatus string
-	horizon *events.Horizon
-	marks   []events.Mark
-	backfillUnknown bool
+	backfillStatus   string
+	horizon          *events.Horizon
+	marks            []events.Mark
+	backfillUnknown  bool
 	recount          bool
 	countedThrough   int64
 	countedIndexOwed bool

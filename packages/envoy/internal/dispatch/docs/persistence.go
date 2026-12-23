@@ -30,23 +30,23 @@ type PgVersioned struct {
 	locks                map[string]*roomLock
 	afterAppendCommit    func(room string, version persistence.Version)
 	beforeAppendRollback func(room string, conn *pgxpool.Conn)
-	beforeAppendUnlock func(room string, conn *pgxpool.Conn)
-	afterAppendRelease func(room string)
-	storedHistoryHeld func(room string)
+	beforeAppendUnlock   func(room string, conn *pgxpool.Conn)
+	afterAppendRelease   func(room string)
+	storedHistoryHeld    func(room string)
 	beforeGuardMoveBatch func(room string) error
-	processID string
-	unfoldableMu sync.Mutex
-	unfoldable   map[string]rowVersion
+	processID            string
+	unfoldableMu         sync.Mutex
+	unfoldable           map[string]rowVersion
 	duringCompactionFold func(room string)
-	beforeFold func(room string)
-	waitingForFoldSlot func(room string)
-	foldBufferLimit int64
-	foldSpoolDir string
-	foldSlots chan struct{}
-	maxPendingItems int
-	closeMargin time.Duration
-	logger *slog.Logger
-	noteStored atomic.Pointer[func(room string, head int64)]
+	beforeFold           func(room string)
+	waitingForFoldSlot   func(room string)
+	foldBufferLimit      int64
+	foldSpoolDir         string
+	foldSlots            chan struct{}
+	maxPendingItems      int
+	closeMargin          time.Duration
+	logger               *slog.Logger
+	noteStored           atomic.Pointer[func(room string, head int64)]
 }
 
 func (p *PgVersioned) pgVersioned() *PgVersioned {

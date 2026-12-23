@@ -82,10 +82,10 @@ type StoredOrderReport struct {
 	Base                                                int64
 	UpdatesChecked, UpdatesSkipped                      int
 	VersionsChecked, VersionsSkipped, VersionsCompacted int
-	UpdatesAwaitingPredecessor int
-	Refused string
-	GuardMovesPending []int64
-	Mismatches        []StoredOrderMismatch
+	UpdatesAwaitingPredecessor                          int
+	Refused                                             string
+	GuardMovesPending                                   []int64
+	Mismatches                                          []StoredOrderMismatch
 }
 
 // Clean reports a document whose stored history replays: something checked, and no row

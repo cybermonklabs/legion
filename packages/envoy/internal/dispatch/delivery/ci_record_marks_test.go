@@ -52,8 +52,8 @@ type recordWatchRig struct {
 	conn     *natsgo.Conn
 	attaches atomic.Int64
 	barriers atomic.Uint64
-	between atomic.Pointer[func()]
-	logs func() []map[string]any
+	between  atomic.Pointer[func()]
+	logs     func() []map[string]any
 }
 
 func newRecordWatchRig(t *testing.T, url string) *recordWatchRig {

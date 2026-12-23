@@ -73,18 +73,18 @@ type Deps struct {
 	MaxLiveRooms          int
 	MaxDocConnections     int
 	DeferBlockIndexBlocks int
-	TestHooks bool
-	TestBootID string
-	EditNoticeQuiet time.Duration
+	TestHooks             bool
+	TestBootID            string
+	EditNoticeQuiet       time.Duration
 	ShutdownDrainDeadline clock.Deadline
-	PeerWriteDeadline clock.Deadline
-	CloseFrameDeadline clock.Deadline
-	RoomQueryDeadline clock.Deadline
-	Clock clock.Clock
-	BuildCommit string
-	RoomIdleTimeout time.Duration
-	CloseMargin time.Duration
-	Logger *slog.Logger
+	PeerWriteDeadline     clock.Deadline
+	CloseFrameDeadline    clock.Deadline
+	RoomQueryDeadline     clock.Deadline
+	Clock                 clock.Clock
+	BuildCommit           string
+	RoomIdleTimeout       time.Duration
+	CloseMargin           time.Duration
+	Logger                *slog.Logger
 	// kept for one release: decisions-step
 	NoCompactionQueue bool
 }
@@ -139,40 +139,40 @@ type VersionedStore interface {
 
 // Service owns live Yjs documents and their durable Dispatch versions.
 type Service struct {
-	srv         *roomServer
-	store       *store.Store
-	persistence VersionedStore
-	events      *events.Broker
-	identity    identity.Identity
-	origins     text.Origins
-	formGate          atomic.Pointer[FormGate]
-	settle            time.Duration
-	markWait          time.Duration
-	unrecordedMarkTTL time.Duration
-	editNoticeQuiet time.Duration
-	shutdownDrain clock.Deadline
-	clock clock.Clock
-	excerptClock clock.Clock
-	buildCommit string
-	markingRule int
-	blockIndexBound int
-	horizonOnce  sync.Once
-	eventHorizon *events.Horizon
-	objectPassFinished atomic.Int64
-	maxPendingItems int
-	afterEditNoticeIDs func(ids []string)
-	afterEditNoticeRead func(artifactID string)
-	rooms               sync.Map
-	shutdownRooms       sync.Map
-	nextConnection      atomic.Uint64
-	stopping            atomic.Bool
-	quiescing atomic.Bool
-	afterSettleWarm func(room string)
-	afterSettleLock func(room string)
-	afterSettleTransaction func(room string)
-	ciOKBaselineRead string
-	beforeAwarenessWatch func(room string, aw *awareness.Awareness)
-	beforeAwarenessRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	srv                         *roomServer
+	store                       *store.Store
+	persistence                 VersionedStore
+	events                      *events.Broker
+	identity                    identity.Identity
+	origins                     text.Origins
+	formGate                    atomic.Pointer[FormGate]
+	settle                      time.Duration
+	markWait                    time.Duration
+	unrecordedMarkTTL           time.Duration
+	editNoticeQuiet             time.Duration
+	shutdownDrain               clock.Deadline
+	clock                       clock.Clock
+	excerptClock                clock.Clock
+	buildCommit                 string
+	markingRule                 int
+	blockIndexBound             int
+	horizonOnce                 sync.Once
+	eventHorizon                *events.Horizon
+	objectPassFinished          atomic.Int64
+	maxPendingItems             int
+	afterEditNoticeIDs          func(ids []string)
+	afterEditNoticeRead         func(artifactID string)
+	rooms                       sync.Map
+	shutdownRooms               sync.Map
+	nextConnection              atomic.Uint64
+	stopping                    atomic.Bool
+	quiescing                   atomic.Bool
+	afterSettleWarm             func(room string)
+	afterSettleLock             func(room string)
+	afterSettleTransaction      func(room string)
+	ciOKBaselineRead            string
+	beforeAwarenessWatch        func(room string, aw *awareness.Awareness)
+	beforeAwarenessRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
 	beforeAwarenessAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
 	beforeAwarenessResolve      func(room string, batch map[uint64]awarenessEntry)
 	beforeSettleStart           func(room string)
@@ -230,17 +230,17 @@ type Service struct {
 	settles                     duty.Work
 	evictions                   duty.Work
 	refusals                    duty.Work
-	guardMoves duty.Work
-	guardMovesMu sync.Mutex
-	roomMoves map[string][]guardMoveFind
-	moveQueue []string
-	movers int
-	supersededDeletes duty.Work
-	supersededMu sync.Mutex
-	supersededRunning bool
-	supersededAgain bool
-	supersededBatchBytes int64
-	holdSupersededDeletes bool
+	guardMoves                  duty.Work
+	guardMovesMu                sync.Mutex
+	roomMoves                   map[string][]guardMoveFind
+	moveQueue                   []string
+	movers                      int
+	supersededDeletes           duty.Work
+	supersededMu                sync.Mutex
+	supersededRunning           bool
+	supersededAgain             bool
+	supersededBatchBytes        int64
+	holdSupersededDeletes       bool
 	pageApplies                 sync.Map
 	pageCheckJudged             func(crdt.InsertedItem)
 	beforePeerApply             func(room string)
@@ -278,7 +278,7 @@ type Service struct {
 	settlementWakeups           atomic.Uint64
 	warmingAppends              atomic.Bool
 	hooks                       *testHooks
-	testBoot string
+	testBoot                    string
 	compactions                 *compactionQueue
 	processID                   string
 	roomSyncSender              *roomSyncSender

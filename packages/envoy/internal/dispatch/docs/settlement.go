@@ -28,36 +28,36 @@ const (
 )
 
 type settlement struct {
-	service    *Service
-	room       string
-	state      *roomState
-	doc        *crdt.Doc
-	generation uint64
-	stoppedShort func(error) settleOutcome
-	cursor *roomCursor
-	ledger *Ledger
-	tx     pgx.Tx
-	copies      string
-	needsCopies bool
-	needsCarry bool
-	lists      []store.Owner
-	needsLists bool
-	needsCatchUp bool
-	readCursor   int64
-	owner        artifactOwner
-	latest       latestVersionRow
-	issueClosed bool
-	first     settlementRead
-	read      *pmdoc.Node
-	markdown  string
-	offsets   []pmdoc.BlockOffset
-	renderErr error
-	credit    settlementVersionCredit
-	slots   []*suppressSlot
-	updates [][]byte
-	stamp   []byte
-	renamed []stampedAsk
-	carried map[string]model.Actor
+	service        *Service
+	room           string
+	state          *roomState
+	doc            *crdt.Doc
+	generation     uint64
+	stoppedShort   func(error) settleOutcome
+	cursor         *roomCursor
+	ledger         *Ledger
+	tx             pgx.Tx
+	copies         string
+	needsCopies    bool
+	needsCarry     bool
+	lists          []store.Owner
+	needsLists     bool
+	needsCatchUp   bool
+	readCursor     int64
+	owner          artifactOwner
+	latest         latestVersionRow
+	issueClosed    bool
+	first          settlementRead
+	read           *pmdoc.Node
+	markdown       string
+	offsets        []pmdoc.BlockOffset
+	renderErr      error
+	credit         settlementVersionCredit
+	slots          []*suppressSlot
+	updates        [][]byte
+	stamp          []byte
+	renamed        []stampedAsk
+	carried        map[string]model.Actor
 	reconciled     *pmdoc.Node
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation

@@ -236,7 +236,7 @@ type Options struct {
 	EmbeddingModel   string
 	Migrate          bool
 	Out              io.Writer
-	InboxReader string
+	InboxReader      string
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
