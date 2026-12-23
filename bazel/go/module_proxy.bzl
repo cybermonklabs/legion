@@ -12,12 +12,13 @@ its inputs, so a leg whose go.sum files match an earlier run's reads the tree fr
 cache, and only where a test that holds it runs.
 
 The action copies the srcs (go.work, go.work.sum, each go.mod and go.sum) into a scratch tree at
-their paths in their own repository and runs module-proxy.sh over it, this repository's one Go
+their workspace paths and runs module-proxy.sh over it, this repository's one Go
 module downloader, which dispatch_release_source (packages/envoy/scripts/defs.bzl) runs over a
 release commit's tree as well. It runs, with the SDK rules_go selects for go.work, `go mod download`
-in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod: the modules
-a build of the workspace reads, and those a build of one module alone reads. go verifies every module
-zip and go.mod it downloads against the go.sum entries of those files, or against sum.golang.org
+in workspace mode at the root and, with GOWORK=off, in each directory holding a go.mod (in a release
+commit's tree, each module go.work uses): the modules a build of the workspace reads, and those a
+build of one module alone reads. go verifies every module zip and go.mod it downloads against the
+go.sum entries of those files, or against sum.golang.org
 where they hold none; the downloader takes the sums as the tree held them before the download,
 fails where the download changed a go.mod, go.work or sums file, and fails where a module zip it
 kept has no `h1:` line of its module and version in them (go in module mode verifies such a zip
@@ -33,7 +34,8 @@ With mode = "sums", the downloader fetches each module version the srcs' go.sum 
 files name, rather than what `go mod download` of their go.mod files fetches: the zip and go.mod of
 each version a line pins with h1:, and the go.mod alone of each other. Its srcs are the files that
 name the versions a move map's module_merge can read in its go mod tidy
-(tools/moves/registry/inputs.bzl).
+(tools/moves/registry/inputs.bzl), and may be files of another repository, which go at their paths
+in that repository.
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
@@ -72,9 +74,11 @@ def _go_module_proxy_impl(ctx):
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
 
-        # A file of another repository (dispatch-readme-guard's revisions.bzl names one revision's
-        # go.mod and go.sum) goes at its path in that repository, as a main repository file does.
+        # Sums mode reads only the sums, so a src's path does not matter: @registry_inputs writes
+        # the go.sum files a move map's fold can read in its own repository.
         root = src.owner.workspace_root
+        if root and ctx.attr.mode != "sums":
+            fail("go_module_proxy %s: %s is not a file in the main repository" % (ctx.label, src.owner))
         args.add("%s=%s" % (src.path, src.path[len(root) + 1:] if root else src.short_path))
     ctx.actions.run_shell(
         command = _SCRIPT,

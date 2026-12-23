@@ -97,12 +97,14 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
+A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
-A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`.
+A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
-`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity, excluding the mailbox stream incarnation.
-Two predecessor mailboxes at one sequence therefore remain distinct, while a repeated report retains its identity.
+`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
+A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
@@ -166,6 +168,31 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 | A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
+| A watched pull request's Event Streams event, and cipher's `read` and `unwatched` of it | `notifications.github.{owner}.{repo}.stream.{number}.{type}` |
+
+### GitHub's body on the envelope
+
+With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
+non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
+`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
+every mention copy among them, beside the capped `payload`:
+
+- `github_event`: the delivery's `X-GitHub-Event`;
+- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
+- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
+  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
+  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
+  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
+  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
+  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
+  group's head ref), and
+  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
+  `payload`.
+
+The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
+copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
+refuses a body of another repository or number than its subject's; an envelope with neither
+field comes from a listener with the bodies off, and its reader reads `payload`.
 
 ### Subscription granularity
 
@@ -173,14 +200,17 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 |------|-------------|
 | All events for PR #42 | `notifications.github.acme.widgets.pr.42`, `notifications.github.acme.widgets.pr.42.>` |
 | All PR events in repo | `notifications.github.acme.widgets.pr.>` |
-| Every kind in repo but `ci` | `notifications.github.acme.widgets.>` |
+| Every kind in repo but `ci` and `stream` | `notifications.github.acme.widgets.>` |
 | CI copies in repo | `notifications.github.acme.widgets.ci.>` |
+| Event Streams events in repo | `notifications.github.acme.widgets.stream.>` |
 | Exact resource topic | `notifications.github.acme.widgets.pr.42` |
 
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
-A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
-A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
+A session's topic reaches `ci` or `stream` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
+A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
+The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
+Dispatch's narrowed intake filters exclude both kinds.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
@@ -239,6 +269,16 @@ A `neutral` run is not skipped here: a check whose latest run is `neutral` has n
 `check_runs`, the groups and `failing_checks` are the same with the field and without it.
 The field is left out when no check has such a run; `fixtures/checks-settlement/failed-run-under-skipped-run.json` holds a settlement with it.
 A consumer of an earlier release ignores the field and decides as before, and a listener of an earlier release sends it for no check.
+
+The payload's `check_runs_by_app` names the newest run of each check name by each App that the listener's record holds, as `{name, id, conclusion, app_id}`, sorted by name and then by `app_id`.
+A base branch's rules can require a check from one App alone (`integration_id`).
+When a newer run from another App takes its place in `check_runs`, a consumer that judges the rule reads the required App's run in `check_runs_by_app`.
+The field is left out when it would contain only the runs already in `check_runs`.
+In that case, a consumer reads `check_runs` as each App's newest run.
+`check_runs` still names each check once, by its newest run; the Legion daemon rejects duplicate names there.
+`check_runs`, the groups and `failing_checks` are unchanged by this field.
+`fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
+Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.
