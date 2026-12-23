@@ -4,16 +4,41 @@ namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 
-private inductive SentFailure : TimedFleet.Event → SessionId → (Nat → StartResult) → Prop where
-  | timeout (id : SessionId) : SentFailure (.timeout id) id .timedOut
-  | refused (id : SessionId) : SentFailure (.runtimeRefused id) id .runtimeRefused
+private inductive TimedEnd : TimedFleet.Event → SessionId → (Nat → StartResult) → Prop where
+  | timeout (id : SessionId) : TimedEnd (.timeout id) id .timedOut
+  | refused (id : SessionId) : TimedEnd (.runtimeRefused id) id .runtimeRefused
+  | retired (id : SessionId) : TimedEnd (.retire id) id .obsolete
+
+private def EndedAt (s t : TimedFleet.State) (owner : Part) (id : Nat) (result : Nat → StartResult) : Prop :=
+  owner = .daemon ∧ t.results id = some (result s.now) ∧
+    ∀ ticket, s.pending id ticket →
+      (NativeDuties.world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩
+
+private theorem explicitEndWritesAttempt {s t : Fleet.State} {id : Nat} {ticket : StartClock}
+    (edge : Fleet.Step s .daemon (.engine (.engine (.attemptEnded id))) t)
+    (pending : s.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩) :
+    t.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+  cases edge
+  cases ‹V7.Step _ _ _ _›
+  cases ‹Move _ _ _ _›
+  expose_names
+  have same := Option.some.inj (current.symm.trans pending)
+  subst a
+  simp [put]
 
 private theorem sentFailureLifts {s t : TimedFleet.State} {owner event id result}
-    (label : SentFailure event id result) (edge : TimedFleet.Step s owner event t) :
-    owner = .daemon ∧ t.results id = some (result s.now) := by
-  cases label <;> cases edge <;> exact ⟨rfl, by simp [put]⟩
+    (label : TimedEnd event id result) (edge : TimedFleet.Step s owner event t) : EndedAt s t owner id result := by
+  cases label <;> cases edge <;> refine ⟨rfl, by simp [put], ?_⟩
+  all_goals
+    expose_names
+    intro exactTicket supplied
+    have same := Option.some.inj (pending.1.symm.trans supplied.1)
+    subst exactTicket
+    first
+    | exact explicitEndWritesAttempt move pending.2.2
+    | simp [NativeDuties.world, TimedFleet.State.afterFailure, put]
 
-private theorem sentFailureRoutes {e : RuleRunner.Event} {event id result} (label : SentFailure event id result)
+private theorem sentFailureRoutes {e : RuleRunner.Event} {event id result} (label : TimedEnd event id result)
     (seen : timedEvent e = some event) : e = .fleet event ∨ e = .gap (.fleet event) := by
   cases e <;> try contradiction
   case fleet action => exact Or.inl (congrArg RuleRunner.Event.fleet (Option.some.inj seen))
@@ -31,9 +56,8 @@ private theorem sentFailureRoutes {e : RuleRunner.Event} {event id result} (labe
     cases label <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
 
 private theorem sentFailureRecords {s t : RuleRunner.State} {owner e event id result}
-    (label : SentFailure event id result) (seen : timedEvent e = some event)
-    (edge : RuleRunner.Step Original s owner e t) :
-    owner = .daemon ∧ t.fleet.results id = some (result s.fleet.now) := by
+    (label : TimedEnd event id result) (seen : timedEvent e = some event)
+    (edge : RuleRunner.Step Original s owner e t) : EndedAt s.fleet t.fleet owner id result := by
   rcases sentFailureRoutes label seen with rfl | rfl
   · cases edge with
     | fleet => exact sentFailureLifts label (Audit.originalStep (by assumption))
@@ -52,8 +76,8 @@ private theorem sentFailureRecords {s t : RuleRunner.State} {owner e event id re
     | gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem observedSentFailure (r : Runner Original) (n : Nat) {event id result}
-    (label : SentFailure event id result) (seen : Seen r n event) :
-    r.owner n = .daemon ∧ (timed (r.state (n + 1))).results id = some (result (timed (r.state n)).now) := by
+    (label : TimedEnd event id result) (seen : Seen r n event) :
+    EndedAt (timed (r.state n)) (timed (r.state (n + 1))) (r.owner n) id result := by
   change timedEvent (r.event n) = some event at seen
   have actual := r.nativeStepAt n _ rfl (by intro sender impossible; rw [impossible] at seen; cases seen)
   have original : r.policy n = Original := by simp [Runner.policy]
@@ -67,7 +91,8 @@ theorem selectedWakeFailureRecordsResult (r : Runner Original) (n id : Nat) :
       (timed (r.state (n + 1))).results id = some (.timedOut (timed (r.state n)).now)) ∧
     (Seen r n (.runtimeRefused id) → r.owner n = .daemon ∧
       (timed (r.state (n + 1))).results id = some (.runtimeRefused (timed (r.state n)).now)) :=
-  ⟨observedSentFailure r n (.timeout id), observedSentFailure r n (.refused id)⟩
+  ⟨fun seen => let h := observedSentFailure r n (.timeout id) seen; ⟨h.1, h.2.1⟩,
+    fun seen => let h := observedSentFailure r n (.refused id) seen; ⟨h.1, h.2.1⟩⟩
 
 /-- At the settlement cut, no branch leaves this exact ticket pending.
 The public settlement report therefore names a real exit edge, not a
@@ -105,6 +130,116 @@ theorem pendingWakeSettlesKeepingAnswer (r : Runner Original) (input : InputTrac
   exact ⟨k, after, still, settled, settledStartHasExactExit r input k id ticket still settled,
     wakeAnswerDebtAtSettlement r n k owed ask key record after source stored⟩
 
+/-- The four ended ticket labels in `WakePendingClockSettlement`, without
+the continuation of the still-open answer. -/
+def ObservedEndedTicket {rules : Rules} (r : Runner rules) (k id : Nat) (ticket : StartClock) : Prop :=
+  let before := r.state k
+  let after := r.state (k + 1)
+  r.owner k = .daemon ∧ (timed after).starts id = some ticket ∧
+  (world after).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+  ((r.event k = .queueExpired id ∧ (timed before).sent id = none ∧
+    (timed after).results id = some (.queueExpired (timed before).now)) ∨
+   (Seen r k (.timeout id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.timedOut (timed before).now)) ∨
+   (Seen r k (.runtimeRefused id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.runtimeRefused (timed before).now)) ∨
+   ((Seen r k (.retire id) ∨ r.event k = .retireOlder id ∨
+     r.event k = .drain (.cancelStart ticket.key.issue id) ∨
+       ∃ stop, r.event k = .applyStop stop ∧
+         NativeTiming.retires ((r.policy k).stopFromView before stop) ⟨ticket.key, ticket.role, .pending⟩) ∧
+    (timed after).results id = some (.obsolete (timed before).now)))
+
+private theorem actualQueueExpiry {s t : RuleRunner.State} {p id ticket}
+    (edge : RuleRunner.Step Original s p (.queueExpired id) t) (pending : s.fleet.pending id ticket) :
+    s.fleet.sent id = none ∧ EndedAt s.fleet t.fleet p id .queueExpired := by
+  cases edge
+  expose_names
+  exact ⟨by assumption, rfl, by simp [NativeTiming.expireQueue, put], fun _ supplied => by
+    have same := Option.some.inj (pending.1.symm.trans supplied.1)
+    subst_vars
+    simp [NativeDuties.world, NativeTiming.expireQueue, TimedFleet.State.afterFailure, put]⟩
+
+private theorem timeoutAtSettlementWasSent (r : Runner Original) (input : InputTrace) (k id : Nat) (ticket : StartClock)
+    (label : Seen r k (.timeout id)) (settled : StartSettled r (project r input) k id ticket) :
+    (timed (r.state k)).sent id = some () := by
+  have outcome := (observedSentFailure r k (.timeout id) label).2.1
+  change timedEvent (r.event k) = some (.timeout id) at label
+  rcases settled with ⟨connected, _⟩ | ⟨disposition, notSent⟩ | ⟨_, _, failed | refused⟩
+  · cases label.symm.trans connected
+  · rcases disposition with sent | ⟨_, obsolete⟩ | ⟨_, _, _, expired, _⟩
+    · exact (notSent sent).elim
+    · cases outcome.symm.trans obsolete
+    · have e := ((projectedQueueExpiry r input k id).mp expired).1
+      rw [e] at label
+      cases label
+  · exact failed.2.1
+  · cases label.symm.trans refused.1
+
+/-- Exactly the connected edge or one of the four ended result writers
+settles the pending ticket. No runtime or drain success is inferred here. -/
+theorem settledWakeTicketRecorded (r : Runner Original) (input : InputTrace) (k id : Nat) (ticket : StartClock)
+    (pending : (timed (r.state k)).pending id ticket)
+    (settled : StartSettled r (project r input) k id ticket) :
+    Seen r k (.connected id) ∨ ObservedEndedTicket r k id ticket := by
+  have still := R9A.startTicketPersists r k id ticket pending.1 (k + 1) (Nat.le_succ _)
+  have pin : r.policy k = Original := by simp [Runner.policy]
+  rcases settledStartHasExactExit r input k id ticket pending settled with ⟨_, seen, timedExit⟩ |
+    expiry | older | ⟨stop, stopEvent, retires⟩ | ⟨issue, cancelled⟩
+  · rcases timedExit with rfl | rfl | rfl | rfl
+    · exact Or.inl seen
+    · have facts := observedSentFailure r k (.timeout id) seen
+      exact Or.inr ⟨facts.1, still, facts.2.2 ticket pending,
+        Or.inr (Or.inl ⟨seen, timeoutAtSettlementWasSent r input k id ticket seen settled, facts.2.1⟩)⟩
+    · have facts := observedSentFailure r k (.refused id) seen
+      exact Or.inr ⟨facts.1, still, facts.2.2 ticket pending,
+        Or.inr (Or.inr (Or.inl ⟨seen, R9A.runtimeRefusalWasSent r k id seen, facts.2.1⟩))⟩
+    · have facts := observedSentFailure r k (.retired id) seen
+      exact Or.inr ⟨facts.1, still, facts.2.2 ticket pending, Or.inr (Or.inr (Or.inr ⟨Or.inl seen, facts.2.1⟩))⟩
+  · have edge := r.nativeStepAt k _ expiry (by intro a bad; cases bad)
+    rw [pin] at edge
+    obtain ⟨unsent, who, result, ended⟩ := actualQueueExpiry edge pending
+    exact Or.inr ⟨who, still, ended ticket pending, Or.inl ⟨expiry, unsent, result⟩⟩
+  · have edge := r.nativeStepAt k _ older (by intro a bad; cases bad)
+    obtain ⟨who, attempt, row, known, _, _, _, after⟩ := edge.retireOlderEffect
+    have same := Option.some.inj (known.symm.trans pending.2.2)
+    subst attempt
+    obtain ⟨ended, result, _⟩ := NativeTiming.retireOlderExactly (timed (r.state k)) id ⟨ticket.key, ticket.role, .pending⟩
+    have terminal : (world (r.state (k + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+      change (NativeDuties.world (r.state (k + 1)).fleet).daemon.attempts id = _
+      rw [after]; exact ended
+    have clock : (timed (r.state (k + 1))).results id = some (.obsolete (timed (r.state k)).now) := by
+      change (r.state (k + 1)).fleet.results id = _
+      rw [after]; exact result
+    exact Or.inr ⟨who, still, terminal, Or.inr (Or.inr (Or.inr ⟨Or.inr (Or.inl older), clock⟩))⟩
+  · have edge := r.nativeStepAt k _ stopEvent (by intro a bad; cases bad)
+    rw [pin] at edge
+    obtain ⟨who, _, after, _⟩ := edge.appliesStopReceipt
+    have terminal : (world (r.state (k + 1))).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
+      change (NativeDuties.world (r.state (k + 1)).fleet).daemon.attempts id = _
+      rw [after]
+      simpa only [ite_eq_left retires] using NativeTiming.applyStopExactly (timed (r.state k)) stop id _ pending.2.2
+    have clock : (timed (r.state (k + 1))).results id = some (.obsolete (timed (r.state k)).now) := by
+      change (r.state (k + 1)).fleet.results id = _
+      rw [after]; simp [NativeTiming.applyStop, pending.2.2, retires]
+    have observed : NativeTiming.retires ((r.policy k).stopFromView (r.state k) stop) ⟨ticket.key, ticket.role, .pending⟩ := by
+      rw [pin]; exact retires
+    exact Or.inr ⟨who, still, terminal, Or.inr (Or.inr (Or.inr ⟨Or.inr (Or.inr (Or.inr ⟨stop, stopEvent, observed⟩)), clock⟩))⟩
+  · have edge := r.nativeStepAt k _ cancelled (by intro a bad; cases bad)
+    have facts {s t : RuleRunner.State} {p} (move : RuleRunner.Step (r.policy k) s p (.drain (.cancelStart issue id)) t)
+        (queued : s.fleet.pending id ticket) : ticket.key.issue = issue ∧ EndedAt s.fleet t.fleet p id .obsolete := by
+      cases move
+      obtain ⟨who, _, _, _, actual, result, _⟩ := (‹NativeDrain.Step _ _ _ _ _ _›).cancelledStartExactly
+      obtain ⟨actual, before, belongs, _, ended⟩ := actual
+      have same := Option.some.inj (before.1.symm.trans queued.1)
+      subst actual
+      exact ⟨belongs, who, result, fun another stored => by
+        cases Option.some.inj (stored.1.symm.trans queued.1)
+        exact ended⟩
+    obtain ⟨belongs, who, result, ended⟩ := facts edge pending
+    exact Or.inr ⟨who, still, ended ticket pending, Or.inr (Or.inr (Or.inr
+      ⟨Or.inr (Or.inr (Or.inl (belongs.symm ▸ cancelled))), result⟩))⟩
+
+#print axioms settledWakeTicketRecorded
 #print axioms pendingWakeSettlesKeepingAnswer
 #print axioms settledStartHasExactExit
 #print axioms selectedWakeFailureRecordsResult

@@ -189,8 +189,10 @@ private theorem acceptedSlotAt {s t : RuleRunner.State} {p e i} (edge : RuleRunn
     rw [configured] at guard
     exact guard
 
-theorem sameCurrentAcross (r : Runner Original) (n m : Nat) (key : EscalationKey)
-    (start : (timed (r.state n)).current key) (finish : (timed (r.state m)).current key) :
+theorem currentAcrossSameRun (r : Runner Original) (n m : Nat) (key : EscalationKey)
+    (start : (timed (r.state n)).current key) (rowAtEnd : Issue)
+    (currentFound : (world (r.state m)).dispatch.issues key.issue = some rowAtEnd)
+    (keyAtEnd : key = rowAtEnd.key key.issue) :
     ∀ k, n ≤ k → k ≤ m → (timed (r.state k)).current key := by
   intro k lower
   obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le lower
@@ -204,14 +206,21 @@ theorem sameCurrentAcross (r : Runner Original) (n m : Nat) (key : EscalationKey
     · exact still
     · obtain ⟨last, lastFound, monotone⟩ :=
         Outbox.issueRunEpochAdvances r (n + d + 1) key.issue row found m upper
-      obtain ⟨current, currentFound, keyAtEnd, _⟩ := finish
       have same := Option.some.inj (lastFound.symm.trans currentFound)
-      subst current
+      subst rowAtEnd
       have epoch : key.epoch = (last.key key.issue).epoch := congrArg EscalationKey.epoch keyAtEnd
       change row.row.basis.epoch ≤ last.row.basis.epoch at monotone
       change key.epoch < row.row.basis.epoch at advanced
       change key.epoch = last.row.basis.epoch at epoch
       omega
+
+theorem sameCurrentAcross (r : Runner Original) (n m : Nat) (key : EscalationKey)
+    (start : (timed (r.state n)).current key) (finish : (timed (r.state m)).current key) :
+    ∀ k, n ≤ k → k ≤ m → (timed (r.state k)).current key := by
+  obtain ⟨row, known, belongs, _⟩ := finish
+  exact currentAcrossSameRun r n m key start row known belongs
+
+#print axioms currentAcrossSameRun
 
 /-- The current durable wait keeps a real admitted slot. Its writer
 authorizes that slot, and no later stop/resume can revive the same run key. -/

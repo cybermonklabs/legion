@@ -54,11 +54,11 @@ private theorem pendingExitIsNotLaunch {r : Runner Original} {n id : Nat} {ticke
   change (timedEvent (r.event n) ≠ some (.start key other)) ∧
     (timedEvent (r.event n) ≠ some (.worker key other))
   rcases exit with ⟨_, seen, h⟩ | expiry | retire | ⟨stop, applied, _⟩ | ⟨issue, cancellation⟩
-  · rcases h with rfl | rfl | rfl | rfl <;> rw [seen] <;> exact ⟨by intro e; cases e, by intro e; cases e⟩
-  · rw [expiry]; exact ⟨by intro e; cases e, by intro e; cases e⟩
-  · rw [retire]; exact ⟨by intro e; cases e, by intro e; cases e⟩
-  · rw [applied]; exact ⟨by intro e; cases e, by intro e; cases e⟩
-  · rw [cancellation]; exact ⟨by intro e; cases e, by intro e; cases e⟩
+  · rcases h with rfl | rfl | rfl | rfl <;> rw [seen] <;> constructor <;> intro impossible <;> cases impossible
+  · rw [expiry]; constructor <;> intro impossible <;> cases impossible
+  · rw [retire]; constructor <;> intro impossible <;> cases impossible
+  · rw [applied]; constructor <;> intro impossible <;> cases impossible
+  · rw [cancellation]; constructor <;> intro impossible <;> cases impossible
 
 /-- At an ended settlement with the issue still admitted, active, and
 native, either the successor has an actual unanswered wait or its

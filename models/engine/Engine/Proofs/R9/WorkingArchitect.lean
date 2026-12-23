@@ -31,8 +31,8 @@ private theorem owedAtDueIsOffer (r : Runner Original) (b : Boundary) (m : Nat) 
   apply owed.2.1
   refine ⟨id, attempt, known, belongs, architect, ?_⟩
   cases phase : attempt.phase with
-  | pending => exact Or.inr phase
-  | running => exact Or.inl phase
+  | pending => exact Or.inr rfl
+  | running => exact Or.inl rfl
   | ended => exact (notEnded phase).elim
 
 /-- If the native debt persists without a release pause, increasing time
