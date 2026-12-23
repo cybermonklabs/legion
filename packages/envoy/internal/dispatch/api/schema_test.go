@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -144,6 +146,16 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if issue, declared := served.Types[3].Attributes.Lookup("issue"); !declared || issue.Kind != pmdoc.BlockAttributeIssue || issue.Since != 17 || issue.CreatableSince != 19 {
 		t.Fatalf("plan_task issue = %+v (declared %v), want the issue scalar read from 17 and created from 19", issue, declared)
 	}
+	// The four widened types keep their own content rule and carry a content_versions entry read and
+	// created from this build's version, in the bytes of both schema routes: the decode above reads a
+	// missing creatable_since as a null one.
+	requireStagedContentShapes(t, "GET /api/v1/schema/blocks", body)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/block-schema", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/block-schema status = %d, body=%s", response.Code, response.Body.String())
+	}
+	requireStagedContentShapes(t, "GET /api/v2/block-schema", response.Body.Bytes())
 	// plan_task's workspace, an enum of issue, worktree and pod, is read from version 22 and
 	// created from 24, so this build reads a task that names one and refuses a write that adds one.
 	if workspace, declared := served.Types[3].Attributes.Lookup("workspace"); !declared || workspace.Kind != pmdoc.BlockAttributeEnum ||
@@ -151,23 +163,24 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		t.Fatalf("plan_task workspace = %+v (declared %v), want an enum of issue, worktree and pod with no default, read from 22 and created from 24", workspace, declared)
 	}
 
-	// plan_task's pull_request and attests are read from version 20, pull_request created from 23
-	// and attests from 24; its needs keep document scope, and needs into the issue tree are created
-	// from 24.
+	// plan_task's pull_request and attests are read from version 20 and created from the version
+	// after this build's; its needs keep document scope, and needs into the issue tree are created
+	// from that version too.
+	next := served.Version + 1
 	attrs := served.Types[3].Attributes
 	needs, declared := attrs.Lookup("needs")
 	if !declared || needs.Kind != pmdoc.BlockAttributeBlockList || needs.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != 24 {
-		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to 24", needs, declared)
+		!slices.Equal(needs.Targets, []string{"plan_task"}) || needs.IssueTreeCreatableSince != next {
+		t.Errorf("plan_task.needs = %+v (declared %v), want task pointers with document scope and tree writes staged to %d", needs, declared, next)
 	}
 	pr, declared := attrs.Lookup("pull_request")
-	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != 23 {
-		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from 23", pr, declared)
+	if !declared || pr.Kind != pmdoc.BlockAttributeString || pr.Since != 20 || pr.CreatableSince != next {
+		t.Errorf("plan_task.pull_request = %+v (declared %v), want a string read from 20 and created from %d", pr, declared, next)
 	}
 	attests, declared := attrs.Lookup("attests")
 	if !declared || attests.Kind != pmdoc.BlockAttributeBlockList || attests.Scope != pmdoc.BlockAttributeScopeDocument ||
-		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != 24 {
-		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from 24", attests, declared)
+		!slices.Equal(attests.Targets, []string{"plan_task"}) || attests.Since != 20 || attests.CreatableSince != next {
+		t.Errorf("plan_task.attests = %+v (declared %v), want same-document task pointers read from 20 and created from %d", attests, declared, next)
 	}
 
 	types := map[string][]storeAttributeRead{}
@@ -205,5 +218,54 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		if source := kind.Sources[0]; source.Ref != "dispatch://constraint/"+source.ID || source.Standard == "" || source.Reference == "" {
 			t.Errorf("lens kind %s's source %+v, want its address, a standard and a reference", kind.ID, source)
 		}
+	}
+}
+
+// stagedContentShape is the content_versions entry each widened type carries, compacted: block+,
+// read and created from this build's version.
+func stagedContentShape() string {
+	return fmt.Sprintf(`{"block+":{"since":%[1]d,"creatable_since":%[1]d}}`, pmdoc.BuiltSchemaVersion())
+}
+
+// requireStagedContentShapes holds body, the bytes route answered, to giving requirement, plan_task,
+// check and reading their own content rule, paragraph+, and the content_versions entry
+// stagedContentShape, its bytes compacted, so a creatable_since left out differs from a null one,
+// and no other type a content_versions member. The routes serve the installed manifest's own bytes,
+// with whatever spacing it holds.
+func requireStagedContentShapes(t *testing.T, route string, body []byte) {
+	t.Helper()
+	var schema struct {
+		Types []map[string]json.RawMessage `json:"types"`
+	}
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatalf("decode %s's answer: %v", route, err)
+	}
+	widened := []string{"requirement", "plan_task", "check", "reading"}
+	var held []string
+	for _, typ := range schema.Types {
+		var name string
+		if err := json.Unmarshal(typ["name"], &name); err != nil {
+			t.Fatalf("read a type's name in %s's answer: %v", route, err)
+		}
+		entry, carries := typ["content_versions"]
+		var compact bytes.Buffer
+		if carries {
+			if err := json.Compact(&compact, entry); err != nil {
+				t.Fatalf("compact %s's content_versions in %s's answer: %v", name, route, err)
+			}
+		}
+		switch {
+		case !slices.Contains(widened, name):
+			if carries {
+				t.Errorf("%s gives %s the content_versions %s, which only %v carry", route, name, entry, widened)
+			}
+		case compact.String() != stagedContentShape() || string(typ["content"]) != `"paragraph+"`:
+			t.Errorf("%s gives %s the content %s and the content_versions %s, want \"paragraph+\" and %s", route, name, typ["content"], compact.String(), stagedContentShape())
+		default:
+			held = append(held, name)
+		}
+	}
+	if !slices.Equal(held, widened) {
+		t.Errorf("%s gives the staged content_versions entry to %v, want %v", route, held, widened)
 	}
 }

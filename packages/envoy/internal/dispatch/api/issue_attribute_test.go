@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,6 +211,76 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
+// This build, at version V, creates no entry the manifest stages above V. Under its own manifest,
+// with no other manifest swapped in, each write that introduces one is refused as an entry the build
+// reads but may not create yet, and writes no version: an upload of a plan whose task gives an
+// attribute of plan_task created only above V (400 INVALID_MARKDOWN), and an insert of a task whose
+// needs names a task of another issue of the tree while needs is created into the tree only above V
+// (400 INVALID_OP). An insert of a task whose needs names a task of its own document is taken, and
+// the version it writes holds that needs. pmdoc's TestABuildAtThisVersionCreatesNoneOfTheStagedEntries
+// holds every other kind of staged entry.
+func TestThisBuildCreatesNoneOfTheStagedEntries(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	root := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": "Composition root", "spec": "# Scope", "force": true}))
+	child := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{"project": "CORE", "title": "First child", "spec": "# Scope", "force": true, "parent": root.Key}))
+	const task = ":::plan_task{#build}\nBuild the part.\n:::\n"
+	plan := createIssueDocument(t, handler, root.Key, "plan.md", task)
+	childPlan := createIssueDocument(t, handler, child.Key, "plan.md", task)
+	ownTask := "dispatch://" + root.Key + "/artifact/" + plan.Slug + "#b-build"
+	childTask := "dispatch://" + child.Key + "/artifact/" + childPlan.Slug + "#b-build"
+	versions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+
+	var schema pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	version := pmdoc.SchemaVersion()
+	index := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "plan_task" })
+	if index < 0 {
+		t.Fatal("this build's manifest declares no plan_task")
+	}
+	treeStaged := false
+	for _, attribute := range schema.Types[index].Attributes {
+		treeStaged = treeStaged || attribute.Name == "needs" && attribute.IssueTreeCreatableSince > version
+		if attribute.CreatableSince <= version {
+			continue
+		}
+		var value string
+		switch attribute.Kind {
+		case pmdoc.BlockAttributeBlockList:
+			value = ownTask
+		case pmdoc.BlockAttributeString:
+			value = "acme/widgets#41"
+		case pmdoc.BlockAttributeEnum:
+			value = attribute.Choices[0]
+		default:
+			t.Fatalf("plan_task's %s, of kind %s, is created from %d, and this row has no value of that kind: give it one", attribute.Name, attribute.Kind, attribute.CreatableSince)
+		}
+		markdown := task + "\n:::plan_task{#verify " + attribute.Name + "=\"" + value + "\"}\nReview the part.\n:::\n"
+		expectRefusal(t, "this build introducing "+attribute.Name, issueDocumentUpload(t, handler, root.Key, "plan.md", markdown), http.StatusBadRequest,
+			"INVALID_MARKDOWN", `this Dispatch build reads attribute "`+attribute.Name+`" of typed block "plan_task" but cannot write it yet`)
+	}
+	insertNeed := func(need string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/edits", map[string]any{
+			"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": ":::plan_task{#after-build needs=\"" + need + "\"}\nUse the build.\n:::\n"}},
+		}, "alice")
+	}
+	if treeStaged {
+		expectRefusal(t, "this build introducing a needs into another issue of the tree", insertNeed(childTask), http.StatusBadRequest,
+			"INVALID_OP", childTask, "this Dispatch build reads but cannot introduce needs into other issues")
+	}
+	if version := dispatchRequest(t, handler, http.MethodGet, versions+"2", nil, "alice"); version.Code != http.StatusNotFound {
+		t.Fatalf("the refused writes left a version: %d %s", version.Code, version.Body.String())
+	}
+	if taken := insertNeed(ownTask); taken.Code != http.StatusOK {
+		t.Fatalf("this build introducing a needs into its own document: status=%d body=%s, want 200", taken.Code, taken.Body.String())
+	}
+	requireTaskAttribute(t, "the version the own needs wrote", readVersionBlocks(t, handler, versions+"2?blocks=true"), "needs",
+		pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "after-build": ownTask})
+}
+
 // This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
 // no other manifest swapped in, a new version of a plan whose task names no issue puts issue into
 // it, a write into a document that holds none, and the write is taken; the version it wrote lists
@@ -331,4 +403,75 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('supert
 	createIssueDocument(t, handler, issue, "legacy.md", ":::plan_task{#build steps=\"implementer\"}\nBuild.\n:::\n")
 	createIssueDocument(t, handler, issue, "ci.md", ":::check{#ci ci_repo=\"acme/parser\" branches=\"legion/ACME-1\"}\nCI.\n:::\n")
 	createIssueDocument(t, handler, issue, "sized.md", ":::plan_task{#build size=\"90\"}\nBuild it.\n:::\n")
+}
+
+// An unrelated raise of the store's schema keeps the creation version: a store whose block types a
+// later migration raised to the version after this build's keeps each of the four widened types'
+// content_versions entry read and created from this build's version, as the migrations left it,
+// and is read and installed, both at this build's version (Install) and as the build's own at the
+// raised version, each creating the shape. An API write that puts a list into a requirement of a
+// new document is written, as a paragraph-only one is.
+//
+//nolint:paralleltest // it installs the schema read from a real store.
+func TestAnUnrelatedSchemaRaiseKeepsTheCreationVersion(t *testing.T) {
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice")
+	restore, err := pmdoc.UseManifestForTest(pmdoc.SchemaJSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, restore)
+	ctx := context.Background()
+	raised := pmdoc.BuiltSchemaVersion() + 1
+	if tag, err := database.Pool.Exec(ctx, `
+		update graph_nodes set attributes = attributes || jsonb_build_object('version', $2::int)
+		where kind = $1 and state = 'live' and coalesce((attributes->>'block_type')::boolean, false)
+	`, schemanodes.KindSupertag, raised); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("raise every block type to version %d: %v, %v", raised, tag, err)
+	}
+	schema, err := schemanodes.Read(ctx, database.Pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema.Version != raised {
+		t.Fatalf("stored schema version = %d, want %d", schema.Version, raised)
+	}
+	created := pmdoc.BuiltSchemaVersion()
+	widened := map[string]bool{"requirement": false, "check": false, "plan_task": false, "reading": false}
+	for _, typ := range schema.Types {
+		if _, listed := widened[typ.Name]; !listed {
+			continue
+		}
+		entry, ok := typ.ContentVersions[string(pmdoc.BlockContentBlocks)]
+		if !ok || entry.Since != created || entry.CreatableSince == nil || *entry.CreatableSince != created {
+			t.Errorf("the raised store holds %s's content_versions %+v, want block+ read and created from %d", typ.Name, typ.ContentVersions, created)
+		}
+		widened[typ.Name] = true
+	}
+	for name, read := range widened {
+		if !read {
+			t.Errorf("the raised store holds no type %s", name)
+		}
+	}
+	element := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}
+	if err := pmdoc.Install(schema); err != nil {
+		t.Fatal(err)
+	}
+	if !pmdoc.ContentCreatable(element) {
+		t.Fatalf("the install of the raised store at version %d makes %s uncreatable", pmdoc.SchemaVersion(), element)
+	}
+	var own pmdoc.BlockSchema
+	if err := json.Unmarshal(pmdoc.SchemaJSON(), &own); err != nil {
+		t.Fatal(err)
+	}
+	schema.Nodes, schema.Marks = own.Nodes, own.Marks
+	pmdoctest.UseBlockSchema(t, schema)
+	if pmdoc.SchemaVersion() != raised || !pmdoc.ContentCreatable(element) {
+		t.Fatalf("the raised store installed as the build's own = version %d, %s creatable %t; want version %d and creatable",
+			pmdoc.SchemaVersion(), element, pmdoc.ContentCreatable(element), raised)
+	}
+	handler, _ := versionBlocksProcess(t, database)
+	issue := createPlainIssue(t, handler, "ACME")
+	createIssueDocument(t, handler, issue, "rules.md", ":::requirement{#r1}\nThe rule.\n\n- late-requirement-1\n:::\n")
+	createIssueDocument(t, handler, issue, "plain.md", ":::requirement{#r1}\nThe rule.\n:::\n")
 }
