@@ -20,8 +20,11 @@ theorem receiveCommittedGrant (s : RuleRunner.State) (id : Nat) (reply : Admissi
   let req := RequestRef.grant id
   let offered : SenderState := { offered := put (fun _ => none) req (some ()) }
   let arrived : SenderState := { offered with arrived := put offered.arrived req (some ()) }
-  let received : SenderState := { arrived with reply := put arrived.reply req (some (.grant reply)),
-    offered := put arrived.offered req none, arrived := put arrived.arrived req none,
+  let received : SenderState := {
+    arrived with
+    reply := put arrived.reply req (some (.grant reply))
+    offered := put arrived.offered req none
+    arrived := put arrived.arrived req none
     expired := put arrived.expired req none }
   have priority (action : SenderAction) : RuleRunner.NativeUrgency.permits Original s (.sender action) :=
     Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, quiet]))
@@ -39,6 +42,17 @@ theorem receiveCommittedGrant (s : RuleRunner.State) (id : Nat) (reply : Admissi
   · intro other
     by_cases same : other = req <;> simp [received, arrived, offered, put, same]
 
+private theorem offeredNeedsFresh {s : RuleRunner.State} {before after : SenderState} {p req}
+    (edge : SenderStep s before p (.offer req) after) :
+    RequestRecorded s req ∧ before.reply req = none := by
+  cases edge
+  exact ⟨by assumption, by assumption⟩
+
+private theorem arrivedNeedsOffer {s : RuleRunner.State} {before after : SenderState} {p req}
+    (edge : SenderStep s before p (.arrive req) after) : before.offered req = some () := by
+  cases edge
+  assumption
+
 /-- No sender service is continuously enabled once the sole recorded request
 has a durable receipt, and every wire and expiry row is empty. -/
 theorem settledGrantDisablesSenderService (s : RuleRunner.State) (sender : SenderState) (id : Nat)
@@ -50,17 +64,11 @@ theorem settledGrantDisablesSenderService (s : RuleRunner.State) (sender : Sende
   intro ⟨next, edge, _⟩
   cases service with
   | offer req =>
-    cases edge with
-    | offer _ _ _ recorded _ fresh _ => exact settled (onlyGrant req recorded ▸ fresh)
-  | arrive req =>
-    cases edge with
-    | arrive _ _ _ offered _ _ => rw [(wireEmpty req).1] at offered; cases offered
-  | receive req =>
-    cases edge with
-    | receive _ _ _ _ _ _ _ offered _ => rw [(wireEmpty req).1] at offered; cases offered
-  | retry req =>
-    cases edge with
-    | retry _ _ _ _ _ expired => rw [(wireEmpty req).2.2] at expired; cases expired
+    obtain ⟨recorded, fresh⟩ := offeredNeedsFresh edge
+    exact settled (onlyGrant req recorded ▸ fresh)
+  | arrive req => exact Option.noConfusion ((wireEmpty req).1.symm.trans (arrivedNeedsOffer edge))
+  | receive req => exact Option.noConfusion ((wireEmpty req).2.1.symm.trans edge.receivesDurable.2.1)
+  | retry req => exact Option.noConfusion ((wireEmpty req).2.2.symm.trans edge.retryRequiresExpiration.2.2.1)
 
 #print axioms receiveCommittedGrant
 #print axioms settledGrantDisablesSenderService

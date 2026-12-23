@@ -8,36 +8,58 @@ open Engine.V6 TimedFleet
 
 private abbrev wakeEvent (issue : IssueId) : TimedFleet.Event := .base (.engine (.engine (.wakePersonWait issue)))
 
-/-- When the same answered registration is retained and its actual joint
-opportunities recur, the existing daemon service selects its real wake.
-This is a service lemma, not a new premise of the runner contract. -/
-theorem recurringJointWakeSelects (r : Runner Original) (service : DaemonService r)
-    (n : Nat) (key : EscalationKey) (ask : Nat)
-    (waiting : ∀ m ≥ n, CurrentWait (r.state m) key ask)
-    (answered : ∀ m ≥ n, (world (r.state m)).dispatch.personAnswers ask = some ())
-    (held : ∀ m ≥ n, (fleet (r.state m)).hasAdmittedSlot key)
+/-- Recurring joint opportunities select the exact first native wake. The
+registration and reservation are required only up to that selection. -/
+theorem recurringJointWakeSelects (r : Runner Original) (n : Nat) (key : EscalationKey) (ask : Nat)
+    (service : Services r .daemon fun input => timedEvent input = some (wakeEvent key.issue))
+    (waiting : ∀ m ≥ n, (∀ j, n ≤ j → j < m → ¬ Seen r j (wakeEvent key.issue)) →
+      CurrentWait (r.state m) key ask ∧ (world (r.state m)).dispatch.personAnswers ask = some () ∧
+      (fleet (r.state m)).hasAdmittedSlot key ∧ (fleet (r.state m)).occupied = (fleet (r.state n)).occupied)
     (mode : (r.state n).keepsMode (timed (r.state n)))
-    (opportunities : ∀ k ≥ n, ∃ m ≥ k,
+    (opportunities : (∀ m ≥ n, ¬ Seen r m (wakeEvent key.issue)) → ∀ k ≥ n, ∃ m ≥ k,
       (r.state m).native.pendingInput = none ∧
       RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key ∧
       (∀ cursor, (r.state m).gap = some cursor → cursor.connected = true)) :
-    ∃ m ≥ n, Seen r m (wakeEvent key.issue) ∧
-      (world (r.state m)).daemon.personWaits key.issue = some ask ∧
-      (world (r.state (m + 1))).daemon.personWaits key.issue = none ∧
-      (fleet (r.state (m + 1))).occupied = (fleet (r.state m)).occupied ∧
-      (fleet (r.state (m + 1))).grantReplies = (fleet (r.state m)).grantReplies := by
-  obtain ⟨m, later, _, saw⟩ := service.1 (wakeEvent key.issue) trivial n (by
-    intro k lower
-    obtain ⟨m, after, quiet, owns, connected⟩ := opportunities k lower
-    have retained := Nat.le_trans lower after
-    have pinned : r.policy m = Original := by simp [Runner.policy]
-    obtain ⟨e, t, label, step, priority, _⟩ := wakeEnabledAtAnsweredWait (r.state m) key ask
-      (waiting m retained) (answered m retained) (held m retained) owns quiet
-      (modeFramePersists r n mode m retained) connected
-    exact ⟨m, after, e, t, label, pinned.symm ▸ step, pinned.symm ▸ priority⟩)
-  obtain ⟨_, _, _, _, registered, _, _⟩ := waiting m later
-  obtain ⟨_, _, cleared, occupied, replies⟩ := selectedWakeFrame r m key.issue ask saw registered
-  exact ⟨m, later, saw, registered, cleared, occupied, replies⟩
+    ∃ m ≥ n, ExactNativeWake r n m key ask := by
+  classical
+  have selected : ∃ m ≥ n, Seen r m (wakeEvent key.issue) := by
+    by_contra absent
+    have never : ∀ m ≥ n, ¬ Seen r m (wakeEvent key.issue) := by
+      intro m lower seen
+      exact absent ⟨m, lower, seen⟩
+    obtain ⟨m, later, _, saw⟩ := service n (by
+      intro k lower
+      obtain ⟨m, after, quiet, owns, connected⟩ := opportunities never k lower
+      have retained := Nat.le_trans lower after
+      have ⟨wait, answered, held, _⟩ := waiting m retained (fun j hj _ => never j hj)
+      have pinned : r.policy m = Original := by simp [Runner.policy]
+      obtain ⟨e, t, label, step, priority, _⟩ := wakeEnabledAtAnsweredWait (r.state m) key ask
+        wait answered held owns quiet (modeFramePersists r n mode m retained) connected
+      exact ⟨m, after, e, t, label, pinned.symm ▸ step, pinned.symm ▸ priority⟩)
+    exact never m later saw
+  have earliest (bound : Nat) :
+      (∃ m ≤ bound, n ≤ m ∧ Seen r m (wakeEvent key.issue)) →
+      ∃ m, n ≤ m ∧ Seen r m (wakeEvent key.issue) ∧
+        ∀ j, n ≤ j → j < m → ¬ Seen r j (wakeEvent key.issue) := by
+    induction bound with
+    | zero =>
+      rintro ⟨m, h, lower, saw⟩
+      exact ⟨m, lower, saw, by omega⟩
+    | succ bound ih =>
+      intro witnessed
+      by_cases previous : ∃ j ≤ bound, n ≤ j ∧ Seen r j (wakeEvent key.issue)
+      · exact ih previous
+      · obtain ⟨m, h, lower, saw⟩ := witnessed
+        exact ⟨m, lower, saw, fun j hj earlier wake => previous ⟨j, by omega, hj, wake⟩⟩
+  obtain ⟨bound, lower, saw⟩ := selected
+  obtain ⟨m, later, saw, first⟩ := earliest bound ⟨bound, Nat.le_refl _, lower, saw⟩
+  obtain ⟨wait, answered, held, originSlot⟩ := waiting m later first
+  obtain ⟨_, _, _, _, registration, _, _⟩ := wait
+  obtain ⟨_, _, cleared, occupied, replies⟩ := selectedWakeFrame r m key.issue ask saw registration
+  refine ⟨m, later, saw, wait, answered, registration, cleared, ?_, ?_⟩
+  · simpa only [Fleet.State.hasAdmittedSlot, occupied, replies] using held
+  · obtain ⟨res, member, keyMatches, _⟩ := held
+    exact ⟨res, originSlot ▸ member, keyMatches, member, occupied.symm ▸ member⟩
 
 #print axioms recurringJointWakeSelects
 

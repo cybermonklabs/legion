@@ -27,6 +27,7 @@ theorem disjointWakeCutsRefuteProgress (r : Runner Original) (n : Nat) (key : Es
     rcases ended with closed | ⟨stop, stopped, belongs⟩ | different
     · exact notClosed closed
     · exact notStopped stop stopped belongs
+    · exact different same.symm
   · obtain ⟨switched, switchedBefore, nativeSwitch, nativeBefore, fence, epoch, old, target, abort,
       reservation, payload, owed, record, conclusion, installed, run, legacy, _⟩ := handoff
     exact notLegacy m later legacy

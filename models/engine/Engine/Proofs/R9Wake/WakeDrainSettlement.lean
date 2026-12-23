@@ -4,13 +4,13 @@ namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 
-private def completeAt (s : RuleRunner.State) (i : IssueId) (address : NativeDrain.Addr) : RuleRunner.State :=
+def completeAt (s : RuleRunner.State) (i : IssueId) (address : NativeDrain.Addr) : RuleRunner.State :=
   { s with
     native := { s.native with drain := s.native.drain.setRows i
       ((s.native.drain.rows i).dispose address .completed) }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
-private theorem completeAtStep (s : RuleRunner.State) (i : IssueId) (address : NativeDrain.Addr)
+theorem completeAtStep (s : RuleRunner.State) (i : IssueId) (address : NativeDrain.Addr)
     (effect : OpaqueModeDrain.Effect) (stamp : Nat)
     (unattached : s.modeIssue = none) (drain : NativeDrain.InDrain s.native.drain s.fleet i)
     (pending : NativeDrain.Open s.native.drain i address effect)
@@ -86,5 +86,7 @@ theorem completeReceiptedAddresses (s : RuleRunner.State) (i : IssueId) (address
       cases s.gap <;> simp [first, completeAt, Nat.add_assoc, Nat.add_comm, Nat.add_left_comm]
 
 #print axioms completeReceiptedAddresses
+#print axioms completeAt
+#print axioms completeAtStep
 
 end Engine.V7.Contracts.Proofs.R9
