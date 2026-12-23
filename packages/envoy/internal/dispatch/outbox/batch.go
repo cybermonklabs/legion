@@ -521,7 +521,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 		} else if contracts.IsDispatchEngineTopic(send.dest.subject) {
 			if payload, ok := send.event.event.Engine.(json.RawMessage); ok {
 				routed.Payload = string(payload)
-				routed.PayloadSummary = send.event.event.Type
+				routed.PayloadSummary = ""
 				routed.SourceSession = ""
 			}
 		}
