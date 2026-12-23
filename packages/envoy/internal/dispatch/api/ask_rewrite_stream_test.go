@@ -205,6 +205,8 @@ func TestARewriteRecordsWhenItsFirstWordsWereStored(t *testing.T) {
 		t.Fatalf("the run started at %v, stored its first words at %v and its rewrite at %v, want the first words at least %s before the rewrite",
 			row.startedAt, row.firstTextAt, row.finishedAt, every)
 	}
+	// The run logs its record when it ends, after the rewritten row the wait above reads.
+	awaitRunRecord(t, logged, row.run)
 	records := runRecords(t, logged, "rewrite")
 	if len(records) != 1 {
 		t.Fatalf("the Rewrite logged %d run records, want one: %v", len(records), records)
