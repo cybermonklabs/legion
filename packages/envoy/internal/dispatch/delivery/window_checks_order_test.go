@@ -388,13 +388,21 @@ func TestTheWindowFoldsVerificationResultsByRecordBeforeTime(t *testing.T) {
 				t.Helper()
 				view := windowStoredChecks(t, r)
 				if got := windowPullRequestCheckRuns(view.view); len(got) != 1 || got[0].Conclusion != "failure" {
-					t.Fatalf("%s after the alias at %s: got %+v, want the held failure", path, bAt, got)
+					t.Errorf("%s after the alias at %s: got %+v, want the held failure", path, bAt, got)
 				}
 			}
 			deliver(a)
 			deliver(b)
 			deliver(pending)
 			assertFailure("settlement")
+			// Derive the direct read from the two original copies, not from the already
+			// corrected settlement. The reader must project the same non-pass itself.
+			if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`); err != nil {
+				t.Fatal(err)
+			}
+			deliver(a)
+			deliver(b)
 			ci.set(pending, true, nil)
 			runWindowChecksRead(t, r)
 			assertFailure("direct read")
