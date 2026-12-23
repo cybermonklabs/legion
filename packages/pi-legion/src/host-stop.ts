@@ -20,7 +20,6 @@ export function ompHostStop(): Promise<void> | undefined {
   return begun ? postmortem.cleanup() : undefined;
 }
 
-/** Starts the host's real exit pass, including exit-only callbacks. */
 export function quitOmpHost(code: number): Promise<void> {
   return postmortem.quit(code, { drainStdout: false });
 }
