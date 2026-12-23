@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2510,6 +2512,97 @@ var famMiscServingProcessTables = map[string]string{
 	"server_process_excerpts_owed_by_document": "20261205112557_reference_excerpt_owed.up.sql:54",
 	"server_process_mergeable_barriers":        "20261210080924_server_process_mergeable_barriers.up.sql:12",
 	"server_process_rank_lock_order":           "20261217112819_server_process_rank_lock_order.up.sql:19",
+	"server_process_version_forms":             "20261222010750_server_processes_version_forms.up.sql:23",
+}
+
+// famMiscRegistrationCreate is a migration's first statement that creates a table of the serving
+// processes' registry: server_processes, and each table whose rows a process's registration writes
+// beside its server_processes row under the same name prefix (processes/processes.go).
+var famMiscRegistrationCreate = regexp.MustCompile(`^create table (?:if not exists )?(server_process\w*) \(`)
+
+// famMiscRegistrationTableProblems names each registry table a migration of migrations creates
+// that tables does not cite at the line of its first create, or that allowances, the recovery
+// start's, does not allow, and each table tables names that no migration creates.
+func famMiscRegistrationTableProblems(migrations fs.FS, tables map[string]string, allowances map[string]recoveryStartupAllowance) ([]string, error) {
+	names, err := fs.Glob(migrations, "migrations/*.up.sql")
+	if err != nil {
+		return nil, err
+	}
+	created := map[string]string{}
+	for _, name := range names {
+		raw, err := fs.ReadFile(migrations, name)
+		if err != nil {
+			return nil, err
+		}
+		for i, line := range strings.Split(string(raw), "\n") {
+			if m := famMiscRegistrationCreate.FindStringSubmatch(line); m != nil && created[m[1]] == "" {
+				created[m[1]] = strings.TrimPrefix(name, "migrations/") + ":" + strconv.Itoa(i+1)
+			}
+		}
+	}
+	if len(created) == 0 {
+		return nil, fmt.Errorf("no migration of %d creates a server_process table", len(names))
+	}
+	var problems []string
+	for _, table := range slices.Sorted(maps.Keys(created)) {
+		if cite := tables[table]; cite != created[table] {
+			problems = append(problems, fmt.Sprintf("registry table %s, created at %s, is cited as %q", table, created[table], cite))
+		}
+		if _, allowed := allowances[table]; !allowed {
+			problems = append(problems, fmt.Sprintf("registry table %s, created at %s, has no recovery start allowance", table, created[table]))
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
+		if created[table] == "" {
+			problems = append(problems, fmt.Sprintf("registry table %s is created by no migration", table))
+		}
+	}
+	return problems, nil
+}
+
+// TestFamMiscServingProcessTablesAreTheRegistryTables holds famMiscServingProcessTables and the
+// recovery start's allowances to the registry tables the migrations create, with a must-fail
+// control for each way they part.
+func TestFamMiscServingProcessTablesAreTheRegistryTables(t *testing.T) {
+	t.Parallel()
+	judge := func(tables map[string]string, allowances map[string]recoveryStartupAllowance) []string {
+		t.Helper()
+		problems, err := famMiscRegistrationTableProblems(store.Migrations(), tables, allowances)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return problems
+	}
+	for _, problem := range judge(famMiscServingProcessTables, recoveryStartupAllowances) {
+		t.Error(problem)
+	}
+	const table = "server_process_version_forms"
+	unlisted := maps.Clone(famMiscServingProcessTables)
+	delete(unlisted, table)
+	unallowed := maps.Clone(recoveryStartupAllowances)
+	delete(unallowed, table)
+	miscited := maps.Clone(famMiscServingProcessTables)
+	miscited[table] = "20261222010750_server_processes_version_forms.up.sql:22"
+	invented := maps.Clone(famMiscServingProcessTables)
+	invented["server_process_invented"] = "20261222010750_server_processes_version_forms.up.sql:23"
+	for _, control := range []struct {
+		name       string
+		tables     map[string]string
+		allowances map[string]recoveryStartupAllowance
+		want       string
+	}{
+		{"a registry table the list leaves out", unlisted, recoveryStartupAllowances, "registry table " + table + ", created at 20261222010750_server_processes_version_forms.up.sql:23, is cited as \"\""},
+		{"a registry table with no recovery allowance", famMiscServingProcessTables, unallowed, "registry table " + table + ", created at 20261222010750_server_processes_version_forms.up.sql:23, has no recovery start allowance"},
+		{"a cite of another line", miscited, recoveryStartupAllowances, "is cited as \"20261222010750_server_processes_version_forms.up.sql:22\""},
+		{"a table no migration creates", invented, recoveryStartupAllowances, "registry table server_process_invented is created by no migration"},
+	} {
+		problems := judge(control.tables, control.allowances)
+		if len(problems) != 1 || !strings.Contains(problems[0], control.want) {
+			t.Errorf("%s must fail naming %q alone, got %q", control.name, control.want, problems)
+			continue
+		}
+		t.Logf("must-fail control %s: %s", control.name, problems[0])
+	}
 }
 
 // famMiscSelectPriorRows is the rows of snap, one side's prior state, the check holds

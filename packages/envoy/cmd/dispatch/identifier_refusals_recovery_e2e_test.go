@@ -3558,7 +3558,7 @@ func recoveryAssertCountsUnchanged(t *testing.T, label string, before, after map
 	}
 }
 
-var recoveryEffectTables = []string{"artifacts", "artifact_versions", "artifact_version_counts", "comments", "asks", "ask_followers", "architecture_sources"}
+var recoveryEffectTables = []string{"artifacts", "artifact_versions", "artifact_version_counts", "artifact_version_forms", "comments", "asks", "ask_followers", "architecture_sources"}
 
 // recoveryStatusChangeTables are the tables a status change's window compares: the counts
 // recoveryCheckStatusEffects reads, the statuses and the outcome recoveryAssertStatusOutcome reads,
@@ -4901,6 +4901,7 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"server_process_excerpts_owed_by_document": recoveryStartupSideAllowance,
 	"server_process_mergeable_barriers":        recoveryStartupSideAllowance,
 	"server_process_rank_lock_order":           recoveryStartupSideAllowance,
+	"server_process_version_forms":             recoveryStartupSideAllowance,
 	"duty_holds": {
 		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {

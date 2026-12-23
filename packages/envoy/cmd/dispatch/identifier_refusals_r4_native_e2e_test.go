@@ -4283,10 +4283,11 @@ const (
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
 // :281-284 at B; internal/session/registry.go:1512-1514 at W and :1887-1889 at B). Nothing the
-// route does before the first claim read sends a request: B's size check sends nothing
-// (bus.Client.TooLargeToPublish, internal/bus/nats.go:3841), and the sender limit is the process's
-// own count. Each entry names its bucket's stream and the key it reads, and the worker that reads
-// it.
+// route does before the first claim read sends a request: B's size check of a role send sends
+// nothing (bus.Client.TooLargeToStore, internal/bus/payload_size.go:122-129 at B ccd91893, called at
+// cmd/listener/api.go:1203 there; it reads only the connection's max payload, payload_size.go:42-51),
+// and the sender limit is the process's own count. Each entry names its bucket's stream and the key
+// it reads, and the worker that reads it.
 var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
 	// The selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new
 	// connection (internal/bus/marker_gate.go:103-104 and :138 at W, :157-158 and :192 at B; guardFixedNaming installs

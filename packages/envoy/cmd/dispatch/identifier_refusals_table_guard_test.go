@@ -1444,7 +1444,7 @@ func identifierOwnRequestRowChanges(table string, before, after map[string]map[s
 				}
 				switch {
 				case len(moved) == 0 && mustMove:
-					refuse(key, "last_used_at=%v did not move, though it was null or more than a minute before the window opened", old["last_used_at"])
+					refuse(key, "last_used_at=%v did not move, though it was null or more than %s before the window opened", old["last_used_at"], identifierTokenUseGap+identifierIdentityCacheTTL)
 					continue
 				case len(moved) > 0 && !authenticated:
 					refuse(key, "moved %s, though no access line of a request that presented the token names its owner %v", strings.Join(moved, ", "), old["owner"])
@@ -1587,12 +1587,21 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 // it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B 222d669e and H).
 const identifierTokenUseGap = time.Minute
 
+// identifierIdentityCacheTTL is the longest a process serves a personal token from its identity
+// cache with no lookup, and so with no stamp of its use: the time to the token's expiry cut to
+// identity.IdentityCacheTTL, 5 s, from the lookup that kept it (internal/dispatch/identity/cache.go:24
+// and :459, lookUpPersonalToken in api/agent_tokens.go:546-560, at B ccd91893 and H; W 6cece6d2
+// keeps no token).
+const identifierIdentityCacheTTL = 5 * time.Second
+
 // identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
 // agentTokenUse writes it at most once per identifierTokenUseGap, so the side's own earlier value
-// (before) decides. Null, or more than
-// identifierTokenUseGap before the window opened, and the request's use must move it (mustMove);
-// less than the gap before the window closed, and it must not move (mayMove false); between the
-// two, either holds. So a move on one side alone is no difference between the sides.
+// (before) decides. A lookup that found the use not yet due, at most the gap after the last use,
+// keeps the token for up to identifierIdentityCacheTTL, and a request inside that time is served
+// with no lookup and no stamp. So null, or more than the gap and that time before the window
+// opened, and the request's use must move it (mustMove); less than the gap before the window
+// closed, and it must not move (mayMove false); between the two, either holds. So a move on one
+// side alone is no difference between the sides.
 func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, mayMove bool) {
 	if before == nil {
 		return true, true
@@ -1602,7 +1611,7 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 		return false, true
 	}
 	switch {
-	case was.Before(window.Start.Add(-identifierTokenUseGap)):
+	case was.Before(window.Start.Add(-identifierTokenUseGap - identifierIdentityCacheTTL)):
 		return true, true
 	case was.After(window.End.Add(-identifierTokenUseGap)):
 		return false, false
@@ -4476,9 +4485,11 @@ func TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // and a presented token's last use moving as its own earlier value decides
 // (identifierTokenUseOwed) where the request's own access line names the token's owner, as the
 // token's caller or as the credential a named session kept, pass; so does a token that stayed
-// where the request's line is anonymous, a route the build does not mount. A jti from another
-// request, a proof's expires_at outside its bounds, a last use outside the window, a move the
-// earlier value owed that is missing, a move it forbade, another token's row moving, a token that
+// where the request's line is anonymous, a route the build does not mount, and one whose last use
+// lies less than the gap and the identity cache's time before the window, which a kept token
+// serves unstamped (identifierIdentityCacheTTL). A jti from another request, a proof's expires_at
+// outside its bounds, a last use outside the window, a move the earlier value owed that is missing,
+// past that band too, a move it forbade, another token's row moving, a token that
 // moved under an anonymous line or one naming another caller, and a request tied to no access line
 // or to two fail. Requests that share one User-Agent tie as a group, one line since the window
 // opened for each of its requests in the window, after it up to the reading, and still in flight
@@ -4541,6 +4552,10 @@ func TestIdentifierOwnRequestRuleBindsEachWriteToItsPresentation(t *testing.T) {
 		{"a move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(time.Second)), authenticated, false},
 		{"no move between the bounds", "agent_tokens", token("aa", at(-59*time.Second)), token("aa", at(-59*time.Second)), authenticated, false},
 		{"no move of a fresh last use", "agent_tokens", token("aa", at(-10*time.Second)), token("aa", at(-10*time.Second)), authenticated, false},
+		{"no move of a last use the identity cache may still serve", "agent_tokens", token("aa", at(-identifierTokenUseGap-identifierIdentityCacheTTL+time.Second)),
+			token("aa", at(-identifierTokenUseGap-identifierIdentityCacheTTL+time.Second)), authenticated, false},
+		{"no move of a last use past the identity cache's band", "agent_tokens", token("aa", at(-identifierTokenUseGap-identifierIdentityCacheTTL-time.Second)),
+			token("aa", at(-identifierTokenUseGap-identifierIdentityCacheTTL-time.Second)), authenticated, true},
 		{"an unauthenticated 404 whose presented token stayed", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), anonymous, false},
 		{"a last use outside the window", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(10*time.Second)), authenticated, true},
 		{"an authenticated request whose stale presented token did not move", "agent_tokens", token("aa", at(-5*time.Minute)), token("aa", at(-5*time.Minute)), authenticated, true},

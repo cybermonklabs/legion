@@ -426,8 +426,8 @@ func actRowBindDefinitionList(
 }
 
 // actRowBindTokenList binds each token both answers list under one expected name to that side's own
-// row of the name as its exchange left it (actRowCaseRecord.TokenRows): its id, prefix and
-// created_at, and its last_used_at, which a later request with the person's token can move.
+// row of the name as its exchange left it (actRowCaseRecord.TokenRows): its id, prefix, created_at
+// and expires_at, and its last_used_at, which a later request with the person's token can move.
 func actRowBindTokenList(
 	lRows, rRows actRowTokenRows,
 	lExpectedNames, rExpectedNames []string,
@@ -463,6 +463,7 @@ func actRowBindTokenList(
 		actRowBindExactID(built, binder, lRoot, rRoot, elem+".prefix", lRow.table+".prefix", lRow.prefix, rRow.prefix)
 		actRowBindExactTS(built, lRoot, rRoot, elem+".created_at", lRow.table+".created_at", &lRow.createdAt, &rRow.createdAt, true)
 		actRowBindExactTS(built, lRoot, rRoot, elem+".last_used_at", lRow.table+".last_used_at", lRow.lastUsedAt, rRow.lastUsedAt, true)
+		actRowBindOwnRowTS(built, lRoot, rRoot, elem+".expires_at", lRow.table+".expires_at", lRow.expiresAt, rRow.expiresAt)
 	}
 }
 
