@@ -6441,9 +6441,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   let readingAhead: Promise<void> = Promise.resolve();
-  const readRequestAhead = (branch: readonly unknown[]): Promise<void> => {
+  const readRequestAhead = (readBranch: () => readonly unknown[] | undefined): Promise<void> => {
     readingAhead = readingAhead
       .then(async () => {
+        const branch = readBranch();
+        if (branch === undefined) return;
         await readCardTimesAhead(branch);
         if (atStart.dispatch.enabled) await readAnswersAhead(branch);
       })
@@ -6456,10 +6458,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const id = context.sessionManager.getSessionId();
       const mainContext = sessionID !== "" && id !== "" && !isPrivateContextRequest(event.messages);
       let branch: readonly unknown[] | undefined;
-      const readBranch = () => (branch ??= context.sessionManager.getBranch?.() ?? []);
+      let branchLeaf: string | null | undefined;
+      const readBranch = () => {
+        if (branch === undefined) {
+          branchLeaf = context.sessionManager.getLeafId?.();
+          branch = context.sessionManager.getBranch?.() ?? [];
+        }
+        return branch;
+      };
       if (mainContext) {
         recordStreamBranchEvents(id, context, readBranch);
-        await readRequestAhead(readBranch());
+        await readRequestAhead(() => {
+          if (context.sessionManager.getSessionId() !== id) return undefined;
+          if (branchLeaf === undefined || branchLeaf !== context.sessionManager.getLeafId?.()) {
+            branch = undefined;
+          }
+          return readBranch();
+        });
+        if (context.sessionManager.getSessionId() !== id) return undefined;
       }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
       if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };

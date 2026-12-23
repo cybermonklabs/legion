@@ -2,9 +2,8 @@ kind: Fixed
 body: |-
   The first model request after a resume no longer holds the event loop while it reads a long
   session's branch: it reads the cards' delivery records and times, the answers messages sent, its
-  place on the branch and the Stop's withdrawals ahead, a slice of the event loop at a time, so a
-  Stop or a Send waits no longer than a slice. A request whose last message is not written yet
-  finds its place without walking the whole branch.
+  place on the branch and the Stop's withdrawals ahead, a slice of the event loop at a time. A
+  request whose last message is not written yet finds its place without walking the whole branch.
 time: 2026-12-23T07:10:50Z
 custom:
   Issue: LINUX-4043

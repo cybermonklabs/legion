@@ -20694,6 +20694,66 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("a request whose host moves to another session during its read-ahead records no card's delivery there", async () => {
+      let host = "ses_delivery";
+      let slow = false;
+      const held = (entry: Record<string, unknown>) =>
+        new Proxy(entry, {
+          get(target, key, receiver) {
+            if (key === "type" && slow) {
+              const end = performance.now() + 0.1;
+              while (performance.now() < end);
+            }
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const branch = storedSession(1_000, new Map(), "h", "ses_delivery").map(held);
+      const { context, fixture } = await bootDirectSession("moved-during-read-ahead", {
+        branch,
+        entries: [...branch],
+        hostSessionID: () => host,
+      });
+      const contextHandler = fixture.handlers.get("context");
+      if (contextHandler === undefined) throw new Error("no context handler was registered");
+      const request = (eventID: string) =>
+        contextHandler(
+          {
+            messages: [
+              {
+                role: "custom",
+                customType: "envoy-message",
+                content: `envoy:\n  event_id: ${eventID}`,
+                details: { event_id: eventID },
+                display: true,
+                timestamp: Date.now(),
+              },
+              { role: "user", content: [{ type: "text", text: "Go on." }], timestamp: Date.now() },
+            ],
+          },
+          context
+        );
+      const delivered = () =>
+        fixture.entries.flatMap((entry) =>
+          entry.customType === "envoy-card-delivered"
+            ? [(entry.data as { readonly event_id?: unknown }).event_id]
+            : []
+        );
+
+      slow = true;
+      setImmediate(() => {
+        host = "ses_moved";
+      });
+      await request("moved-card");
+      slow = false;
+      expect(host).toBe("ses_moved");
+      expect(delivered()).toEqual([]);
+
+      host = "ses_delivery";
+      await request("kept-card");
+      expect(delivered()).toEqual(["kept-card"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("a history page after the first walks only what the session gained, not its whole branch and entries", async () => {
       const session = "ses_delivery";
       let typeReads = 0;
