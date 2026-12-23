@@ -2,6 +2,7 @@ import Engine.Contracts
 import Engine.NativeDrainControls
 import Engine.Proofs.R12a2.ReleaseSample
 import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12a2.StopCleanup
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -148,7 +149,7 @@ private def addSecond (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := grantLaunchState merge 2
   let w := world s
   let t := { s.fleet with fleet := { s.fleet.fleet with
-    engine := { s.fleet.fleet.engine with world := { w with dispatch := w.dispatch.createIssue 1 none contender.row } } } }
+    engine := { s.fleet.fleet.engine with world := { w with dispatch := w.dispatch.createIssue 1 (some 0) contender.row } } } }
   { s with fleet := t, native := s.native.captureFleet s.fleet createSecond t }
 
 private def twoEligible (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -164,7 +165,7 @@ private theorem createSecondEdge (merge : OpaqueMerge.State) :
   let s := grantLaunchState merge 2
   let t := (addSecond merge).fleet
   have move : TimedFleet.Step s.fleet .dispatch createSecond t :=
-    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 none contender.row rfl rfl) rfl)
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ 1 (some 0) contender.row rfl rfl) rfl)
       trivial trivial) trivial trivial
   refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
@@ -581,5 +582,127 @@ private theorem lastSlotReservedBad (merge : OpaqueMerge.State) :
 #print axioms lastSlotProbeFacts
 #print axioms lastSlotReservedGood
 #print axioms lastSlotReservedBad
+
+private def grantedContender : Issue := { contender with row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+private def bothAnswers (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  if bad then badGrantBoth merge else goodGrant merge
+
+private def contentionStopRequested (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopCleanup.submitted (bothAnswers merge bad)
+
+private noncomputable def contentionStopped (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopCleanup.stopped (contentionStopRequested merge bad) grantedContender
+
+private theorem contentionStopRequest (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (lastSlotPolicy bad) (bothAnswers merge bad) .agent (.fleet StopCleanup.submit)
+      (contentionStopRequested merge bad) := by
+  apply StopCleanup.submitStop (x := grantedContender)
+  · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases bad <;>
+      exact ⟨grantedContender, rfl, rfl, rfl, rfl, by intro _ impossible; cases impossible⟩
+  · cases bad <;> rfl
+  · rfl
+  · cases bad <;> rfl
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+
+private theorem contentionStopAnswer (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (lastSlotPolicy bad) (contentionStopRequested merge bad) .dispatch (.fleet StopCleanup.answer)
+      (contentionStopped merge bad) := by
+  apply StopCleanup.commitStop
+  · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+  · rfl
+  · exact .inl rfl
+  · rfl
+  · rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+  · cases bad <;> exact ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+  · cases bad <;> rfl
+  · cases bad <;> rfl
+
+theorem contentionStopBoth (merge : OpaqueMerge.State) (bad : Bool) :
+    let s := contentionStopped merge bad
+    RuleRunner.Step (lastSlotPolicy bad) (bothAnswers merge bad) .agent (.fleet StopCleanup.submit)
+      (contentionStopRequested merge bad) ∧
+    RuleRunner.Step (lastSlotPolicy bad) (contentionStopRequested merge bad) .dispatch (.fleet StopCleanup.answer) s ∧
+    (world s).dispatch.issues 0 = some (grantedContender.withStop firstHold.key (.person 0)) ∧
+    (world s).dispatch.issues 1 = some ((if bad then grantedContender else contender).withStop secondHold.key (.person 0)) := by
+  let prior := world (contentionStopRequested merge bad)
+  have child : prior.dispatch.parents 1 = some 0 := by cases bad <;> rfl
+  have present : prior.dispatch.issues 1 = some (if bad then grantedContender else contender) := by cases bad <;> rfl
+  have openChild : (if bad then grantedContender else contender).row.status ≠ .done := by cases bad <;> decide
+  have stoppedChild := prior.stopFamilyCommitsDescendant firstHold.key grantedContender
+    (if bad then grantedContender else contender) (.person 0) 1 (by decide) (.child child) present openChild
+  have stoppedRoot : (world (contentionStopped merge bad)).dispatch.issues 0 =
+      some (grantedContender.withStop firstHold.key (.person 0)) := by
+    change (prior.stopFamily firstHold.key grantedContender (.person 0)).dispatch.issues 0 = _
+    simp [World.stopFamily, firstHold, put]
+  exact ⟨contentionStopRequest merge bad, contentionStopAnswer merge bad, stoppedRoot, stoppedChild⟩
+
+#print axioms contentionStopBoth
+
+private def freeContentionFleet (s : RuleRunner.State) (r : Admission.Reservation) : TimedFleet.State :=
+  let w := world s
+  let f := fleet s
+  let i := r.key.issue
+  { s.fleet with fleet := { f with
+    engine := { f.engine with world := { w with daemon := { w.daemon with slots := w.daemon.slots.filter (· != i) } } }
+    occupied := f.occupied.filter (fun res => res.key.issue != i) } }
+
+private def freeContention (s : RuleRunner.State) (r : Admission.Reservation) : RuleRunner.State :=
+  let t := freeContentionFleet s r
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.base (.admission (.release r.id))) t }
+
+private theorem releaseContentionEdge {rules : Rules} {s : RuleRunner.State} {r : Admission.Reservation} {x : Issue}
+    (ctx : StopCleanup.Context rules s) (held : r ∈ (fleet s).occupied)
+    (found : (world s).dispatch.issues r.key.issue = some x) (stale : x.key r.key.issue ≠ r.key) :
+    RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release r.id)))) (freeContention s r) := by
+  have raw : TimedFleet.Step s.fleet .daemon (.base (.admission (.release r.id))) (freeContentionFleet s r) :=
+    .base _ _ _ _ (.admission _ _ _ _ (.release _ r held (.inr ⟨x, found, .inl stale⟩)) trivial trivial) trivial trivial
+  refine .fleet _ (.native raw) (by intro i attached; rw [ctx.unattached] at attached; cases attached)
+    ctx.ungapped trivial (.inl ctx.parent) ?_ ?_
+  · rw [Rules.permitsNativeFleet, ctx.cfg]
+    exact ⟨by simp [Rules.allowsNormal, ctx.quiet], trivial⟩
+  · rw [Rules.permitsDrainFleet, ctx.cfg]
+    refine ⟨fun _ row present => ⟨row, present, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+private noncomputable def contentionChildReleased (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := contentionStopped merge bad
+  if bad then freeContention s secondHold else s
+
+private noncomputable def contentionReleased (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  freeContention (contentionChildReleased merge bad) firstHold
+
+theorem configuredContentionReleasesBothSlots (merge : OpaqueMerge.State) (bad : Bool) :
+    let rules := lastSlotPolicy bad
+    RuleRunner.Step rules (contentionStopped merge bad) .daemon
+      (if bad then .fleet (.base (.admission (.release 4))) else .fleet releaseSample) (contentionChildReleased merge bad) ∧
+    RuleRunner.Step rules (contentionChildReleased merge bad) .daemon (.fleet (.base (.admission (.release 3))))
+      (contentionReleased merge bad) ∧
+    (fleet (contentionReleased merge bad)).occupied = [] := by
+  refine ⟨?_, ?_, ?_⟩
+  · cases bad
+    · exact releaseSampleStep rfl rfl rfl rfl
+    · exact releaseContentionEdge (r := secondHold) ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+        (List.mem_cons_self ..) (contentionStopBoth merge true).2.2.2 (by decide)
+  · have found : (world (contentionChildReleased merge bad)).dispatch.issues 0 =
+        some (grantedContender.withStop firstHold.key (.person 0)) := by
+      cases bad
+      · exact (contentionStopBoth merge false).2.2.1
+      · exact (contentionStopBoth merge true).2.2.1
+    apply releaseContentionEdge (r := firstHold) _ _ found
+    · cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases bad <;> exact List.mem_cons_self ..
+    · decide
+  · cases bad <;> rfl
+
+#print axioms configuredContentionReleasesBothSlots
 
 end Engine.V7.Contracts.Proofs.R12a2
