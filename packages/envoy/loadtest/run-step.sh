@@ -119,13 +119,10 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
-# The same path under a name of finish's own (below): prepare_stack (common.sh) has a local stack.
 not_run_stack=$stack
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
 resolve_paths
-# Dispatch reaches the listener directly unless --envoy-rtt says otherwise, whatever this shell
-# holds.
 export LOADTEST_ENVOY_RTT=
 
 [ $# -ge 1 ] || usage
@@ -142,8 +139,6 @@ for flag in "$@"; do
   [ "$flag" = --replay ] && replay=true
 done
 
-# The step directory: the last --out's value (the loop below takes no other), read before any flag
-# is checked, so that the record of a step refused for a flag lies beside the directory it names.
 out=$ROOT/runs/$name
 for ((i = 1; i <= $#; i++)); do
   case ${!i} in
@@ -157,14 +152,6 @@ for ((i = 1; i <= $#; i++)); do
 done
 out=$(realpath -m -- "$out")
 
-# The not-run record of this attempt (finish, below): an earlier attempt's goes now. Everything this
-# script and what it runs write goes to its stdout and stderr through two tees, which append it to
-# the attempt's output file too, and every die, here or in a stack.sh it starts, keeps its message
-# in LOADTEST_DIE_FILE (common.sh). The tees ignore the signals that stop a step, so that its last
-# lines still reach the record, and close descriptor 9, so that they never hold the root's lock
-# that a series step inherits. finish reads only not_run_* globals, the quiet-box gate's QUIET_*
-# (common.sh) and LOADTEST_DIE_FILE: bash runs it in the scope of the function that exited, whose
-# locals (lock_root's record, prepare_stack's stack) would hide other names.
 not_run_name=$name not_run_dir=$out not_run_file=$(not_run_record "$out")
 rm -f -- "$not_run_file"
 not_run_attempt=$(mktemp -d)
@@ -173,31 +160,18 @@ exec > >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" 9>&-)
 not_run_tee_out=$!
 exec 2> >(trap '' INT TERM HUP && exec tee -a -- "$not_run_attempt/output" >&2 9>&-)
 not_run_tee_err=$!
-# not_run_step_ours: the step directory held no step when this run checked it, so a window its
-# meta.json names is this run's. not_run_dispatch_up: the reset has started Dispatch, which the step
-# stops as it ends.
 not_run_step_ours=false not_run_dispatch_up=false
 # not_run_wal_held: stats_wal_hold holds the WAL with its slot, which finish drops on an exit
 # before stats_wal_read does.
 not_run_wal_held=false
 
-# finish, on every exit: stop Dispatch and the listener's latency proxy when the reset started them,
-# and drop stats_wal_hold's slot while it holds the WAL, so that no slot keeps the stack's WAL past
-# the step; then, unless this run's window opened, write the not-run record: the step's name and
-# directory, the exit status (null for a signal, which leaves 0 here and no refusal), the refusal's
-# own message (the last die's, else what the status says), once the quiet-box gate took a reading
-# its readings, bar and wait, and the last 40 lines the step wrote. It writes no line itself, so a
-# refused step still closes on its refusal. A run whose window opened removes any record of its
-# step instead, such as one a run refused at the lock wrote meanwhile.
 finish() {
   local status=$? refusal="" opened=false exit_status=null reason lines i gate='{}'
   set +e
-  # Read before the stop below, whose own refusal would take its place.
   [ ! -s "$LOADTEST_DIE_FILE" ] || refusal=$(<"$LOADTEST_DIE_FILE")
   if $not_run_dispatch_up; then "$not_run_stack" stop dispatch envoy_proxy; fi
   if $not_run_wal_held; then stats_psql -c "select pg_drop_replication_slot('$stats_wal_slot')" >/dev/null 2>&1; fi
   if $not_run_step_ours && window_start "$not_run_dir" >/dev/null; then opened=true; fi
-  # Close this shell's ends of the tees' pipes, and give the tees 5 s to write out what they hold.
   exec >/dev/null 2>&1
   for ((i = 0; i < 100; i++)); do
     lock_pid_alive "$not_run_tee_out" || lock_pid_alive "$not_run_tee_err" || break
@@ -206,9 +180,6 @@ finish() {
   if $opened; then
     rm -f -- "$not_run_file"
   else
-    # Every exit of this script before its window is non-zero but one by a signal, for which bash
-    # runs this handler with the status of the last command that ended (0, as a rule), then ends on
-    # the signal: its exit status is not known here.
     if ((status == 0)); then
       reason="${0##*/} was stopped by a signal (SIGTERM, SIGINT or SIGHUP) before the window opened"
     elif [ -n "$refusal" ]; then
@@ -218,7 +189,6 @@ finish() {
       reason="${0##*/} exited $status before the window opened, with no refusal of its own: a command it ran failed (last_lines)"
     fi
     lines=$(tail -n 40 -- "$not_run_attempt/output")
-    # Each reading and the bar are JSON numbers (common.sh quiet_fraction), the wait whole seconds.
     ((${#QUIET_READINGS[@]} == 0)) ||
       gate="{\"box_busy_gate_readings\":[$(quiet_readings ,)],\"box_busy_gate_max\":$QUIET_BAR,\"box_busy_gate_wait_s\":$QUIET_WAIT}"
     mkdir -p -- "$(dirname -- "$not_run_file")" &&
@@ -243,7 +213,6 @@ while [ $# -gt 0 ]; do
     shift
     continue
   fi
-  # A switch, not a flag with a value: loadgen run takes it as a Go bool flag.
   if [ "$flag" = --heap-samples ]; then
     args+=(-heap-samples)
     shift
@@ -260,7 +229,6 @@ while [ $# -gt 0 ]; do
   value=$2
   shift 2
   if [ "$flag" = --out ]; then
-    # Read above, before the flags were checked.
     [ -n "$value" ] || die "--out needs a directory, not ''"
     continue
   fi
@@ -332,8 +300,6 @@ if [ -n "$dispatch_rev" ]; then
     die "--dispatch-commit '$dispatch_rev' names no commit in $SRC"
 fi
 if $replay; then
-  # stack.sh replay-get takes the issue the replay's parts are file artifacts of from the
-  # environment, as the manifest names none; refuse here too, before the step touches the stack.
   [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
     die "LOADTEST_REPLAY_ISSUE is required for a --replay step: set it to the issue the replay's parts are file artifacts of"
 fi
@@ -345,12 +311,10 @@ lock_root "$ROOT"
 if [ -e "$out" ] && [ -n "$(ls -A -- "$out")" ]; then
   die "$out already holds a step; remove it or name another step"
 fi
-# From here the step directory is this run's: a window its meta.json names is this run's (finish).
 not_run_step_ours=true
 
 started=$SECONDS
 if $replay; then
-  # The caller's LOADTEST_PG_DIRECT wins; meta.json's pg_direct records what Dispatch used.
   export LOADTEST_PG_DIRECT=${LOADTEST_PG_DIRECT-1}
   [ -z "$dispatch_rev" ] || export LOADTEST_DISPATCH_COMMIT=$dispatch_commit
   get_args=()
@@ -361,8 +325,6 @@ if $replay; then
   "$stack" replay-prepare
   BUILD=$("$stack" build-info)
 elif $LOCK_INHERITED && [ -n "${LOADTEST_SERIES_BUILD:-}" ]; then
-  # A step of run-series.sh, which holds the lock this script inherited: the series set up, started
-  # and seeded the stack once, and every step runs that build.
   BUILD=$LOADTEST_SERIES_BUILD
 else
   unset LOADTEST_SERIES_BUILD
@@ -370,9 +332,6 @@ else
 fi
 read -r commit dirty <<<"$BUILD"
 
-# stats_psql ARG...: psql on the stack's dispatch database as postgres, with the client of the
-# Postgres that setup recorded (stack.json pg_bindir), unaligned and quiet, stopping at the first
-# error.
 stats_psql() {
   local bindir port
   bindir=$(jq -er .pg_bindir "$ROOT/stack.json") || die "step $name: $ROOT/stack.json names no pg_bindir, whose psql takes the stats snapshots"
@@ -380,15 +339,6 @@ stats_psql() {
   "$bindir/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
 }
 
-# stats_snapshot FILE: with LOADTEST_STATS_SNAPSHOT=1 (the header), one JSON object of the dispatch
-# database into FILE: at, the time; wal_lsn, pg_current_wal_lsn(); wal, pg_stat_wal; issues, the
-# table's pg_stat_user_tables counters (PostgreSQL 18's, with the runs and the time of autovacuum
-# and autoanalyze) with the pg_relation_size of its heap (heap_bytes) and its pg_indexes_size
-# (indexes_bytes); indexes, each index of issues with its pg_relation_size (bytes), idx_scan and
-# its pg_get_indexdef (definition), from which c-heap-only's judge reads the columns an index the
-# base lacks names; and issue_last_event and issue_last_event_indexes, the same of that table. A
-# build without that table, as the base is, gets null for both: to_regclass names no relation,
-# which is no error. Without the variable it does nothing.
 stats_snapshot() {
   [ "${LOADTEST_STATS_SNAPSHOT:-}" = 1 ] || return 0
   local table indexes
@@ -411,15 +361,8 @@ stats_snapshot() {
     die "step $name: the stats snapshot to $1 failed"
 }
 
-# stats_wal_slot is the physical replication slot with which stats_wal_hold keeps the WAL from the
-# first snapshot to the second: a checkpoint during the load would otherwise recycle the segments
-# that pg_get_wal_stats reads after it.
 stats_wal_slot=loadtest_stats_window
 
-# stats_wal_hold: where the stack's PostgreSQL has pg_walinspect, before the first snapshot, the
-# extension in the dispatch database and stats_wal_slot reserving the WAL from now on (one an
-# earlier step left is dropped first). Without pg_walinspect it does nothing, and the step writes no
-# stats-wal.json.
 stats_wal_hold() {
   local available
   available=$(stats_psql -c "select count(*) from pg_available_extensions where name = 'pg_walinspect'") ||
@@ -432,8 +375,6 @@ stats_wal_hold() {
   not_run_wal_held=true
 }
 
-# WAL includes workload and background writes alike; resource managers do not identify their
-# emitting API operation or process.
 stats_wal_read() {
   $not_run_wal_held || return 0
   local from to
@@ -450,21 +391,11 @@ stats_wal_read() {
   not_run_wal_held=false
 }
 
-# The quiet-box gate (common.sh wait_for_quiet_box), after the lock and the stack and while Dispatch
-# is stopped: a box above LOADTEST_MAX_BUSY_BEFORE is waited for until the pauses add up to
-# LOADTEST_QUIET_WAIT (each reading takes 5 s besides), and
-# past that the step is refused, its not-run record carrying every reading and the bar (finish).
-# `loadgen run` gets the readings and the bar, for meta.json.
 wait_for_quiet_box
 gate_args=(-box-busy-gate "$(quiet_readings ,)" -box-busy-gate-max "$QUIET_BAR")
 
 mkdir -p -- "$out"
-# The box's busy share before this step starts anything: Dispatch is stopped (the last step stopped
-# it) and the rest of the stack is idle, so what it shows is other work on the machine. Read after
-# the reset, it would show Dispatch's own start-up work instead. It stays the step's own reading,
-# taken after the gate's, and meta.json keeps the two side by side.
 box_busy=$(box_busy_reading)
-# finish stops Dispatch and the latency proxy on any exit from here to their stop below.
 not_run_dispatch_up=true
 if $replay; then
   "$stack" reset --replay "$out/dispatch.log"
@@ -511,7 +442,6 @@ cp -- "$ROOT/logs/listener.out" "$out/listener.log"
 cp -- "$ROOT/logs/nats.out" "$out/nats.log"
 [ -z "$LOADTEST_ENVOY_RTT" ] || cp -- "$ROOT/logs/envoy-proxy.out" "$out/envoy-proxy.log"
 
-# set_aside_note: when summary.json sets the step aside, say so before any other closing line.
 set_aside_note() {
   local why
   why=$(jq -er '.set_aside.why // empty' "$out/summary.json" 2>/dev/null) || return 0
@@ -519,9 +449,6 @@ set_aside_note() {
 }
 
 if ((rc != 0)); then
-  # loadgen run printed why above (a Dispatch whose GOMAXPROCS is not the server list's CPU count,
-  # refused before the window; a stack process that exited during the step, commit rows it could
-  # not read, or its error).
   if why=$(gomaxprocs_refusal "$out/meta.json"); then
     die "STEP $name IS REFUSED before its window opened, so nothing was measured: $why. stack.sh starts Dispatch with GOMAXPROCS at the list's CPU count unless a GOMAXPROCS line of LOADTEST_DISPATCH_ENV says otherwise (see $out/meta.json and $out/run.log)"
   fi

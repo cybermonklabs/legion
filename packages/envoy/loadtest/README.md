@@ -4326,7 +4326,7 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -log <dispatch.log> [-from <R
      lines in proportion, since a request's class is known only from its answer;
   4. each form of the mix, by its User-Agent;
   5. the streams' cost: the most streamed answers that held a connection of Dispatch's shared
-     pool at one time, beside its 55 connections, each line's hold running from its request's
+     pool at one time, beside its 51 connections, each line's hold running from its request's
      start (its `time` less `elapsed_ms`) plus `stream_hold_start_ms`, for `stream_hold_ms`; the
      longest `stream_hold_ms`; and, with `-samples`, the stack's Postgres cores over the window,
      their mean and their highest mean over a whole minute, from the step's `samples.json`.

@@ -55,6 +55,7 @@ func TestOnlyTheListenerSetsPurgeTheMergeStateBucket(t *testing.T) {
 		require.Contains(t, grant.Publish, "$KV.envoy_merge_state.>", "%s writes the merge-state bucket", name)
 	}
 }
+
 // The selection bucket's grant is the two calls the listener makes on it, through
 // consumernames.KVStore: the leader read of a key's last message and the writes to its keys. It
 // can neither create the bucket's stream nor update it, so a listener never makes a lost bucket
@@ -1242,6 +1243,7 @@ func TestOperatorIsExactly(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy._operator", natsgrant.OperatorInbox)
 	require.Equal(t, "ENVOY_HOLD_BARRIER", natsgrant.HoldBarrierStream)
 }
+
 // No grant the package builds subscribes a subject any KV bucket's key can have: each subscribe
 // entry is held to $KV.> by NATS's own rule for two subjects that one literal subject could both
 // match (nats-server's SubjectsCollide), so a $KV.<bucket>.> of any bucket, a $KV.*.>, a *.> or a

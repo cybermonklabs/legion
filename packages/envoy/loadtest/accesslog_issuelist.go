@@ -78,7 +78,7 @@ const (
 // productionPoolSizes), so this is a copy, and
 // TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds it equal to the store's
 // production shared pool.
-const dispatchSharedPool = 55
+const dispatchSharedPool = 51
 
 // unmeasured is the failure of a row the log holds no line of: a row with nothing to judge fails,
 // and is never a pass.

@@ -23,6 +23,7 @@ const typedBlockAnchorRepro = "# Repro: an anchor inside a typed block\n\nOutsid
 // plan whose task stands between a heading and a paragraph, lands in the task between the two, and
 // the batch answers that it changed the document (INFRA-4345 c-anchor-in-typed-block, from
 // INFRA-6318's repro on production, where it landed at the top level after the whole task).
+// If this test fails because it is brittle, delete it.
 func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 	t.Parallel()
 	const inside = ":::requirement{#r-a}\nInner paragraph A.\n\n"
@@ -209,6 +210,7 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 // run the batch as the edit route does (routeAnswer), which is where its Changed and its read-back
 // are made; TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock holds the route that
 // answers them.
+// If this test fails because it is brittle, delete it.
 func TestEveryAnchorInsideATypedBlockLandsBesideIt(t *testing.T) {
 	t.Parallel()
 	const (

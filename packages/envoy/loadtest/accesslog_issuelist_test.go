@@ -634,7 +634,7 @@ func postgresSamples(cores func(i int) float64) []sample {
 }
 
 // TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets holds the report's lines of the
-// streams' cost: the most streams held at one time beside the shared pool's 55 connections, which
+// streams' cost: the most streams held at one time beside the shared pool's 51 connections, which
 // are the server's own (store's production Shared pool), and the stack's Postgres cores from a
 // step's samples.json, their mean and their highest 1-minute mean. One 5-second sample's spike
 // moves the highest minute less than a sustained minute does, though its 5-second peak, the one
@@ -696,7 +696,7 @@ func TestTheAccessLogJudgeReportsTheStreamsCostBesideItsBudgets(t *testing.T) {
 		t.Fatalf("the 5-second peaks read %g and %g, want 8 for the spike and 2 for the sustained minute", p, q)
 	}
 	for text, rows := range map[string][]string{
-		spikeText: {"| most streams held at one time | 2 | the shared pool's 55 connections |", "| longest `stream_hold_ms` | 900 | - |",
+		spikeText: {"| most streams held at one time | 2 | the shared pool's 51 connections |", "| longest `stream_hold_ms` | 900 | - |",
 			"| Postgres cores, mean over the window | 1.19 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 1.58 over 3 whole minutes | - |"},
 		sustainedText: {"| Postgres cores, mean over the window | 1.33 over 37 samples | - |", "| Postgres cores, highest 1-minute mean | 2.00 over 3 whole minutes | - |"},
 	} {
