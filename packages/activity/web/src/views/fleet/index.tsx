@@ -228,7 +228,12 @@ export function FleetView() {
         (tab === "trees" ? (
           <Trees trees={result.trees} />
         ) : (
-          <Sessions rows={result.rows} quietOnly={tab === "quiet"} hours={hours} />
+          <Sessions
+            rows={result.rows}
+            quietOnly={tab === "quiet"}
+            hours={hours}
+            frontiers={result.frontiers}
+          />
         ))}
       <details className="shrink-0 text-xs text-text-muted">
         <summary className="cursor-pointer rounded py-1">What the records can show</summary>
@@ -237,6 +242,11 @@ export function FleetView() {
             The activity count compares the last activity with the newest records imported for that
             host. It excludes sessions when the import does not cover them or the box has a newer
             local transcript. A gap in these records does not mean the agent stopped working.
+          </p>
+          <p>
+            Repeat counts include the last recorded call and earlier calls with the same tool and
+            stored arguments in the selected window. Other calls can occur between matches. The
+            count does not say what a call waits for.
           </p>
           <p>
             Who authorized a launch, whether work overlaps, what work remains, and whether it is

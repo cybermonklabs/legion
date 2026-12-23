@@ -2,24 +2,28 @@ import { realpath, stat } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
 import { basename, resolve, sep } from "node:path";
 import { z } from "zod";
-import type { FleetActivity, FleetReading, FleetUsage } from "../../shared/fleet";
+import type { FleetActivity, FleetCall, FleetReading, FleetUsage } from "../../shared/fleet";
 import type { SessionTie } from "../../shared/types";
 import { RequestError, type Route } from "../routes";
 import type { QueryParams } from "../store";
+import { type LastCallRow, readCallEvidence } from "./fleet-call";
 import { buildFleet, type FleetSession } from "./fleet-model";
 import { readCommand, readRoster } from "./fleet-runtime";
 
 const minute = 60_000;
 const limit = 20_001;
 const batchSize = 1_000;
-const [lineageSql, activitySql, claimsSql, starterSql, spendSql, frontiersSql] = await Promise.all([
-  Bun.file(new URL("../sql/fleet/lineage.sql", import.meta.url)).text(),
-  Bun.file(new URL("../sql/fleet/activity.sql", import.meta.url)).text(),
-  Bun.file(new URL("../sql/fleet/claims.sql", import.meta.url)).text(),
-  Bun.file(new URL("../sql/fleet/starter.sql", import.meta.url)).text(),
-  Bun.file(new URL("../sql/fleet/spend.sql", import.meta.url)).text(),
-  Bun.file(new URL("../sql/fleet/frontiers.sql", import.meta.url)).text(),
-] as const);
+const callBatchSize = 24;
+const [lineageSql, activitySql, claimsSql, starterSql, spendSql, frontiersSql, lastCallSql] =
+  await Promise.all([
+    Bun.file(new URL("../sql/fleet/lineage.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/activity.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/claims.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/starter.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/spend.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/frontiers.sql", import.meta.url)).text(),
+    Bun.file(new URL("../sql/fleet/last-call.sql", import.meta.url)).text(),
+  ] as const);
 
 const bounds = z.object({
   at: z.iso.datetime({ offset: true }).optional(),
@@ -105,6 +109,7 @@ export const fleetRoute: Route = {
     const sessions = new Map<string, LineageRow>();
     const people = new Set<string>();
     const activity = new Map<string, FleetActivity>();
+    const lastCalls = new Map<string, FleetCall>();
     const ties = new Map<string, SessionTie[]>();
     const usage = new Map<string, FleetUsage>();
     const hosts = new Map(roster.map(({ host, kind }) => [host, kind]));
@@ -189,6 +194,21 @@ export const fleetRoute: Route = {
         request.signal.throwIfAborted();
         coverage.push("Transcript activity could not be read. The quiet count is not recorded.");
       }
+      let callReadFailed = false;
+      // Command payloads are much larger than the other transcript fields.
+      for (let offset = 0; offset < live.length; offset += callBatchSize) {
+        try {
+          const page = await read<LastCallRow>("last-call", lastCallSql, {
+            ids: live.slice(offset, offset + callBatchSize),
+          });
+          for (const row of page) lastCalls.set(row.id, readCallEvidence(row));
+        } catch {
+          request.signal.throwIfAborted();
+          callReadFailed = true;
+        }
+      }
+      if (callReadFailed)
+        coverage.push("Some last tool calls and repeat counts could not be read.");
       try {
         const readouts = await read<ImportRow>("frontiers", frontiersSql, {
           ids: live,
@@ -285,6 +305,7 @@ export const fleetRoute: Route = {
         sessions: [...sessions.values()],
         people,
         activity,
+        lastCalls,
         ties,
         usage,
       }),
