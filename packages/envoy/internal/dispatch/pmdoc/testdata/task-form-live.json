@@ -3,7 +3,7 @@
   "main": "f6e969538d9747d457ad3cf40e39593b7e7e07c6",
   "soft_breaks": "inline",
   "schema_defaults": {
-    "rule": "plan_task attests/size/skills/docs/issue/pull_request and check branches absent -> null; preserve every other attribute, text, mark and node",
+    "rule": "plan_task attests/size/skills/docs/issue/pull_request/workspace and check branches absent -> null; preserve every other attribute, text, mark and node",
     "implementation": "packages/proof-editor/src/document-json.ts#documentFromJSON",
     "raw_capture": "task-form-live-main.json: pinned-main captures without live-policy derivation"
   },
@@ -4760,6 +4760,7 @@
                       "docs": null,
                       "issue": null,
                       "pull_request": null,
+                      "workspace": null,
                       "blockId": "t1"
                     },
                     "content": [

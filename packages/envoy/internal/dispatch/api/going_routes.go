@@ -31,24 +31,8 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// The three routes of an answer: the POST that asks a question, the stream that carries the
-// answer, and the capability read. They are two requests rather than one because the server
-// wraps every POST in its idempotency layer and that layer refuses to stream (keyedWrites), and
-// because a deployment of more than one pod spreads the two across pods: everything a reader of
-// the stream needs is the record's (going.go), so any pod serves the stream of a run another pod
-// is answering, or of a run whose pod is gone.
-
-// goingStreamPoll is how often an open stream reads the record for frames the run has stored
-// since its last read. The frames are rows, so a reader learns of one by reading: this is the
-// delay a reader may see on a frame, and at a few reads a second over a run's window it is a
-// handful of reads per open stream.
 const goingStreamPoll = 200 * time.Millisecond
 
-// goingStreamGrace is how long past a run's ends_at a stream and the writes of a run may still
-// run: enough for the terminal frame of a run reaching its deadline to be stored and written to
-// whoever is reading, and no more, so neither outlives its run by much. A stream of a run
-// already past its ends_at - the pod that took the POST is gone - gets that grace from now,
-// which is the time this reader needs to end the run itself.
 const goingStreamGrace = 5 * time.Second
 
 // Answerer generates one answer from what Dispatch holds. It is declared here, with the one
@@ -57,46 +41,28 @@ const goingStreamGrace = 5 * time.Second
 // (cmd/dispatch: DISPATCH_COMMAND_BAR_MODEL_* unset), where a run is still recorded and its stream
 // carries the error frame contracts.GoingErrorNoModelConfigured.
 type Answerer interface {
-	// Run answers the request, handing emit each frame of the stream in order with exactly one
-	// terminal frame last; the error it answers is emit's own.
 	Run(ctx context.Context, request going.Request, emit func(going.Event) error) error
 }
 
-// createGoingRequestInput is one question as a caller asks it: the words, and the project they
-// are asked of. An empty project asks of every project, as search reads its own filter.
 type createGoingRequestInput struct {
 	Words   string `json:"words" required:"true"`
 	Project string `json:"project"`
 }
 
-// goingCapability is what GET /api/v1/going/capability answers, and all it answers: whether a
-// model is configured, and the card's answer apart, with the model the command bar's group asks
-// named so an operator compares deployments. No endpoint or credential has a field here, so none
-// can appear in the answer.
 type goingCapability struct {
 	ModelConfigured bool                  `json:"model_configured"`
 	Answer          goingAnswerCapability `json:"answer"`
 }
 
-// goingAnswerCapability is the card's answer: whether a model answers it, and which.
 type goingAnswerCapability struct {
 	Configured bool   `json:"configured"`
 	Model      string `json:"model"`
 }
 
-// textModelSetting is what GET /api/v2/settings/text-model answers, and all it answers: whether
-// an answering model is configured. No model name, endpoint, deployment name or credential has a
-// field here, so none can appear in the answer.
 type textModelSetting struct {
 	ModelConfigured bool `json:"model_configured"`
 }
 
-// createGoingRequest answers POST /api/v1/going/requests: the question createGoingRequestFrom
-// records and answers, for the asker goingAsker admits, its body read off the request.
-//
-// A credential that names one project asks of any project, and of every project at once. Such a
-// credential is answered 404 PROJECT_NOT_FOUND, before anything is recorded, for a project that
-// does not exist and for a private project that it does not name (errProjectNotFound).
 func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.goingAsker(w, r)
 	if !ok {
@@ -110,26 +76,12 @@ func (s *server) createGoingRequest(w http.ResponseWriter, r *http.Request) {
 	s.createGoingRequestFrom(w, r, caller, input)
 }
 
-// goingAsker is who asks a question of either version of the route, as optionalActor resolved
-// them, credential and all, or false once it has written the refusal of a caller that may not
-// ask. The record holds the asker as a row holds an actor (model.Actor.Recorded), and the run
-// keeps the credential for its searches (createGoingRequestFrom).
 func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	// The caller's own credential names the writer: this route takes no `actor`, so a question
-	// is recorded for whoever asked it - the person at the browser, the session a broker-issued
-	// token proved, or the person a personal token belongs to - and the stream compares the
-	// reader with it. Recorded, as every actor a row holds is (model.Actor.Recorded).
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, false
 	}
-	// A credential that names nobody asks nothing: see apicode.GoingAskerNamesNobody. The rule is
-	// graphstore.ProvesAuthor, which lives beside the store that records an author, and which
-	// every author-private read of the graph asks too, in Go and in SQL
-	// (graphstore.AuthorIsSQL): a credential this route calls nobody is the credential those
-	// reads call nobody. Refused here, before the record, so no run is stored and no quota is
-	// spent on an answer no reader of it would ever be served.
 	if !graphstore.ProvesAuthor(caller.Recorded()) {
 		writeError(w, r, apicode.GoingAskerNamesNobody,
 			"this credential names nobody, so the run it asked for would be nobody's to read: ask under a credential that names a session, a person or a workload")
@@ -138,32 +90,12 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 	return caller, true
 }
 
-// createGoingRequestFrom records the question input asks for caller and starts its answer, the
-// write both versions of the route make once each has read its body. It answers the stored run,
-// whose id addresses the stream, as soon as the row is committed, and the answer itself runs
-// behind it on s.detached, which shutdown waits for (server.detached): a run takes
-// contracts.GoingRunWindow, which is far too long to hold an answer for.
-//
-// The record holds caller as a row holds an actor, which carries no credential; the run keeps
-// caller's own, the credential that asked, and each of its searches reads what that credential
-// may read at that search (goingSearch), so a run answers no item of a project its asker's
-// credential does not read, nor one its asker lost while the run went on.
-//
-// A deployment with no model configured records the question exactly the same way and stores the
-// run's error frame instead of answering it (startGoingRun), so a caller learns that from the
-// stream, where every other failure of a run is reported, rather than from a status of the
-// route's own.
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
-	// The words are the run's text, which a person's page shows the first line of, so they are read
-	// with line feeds alone (pmdoc.LineFeeds), as a comment's body is, before they are trimmed and
-	// counted.
 	words := strings.TrimSpace(pmdoc.LineFeeds(input.Words))
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return
 	}
-	// Counted as search counts its own query, after trimming, so a question this route accepts
-	// is one the answerer can send whole.
 	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
@@ -173,16 +105,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}
-	// The project comes from the body, not from the address, so this row is classed
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	// (issue_create.go). It runs before the row is written. A credential that names one project
-	// asks of every project that access.CredentialCovers covers, and of all projects at once,
-	// which the empty project names. The exceptions are a private project it does not name, and,
-	// for a restricted member's token, any project it does not name (access.Credential.Restricted,
-	// from the request's one read of what its person sees). Such a caller is answered 404
-	// PROJECT_NOT_FOUND for that project, and for a project that does not exist, with one body for
-	// both, so it cannot tell the two apart. A credential that names no project is answered as
-	// before: its question of a project no row holds is recorded.
 	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
@@ -199,37 +122,11 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
-	// The project the question names is held to no viewer here: a question of a project that no
-	// row holds is recorded and answered as one of a project the caller does not see, and the run
-	// itself reads only what the caller sees, since its search resolves that caller's viewer
-	// (goingSearch). A refusal here would answer a hidden project otherwise than a missing one.
-	// Detached from the request, as a broadcast's deliveries are (broadcasts.go): SIGTERM
-	// cancels the server's lifetime before the HTTP drain begins, so a run bound to either the
-	// request or the lifetime would be cut off with frames it had not stored, and a reader would
-	// wait out the deadline for frames nothing was writing.
-	//
-	// On a connection mark of the run's own (poolguard.ForConcurrentRead) and never the request's,
-	// which detachedFrom keeps: the run outlives this handler, and its first search
-	// holds one of the pool's connections while its cursor is open (store.Pool.Query). This
-	// request's own mark is still in use at that moment - keyedWrites settles the
-	// Idempotency-Key with an Exec on it the moment this handler returns - and the pool refuses
-	// a second connection taken under a held mark (poolguard.ErrNestedAcquire), so a shared mark
-	// would lose that settle to the run's first search and the key would store no answer: a
-	// repeat would then be recorded as a second question instead of being answered this run's
-	// id.
-	//
-	// Taken before the question is recorded, as every other caller of ForConcurrentRead answers
-	// its refusal (comment_create.go): a run that cannot be detached is a run nothing would
-	// answer, so recording the question first would leave the caller a 201 and a stream that
-	// only runs out its deadline.
 	answering, err := poolguard.ForConcurrentRead(detachedFrom(r.Context()))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The run's searches are the answerer's, for the caller and the client of this request, which
-	// are read off the request's line while this request is served (searchorigin.ForAnswerRun):
-	// the run's own context masks that line (detachedFrom).
 	origin := searchorigin.ForAnswerRun(r)
 	request, err := s.recordGoingRequest(r.Context(), caller.Recorded(), project, words)
 	if err != nil {
@@ -237,27 +134,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	s.detached.Go(func() { s.startGoingRun(answering, origin, request, caller) })
-	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
-	// where they stand, as a write's own answer does, before the write stores their tree behind its
-	// commit, so for a caller that asked for the tree the store finds that reading in the process's
-	// cache (priorityAnswer).
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
 }
 
-// startGoingRun answers one recorded run and stores its frames. The run itself is bounded by the
-// window the record gave it (goingRequest.EndsAt), which is what every reader of the run reads
-// too; the writes are bounded by that window and goingStreamGrace, because the terminal frame of
-// a run reaching its deadline is stored at the moment the deadline passes and a context that
-// ended with the run could not store it. origin is the run's searches' (goingSearch): the
-// answerer, for the request that asked the question, and caller that request's live caller,
-// whose credential the searches read access by. Once the answerer returns, the run logs its one
-// run record (modelrun.Log), aid bar-card, beside Rewrite's and Define's: answered where its end
-// frame was stored, else failed, with when its first words and its end frame were stored on the
-// server's clock and the tokens its model calls used (going.Request.OnUsage), whatever the run
-// ended by. A server with no model configured runs no model, so its runs log none.
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
@@ -308,38 +190,18 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 	switch {
 	case err == nil:
 	case errors.Is(err, pgx.ErrNoRows):
-		// A frame the record stored none of: a reader at the deadline or the sweep ended this
-		// run under the answer (going.go). The run has its one ending, which is the one every
-		// reader of it is written, so there is nothing to store and nothing to report.
 	default:
-		// The run holds no terminal frame, so whoever reads it past its ends_at by
-		// goingRunEndingGrace ends it with the deadline's error, exactly as it ends a run whose pod
-		// died.
 		slog.Warn("dispatch going: the answer's frames could not be stored", "request", request.ID, "error", err)
 	}
 }
 
-// goingSearch is the one search the answerer makes, within the project the question was asked
-// of: the route supplies the project, the limit and the offset, so the model cannot widen the
-// search past what the caller asked of. It reads every kind the index holds, as the question is
-// of all of them. It searches as the run's author, the credential that asked the question and the
-// only one the stream serves, so the answer is drawn from what that credential may read and no
-// more: author is that credential as the record holds it, which the author rule compares, and
-// caller the credential itself, which each search resolves again (access.Resolve), so the
-// projects it reads are the ones that credential reads when the search runs. Each search is one
-// record of the answerer's, for origin, the asking request's caller and client
-// (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
-// a statement its bound ended is the bare errSearchTimedOut here, and the record names it
-// timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		ctx = withRequestViewer(ctx, caller)
+		viewer, err := s.requestViewer(ctx)
 		if err != nil {
 			return nil, err
 		}
-		// No display tree: the answerer reads a hit's title, its href, its snippet and the block
-		// search matched, never its markdown, so reading each hit for display would be work no
-		// reader of this answer ever sees, which is what these parameters leaving trees unset says.
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
 		found, err := s.runSearch(ctx, origin, parameters)
 		if err != nil {
@@ -349,10 +211,6 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	}
 }
 
-// goingNamed answers going.Request.Named for the run: the issues among keys that the question's
-// project holds and its author may read, the credential resolved again as each search resolves it
-// (goingSearch), so an issue the words name joins the seed only where that credential could open
-// it (goingNamedIssues).
 func (s *server) goingNamed(project string, caller model.Actor) func(context.Context, []string) ([]going.Hit, error) {
 	return func(ctx context.Context, keys []string) ([]going.Hit, error) {
 		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
@@ -363,7 +221,6 @@ func (s *server) goingNamed(project string, caller model.Actor) func(context.Con
 	}
 }
 
-// goingHits converts a search answer using the same passage and block fields for frozen and live searches.
 func goingHits(found displaymodel.SearchResponse) []going.Hit {
 	hits := make([]going.Hit, 0, len(found.Results))
 	for _, result := range found.Results {
@@ -372,9 +229,6 @@ func goingHits(found displaymodel.SearchResponse) []going.Hit {
 	return hits
 }
 
-// goingHitTitle names one hit to the model and to the reader: an issue's own title for a hit the
-// issue owns, and the document's name for every other, which is what search shows each of them
-// under.
 func goingHitTitle(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		return result.Owner.Title
@@ -382,11 +236,6 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 	return result.Owner.Name
 }
 
-// goingBodies is each hit's body, the passage search matched, cut to contracts.GoingHitRuneMax
-// runes a hit, and an issue's fields apart, keyed as going.Hit.Key keys it (goingItemText), read
-// for run requestID: the comments and messages among them are recorded as the run's before the
-// texts are handed on (recordGoingPosts), so a delete of one withdraws the run's answer
-// (goingWithdrawal).
 func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		texts, err := goingItemText(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
@@ -400,30 +249,13 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 	}
 }
 
-// streamGoingAnswer writes one run's answer as server-sent events: GET
-// /api/v1/going/requests/{id}/stream and GET /api/v2/going-requests/{id}/stream. It serves the
-// record and not the process that took the POST, so the stream of a run this pod never ran is the
-// same stream, and a reader that drops resumes from the frame it holds (Last-Event-ID).
-//
-// A run past its ends_at by goingRunEndingGrace with no terminal frame stored is ended by this
-// reader, with the deadline's error, and the stream ends on whatever terminal frame that write
-// answers (endGoingRun settles which one). That is how a stream ends when the pod that took the
-// POST is gone: nothing else stores that run's ending until the sweep reaches it
-// (sweepGoingRequests, once a maintenance pass). A run given a post that has since been deleted is
-// written goingWithdrawal's frame and nothing else.
 func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
-	// Resolved once rather than through requireAuthenticated and a second resolution: the actor
-	// is what this route compares the run's author with, and a credential resolves at a cost -
-	// a token row, the sign-in issuer's confirmation - worth paying once.
 	actor, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	id := r.PathValue("id")
-	// Decided before the read, not after: readGoingRequest casts $1::uuid, so an id that is not
-	// a uuid comes back as a Postgres error rather than pgx.ErrNoRows, and this route answers an
-	// id nobody could hold exactly as it answers one nobody does.
 	if _, err := uuid.Parse(id); err != nil {
 		writeGoingRequestNotFound(w, r)
 		return
@@ -443,8 +275,6 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	after := goingResumeFrom(r)
 
-	// Past this point the answer is a stream: its status and headers are written before the
-	// first frame is read, and a failure after them can only end the stream.
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
@@ -453,9 +283,6 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The stream lives as long as the run and goingStreamGrace, and at least that grace from
-	// now, so a run already past its ends_at has the time this reader needs to end it; the
-	// caller's own going away ends it sooner.
 	until := request.EndsAt.Add(goingStreamGrace)
 	if soonest := s.clock().Now().Add(goingStreamGrace); until.Before(soonest) {
 		until = soonest
@@ -466,13 +293,9 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, after)
 		if err != nil {
-			// pgx.ErrNoRows is the run's rows removed under this reader an hour after it was
-			// asked, by the sweep or by a process of the release before; there is nothing left to read.
 			return
 		}
 		if state.Withdrawn {
-			// None of the frames this poll read is written: the withdrawal stands in the place of
-			// the run's ending, unless this reader already holds that ending (goingWithdrawal).
 			ending, err := s.goingWithdrawal(ctx, id, state)
 			if err != nil {
 				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
@@ -497,11 +320,6 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case state.Terminal > 0:
-			// The run has stored its one ending. This reader stops on having written that
-			// frame, never on the run merely holding one: a terminal frame committed between
-			// the read of the frames and the read of this state is not in hand yet, and one
-			// more poll answers it, with every frame before it. A reader already past that
-			// sequence is at the end of a stream that is over.
 			if after >= state.Terminal {
 				return
 			}
@@ -510,9 +328,6 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("dispatch going: end the run at its deadline", "request", id, "error", err)
 				return
 			}
-			// Read again rather than writing that frame here: the answer may have stored frames
-			// between this reader's last read and its ending, and they belong to the stream
-			// before the frame that ends it.
 		default:
 			if polls.Sleep(ctx, goingStreamPoll) != nil {
 				return
@@ -521,26 +336,14 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// goingResumeFrom is the sequence a reader holds, from the Last-Event-ID header the stream's own
-// `id:` lines set: the stream answers the frames past it. Anything that is not a sequence this
-// stream could have written is no resumption point, and the whole stream is answered, which is
-// what a reader with nothing in hand is answered too.
 func goingResumeFrom(r *http.Request) int {
 	resume, err := strconv.Atoi(strings.TrimSpace(r.Header.Get("Last-Event-ID")))
-	// A number past an integer column's range (fitsIntegerColumn) is no sequence this stream could
-	// have written either: going_events holds its sequence as an integer, so a larger value cannot
-	// bind against that column and the read that carries the stream would fail rather than answer
-	// the frames past it.
 	if err != nil || resume < 0 || !fitsIntegerColumn(resume) {
 		return 0
 	}
 	return resume
 }
 
-// writeGoingFrame writes one stored frame as server-sent events: its sequence as the frame's id,
-// so a reader that drops resumes after it, its name as the event, and the stored JSON as the
-// data. The payload is the bytes the record holds (scanGoingEvent keeps them), so the frame a
-// reader is written is the frame that was stored.
 func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
 	data, err := json.Marshal(frame.Event.Data)
 	if err != nil {
@@ -550,35 +353,15 @@ func writeGoingFrame(w http.ResponseWriter, frame goingEvent) error {
 	return err
 }
 
-// writeGoingRequestNotFound is the stream's one refusal; see apicode.GoingRequestNotFound for why
-// every run a caller may not read is answered with it.
 func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
 	writeError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
 }
 
-// goingRunIsTheCallers is whether a run whose recorded author is author is the caller's, the one
 // test of a run's owner the stream and a write made for a run (withinGoingRun) both apply. It is
-// the whole credential, through model.Actor.SameCredential and never SameAs alone, which would
-// make any two personal tokens one writer: a run is read by the credential that asked it. A run
-// whose author names nobody is nobody's, and that is a test of its own -
-// graphstore.NamesCredential, asked here of the author the row holds, as
-// graphstore.AuthorCredentialIsSQL asks it in SQL -
-// because SameCredential calls two credentials that name nobody the one credential: without it,
-// such a row would be served to every holder of the deployment's shared token, which resolves as
-// {} exactly as that author does, and a write that token makes would count as made for that run.
-// The POST refuses such an asker before anything is recorded, so no row the POST writes carries
-// one. It asks the row no question of the author rule (graphstore.ProvesAuthor): a row recorded
-// before model.Actor's Proven existed, by a broker session that names no owner and no workload,
-// names that session, which the rule now counts as nobody, and the session that asked it still
-// presents the same credential.
 func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }
 
-// getGoingCapability answers GET /api/v1/going/capability: whether this deployment has a model
-// configured, and the model the card asks. Any caller Dispatch admits may read it, which is why
-// the answer names no endpoint and no credential - a reader learns that a question can be asked
-// and of which model, never where it is answered.
 func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -590,8 +373,6 @@ func (s *server) getGoingCapability(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// getTextModelSetting answers GET /api/v2/settings/text-model: whether this deployment has a model
-// configured, and nothing else.
 func (s *server) getTextModelSetting(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

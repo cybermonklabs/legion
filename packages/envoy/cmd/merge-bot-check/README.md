@@ -24,32 +24,31 @@ Both help forms accept `-h` and exit successfully without reading an API.
   run on a two-level staging ref `automation/merge-bot/<staging>/<n>`, at the staging's SHA. It
   reads attempt 1 only. The run's `actor` and attempt 1's `triggering_actor` must each be App
   5341240's bot user, `legion-implementer[bot]` with id 343353655, by login and id: any other
-  identity fails, and a missing or unreadable one gives UNKNOWN. A re-run, by anyone, is caught
-  by the later-attempt rule below. The run and its job `ci-ok` must pass: `ci-ok` is ci.yaml's
-  own verdict over every job the run's graph route started, and it decides a staging as main's
-  ruleset decides a merge group. A `pr-title` job, which does not run on that push, or a verdict
-  job under a `(dispatch)` or `(staging)` name fails the check. Each `bazel-bep-<job>-<leg>`
-  artifact the run's test legs uploaded must be this run's at this head, as GitHub's artifact
-  listing names them, and the run must have no later attempt, whose legs would replace the
-  artifacts. Each holds the leg's ordinary Bazel run's BEP at `ordinary/bep.json`, from which the
-  checker reads invocation options only, or `empty-part` for a leg that ran no test. Each
-  invocation must name a remote cache and enable
-  `--remote_upload_local_results`. Disabled cache reads or test-result reuse fail the check. A run
-  with no such artifact, or unreadable or replaced evidence, gives UNKNOWN. An archive can also hold
-  the leg's test logs, so the checker downloads each to a temporary file that it unlinks at once,
-  and reads only `ordinary/bep.json` from it. An archive over 2 GiB is UNKNOWN: the refusal names
-  the size GitHub declares, or says the download passed 2 GiB. Recorded cache endpoints retain only
-  scheme and host, not credentials or URL suffixes.
+  identity fails, and a missing or unreadable one gives UNKNOWN. The run and its verdict job
+  must pass. If the run has `ci-ok`, that job decides the verdict. Otherwise the run must
+  have exactly one job, `ci`. A `pr-title` job or a verdict job with a `(dispatch)` or
+  `(staging)` suffix fails the check.
+  For a one-job run, the check reads the root `bep.json` in `bazel-bep`. It does not read
+  `build.json` or test logs. For a run with `ci-ok`, it reads each `bazel-bep-<job>-<leg>`
+  artifact's `ordinary/bep.json` or `empty-part` marker. Each artifact must name this run
+  and head, and the run must have no later attempt that could replace the evidence.
+  Missing, incomplete or replaced evidence gives UNKNOWN. Each Bazel invocation must name
+  a remote cache and enable `--remote_upload_local_results`. Disabled cache reads or test-result
+  reuse fail the check. The record keeps only the cache endpoint's scheme and host.
+  The checker downloads each archive to a temporary file that it unlinks at once, and reads
+  only the evidence entry. An archive over 2 GiB is UNKNOWN.
   Without `--sha`, it finds the staging whose push names the run.
-- `required-set` checks that ruleset 12331919 is active and requires `ci-ok`
-  and `pr-title` from App 15368 and `merge-bot` from App 5341240. It may
-  also require `Dispatch verification` from App 5341305, the App named by
-  `DISPATCH_APP_ID`. Another ruleset, enforcement other than `active`,
-  any other required check, a check pinned to another App, or a check
-  that names no App fails. This includes `Legion verification` and
-  `private-names`; `private-names.yaml` posts an advisory check, not a merge
-  requirement. A record with no enforcement, no rules or no required checks
-  gives UNKNOWN.
+- `required-set` checks that ruleset 12331919 is active and that its required checks match
+  the jobs in `.github/workflows/ci.yaml` on `main`.
+  - For the one-job workflow, require App 15368's `ci` and App 5341240's `merge-bot`.
+    The ruleset may also require `private-names` from App 15368.
+  - For the split workflow, require App 15368's `ci-ok` and `pr-title` and App 5341240's
+    `merge-bot`. The ruleset must not require `private-names`.
+
+  Either layout may require `Dispatch verification` from App 5341305, the App named by
+  `DISPATCH_APP_ID`. `Legion verification` is not accepted. Another ruleset ID, enforcement
+  other than `active`, an unlisted required check, or a check with the wrong App or no App
+  fails. A record with no enforcement, no rules or no required checks gives UNKNOWN.
   The ruleset must have no `merge_queue` rule, set
   `strict_required_status_checks_policy` to false, keep its
   `required_linear_history` rule, and allow squash alone in its `pull_request`
@@ -77,14 +76,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   a 404 `Not Found` among them, gives UNKNOWN. GitHub sends `bypass_actors`
   only to a caller with write access to the ruleset, and classic protection
   only to a token that may read it, so the cutover's reading needs such a
-  token; the GitHub App token reads neither today. It also reads
-  `.github/workflows/ci.yaml` on `main`, aliases resolved, and fails when its
-  `on:` key does not name `merge_group`, which the rollback to GitHub's merge
-  queue needs, or when a record holds another file or ref, or
-  text whose git blob hash is not its `sha`. A live read whose text and `sha`
-  differ gives UNKNOWN, and so does a file it cannot read whole: not one YAML
-  document, a repeated or merge (`<<`) key, no `on:` key, or an event that is
-  not a non-empty string or is a block scalar.
+  token. The one-job workflow must run on `pull_request` and `push`, not on `merge_group`.
+  The split workflow must retain `merge_group` for rollback to GitHub's merge queue.
+  The check resolves YAML aliases and verifies that the recorded file is `ci.yaml` at
+  `main` and its text matches its Git blob hash. A live hash mismatch or YAML the check
+  cannot read gives UNKNOWN.
 - `writer` checks that the merge bot made every merge of a UTC day into `main`, as its journal
   (`GET /api/v2/merge-bot/journal`) records it. Run it soon after the day, from a checkout whose
   `--main-ref` (default `origin/main`) was fetched after the day's end. It reads that ref's whole
@@ -261,19 +257,21 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `main`'s first-parent history orders a staging's merges. A group whose members all merged is held
   to the tested tree: its last commit's tree, the staging commit's tree and the tree of the
   staging's last push's run are one. That run's evidence is attempt 1 and its jobs, the attempt the
-  bot judged, since the bot judges its staging push run at attempt 1 alone. A run whose
-  `run_attempt` (`GET /actions/runs/<run>`) is not 1 leaves
-  the week's failed-test rule UNKNOWN, since GitHub deletes a re-run job's earlier artifacts and
-  attempt 1's failed-target files may be gone. A group the bot stopped part way is judged on that
-  run's failed targets alone, since its tree held each merged member, and the report names it
-  partial with its merged members. Where any merge the bot counts as its own has no readable
-  evidence (its staging run, jobs, failed-target files, trees or the main records cannot be read),
-  the week's failed-test rule is UNKNOWN, naming the staging, its merges
-  and the reason; the collection goes on, and the waits, the floor, the backlog and the
-  cancellation rule are still judged and reported. Failed targets of the run must occur at the same
-  input key in the complete main record selected at the last merge's time, else the check fails
-  naming the last commit or the run, the staging and its merged pull requests. Evidence never comes
-  from a later descendant.
+  bot judged. A later attempt can replace its artifacts and makes the failed-test rule UNKNOWN.
+  A group the bot stopped part way uses that run's evidence alone. The report names its merged members.
+
+  For the one-job workflow, a failed `ci` job must have a failed `Build and test` step.
+  The checker reads only the root `bep.json` in `bazel-bep`, from the same run and head.
+  A completed Bazel test stream can name a failed target, but it cannot prove the target's
+  input key. The report names that target and leaves the rule UNKNOWN rather than claiming
+  that the merge introduced the failure or that the failure was already on `main`.
+
+  For a run with `ci-ok`, the checker reads each failed leg's `bazel-failed-<check run id>`
+  artifact. The complete main record selected at the last merge's time must contain every
+  failed target at the same input key. Otherwise the report names the new failure and
+  its staging and merged pull requests. Evidence never comes from a later descendant.
+  Unreadable evidence leaves the week's failed-test rule UNKNOWN. The checker still reports
+  the waits, the floor, the backlog and the cancellation rule.
   Every GitHub core read of the collection keeps 5,000 calls of the shared App budget for other
   sessions: once a response of GitHub's core budget, whose `X-RateLimit-Resource` is `core` or
   absent, says 5,000 calls or fewer remain, the next read waits until a second after the reset that
@@ -365,19 +363,18 @@ that branches be up to date (`strict_required_status_checks_policy` false: the p
 `main` before the stack merges), and `merge-bot` required from App 5341240. GitHub sends only the
 rules of an active ruleset in `main`'s rules, so a disabled or evaluate-only ruleset leaves them
 unmet. Other required checks may stand: the run waits for each of them at every head before it
-posts. Its `pull_request` rule must require exactly one approving review with a code owner's review
-(`required_approving_review_count` 1 and `require_code_owner_review` true), as legion's ruleset
-12331919 does: the run approves every pull request it merges, once, as App 5341240, and under a rule
-that needs no approval GitHub merges without one, so a pass would not show that the approval
-counts. Any other count, a rule that records none, or a rule without the code owner's review
-refuses the run before its first write. Rules that the three identities cannot meet refuse it too:
+posts. Its `pull_request` rule must set `required_approving_review_count` to 1 and
+`require_code_owner_review` to true. The run approves each pull request once as App 5341240.
+A repository with a review count of zero cannot show that GitHub counted that approval,
+even if it requires `Dispatch verification`. The run refuses different or missing settings
+before its first write. Rules that the three identities cannot meet refuse it too:
 reviewers required by name (`required_reviewers`), or another required check pinned to App 5341240,
 which posts only `merge-bot` in the run. A required-checks rule that records no
 `strict_required_status_checks_policy` gives UNKNOWN.
 
-The code owner's review stands only while no code owner owns the run's files, which all sit under
-`merge-bot-stack-<nonce>/`. A code owner is a user or a team, never an App, so App 5341240's
-approval cannot be a code owner's review, and GitHub would refuse every merge. So the run reads
+The run's files, all under `merge-bot-stack-<nonce>/`, must have no code owner.
+A code owner is a user or a team, never an App, so App 5341240 cannot supply a code owner's
+approval. The run reads
 CODEOWNERS at `main`'s head before its first write, from `.github/CODEOWNERS`, `CODEOWNERS` and
 `docs/CODEOWNERS` in that order, and judges the first one GitHub finds, as GitHub does. A line owns
 a file when it is the last line whose pattern matches that file and it names an owner; a later line
@@ -524,13 +521,14 @@ fault (the group's call with a merge method, a post on the lowest layer, no move
 answered before the call, or no file only the staging holds) gives UNKNOWN, and so does one that
 holds a negative case.
 
-## In ci.yaml: a failure the group did not cause
+## In the split ci.yaml: a failure the group did not cause
 
-Two commands run inside ci.yaml's own runs, on a merge group and on the bot's staging push. Only a
+Two commands run inside the split workflow, on a merge group and on the bot's staging push. Only a
 merge group lands on their pass: the bot still splits a staging group whose run concluded failure
 (`internal/dispatch/mergebot/staging.go`).
 
-`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`).
+`failed-targets` runs in a test leg whose verdict failed (`.github/scripts/leg-failed-targets.sh`),
+built from the change base, so a group whose tree does not compile still gets its file.
 It writes the leg's failed-target file, the format `internal/dispatch/mergebot/cause.go` defines,
 from `bazel-cache verdict`'s report (each target's status and the packages the command deleted),
 one `bazel query` file per failed target and ci.yaml's executed files, following every symlink

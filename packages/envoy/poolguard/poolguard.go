@@ -1,4 +1,3 @@
-// Package poolguard tracks a caller's pooled connection and refuses a second acquisition.
 package poolguard
 
 import (
@@ -13,7 +12,6 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// ErrNestedAcquire reports a second connection requested under a held mark.
 var ErrNestedAcquire = errors.New("this caller already holds a connection of the pool: a second one would deadlock it")
 
 type holding struct {
@@ -22,7 +20,6 @@ type holding struct {
 }
 type holdingKey struct{}
 
-// WithTransactionTracking marks a sequential caller, preserving an existing mark.
 func WithTransactionTracking(ctx context.Context) context.Context {
 	if ctx.Value(holdingKey{}) != nil {
 		return ctx
@@ -30,19 +27,15 @@ func WithTransactionTracking(ctx context.Context) context.Context {
 	return context.WithValue(ctx, holdingKey{}, &holding{})
 }
 
-// Tracked reports whether ctx carries a connection mark.
 func Tracked(ctx context.Context) bool {
 	_, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok
 }
 
-// ForConcurrentWorker returns a context with a fresh mark for an independent worker.
 func ForConcurrentWorker(ctx context.Context) context.Context {
 	return context.WithValue(ctx, holdingKey{}, &holding{})
 }
 
-// Hold marks the caller as holding a connection until its non-nil release is called.
-// The release is safe to call more than once.
 func Hold(ctx context.Context) func() {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	if !ok {
@@ -55,19 +48,16 @@ func Hold(ctx context.Context) func() {
 	})
 }
 
-// HoldsConnection marks ctx and holds its mark until the release is called.
 func HoldsConnection(ctx context.Context) (context.Context, func()) {
 	ctx = WithTransactionTracking(ctx)
 	return ctx, Hold(ctx)
 }
 
-// HoldsPooledConnection reports whether the mark currently holds a connection.
 func HoldsPooledConnection(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && state.connection.Load()
 }
 
-// Check refuses a second acquisition while ctx's mark holds a connection.
 func Check(ctx context.Context) error {
 	if HoldsPooledConnection(ctx) {
 		return ErrNestedAcquire
@@ -75,13 +65,11 @@ func Check(ctx context.Context) error {
 	return nil
 }
 
-// InXidWindow reports whether a held mark has had its transaction ID window opened.
 func InXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	return ok && state.connection.Load() && state.wrote.Load()
 }
 
-// OpenXidWindow marks a held connection's transaction ID window and reports whether it did so.
 func OpenXidWindow(ctx context.Context) bool {
 	state, ok := ctx.Value(holdingKey{}).(*holding)
 	if !ok || !state.connection.Load() {
@@ -103,7 +91,6 @@ func logReadRefusal(err error) {
 	}
 }
 
-// ForConcurrentRead returns a fresh mark, or refuses a caller already holding a connection.
 func ForConcurrentRead(ctx context.Context) (context.Context, error) {
 	if err := Check(ctx); err != nil {
 		logReadRefusal(err)
@@ -112,7 +99,6 @@ func ForConcurrentRead(ctx context.Context) (context.Context, error) {
 	return context.WithValue(ctx, holdingKey{}, &holding{}), nil
 }
 
-// ReadSideBySide runs each read on its own mark and returns the first error.
 func ReadSideBySide(ctx context.Context, reads ...func(context.Context) error) error {
 	if len(reads) > 0 {
 		if err := Check(ctx); err != nil {

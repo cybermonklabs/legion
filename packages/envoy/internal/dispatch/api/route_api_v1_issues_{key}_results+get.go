@@ -65,14 +65,14 @@ var _ = declareRoute(routeDecl{
 		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. " +
 		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case, narrowed to the pull requests it applies to without ?at=: the head of each open one in scope, or with none open in scope the final head of the one that merged last in scope. " +
 		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +
-		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
+		"The check's ci {run, state, case, detail, line, commit, repo, result, url} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +
 		"absent means the head has no run of that name, or the run is ci-ok's (named ci-ok, or ci-ok (<why>)) and started at or after " + ciOKEvidenceEndText + " or carries no started_at: from then ci-ok proves no check, whatever its conclusion, since a check names the job or the test target that proves it, and ci-ok, which judges every job of its run, names neither. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, and derives as any other run. " +
 		"read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
 		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the result line for the check, the line that `dispatch results` prints under `Pull request line:` in every case but no_head, with one … in place of each run of consecutive dropped words. " +
-		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
+		"commit and repo identify the head. result is the ID of a derived pass or fail. url links to that result's GitHub job when GitHub supplies a link. " +
 		"A derived result is stored nowhere. It carries id ci-run:<check run id>, role ci, actor {kind: github_app, id: the App slug}, session \"\", verdict pass or fail, " +
 		"commit_sha of the head, created_at of the run's completion, the check's check_sha256, and no event_seq. Its observed text gives the conclusion, output title and summary (limited to " + ciObservedOutputRunesText + " runes), and URL, one per line. " +
 		"Dispatch compares it like a recorded result. It stands at the head where Dispatch read the run. " +
@@ -91,7 +91,9 @@ var _ = declareRoute(routeDecl{
 		"standing fail at that commit.\n\n" +
 		"Each check names its comparison bases in compared_with, in the order Dispatch reads them. If there " +
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
-		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
+		"repo, commit, branch, merge_commit, pull_request and learned_at. A linked basis carries repo, and so does " +
+		"the basis of a pull request of a fork's parent that Dispatch read through the fork, which names the " +
+		"parent while its commit is the fork's. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
 		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
 		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
@@ -235,13 +237,9 @@ var _ = declareRoute(routeDecl{
 		"Lookup eligibility is per repository and commit, not per result. Dispatch skips the lookup if it " +
 		"already holds an open or merged pull request at that head, regardless of issue, unless that row's " +
 		"attribution was stored from a read missing a source (pull_request_heads.attribution_complete false) " +
-		"and names another issue or none, since the source it missed may name this issue. If GitHub identifies " +
-		"no pull request with that head, Dispatch holds that answer as above before trying that pair again: until a " +
-		"head is stored at the commit, at most " + countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") +
-		", where it hears GitHub's pull request events, and else " +
-		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where GitHub named pull " +
-		"requests and " + countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") +
-		" where it named none. A later pull request can still open at the commit.\n\n" +
+		"and names another issue or none, since the source it missed may name this issue. If GitHub does not identify " +
+		"a pull request with that head, Dispatch applies the completed and settled claim rules above. " +
+		"A later pull request can still open at the commit.\n\n" +
 		"A discovery that does not answer leaves every check it could change not known, never a commit no " +
 		"pull request heads: GitHub's error after its retries, a rate limit or the App's refusal of that read, " +
 		"a read of the repository that fails for any reason but the App not seeing it (a 5xx, a rate limit), " +
@@ -282,7 +280,8 @@ var _ = declareRoute(routeDecl{
 		"bases and required heads, and Dispatch reads no check run of another repository for it. A check " +
 		"that carries no ci_repo reads across repositories, with the same applicability rule on a " +
 		"read without ?at=.\n\n" +
-		"ci includes run, state, case, detail and line. Each required head has its own CI answer in the " +
+		"ci includes run, state, case, detail and line. It can also include commit, repo, result and url. " +
+		"url is present only for a derived pass or fail with a GitHub job link. Each required head has its own CI answer in the " +
 		"check's subjects. The top-level ci describes the first selected head. With ?at= it describes the " +
 		"first eligible head at that commit, in the repository the check's ci_repo names alone where it " +
 		"names one. If none matches, ci gives no_result with case not_derived_at, the named commit, no repo " +

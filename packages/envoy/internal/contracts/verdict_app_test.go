@@ -6,17 +6,11 @@ import (
 	"github.com/sjawhar/envoy/checknames"
 )
 
-// The verdict App's id and GitHub Actions' App's, as the text of the numbers GitHub's own JSON
-// carries them as.
 const (
 	verdictApp = "5341240"
 	actionsApp = "15368"
 )
 
-// The verdict rule decides one check run by its name and the App that created it. A `tester` or
-// `architect` run is a verdict only when the verdict App created it, and a `legion-verdict` run is
-// recorded from no App: the verdict App's is its own output, and any other App's is untrusted.
-// None is judged while the verdict App is unset, and every other run is no verdict at all.
 func TestLegionVerdictRunsCountOnlyFromTheVerdictApp(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

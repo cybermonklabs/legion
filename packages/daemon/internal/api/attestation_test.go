@@ -15,16 +15,21 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
+	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) { testAmbiguousAttestationRole(t, role) })
 	}
@@ -36,8 +41,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	if role == claim.RoleReviewer {
 		at, stepType, word, verdict = phase.Reviewing, plan.TypeReview, "review", ""
 	}
-	// The workflow core decides the completion (Options.Completions), its failed inputs among it;
-	// facts records every fact the route applies.
 	h, facts := newHandoffHarnessWith(t, newHandoffGitHub(t), nil, nil, func(o *Options) {
 		o.Completions = coreRunner(o.Pool, o.Record, handoffEngine())
 		if adjust != nil {
@@ -80,9 +83,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 		t.Fatal(err)
 	}
 	tester := newLiveClaim(t, h, key, role)
-	// The live claim must serve C's stored run, not the default run the issue seed opened, which
-	// ends first: the issue's work is its plan's. A and B passed in runs of their own implementers,
-	// as every passed task did, which the workflow reads for the attestation of each.
 	var run record.Run
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		seeded, err := records.OpenRuns(ctx, tx, []string{key})
@@ -94,9 +94,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 				return err
 			}
 		}
-		// The issue seed's default task goes with its run, so C is the plan's one task that no
-		// task needs, as intake requires (record.HoldPlanSinks). The store removes only a waiting
-		// or stopped task, so it is stopped first.
 		if err := records.StopTask(ctx, tx, storedTaskID(t, tx, records, key, 1, plan.DefaultTask), "the plan replaced it"); err != nil {
 			return err
 		}
@@ -130,9 +127,6 @@ func attestationHandoffFixture(t *testing.T, role claim.Role, adjust func(*Optio
 	return h, facts, tester, req
 }
 
-// An attester's failure naming its failed inputs wrongly is the workflow core's to refuse,
-// FAILED_TASKS_REQUIRED or FAILED_TASK_INVALID, with its key unspent; the corrected report takes
-// its own key and applies.
 func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, role, nil)
@@ -154,10 +148,8 @@ func testAmbiguousAttestationRole(t *testing.T, role claim.Role) {
 	}
 }
 
-// An attester's failure that names only inputs whose work is already on main, each one's own pull
-// request merged, is the workflow core's to refuse, FAILED_INPUTS_ON_MAIN with its words and its key
-// unspent: the failure is main's, and the tester's pass of the same read then applies.
 func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			const key = "LEGION-211"
@@ -180,8 +172,6 @@ func TestAttestationFailureOfInputsOnMainIsRefused(t *testing.T) {
 	}
 }
 
-// mergeTaskPullRequests records the own pull request of each task of tasks of key, generation 1,
-// merged at the task's passed head, source-<task>.
 func mergeTaskPullRequests(t *testing.T, h *harness, key string, tasks ...string) {
 	t.Helper()
 	records := record.NewStore()
@@ -213,6 +203,7 @@ func (c *attestationTokenCalls) Token(ctx context.Context, role appauth.AppRole,
 }
 
 func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
+	t.Parallel()
 	tokens := &attestationTokenCalls{}
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) { o.Tokens = tokens })
 	req.Verdict, req.FailedTasks = "pass", nil
@@ -225,9 +216,6 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 	req.GrantID = tester.grant(t)
 	completion(t, h.complete(req))
 	before := tokens.mints.Load()
-	// The same recorded completion must not be rejudged against an unavailable comparison. The
-	// first accepted identity, not today's input state, answers its replay. The completion passed
-	// task c, so no wait of its step can stand; its joined head moves.
 	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().SetJoinedHeads(ctx, tx, tester.issue, 1, "c", "another-joined-head", nil)
 	}); err != nil {
@@ -263,11 +251,7 @@ func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// An attesting completion that names a head the inputs' recorded join does not hold compares each
-// input with that head on GitHub, minting the token and comparing under the attestation kind, so
-// none of its calls counts under other; the handoff's own pull request read keeps its kind.
 func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
-	// Not parallel: githubrest.SetTransport changes the process's GitHub transport.
 	calls := &attestationKinds{}
 	githubrest.SetTransport(calls)
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
@@ -282,7 +266,7 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 		switch kind {
 		case "attestation":
 			minted = true
-		case handoffPullRequestCaller:
+		case HandoffPullRequestCaller:
 		default:
 			t.Fatalf("the attesting completion minted under the caller kinds %q, want the compare's under attestation", calls.mintKinds)
 		}
@@ -300,13 +284,8 @@ func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-// INFRA-9239: the tester's step entered again at the head the pull request stands at, on entry 2,
-// while the tester's claim, in a turn of its own, still serves entry 1 and holds entry 2's task
-// unconfirmed. The workflow core takes a completion of the entry before at the recorded head, so
-// the route's ancestry read names the entry of the run the completion is of, not the claim's, and
-// the completion is taken. The control that a read of an entry the run has left is still refused
-// is the core's (step_attest_test.go).
 func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records := record.NewStore()
@@ -366,13 +345,145 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 	}
 }
 
-// The restore path (Review11126, Review11126Deep on #11126): a rollback's roll forward marks the
-// step's run uncounted, and the boot opens a run of entry 0 in its place
-// (record.Store.OpenUncountedStep, workflow's OpenUncountedRuns), while the claim still serves the
-// entry the ended run raised, 1. The route's ancestry read names the open run's entry, 0
-// (readEntry), and rule 14c compares entries only where both are above 0, so the completion is
-// taken rather than refused at every try.
+func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
+		t.Run(string(role), func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
+			records := record.NewStore()
+			setJoined := func(joinedA string) {
+				t.Helper()
+				if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					return records.SetJoinedHeads(ctx, tx, attester.issue, 1, "c", req.Commit, map[string]string{"a": joinedA, "b": "source-b"})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				task := storedTaskID(t, tx, records, attester.issue, 1, "a")
+				if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				return records.PutReturnCounts(ctx, tx, attester.issue, 1, "a", record.ReturnCounts{Pass: 1})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if role == claim.RoleTester {
+				pass := req
+				pass.Verdict, pass.GrantID = "pass", attester.grant(t)
+				refused(t, h.complete(pass), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			}
+			req.FailedTasks = []string{"a"}
+			setJoined("another-a-head")
+			req.GrantID = attester.grant(t)
+			refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_INPUT_RUNNING")
+			if len(facts.recorded()) != 0 {
+				t.Fatal("the refused reports applied a fact")
+			}
+			setJoined("source-a")
+			req.GrantID = attester.grant(t)
+			completion(t, h.complete(req))
+			proof := lastCompletion(t, facts).AttestationRead
+			if proof == nil || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+				t.Fatalf("report proof = %+v, want both inputs read at the joined head", proof)
+			}
+		})
+	}
+}
+
+func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		holdA, stale bool
+	}{
+		{name: "both_inputs_still_rework_the_joined_heads", holdA: true},
+		{name: "only_the_unnamed_input_reworks"},
+		{name: "an_input_passed_at_another_head_after_the_read", holdA: true, stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts, attester, req := attestationHandoffFixture(t, claim.RoleTester, func(o *Options) {
+				if tc.stale {
+					o.Completions = passInputAfterAttestationRead{CompletionRunner: o.Completions, pool: o.Pool}
+				}
+			})
+			records := record.NewStore()
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				for _, id := range []string{"a", "b"} {
+					if id == "a" && !tc.holdA {
+						continue
+					}
+					task := storedTaskID(t, tx, records, attester.issue, 1, id)
+					if err := records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+						return err
+					}
+					if err := records.PutReturnCounts(ctx, tx, attester.issue, 1, id, record.ReturnCounts{Pass: 1}); err != nil {
+						return err
+					}
+					if id == "a" {
+						if err := records.HoldTask(ctx, tx, task, ""); err != nil {
+							return err
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			req.Summary, req.FailedTasks, req.GrantID = "A failed", []string{"a"}, attester.grant(t)
+			answer := h.complete(req)
+			if tc.stale {
+				refused(t, answer, http.StatusConflict, "ATTESTATION_STALE_READ")
+			} else {
+				completion(t, answer)
+				proof := lastCompletion(t, facts).AttestationRead
+				if proof == nil || len(proof.Inputs) != 2 || proof.Inputs["a"] != "source-a" || proof.Inputs["b"] != "source-b" {
+					t.Fatalf("report proof = %+v, want both heads the route read", proof)
+				}
+			}
+			var evidence []record.Attestation
+			if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				evidence, err = records.Attestations(ctx, tx, attester.issue, 1)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.stale {
+				if keys := completionKeys(t, h, attester.issue); len(keys) != 0 || len(evidence) != 0 {
+					t.Fatalf("the stale report left completion keys %v or evidence %+v", keys, evidence)
+				}
+				return
+			}
+			if len(evidence) != 1 || evidence[0].Task != "a" || evidence[0].SourceHead != "source-a" || evidence[0].Verdict != "fail" {
+				t.Fatalf("evidence = %+v, want the failure of A and no pass of B", evidence)
+			}
+		})
+	}
+}
+
+type passInputAfterAttestationRead struct {
+	workflowcore.CompletionRunner
+	pool *store.Pool
+}
+
+func (p passInputAfterAttestationRead) Apply(ctx context.Context, subject, key string, event composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error) {
+	if err := store.Transact(ctx, p.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.SetPassedHead(ctx, tx, subject, 1, "b", "repaired-b"); err != nil {
+			return err
+		}
+		task, err := recordtest.TaskOf(ctx, tx, records, subject, 1, "b")
+		if err != nil {
+			return err
+		}
+		return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed)
+	}); err != nil {
+		return corerun.Result[composed.WorkflowEffect]{}, err
+	}
+	return p.CompletionRunner.Apply(ctx, subject, key, event)
+}
+
 func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-211"
 	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
 	records, ctx := record.NewStore(), context.Background()
@@ -385,8 +496,6 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
-		// The fixture's run of c's step raised entry 1, the entry the claim serves; it ends, and
-		// the boot opens the step's run again with no entry raised.
 		open, err := records.OpenRuns(ctx, tx, []string{key})
 		if err != nil {
 			return err
@@ -418,10 +527,6 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 	}
 }
 
-// A completion of a task whose step waits is refused as ATTESTATION_WAITING, and the refusal names
-// the wait: a task held while the merging task verifies, passed or running, names that verifying and
-// that task, not its inputs or its gate (the fault it catches); a wait for attestation keeps the
-// gate's words.
 func TestTheAttestationWaitingRefusalNamesTheVerifying(t *testing.T) {
 	t.Parallel()
 	stored := &record.StoredPlan{Tasks: []record.PlanTask{

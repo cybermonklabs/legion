@@ -12,31 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// crossoverSeeds is how many open issues, each in a tree of its own, the crossover measurement
-// computes at once: from one, an observation's computation, to every open issue of the rig, a move
-// of the admission block's.
 var crossoverSeeds = []int{1, 8, 32, 64, 128, 192, 256, 384, 512, 768, 1024, 1532}
 
-// crossoverReps is how many times each read runs at each size; the cost of one is the mean.
 const crossoverReps = 3
 
-// TestTheScopeWalkCrossesTheWholeReads measures where the walk of the keys'
-// trees (metrics.ReadIssues: the walk of the issues and the daemon's report of the issues it
-// holds) costs as much as the whole reads (metrics.ReadIssuesWhole: the project's issues and
-// the daemon's report of the whole project), on INFRA's size (legiontest.Seed, 1,532 trees of six,
-// 9,192 issues), by the execution time pg_stat_statements counts for each class of factsReads. At
-// each size of crossoverSeeds it computes that many open issues, each in a tree of its own,
-// crossoverReps times by each read, and logs the two costs, the buffers, the size as a share of the
-// project's rows and the choice the consumer makes there (projectSize.readsWhole); the first size
-// at which the walk costs as much as the whole reads is the crossover.
-//
-// It fails unless the choice is the cheaper read wherever the two differ by a margin the timing
-// cannot blur: the whole reads at every size whose walk costs more than one and a half times them,
-// and the walk at every size whose walk costs less than half of them. Between the two, either read
-// costs about what the other does.
-//
-// A server that does not preload pg_stat_statements has no cost to read: the test fails saying
-// UNKNOWN (runWorkload's reset).
 func TestTheScopeWalkCrossesTheWholeReads(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()

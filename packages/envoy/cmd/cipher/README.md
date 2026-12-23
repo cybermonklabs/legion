@@ -121,8 +121,8 @@ value without one.
 
 `--type` names what the broker mints a release from rather than releasing the stored value as it
 is: `github-app`, `github-app-kms`, `github-installations`, `google-login`, `azure-login`,
-`google-service-account`, `anthropic-federation` or `userdata`, or `none` for a stored secret.
-The docs site's
+`google-service-account`, `anthropic-federation`, `slack-login` or `userdata`, or `none` for a
+stored secret. The docs site's
 [Concepts](https://cybermonklabs.github.io/legion/broker/concepts/#requests-and-grants) page says
 what each type's value holds and what its release returns.
 
@@ -209,9 +209,15 @@ takes its broker identity from the first of four sources that has one for the ca
 this order, and needs no registered agent session:
 
 1. `key-dir`: the `key.pem` and `enrollment` a launcher put in `AGENT_SECRETS_KEY_DIR` (default
-   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`; a `key.pem`
-   that does not parse, one with no `enrollment`, or a fresh `enrollment.pending` still without
-   `key.pem` after `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), stops the command.
+   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`, unless the
+   directory `AGENT_SECRETS_KEY_DIR` names shows a launcher's enrollment that did not finish: a
+   stale `enrollment.pending`, the launcher's `enrollment.error`, an `enrollment` with no
+   `key.pem`, or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
+   is, a link to nothing among them. That stops the command, as do a `key.pem` that does not
+   parse, one with no `enrollment`, and a fresh `enrollment.pending` still without `key.pem` after
+   `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), and a directory `AGENT_SECRETS_KEY_DIR`
+   names that cannot be looked in. The default directory is never read that way, since a launcher
+   always names the directory it enrolls.
    While it waits on a fresh `enrollment.pending`, the command says so on stderr, naming the files
    it waits for, and again once `key.pem` is there and `enrollment` is not.
 2. `sign-in`: a person's `agent-secrets login` on this machine. Absent when nobody signed in, and
@@ -429,14 +435,17 @@ placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:toke
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
-when the placeholder it answers is not of the form the broker mints a result grant's in
-(`agent-secrets-placeholder-result-` and 32 letters and digits), since it goes into the child's
-environment and, in a GitHub job, into the job's log, and nothing when `DISPATCH_URL` names a host
-the grant does not bind, or is not `https` on port 443,
+when the placeholder it answers is not of the form the broker mints a result grant's in, and
+nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
-(`GITHUB_ACTIONS=true`) it first prints `::add-mask::<placeholder>`, so the job's log shows `***`
-for the proxy's password. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
+(`GITHUB_ACTIONS=true`) it first prints an `::add-mask::` line for the placeholder, one for the
+proxy's password where the broker answers a password of its own, and one for the proxy's basic
+credential, so the job's log shows `***` for each. The broker client that makes the trade
+(`internal/cipherclient`) refuses a placeholder not of that form, `agent-secrets-placeholder-result-`
+and 32 letters and digits, and a proxy password of its own that is not 22 to 43 letters, digits and
+dashes: a line break in either would end its `::add-mask::` line and let the broker's answer write
+workflow commands of its own after it. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
 proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
 proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
 approval is used. A refused, expired or lost grant never changes to a session's identity.
@@ -692,6 +701,14 @@ declares and in the variable of its own name where that name is a shell name. An
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
 
+`agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
+Its JSON response marks that case with `session_id_escaped: true`.
+If you compare session IDs, decode the string only when that flag is present; a valid ID can
+itself look like an escaped string.
+A `REQUEST_PENDING` refusal names the pending request's session and reason.
+It also shows the printable title reported with that request, from `ENVOY_SESSION_TITLE` or the matching Oh My Pi session's Dispatch title file.
+The broker does not look up a title from the claimed ID.
+
 From your own shell (outside every agent session), under this machine's login:
 
 ```sh
@@ -828,9 +845,15 @@ cd packages/envoy
 go test ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
-To exercise the pilot socket with both stock clients on Linux, set
-`GH_PILOT_TEST_BIN=/path/to/gh-2.98.0:/path/to/gh-2.106.0` and
-`BROKER_TEST_DATABASE_URL` to a test PostgreSQL server, then run:
+On Linux, Bazel starts PostgreSQL and runs both pinned GitHub CLI releases:
+
+```sh
+bazel test //packages/envoy/cmd/cipher:cipher_github_session_test
+```
+
+For a native Go run on Linux, set `GH_PILOT_TEST_BIN` to the absolute paths of both stock
+clients (`/path/to/gh-2.98.0:/path/to/gh-2.106.0`) and `BROKER_TEST_DATABASE_URL` to a test
+PostgreSQL server, then run from `packages/envoy`:
 
 ```sh
 go test ./cmd/cipher -run '^TestGitHubSession' -count=1 -v
