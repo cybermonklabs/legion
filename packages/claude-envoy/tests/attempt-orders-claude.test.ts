@@ -253,6 +253,43 @@ for (const [name, labels] of [
   })
 }
 
+// A write that ends unanswered may have run: the host may still hold the Send. Within the Send's
+// bound a frame may hand it over again: in a pane any frame, since the bridge keeps the line under
+// the attempt's own id, so the redelivery hands it over and that write ends unanswered too; beside
+// the mod only one under the event id that handed it over, so a new delivery asks nothing. Once the
+// bound has passed nothing hands it over again, and the Send gets the cannot-tell reply at the next
+// pass. Controls: a plugin whose bound never passes (no `pastBoundAfterUnseenWrite`), and one whose
+// mod write-once record covers a frame under any event id.
+for (const [mode, labels] of [
+  [
+    "bridge",
+    [
+      "write-unanswered@0.1",
+      "redeliver@0.1",
+      "recover(0/recover/1)",
+      "write-unanswered@0.2",
+      "clock@0.1",
+    ],
+  ],
+  ["mod-prompt", ["write-unanswered@0.1", "redeliver@0.1", "clock@0.1"]],
+] as const) {
+  test(`a Send whose write ended unanswered is handed over again only within its bound, and then gets the cannot-tell reply (${mode})`, async () => {
+    const variant = { kind: "plain", mode } as const
+    const order = labelledOrder({ host: "claude", ...variant }, [
+      "frame@0.1",
+      "accept(0/accept/1)",
+      "answer(0/accept/1)",
+      ...labels,
+    ])
+    const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+    expect(result.observed).toMatchObject({
+      written: 0,
+      replyPosts: 1,
+      dispatch: { writeReceipt: "none" },
+    })
+  })
+}
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [
