@@ -2372,6 +2372,9 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	if cycles < 3 {
 		t.Fatalf("the recovery's hold was taken and released %d times before its %s bound, want at least three", cycles, bound)
 	}
+	if got := refresher.Now().Sub(since); got != bound {
+		t.Fatalf("the flapping hold's notice came %s into the hold, want it at its %s bound", got, bound)
+	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices once the flapping hold reached its %s bound = %d, want one", bound, n)
 	}

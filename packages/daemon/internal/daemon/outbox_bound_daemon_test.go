@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -210,6 +209,10 @@ func sweepLanes(t *testing.T, runner *outbox, clock *heldClock) {
 	})
 	clock.advance(every)
 	clock.fire(every)
+	testwait.Eventually(t, "the outbox's sweep run and armed again", func() bool {
+		live, _ := clock.armed(every)
+		return live == 1
+	})
 }
 
 func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
@@ -235,9 +238,8 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			g.serial[issues[i]] = make(chan struct{})
 			g.mu.Unlock()
 			enqueueBoundRows(t, pool, records, mustOutboxRow(t, issues[i], record.MessagePost{Body: issues[i]}, clock.Now()))
+			sweepLanes(t, runner, clock)
 		}
-		slices.Sort(issues)
-		sweepLanes(t, runner, clock)
 		if got := testwait.Receive(t, "the first lane to reach its row", g.started); got != issues[0] {
 			t.Fatalf("first lane = %s, want %s", got, issues[0])
 		}
@@ -311,14 +313,17 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		var keys []string
 		for i := range issues {
 			issue := fmt.Sprintf("LEGION-%d", 100+i)
-			for _, item := range []struct{ first, second record.OutboxPayload }{
-				{record.MessagePost{Body: "first"}, record.MessagePost{Body: "second"}},
-				{record.WorkspaceRemove{Linger: 1}, record.WorkspaceRemove{Linger: 1}},
-				{record.PlanRecord{ID: firstPlan, Generation: 1, Source: "default"}, record.PlanRecord{ID: secondPlan, Generation: 1, Source: "default"}},
+			for _, item := range []struct {
+				first, second record.OutboxPayload
+				lane          string
+			}{
+				{record.MessagePost{Body: "first"}, record.MessagePost{Body: "second"}, "board"},
+				{record.WorkspaceRemove{Linger: 1}, record.WorkspaceRemove{Linger: 1}, "lifecycle"},
+				{record.PlanRecord{ID: firstPlan, Generation: 1, Source: "default"}, record.PlanRecord{ID: secondPlan, Generation: 1, Source: "default"}, "record"},
 			} {
 				second := mustOutboxRow(t, issue, item.second, now.Add(-time.Minute))
 				rows = append(rows, second, mustOutboxRow(t, issue, item.first, now.Add(-2*time.Minute)))
-				keys = append(keys, issue+"/"+string(record.LaneOf(second.Kind)))
+				keys = append(keys, issue+"/"+item.lane)
 			}
 		}
 		ids := enqueueBoundRows(t, pool, projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger()}, rows...)
