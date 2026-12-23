@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/sealedbazel"
+	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -123,6 +124,11 @@ func checkDeclared(t *testing.T) {
 			}
 		})
 		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
+		ctx = transform.WithPrograms(ctx, func(registry, role string) (string, bool) {
+			program := filepath.Join(filepath.Dir(path), "program-"+registry+"-"+role)
+			_, err := os.Stat(program)
+			return program, err == nil
+		})
 	}
 	report, err := compareDeclared(ctx, r, data.Entries, target)
 	if err != nil {

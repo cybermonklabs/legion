@@ -42,6 +42,7 @@ go_test(
         "//tools/moves/internal/registryinputs",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
+        "@registry_inputs//:programs",
         "@registry_inputs//:trees.pack",
         "@registry_inputs//:typescript",
     ],  # keep
@@ -62,6 +63,7 @@ go_test(
         "//tools/moves/internal/refuse",
         "//tools/moves/internal/sealedbazel",
         "//tools/moves/internal/testrepo",
+        "//tools/moves/internal/transform",
         "//tools/moves/internal/tsbridge",
     ],
 )
@@ -89,6 +91,7 @@ go_test_part(
         "@registry_head_bazel//:repository_cache",
         "@registry_head_bazel//:tree.tar",
         "@registry_inputs//:modules",
+        "@registry_inputs//:programs",
     ],
     deadline = 150,
     env = {

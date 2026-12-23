@@ -45,6 +45,14 @@ def _registry_inputs_impl(rctx):
         build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.sum"]), mode = "sums", visibility = ["//visibility:public"])')
     else:
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
+    programs = sorted([path.basename for path in rctx.path("programs").readdir()]) if rctx.path("programs").exists else []
+    if programs:
+        build.insert(0, 'load("@rules_go//go:def.bzl", "go_binary")')
+        for key in programs:
+            build.append('go_binary(name = "program-{key}", srcs = glob(["programs/{key}/*.go"]), out = "program-{key}", pure = "on")'.format(key = key))
+        build.append('filegroup(name = "programs", srcs = [{}], visibility = ["//visibility:public"])'.format(", ".join(['":program-%s"' % key for key in programs])))
+    else:
+        build.append('alias(name = "programs", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)
 
 def _project(rctx, workspace, environment):
@@ -80,7 +88,7 @@ registry_inputs = repository_rule(
         "_typescript": attr.label(default = "//bazel/bun:typescript"),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
     },
-    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs and the go.sum and go.work.sum files naming the versions their module_merge folds can read.",
+    doc = "Registry directory facts and, for new maps, complete base/head trees, patches_base commits, ordering logs, the go.sum and go.work.sum files naming the versions their module_merge folds can read, and a program built from the files of each splitter or joiner written as go run <files> <arguments>.",
 )
 
 _HEAD_BAZEL = "registry_head_bazel"

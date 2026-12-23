@@ -198,6 +198,7 @@ A `file_split` splits one shared file into one file per entry and a skeleton tha
 - `splitter` is the command that splits the file.
   It runs from a copy of the map's registry directory as `main` holds it, never as the branch holds it, so the registry directory holds the splitter's source beside `manifest.json`.
   It runs with `GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off GOWORK=off` and `-trimpath` added to `GOFLAGS`, so a Go splitter builds from what the machine already has and downloads nothing.
+  Write a Go splitter as `go run <files> <arguments>`, each file a plain name beside `manifest.json`: CI's map test then runs a program that Bazel builds from those files, and compiles nothing itself (see the map test below).
 
 - `joiner`, which a map may leave out, is the command that joins a split back into the shared file.
   It runs as `splitter` runs, from the same copy of the registry directory and with the same environment.
@@ -728,6 +729,10 @@ Bazel uses the Go software development kit selected by `go.work` to collect the 
 For each added map with `patches`, it also packs the `patches_base` commit and its tree, but not its history; a `patches_base` that the comparison's `main` (the base, or a merged-range entry's first parent) does not reach is left out, and the test refuses the map because its `patches_base` is not a commit of `main`.
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
+For each added map whose `splitter` or `joiner` is `go run <files> <arguments>`, Bazel builds a program from the files as the head holds them (`@registry_inputs//:programs`): `go run` followed straight by one or more `.go` file names, each a plain name in the map's registry directory, with no build flag before them and no name that a build constraint reads, such as `_linux.go` or `_test.go`.
+`go run` of named files ignores the build constraints in them, so each `//go:build` line above the package clause is blanked in the program's copy.
+The test runs that program from the same copy of the registry directory, with the same environment, standard input and arguments, in place of the command, so it compiles nothing.
+A `go run <files> <arguments>` command that Bazel built no program for, because a file is missing from the registry directory, is a path or has a constrained name, fails the test; a command of any other form, a build flag before the files included, runs as written.
 A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel of the head's own module graph, which reads no network.
 `@registry_head_bazel` (`tools/moves/registry/inputs.bzl`) makes that Bazel's inputs from the checkout's pins, as the native clock build's are made (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive, the Bun binary that `.github/ci-tools.yaml` pins and the archive the graph's module extensions download by a digest the lock does not hold; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
 `//tools/moves/registry:head_modules` downloads the module versions that `go.work.sum`, the `go.sum` of each module `go.work` uses and the lock's Gazelle module's `go.sum` name.

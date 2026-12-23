@@ -359,3 +359,56 @@ func fixtureGo(t *testing.T, modules string) {
 	}
 	declaredGo(t, modules)
 }
+
+func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
+	testrepo.Isolate(t)
+	projector := fixtureProjector(t)
+	dir := testrepo.Init(t, map[string]string{"docs/guide.md": "# The guide.\n"})
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	const (
+		split  = "//go:build ignore\n\npackage main\n\nfunc main() { helper() }\n"
+		common = "package main\n\n//go:build ignore is a line of the body here\nfunc helper() {}\n"
+	)
+	registered := []struct {
+		m     manifest.Manifest
+		files map[string]string
+	}{
+		{manifest.Manifest{ID: "20261223120000-prebuilt", Kind: manifest.FileSplit,
+			Splitter: []string{"go", "run", "split.go", "common.go", "-local", "docs/guide.md"}, Joiner: []string{"python3", "join.py"}},
+			map[string]string{"split.go": split, "common.go": common, "join.py": "print()\n"}},
+		{manifest.Manifest{ID: "20261223130000-missing", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "gone.go", "docs/guide.md"}}, nil},
+		{manifest.Manifest{ID: "20261223140000-flagged", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "-tags", "x", "split.go"}},
+			map[string]string{"split.go": split}},
+		{manifest.Manifest{ID: "20261223150000-named", Kind: manifest.FileSplit, Splitter: []string{"go", "run", "split.go", "split_linux.go", "docs/guide.md"}},
+			map[string]string{"split.go": split, "split_linux.go": common}},
+	}
+	head := base
+	for _, added := range registered {
+		registry := manifest.RegistryDir + "/" + added.m.ID
+		text, err := json.MarshalIndent(added.m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		committed := map[string]string{registry + "/manifest.json": string(text) + "\n"}
+		for name, content := range added.files {
+			committed[registry+"/"+name] = content
+		}
+		head = testrepo.Commit(t, dir, committed, nil, "map "+added.m.ID)
+	}
+	testrepo.Git(t, dir, "checkout", "-q", "--detach", head)
+
+	out, err := projectInputs(t, projector, dir, "head", base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := testrepo.Git(t, dir, "rev-parse", head+":"+manifest.RegistryDir+"/20261223120000-prebuilt") + "-splitter"
+	programs, err := os.ReadDir(filepath.Join(out, "programs"))
+	if err != nil || len(programs) != 1 || programs[0].Name() != key {
+		t.Fatalf("the projector wrote programs %v (%v); want %s alone: no program for a command that is not go run <files>, or whose file the map lacks", programs, err, key)
+	}
+	for name, want := range map[string]string{"split.go": "\n\npackage main\n\nfunc main() { helper() }\n", "common.go": common} {
+		if got, err := os.ReadFile(filepath.Join(out, "programs", key, name)); err != nil || string(got) != want {
+			t.Fatalf("program %s/%s = %q (%v), want %q: the file with each build constraint above its package clause blanked", key, name, got, err, want)
+		}
+	}
+}

@@ -618,6 +618,27 @@ func runJoiner(ctx context.Context, r *gitx.Repo, m manifest.Manifest, input []b
 	return out, nil
 }
 
+type programsKey struct{}
+
+// WithPrograms returns ctx with find, which names the program built from the files of a map's
+// splitter or joiner command `go run <files> <arguments>`, by the map's registry tree and the role
+// ("splitter" or "joiner"). With it, the carry runs that program with the arguments in place of
+// the command, and fails where find names none; a command of any other form runs as written.
+func WithPrograms(ctx context.Context, find func(registry, role string) (string, bool)) context.Context {
+	return context.WithValue(ctx, programsKey{}, find)
+}
+
+func goRunArgs(argv []string) ([]string, bool) {
+	if len(argv) < 3 || argv[0] != "go" || argv[1] != "run" {
+		return nil, false
+	}
+	n := 2
+	for n < len(argv) && strings.HasSuffix(argv[n], ".go") {
+		n++
+	}
+	return argv[n:], n > 2
+}
+
 func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, role string, argv []string, input []byte) ([]byte, error) {
 	scratch, err := os.MkdirTemp("", "legion-carry-"+role+"-")
 	if err != nil {
@@ -626,6 +647,15 @@ func runFromRegistry(ctx context.Context, r *gitx.Repo, m manifest.Manifest, rol
 	defer func() { _ = os.RemoveAll(scratch) }()
 	if err := writeRegistry(ctx, r, m, scratch); err != nil {
 		return nil, err
+	}
+	if find, ok := ctx.Value(programsKey{}).(func(registry, role string) (string, bool)); ok {
+		if args, isGoRun := goRunArgs(argv); isGoRun {
+			program, found := find(m.Registry, role)
+			if !found {
+				return nil, fmt.Errorf("no program built for the %s of map %s (%s): this run takes each `go run <files> <arguments>` program prebuilt", role, m.ID, strings.Join(argv, " "))
+			}
+			argv = append([]string{program}, args...)
+		}
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = scratch
