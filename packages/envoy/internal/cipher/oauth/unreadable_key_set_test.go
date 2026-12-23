@@ -24,19 +24,19 @@ import (
 func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *testing.T) {
 	t.Parallel()
 	t.Run("subject unreadable", func(t *testing.T) {
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, func(*oauth.Config) {}, keptCold("the cluster's key set fails before the trade's first read of it"))
 		f.cluster.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))
 		answeredTemporarilyUnavailable(t, "a pod's trade", status, header, body, "5")
 	})
 	t.Run("actor unreadable", func(t *testing.T) {
-		f := newSignInFixture(t)
+		f := newSignInFixtureWith(t, func(*oauth.Config) {}, keptCold("the Google key set fails before the trade's first read of it"))
 		f.googleIssuer.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", f.personTrade(t, "ada-box-1"), newKey(t))
 		answeredTemporarilyUnavailable(t, "a person's trade on a machine", status, header, body, "5")
 	})
 	t.Run("spacing", func(t *testing.T) {
-		f := newExchangeFixture(t, func(*oauth.Config) {})
+		f := newExchangeFixture(t, func(*oauth.Config) {}, keptCold("the GitHub key set's FailureSpacing is set before its first read, and the set fails before the trade's first read of it"))
 		// The GitHub issuer's key set is the one the exchange's workflow token type reads its keys
 		// through (identities.build hands github.New this *oidc.Keys), so its spacing is the trade's.
 		f.identities.githubIssuer.Keys.FailureSpacing = 2500 * time.Millisecond

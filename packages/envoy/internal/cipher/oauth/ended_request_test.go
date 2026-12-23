@@ -163,7 +163,7 @@ func TestAnOAuthRequestThatPassesTheRequestBoundIsAFailure(t *testing.T) {
 func TestAnExchangeThatEndedDuringItsKeyWaitWritesNoFailureLine(t *testing.T) {
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	f := newExchangeFixture(t, func(*oauth.Config) {})
+	f := newExchangeFixture(t, func(*oauth.Config) {}, keptCold("the exchange's caller leaves while its first read of the cluster's key set is held"))
 	registry := metrics.New()
 	answers := answer.NewAnswers(registry)
 	// The exchange runs hooks.Trade alone, and only on the trade of one of the broker's own access

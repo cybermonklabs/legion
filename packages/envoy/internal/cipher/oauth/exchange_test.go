@@ -132,6 +132,31 @@ type identities struct {
 	// testwait.BoundArm in newExchangeFixture, so a slow local cluster issuer is not read as an
 	// outage; nil keeps the set's production bounds.
 	waitArm oidc.WaitArm
+	// coldReason, where a test sets it (keptCold), is why its fixture reads no key set before the
+	// test's first proof.
+	coldReason string
+	// warmed is the id of the key each issuer a test adds beside the fixture's own publishes, by the
+	// issuer's URL, for the fixture to read with its own (warmedToo).
+	warmed map[string]string
+}
+
+// keptCold is a change that keeps the fixture's key sets unread until the test's own requests read
+// them (exchangeFixture.warmKeys), for a test whose subject is a key-set read inside a request;
+// reason says why.
+func keptCold(reason string) func(*identities) {
+	return func(id *identities) { id.coldReason = reason }
+}
+
+// warmedToo is a change that has the fixture read the key set of issuer, which the test adds and
+// which publishes key, with the fixture's own issuers' (exchangeFixture.warmKeys).
+func warmedToo(issuer *oidctest.Issuer, key *oidctest.Key) func(*identities) {
+	return func(id *identities) {
+		id.warmed = maps.Clone(id.warmed)
+		if id.warmed == nil {
+			id.warmed = map[string]string{}
+		}
+		id.warmed[issuer.URL()] = key.KeyID()
+	}
 }
 
 // registry builds each provider of id and the registry of them, in the order the broker builds
@@ -209,7 +234,8 @@ type exchangeFixture struct {
 
 // newExchangeFixture starts both issuers and builds the provider against them, with each change
 // applied to the identity configuration and adjust applied to the configuration last, so a test
-// can list other entries, drop an issuer or shorten a lifetime.
+// can list other entries, drop an issuer or shorten a lifetime. It then reads both issuers' key
+// sets (warmKeys).
 func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...func(*identities)) *exchangeFixture {
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
@@ -243,7 +269,45 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 		c.Exchange = config
 		adjust(c)
 	})
-	return &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f := &exchangeFixture{fixture: inner, cluster: cluster, clusterKey: clusterKey, githubIssuer: ghIssuer, githubKey: githubKey, identities: id, config: config}
+	f.warmKeys(t, f.publishedKeys())
+	return f
+}
+
+// publishedKeys is the id of the key each issuer the fixture reads before a test's first proof
+// publishes, by the issuer's URL: the cluster's, GitHub's and each a change added (warmedToo).
+func (f *exchangeFixture) publishedKeys() map[string]string {
+	published := map[string]string{f.cluster.URL(): f.clusterKey.KeyID(), f.githubIssuer.URL(): f.githubKey.KeyID()}
+	maps.Copy(published, f.identities.warmed)
+	return published
+}
+
+// warmKeys reads the key of each issuer published names (an issuer's URL to the id of the key it
+// publishes) through every configured token type of f's registry that takes that issuer's tokens,
+// as a token's check reads it, unless a change kept the sets cold (keptCold). A trade checks its
+// DPoP proof's age only after it has read its subject token's key, so a first read of a key set
+// inside a request ages the proof by however long the issuer takes to answer; a set read here
+// answers the request's read from its cache.
+func (f *exchangeFixture) warmKeys(t *testing.T, published map[string]string) {
+	t.Helper()
+	if f.identities.coldReason != "" {
+		return
+	}
+	for _, tt := range f.config.Registry.TokenTypes() {
+		issuers := tt.Issuers
+		if tt.Keys != nil {
+			issuers = []identity.TypeIssuer{{URL: tt.Issuer, Keys: tt.Keys}}
+		}
+		for _, issuer := range issuers {
+			kid, ok := published[issuer.URL]
+			if !ok {
+				continue
+			}
+			if _, err := issuer.Keys.Key(testwait.Context(t), kid, ""); err != nil {
+				t.Fatalf("read the key set of %s before the test's first proof: %v", issuer.URL, err)
+			}
+		}
+	}
 }
 
 // replica is a second broker process on f's database, trusting f's issuers, started with f's
@@ -258,7 +322,9 @@ func (f *exchangeFixture) replica(t *testing.T, changes ...func(*identities)) *e
 	config := f.config
 	config.Registry = id.registry(t)
 	inner := newFixtureOn(t, f.dsn, func(c *oauth.Config) { c.Exchange = config })
-	return &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	r := &exchangeFixture{fixture: inner, cluster: f.cluster, clusterKey: f.clusterKey, githubIssuer: f.githubIssuer, githubKey: f.githubKey, identities: id, config: config}
+	r.warmKeys(t, r.publishedKeys())
+	return r
 }
 
 // podToken is a projected service-account token of the account above bound to the pod uid, with

@@ -63,7 +63,7 @@ func TestTheExchangeChecksEachPodTokenByTheClusterItNames(t *testing.T) {
 			{Account: account, Project: project, Person: person, Issuers: []string{"cluster", "away", "down", "keyless"}},
 			{Account: otherAccount, Project: otherProject, Person: otherPerson, Issuers: []string{"cluster"}},
 		},
-		[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession, Issuers: []string{"cluster"}}}))
+		[]kubernetes.ReadEntry{{Account: readAccount, Service: readService, Session: readSession, Issuers: []string{"cluster"}}}), warmedToo(away, awayKey))
 	key := newKey(t)
 
 	t.Run("a token of the second issuer the account's entry names is taken", func(t *testing.T) {

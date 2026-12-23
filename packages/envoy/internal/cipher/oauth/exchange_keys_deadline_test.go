@@ -27,7 +27,7 @@ func TestAnExchangeWaitsForAnUnreadKeySetByItsKeysWaitArm(t *testing.T) {
 		t.Helper()
 		f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = arm }, func(id *identities) {
 			id.githubIssuer.Keys = oidc.NewKeysAt(id.githubIssuer.URL+"/keys", oidc.WithWaitArm(testwait.BoundArm(t)))
-		})
+		}, keptCold("the trade waits for the GitHub key set's first read by its keys wait arm"))
 		return f.post(t, "/token", exchangeForm(f.workflowToken(t, "first-read-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))
 	}
 	t.Run("ended", func(t *testing.T) {

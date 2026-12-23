@@ -102,7 +102,8 @@ func newSignInFixtureWith(t *testing.T, adjust func(*oauth.Config), changes ...f
 
 // newSignInFixtureAtWith is the fixture both of those build: its tokens carrying iss as their
 // issuer (newSignInFixtureAt), each change applied to its identity configuration and adjust
-// applied to the configuration last (newSignInFixtureWith).
+// applied to the configuration last (newSignInFixtureWith). It reads the Google issuer's key set
+// as newExchangeFixture reads the others (warmKeys).
 func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config), changes ...func(*identities)) *signInFixture {
 	t.Helper()
 	issuerOf := oidctest.New(t)
@@ -130,6 +131,7 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 		c.Exchange.PersonSignIns = f.record
 		adjust(c)
 	}, signIns...)
+	f.warmKeys(t, map[string]string{iss: googleKey.KeyID()})
 	return f
 }
 
