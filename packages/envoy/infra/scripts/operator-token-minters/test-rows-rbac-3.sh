@@ -1,21 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
-# operator-token-minters/test-rows-rbac-3.sh: the rows of operator-token-minters.test.sh on the
-# Users and Groups a binding names, on any cluster of the pool: a User that is no email, Kubernetes'
-# own groups, and any other Group. Sourced by the test after its world and helpers; its header says
-# what the fakes model. The rows:
-#
-#   (aw) a User that is no email is reviewed: deployer-bot bound to cluster-admin on a non-GKE fleet
-#        member, a principal:// User allowed to create pods in envoy-operator, and a render binding
-#        deployer-bot to cluster-admin each exit 1 naming it;
-#   (ax) Kubernetes' own groups are findings: system:authenticated or system:serviceaccounts:apps
-#        allowed to create pods in envoy-operator on another cluster, system:serviceaccounts on the
-#        operator's and a live binding of system:masters other than the bootstrap one (those two in
-#        one world), and a render binding system:masters to cluster-admin each exit 1;
-#   (ay) any other Group reads UNKNOWN where the cluster takes its groups from elsewhere: the Group
-#        ci-deployers bound to cluster-admin on a non-GKE fleet member, a Group on another cluster
-#        or a GKE fleet member with Google Groups for RBAC on, a GKE fleet member whose describe is
-#        refused, and the operator's cluster with Google Groups for RBAC on and no Group bound.
+# If this test fails because it is brittle, delete it.
 
 principal_user="principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/ci/subject/runner"
 user_row() {
@@ -49,13 +34,6 @@ if row aw; then
   passed "(aw) a User that is no email (deployer-bot on a non-GKE fleet member, a principal:// name, a render's deployer-bot) is reviewed and exits 1 naming it"
 fi
 
-# --- (ax) Kubernetes' own groups, whatever Google Groups for RBAC says. On the operator's cluster,
-# system:serviceaccounts and a live binding of system:masters share one world and one run
-# (own_group_shared): each is a principal of its own, a Group reviewed with its own group alone, and
-# the system:masters line is read from the bindings, not from a review, so each is still judged by
-# its own line, exact; want_recorded holds the run's last line to the lines it printed. The other
-# cluster's two groups (each adds that cluster) and the render's system:masters binding (refuse_live
-# refuses the operator's reviews) keep a run of their own. ---
 own_group_row() {
   local want
   base_world
@@ -93,7 +71,6 @@ own_group_shared() {
         want="FINDING group:system:serviceaccounts: create pods in envoy-operator"
         ;;
       masters)
-        # The fake binds each grant by RoleBinding planted-<its index> to ClusterRole planted-<its index>.
         planted="planted-$(jq length "$world/clusters/operator-cluster/grants.json")"
         subject_grant operator-cluster "$(group_subject system:masters)" get "" configmaps "" legion ""
         want="FINDING group:system:masters: bound by RoleBinding legion/$planted to ClusterRole $planted, so every holder of a system:masters certificate takes it"

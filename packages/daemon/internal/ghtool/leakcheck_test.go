@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// standInSource is the Kubernetes runtime's reader of the shared check as these tests serve it
-// (LeakCheckSource): body, packed, and its manifest digest, at any tag, with each tag it was read
-// at recorded.
 type standInSource struct {
 	body     []byte
 	manifest string
@@ -30,9 +27,6 @@ func (s *standInSource) Get(_ context.Context, tag string) (leakguard.Served, er
 	return leakguard.Served{Tag: tag, Body: s.body, ManifestSHA256: s.manifest}, nil
 }
 
-// servedSource is the reader serving check, the leak-check directory's files by name, packed and
-// digested as the daemon's reader packs GitHub's tarball of the check's repository
-// (leakguard.PackTarballManifest).
 func servedSource(t *testing.T, check map[string]leakguardtest.Member) *standInSource {
 	t.Helper()
 	body, manifest, err := leakguard.PackTarballManifest("", bytes.NewReader(leakguardtest.GitHubTarball(t, check)))
@@ -42,24 +36,16 @@ func servedSource(t *testing.T, check map[string]leakguardtest.Member) *standInS
 	return &standInSource{body: body, manifest: manifest}
 }
 
-// refusingSource is a reader whose every read fails with err, as GitHub's refusal of the read
-// reaches installLeakCheck.
 type refusingSource struct{ err error }
 
 func (s refusingSource) Get(context.Context, string) (leakguard.Served, error) {
 	return leakguard.Served{}, s.err
 }
 
-// servedCheck is the leak-check directory the daemon serves: a launcher that answers the install's
-// one `--help` run as the real check does, counting it in runs (leakguardtest.AnswersHelp), and
-// clears every call it is handed after, recording it in record (checkPasses, recordsIn), beside
-// the three other files of its manifest (leakguard.ManifestFiles).
 func servedCheck(runs, record string) map[string]leakguardtest.Member {
 	return checkFiles("#!/bin/sh\nif [ \"$1\" = --help ]; then\n" + leakguardtest.AnswersHelp(runs) + "fi\n" + recordsIn(record, checkPasses))
 }
 
-// checkFiles is a leak-check directory whose launcher is launcher, beside leakguardtest's stand-in
-// program, README and must-pass lines, the four files of its manifest.
 func checkFiles(launcher string) map[string]leakguardtest.Member {
 	return map[string]leakguardtest.Member{
 		leakguardtest.CheckName:    {Body: launcher, Mode: 0o755},
@@ -69,16 +55,10 @@ func checkFiles(launcher string) map[string]leakguardtest.Member {
 	}
 }
 
-// installedAt is a Kubernetes daemon's check once an install landed at check (LeakCheck.Install).
 func installedAt(check string) *LeakCheck {
 	return &LeakCheck{tag: "leak-check-v18", installed: check}
 }
 
-// daemonEnviron is a daemon's own environment as the guard's children start from it (Host.Environ)
-// with extra after it, and with no extra one holding none of the three places the guard resolves a
-// check from: no PUBLIC_LEAK_CHECK, a PATH of the system's own directories, and a configuration
-// home with no pointer file. That is a Kubernetes daemon's, whose image carries the check's pin and
-// not the check. It carries a state home of its own.
 func daemonEnviron(t *testing.T, extra ...string) []string {
 	t.Helper()
 	home := t.TempDir()
@@ -90,14 +70,6 @@ func daemonEnviron(t *testing.T, extra ...string) []string {
 	return append(env, extra...)
 }
 
-// A Kubernetes daemon's gh tool runs the check the daemon installed for it, read through the
-// runtime's own reader at the pin and of the deployment's manifest digest (installLeakCheck): a
-// call the installed check clears runs gh, with no setup failure, in an environment that holds no
-// check of its own, the guard told that digest and holding the install to it. The install is a
-// pod's launcher's: one `--help` run of the served check, the tag recorded, at
-// <state_dir>/leak-check. Resolved in that environment, as a tmux daemon's check is
-// (MachineLeakCheck), there is none, and every call is refused with the setup failure naming it,
-// gh never started.
 func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	t.Parallel()
 	const tag = "leak-check-v18"
@@ -117,8 +89,8 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
 
 	t.Run("the installed check clears the call and gh runs", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-		// The installed check records in the file written into it, which is what f.checked reads.
 		f.record = record
 		f.answer.host.LeakCheck, f.answer.host.Environ = installedAt(check), daemonEnviron(t)
 		f.answer.host.LeakCheckManifestSHA256 = source.manifest
@@ -135,6 +107,7 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	})
 
 	t.Run("the daemon's environment resolves none", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		environ := daemonEnviron(t)
 		f.answer.host.LeakCheck, f.answer.host.Environ = MachineLeakCheck{Environ: environ}, environ
@@ -149,10 +122,6 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	})
 }
 
-// A failure of the install itself, after the reader served the check, is the cause sentence a
-// pod's start is refused with, which names the failure: here a served check whose one `--help`
-// run names none of its shapes, which leakguard.InstallServed refuses. A read that fails is the
-// reader's own error as it came, with no sentence of the install around it.
 func TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn(t *testing.T) {
 	const tag = "leak-check-v18"
 	silent := servedSource(t, checkFiles("#!/bin/sh\nexit 2\n"))
@@ -168,11 +137,6 @@ func TestAFailedInstallIsItsCauseSentenceAndAFailedReadIsTheReadsOwn(t *testing.
 	}
 }
 
-// A call that comes before a Kubernetes daemon's install lands is refused, gh never started, not
-// even for its help, with the setup failure naming the pin and why the last try of the install
-// failed (LeakCheck.Install, which holds the try's error and returns it), recorded and logged as
-// the guard's own refusals are. The first call after a try lands, in the same answer, runs under
-// the check that try installed.
 func TestACallBeforeTheInstallLandsIsRefusedAndTheNextAfterItRuns(t *testing.T) {
 	t.Parallel()
 	const tag = "leak-check-v18"
@@ -218,10 +182,6 @@ func TestACallBeforeTheInstallLandsIsRefusedAndTheNextAfterItRuns(t *testing.T) 
 	}
 }
 
-// Once the daemon stops trying the install (LeakCheck.Stop), over a cause no wait changes, every
-// call is refused, gh never started, with the setup failure that says the check could not be
-// installed and is tried again only at the daemon's next boot, the cause underneath: never the
-// pending refusal, which says the daemon tries again.
 func TestACallAfterTheInstallStoppedIsRefusedSayingTheNextBootTriesAgain(t *testing.T) {
 	const tag = "leak-check-v18"
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
@@ -245,18 +205,12 @@ func TestACallAfterTheInstallStoppedIsRefusedSayingTheNextBootTriesAgain(t *test
 	}
 }
 
-// noCheck is a host's check that answers no path and no error, which no check of the daemon's
-// answers (LeakChecker).
 type noCheck struct{}
 
 func (noCheck) Check() (path, bytecodeEnv string, err error) { return "", "", nil }
 
-// A call whose host answers an empty check, and no setup failure, is refused before the guard
-// runs, with the setup failure naming the empty check, recorded and logged as the guard's own
-// refusals are. Handed no check, the guard would resolve one of its own (leakguard's Resolve):
-// here the check the pointer file under the daemon's configuration home names, where the tool
-// runs no check but the one its host answers. gh never runs, and neither does that check.
 func TestACallWhoseHostAnswersAnEmptyCheckIsRefusedBeforeTheGuardRuns(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	configHome := t.TempDir()
 	pointer := filepath.Join(configHome, "public-leak-check", "path")
@@ -291,11 +245,6 @@ func TestACallWhoseHostAnswersAnEmptyCheckIsRefusedBeforeTheGuardRuns(t *testing
 	}
 }
 
-// A tmux daemon's gh tool resolves the machine's own check in the daemon's environment at each
-// call (MachineLeakCheck), as the tmux runtime resolves a pane's at each launch: a call runs the
-// check the machine's pointer file names when the call is made, the next call after the check was
-// republished elsewhere runs the new copy, and a call made while the machine carries none is
-// refused with the setup failure naming the missing check, gh never run.
 func TestEachCallRunsTheMachinesCheckAsItIsWhenTheCallIsMade(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
@@ -347,11 +296,6 @@ func TestEachCallRunsTheMachinesCheckAsItIsWhenTheCallIsMade(t *testing.T) {
 	}
 }
 
-// A tmux daemon's check is resolved in the daemon's own environment (Host.Environ), never under
-// the environment the guard's children run in (Answer.guardEnv), whose PATH has gh's directory in
-// front and which carries no PUBLIC_LEAK_CHECK: the check PUBLIC_LEAK_CHECK names in the daemon's
-// environment, on no PATH entry, is the one the guard runs, and a public-leak-check.sh in gh's
-// directory, on the guard's PATH alone, is never run.
 func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
@@ -361,7 +305,6 @@ func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *tes
 	environ := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), "XDG_CONFIG_HOME=" + t.TempDir(), "XDG_STATE_HOME=" + t.TempDir(),
 		leakguard.CheckVar + "=" + named}
 	f.answer.host.LeakCheck, f.answer.host.Environ = MachineLeakCheck{Environ: environ}, environ
-	// Resolved in the guard's environment, the check would be the one in gh's directory.
 	if resolved, err := leakguard.New(leakguard.Options{Env: f.answer.guardEnv(t.TempDir(), "")}).Resolve(); err != nil || filepath.Dir(resolved) != f.stand {
 		t.Fatalf("the guard's environment resolves %q, %v; want the check in gh's directory %s", resolved, err, f.stand)
 	}
@@ -383,9 +326,6 @@ func TestTheMachinesCheckIsResolvedInTheDaemonsEnvironmentAndNotTheGuards(t *tes
 	}
 }
 
-// A re-pin is a boot at another tag: its install replaces the copy of the tag before at the same
-// path, logging the one line that says so, and the path reads back as the new tag's, of the
-// deployment's manifest digest.
 func TestAnInstallAtANewPinReplacesTheOneBefore(t *testing.T) {
 	runs := filepath.Join(t.TempDir(), "help-runs")
 	source := servedSource(t, servedCheck(runs, filepath.Join(t.TempDir(), "leak-check-record")))
@@ -412,17 +352,9 @@ func TestAnInstallAtANewPinReplacesTheOneBefore(t *testing.T) {
 	}
 }
 
-// The guard of every call is told the deployment's manifest digest as leakguard.CheckerVar where
-// the deployment names a check (Host.LeakCheckManifestSHA256), once and with the setting's own
-// value, and none where it names none, whatever the daemon's own environment carries under that
-// name. Told it, the guard holds the check the host answers to it, as a pane's or a pod's guard
-// holds its role's: under a check of another digest a call is refused, gh never run, with the
-// setup failure naming the digest told and the check's own, where the same call runs under the
-// check's own digest and under none.
 func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
-	// The fixture's check with the three other files of its manifest beside it, so it has one.
 	leakguardtest.Companions(t, f.check, leakguardtest.Program)
 	own, err := leakguard.Manifest("", func(name string) ([]byte, error) { return os.ReadFile(filepath.Join(f.check, name)) })
 	if err != nil {
@@ -471,12 +403,6 @@ func TestTheGuardIsHeldToTheDeploymentsDigestOnlyWhereItNamesOne(t *testing.T) {
 	}
 }
 
-// Under the deployment's manifest digest the guard of a call runs its private copy of the check
-// from the answer's own 0700 directory under the daemon's state directory (Answer.copies,
-// leakguard.Options.PrivateCopyBase), never from leakguard.PrivateCopyBase or /tmp: a Kubernetes
-// daemon's container holds the worker image's root-owned PrivateCopyBase, where no copy can be
-// made. The fixture's check records the directory it ran from, and the copy is gone once the call
-// answers.
 func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
@@ -518,10 +444,6 @@ func TestACallUnderTheDigestRunsTheCheckFromACopyUnderTheStateDirectory(t *testi
 
 const installedBytecodeFile = "__pycache__/public_leak_check.cpython-313.pyc"
 
-// servedBytecodeCheck adds the optional build to servedCheck's stand-in: a synthetic pair whose
-// hash file is valid for its module and bytecode, as leakguard's bytecode install tests construct.
-// A guarded run records whether the pair was copied beside it; it still clears calls without the
-// pair, so the refusal regressions depend on the real install and guard validation, not this script.
 func servedBytecodeCheck(runs, record string) map[string]leakguardtest.Member {
 	return checkFiles("#!/bin/sh\nhere=\"$(dirname \"$0\")\"\n" +
 		"if [ \"$1\" = --help ]; then\n" +
@@ -551,9 +473,6 @@ type installLogWriter func([]byte) (int, error)
 
 func (w installLogWriter) Write(p []byte) (int, error) { return w(p) }
 
-// Both reads must hold the installed cache to the pair the build returned: the read immediately
-// after the rename and the guard of every call. The replacement log is the existing synchronous
-// boundary between rename and Installed, so no timing condition or production hook is needed.
 func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T) {
 	t.Parallel()
 	const tag = "leak-check-v18"
@@ -573,6 +492,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	}
 
 	t.Run("a call runs beside the installed pair", func(t *testing.T) {
+		t.Parallel()
 		f, _, installed, state, runs := install(t)
 		check, bytecodeEnv, err := installed.Check()
 		if err != nil || check != filepath.Join(state, leakCheckDir, leakguardtest.CheckName) ||
@@ -603,6 +523,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	})
 
 	t.Run("the immediate installed read refuses a tampered pair", func(t *testing.T) {
+		t.Parallel()
 		f, source, installed, state, _ := install(t)
 		path, _, err := installed.Check()
 		if err != nil {
@@ -636,6 +557,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	})
 
 	t.Run("each call refuses a tampered pair", func(t *testing.T) {
+		t.Parallel()
 		f, _, installed, _, _ := install(t)
 		if got := f.run(1, argv...); !got.Ran || got.Exit != 0 {
 			t.Fatalf("the call before tampering = %+v; want it to run", got)

@@ -31,20 +31,11 @@ const answeredAsk: Ask = {
 };
 
 interface AnswerOut {
-  /** The ask's card in the margin's Needs you, or null. */
   readonly needsYou: () => Element | null;
-  /** Lands the answer and waits until the margin has handled its landing. */
   readonly land: () => Promise<void>;
-  /** Whether the issue's asks were read again since the margin drew. */
   readonly listedAgain: () => boolean;
 }
 
-/**
- * Draws the margin of `issue`, whose one open ask is `unanchoredAsk`, answers it from Needs you
- * with Dispatch holding the answer back, and runs `body` while that answer is out. Each read of
- * the issue's asks after the first draw waits until the row ends, so the row sees what the margin
- * holds while that read is out.
- */
 async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
@@ -115,16 +106,12 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   }
 }
 
-// An issue-level ask answered from the margin's Needs you leaves that list as the answer goes
-// out, before Dispatch answers, even with no RUM configured.
 test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
   await onAnswerOut(async ({ needsYou }) => {
     await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
   });
 });
 
-// The landing reads the issue's asks again; until that read answers, the margin draws the ask as
-// the answer's landing gave it, not as the open ask its list held before the press.
 test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
   await onAnswerOut(async ({ land, listedAgain, needsYou }) => {
     await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });

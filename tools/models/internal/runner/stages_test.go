@@ -20,10 +20,6 @@ func routingJSON(t *testing.T, target any, text string) {
 	}
 }
 
-// A run whose --stage leaves the model no search still routes the faults of its searched
-// properties: a fault whose stage, or whose property's stage, the run leaves out is not part of
-// the run, and a fault no left-out stage names reports NOTRUN, so the run does not pass. A
-// temporal property bound to a stage the run leaves out gets no row; an unstaged one is NOTRUN.
 func TestFaultsAreRoutedWhereNoSearchRuns(t *testing.T) {
 	s, m := searchFixture(t)
 	ci := m.Depths["ci"]
