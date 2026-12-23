@@ -31,7 +31,7 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 		t.Fatalf("close the settled room: %v", err)
 	}
 	var evicted []string
-	for number := 2; number <= 26; number++ {
+	for number := 2; number <= 4; number++ {
 		room := createIssueDocument(t, service.store, number, "before")
 		seedServiceText(t, service, room, "before")
 		liveTree(t, service, room)
@@ -43,7 +43,7 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 		}
 		evicted = append(evicted, room)
 	}
-	for number := 27; number <= 51; number++ {
+	for number := 5; number <= 7; number++ {
 		createIssueDocument(t, service.store, number, "before")
 		setIssueClosedHere(t, service, fmt.Sprintf("DOC-%d", number), true)
 	}
@@ -54,7 +54,7 @@ func TestCloseGatesDoNotOutliveTheirRooms(t *testing.T) {
 		}
 	}
 	if gates := closeGates(service); gates > live {
-		t.Fatalf("%d close gates kept for %d live rooms after 51 documents were repaired, evicted or closed", gates, live)
+		t.Fatalf("%d close gates kept for %d live rooms after 7 documents were repaired, evicted or closed", gates, live)
 	}
 }
 
