@@ -59,6 +59,7 @@ _TSC_CASES = anchored([test for tests in _TSC_GROUPS.values() for test in tests]
 
 # The parts that time out at tools_test's deadline on CI runners: size medium, deadline 180.
 _TSC_MEDIUM = [
+    "tools_tsc_composite_test",
     "tools_tsc_identity_test",
     "tools_tsc_paths_test",
     "tools_tsc_programs_test",
