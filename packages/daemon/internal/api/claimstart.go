@@ -20,37 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// retryStart starts an agent that is running nothing: one that failed or retired, whatever retired
-// it. It answers every refusal itself and reports the status its caller's success answer takes,
-// with the sentence that answer carries (OperatorClaim.PhaseNotRestarted) and whether it started
-// the agent. Whether the retry goes through the issue's phase is restartWorkedPhase's to decide:
-// where it starts that phase again, a relaunched phase worker is handed the phase's task, since a
-// worker relaunched outside its own phase is handed none and does nothing. Every agent it does not
-// reach, an architect among them, is the machine's to answer (machineRetry), relaunched on its own
-// with whatever task it still holds. It is how an operator relaunches the agents a runtime failed
-// to launch — every failed agent in turn, with `legion claims retry --failed` — once the cause is
-// gone.
-//
-// The session is the claim's own either way: this start relaunches the recorded one, or a new one
-// once supervise's Machine.forgetSession has dropped it. A caller that wants a new session forgets
-// it before calling here (freshSession), which is also what reaches an agent this start refuses.
-// forgot is the session that caller left behind, and "" for the plain retry and for a claim that
-// recorded none. Once a session is forgotten the claim has changed, so a start refused after it is
-// answered as what the request did and not as a refusal of it (refusedAfterTheForget). by is who
-// asks — the operator or the controller — which the machine's retry names (machineRetry).
-//
-// A restart whose start waits for the issue's admission slot started nothing: started is false,
-// and the sentence names the wait (slotWait.stays), for a caller at claimStartContract or above
-// (waitNamed). Every other start that ran reports started.
-//
-// The phase's start reaches the claim as the workflow's own retry (supervise.RequestRetry), which
-// leaves the hour of the claim's failed launches as it stands (supervise.Claim.LaunchFailureTimes),
-// while this retry is the reset a person or the controller asks. So a
-// phase worker's window is emptied first (supervise's Machine.ForgetLaunchFailures), before the
-// restart writes the start that could reach the claim at once: a phase worker whose launches
-// failed launch_failure_limit times within the hour, retried here, launches at that start rather
-// than waiting out the hour. A retry that reaches the machine itself (machineRetry) is that reset
-// there (supervise.RequestAskedRetry).
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
@@ -67,8 +36,6 @@ func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise
 		if status, refusal, waits, restarted := s.restartWorkedPhase(r, token, c, fresh); restarted {
 			switch {
 			case refusal != "" && status == http.StatusInternalServerError:
-				// The daemon failed to read or apply the restart: no refusal, so it stays the
-				// failure it is, saying the session was left behind where the forget ran first.
 				s.refuse(w, r, status, refusal+leftBehind(token, forgot))
 				return 0, "", false, false
 			case refusal != "":
@@ -103,7 +70,6 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if working == "" {
 		return 0, "", nil, false
 	}
-	// The workflow fences the retry by the actual claim, including the role's own claim.
 	fact := intake.RestartPhase{Issue: c.Issue, Role: c.Role, FreshSession: fresh, Claim: c.Token}
 	result, err := s.apply(r.Context(), "api", requestFactID("operator/retry"), fact)
 	if err != nil {
@@ -121,7 +87,7 @@ func (s *server) restartWorkedPhase(r *http.Request, token claim.Token, c superv
 	if after != nil && after.Phase == phase.AwaitingChildren && after.ChildrenWait != nil {
 		back := "the daemon goes back to that start by itself"
 		if record.ReturnsPastImplementing(after.ChildrenWait.Start) {
-			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
+			back = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line), or to that start where the walk holds none or its pull request merged during the wait,"
 		}
 		return http.StatusConflict, fmt.Sprintf("%s waits on its open children after the retry of its phase %s, so no phase of it was started for %s: the retry moved it to awaiting_children, holding the start of %s (%s), and %s once no Dispatch child of %s is open",
 			c.Issue, working, token, after.ChildrenWait.Start, after.ChildrenWait.Reason, back, c.Issue), nil, true
@@ -179,13 +145,6 @@ func (s *server) phaseForRetry(ctx context.Context, recorded *record.Issue, role
 	})
 }
 
-// restartedIssue reads issue's record after the restart of its phase working, and, in the same
-// read-only transaction, what the start that restart wrote waits for: the issue's admission slot,
-// where the issue's phase keeps one (record.KeepsSlot) and no slot row names the issue
-// (record.Store.Slots), which is the rule the outbox holds such a start by; and then the issues the
-// mirror of Dispatch says still hold that started issue (blockers.Load, blockers.UnfinishedStarted).
-// Those links explain why it cannot take a slot back. waits is nil where the start
-// waits for no slot, and for an issue the daemon does not record.
 func (s *server) restartedIssue(ctx context.Context, issue string, working phase.Phase) (recorded *record.Issue, waits *slotWait, err error) {
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		waits = nil
@@ -212,20 +171,14 @@ func (s *server) restartedIssue(ctx context.Context, issue string, working phase
 	return recorded, waits, err
 }
 
-// slotWait is a phase start the workflow queued behind its issue's admission slot
-// (restartWorkedPhase): the issue, the phase the start is for, and the links that still hold
-// the started issue, in the order Dispatch lists them.
 type slotWait struct {
 	issue   string
 	phase   phase.Phase
 	waitsOn []string
 }
 
-// showsItsState ends a sentence of what became of a claim: the list its state is published on,
-// in the forms both callers have, and no moment of what comes next (askAgainLater says why).
 const showsItsState = "`read_state` (`legion claims list`) shows its state"
 
-// slot is the wait in words: the slot the issue does not hold, and the issues it waits on.
 func (w slotWait) slot() string {
 	said := fmt.Sprintf("waits for an admission slot of %s, which holds none", w.issue)
 	if len(w.waitsOn) > 0 {
@@ -234,9 +187,6 @@ func (w slotWait) slot() string {
 	return said
 }
 
-// stays is the sentence of a claim that runs nothing and is left so, its start waiting for the
-// slot: one failed or retired, with the session a fresh session left behind named where there is
-// one (forgot).
 func (w slotWait) stays(token claim.Token, state supervise.ClaimState, forgot string) string {
 	left := ""
 	if forgot != "" {
@@ -245,26 +195,10 @@ func (w slotWait) stays(token claim.Token, state supervise.ClaimState, forgot st
 	return fmt.Sprintf("%s stays %s%s, and the start of its phase %s %s; %s", token, state, left, w.phase, w.slot(), showsItsState)
 }
 
-// runs is the sentence of a claim that runs again at once, in a new session, while the task of
-// its phase waits for the slot: a suspended claim's fresh session (freshSession).
 func (w slotWait) runs(token claim.Token) string {
 	return fmt.Sprintf("%s is back in a new session, and the task of its phase %s %s; %s", token, w.phase, w.slot(), showsItsState)
 }
 
-// machineRetry is the retry an architect or a phase worker that runs nothing gets from its own
-// machine: fresh budgets, and the session the claim records relaunched, or a new one once
-// supervise's Machine.forgetSession has dropped it. The machine refuses it for a claim in any
-// other state, naming that state, and for the daemon's controller, naming who retries it
-// (supervise's askedRetry). A caller that asked for a new session has forgotten the recorded one
-// before it gets here (freshSession), so the relaunch spawns rather than resumes, and a refusal
-// then is answered as what the request did (refusedAfterTheForget, forgot). The retry names by,
-// its caller, and the wake pacing lets the operator's alone through unpaced
-// (supervise.RequestAskedRetry.By).
-//
-// The retry is answered once its start is under way (startUnderWay), 202 with the claim launching,
-// and 200 where it wrote no launch, such as one the wake pacing parked; a relaunch the machine
-// holds for the agent's turn answers 202, as every operator request on an agent answers one
-// (claimRequest).
 func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
@@ -282,20 +216,11 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 	return http.StatusOK, "", true, true
 }
 
-// refusedByTheMachine is whether err is the machine declining a start it was asked for: a state
-// that does not allow it (supervise.RefusedError), a suspension that holds the agent
-// (holdRefusal), or a wait, such as a tree whose cleanup is reserved (wait.ErrWaiting). Anything
-// else is the daemon failing to carry the start out, a launch write the store did not take among
-// them, after which the claim may stand launching and try again. Only a refusal is answered as what
-// a fresh session did after its forget (refusedAfterTheForget, dispatch://INFRA-5649 R2), which
-// names the workflow's, the machine's and the hold's; a failure stays the failure it is.
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError
 	return errors.As(err, &refused) || holdRefusal(err) || errors.Is(err, wait.ErrWaiting)
 }
 
-// failedAfterTheForget is err with leftBehind's words, for a failure the daemon answers as an
-// error after a fresh session's forget ran: the claim changed, so the error says so.
 func failedAfterTheForget(err error, token claim.Token, forgot string) error {
 	if forgot == "" {
 		return err
@@ -303,9 +228,6 @@ func failedAfterTheForget(err error, token claim.Token, forgot string) error {
 	return fmt.Errorf("%w%s", err, leftBehind(token, forgot))
 }
 
-// leftBehind is what a failure after a fresh session's forget adds to its error: the session the
-// claim recorded is gone, so the agent starts in a new one (dispatch://INFRA-5649 R2). It is ""
-// where no forget ran.
 func leftBehind(token claim.Token, forgot string) string {
 	if forgot == "" {
 		return ""
@@ -313,17 +235,6 @@ func leftBehind(token claim.Token, forgot string) string {
 	return fmt.Sprintf("; %s had already left its recorded session %s behind for a fresh session, so the agent starts in a new session once it is started", token, forgot)
 }
 
-// refusedAfterTheForget answers a start of an agent that runs nothing which was refused — the
-// workflow's refusal of the phase's restart, the machine's of its retry, the machine's of the
-// resume of a claim suspended before the request, or the daemon's stop — in the words refusal
-// gives. Where nothing of the claim changed before it, forgot is "" and the refusal is the
-// caller's answer, as before (asBefore writes it). Where a fresh session had left the claim's
-// session behind first, the claim has changed, and the answer says so: 200, at both doors, with
-// the refusal and the state the claim stands in, failed, retired or suspended with no session, in
-// phaseNotRestarted (dispatch://INFRA-5649 R2). Its callers send it refusals alone: a failure of
-// the daemon's own stays an error, which says the session was left behind (failedAfterTheForget). The operator's door already answered that way for
-// every other refusal phaseNotRestarted carries, and the contract reads a changed claim as a 200.
-// A caller below claimStartContract is answered as before, with the refusal (answersAsBefore).
 func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, forgot,
 	refusal string, asBefore func()) (status int, notRestarted string, started, ok bool) {
 	if forgot == "" {
@@ -342,15 +253,6 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 		token, forgot, refusal, state, showsItsState), false, true
 }
 
-// forgetRecordedSession has the claim drop the session it recorded, for a caller that is
-// starting the agent in a new one (freshSession), and hands back the machine's refusal, if any, for
-// that caller to answer: an agent running the session, which no fresh session reaches, one whose
-// claim recorded another session since the route read it, one a suspension above by — the caller,
-// whose resume would start the agent — took over since the route read it
-// (supervise.RequestForgetSession.By), or a forget the store would not write. What such a
-// refusal means depends on what the caller did before it — a fresh session that had already
-// stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this writes no
-// answer of its own.
 func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
 	by supervise.SuspendSource) error {
 	if s.beforeForgetSessionHandle != nil {

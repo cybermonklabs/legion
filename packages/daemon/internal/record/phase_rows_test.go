@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// putLine writes version 1 of the plan of issue at its generation: one task, task, waiting at no
-// act, whose steps are the roles of line in order, so each run of a step of it stores the role the
-// line names there (Run.Role, which the run's start reads from the plan rows in force).
 func putLine(t *testing.T, tx pgx.Tx, issue Issue, task string, line ...claim.Role) {
 	t.Helper()
 	steps := make([]PlanStep, len(line))
@@ -35,17 +32,10 @@ func putLine(t *testing.T, tx pgx.Tx, issue Issue, task string, line ...claim.Ro
 		steps)
 }
 
-// stepOf is the place of the step at position, from 1, of task.
 func stepOf(task string, position int) StepPlace {
 	return StepPlace{Task: task, Kind: PlaceStep, Place: position}
 }
 
-// startEntryRun starts the run of place on issue at its generation under token at at, raising entry
-// on it as the start of the role's step raises it on the run it opens (RunStart.Entry, workflow's
-// enter), and answers it as the store reads it back. It ends each open run of the issue first, as
-// that start's settle ends the run the issue stood in. recordtest.SeedEntry seeds one entry where
-// the issue's one task stands; this starts one at the step a test names, so a test can hand a role
-// runs of several steps whose entries order them.
 func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token claim.Token, entry int64, at time.Time) Run {
 	t.Helper()
 	ctx := context.Background()
@@ -62,16 +52,6 @@ func startEntryRun(t *testing.T, tx pgx.Tx, issue Issue, place StepPlace, token 
 	return run
 }
 
-// The row of a role where a task stands, with its place and how it was found (RoleRowAt), which
-// PhaseRowAt answers the row of: the row of the role's step there where that step is the role's;
-// else the row of the role's latest place before it, the retro and the merge standing after every
-// step; else the row of its first step after it, so a read or a write before the role's first
-// step reaches that step's row, which that step's entry raises. A row that does not stand yet is
-// the zero row stamped with the role, the task and the place it stands at, and a row of no step
-// stands for the role's step until the step's own row does. A role the task gives no place, and
-// every role of an issue with no plan rows, has its row of no step (RowNow), the one row a role of
-// an issue with no plan rows keeps, and where it has no row, the zero row of no step stamped with
-// the role. Each task here stands where its issue does (PhaseAt).
 func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}, {Task: "t", Position: 3, Role: "implementer"}}
@@ -125,11 +105,6 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	}
 }
 
-// A role's row is read where the task stands: at the place the task stores, whatever phase its
-// issue stands in; and, for a task at no act, at the place on its line of the phase its issue
-// stands in, so a task left at no act while its issue stands in the retro or the merge reads the
-// implementer's retro row, not the row of its first step, which a task at no act in admitted, or
-// in a phase its line does not hold, reads.
 func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}}
@@ -159,10 +134,6 @@ func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
 	}
 }
 
-// The step's entry moves a role's row of no step, the row a new generation cleared, to the step
-// (MovePhaseToStep), so the role keeps one row. A row of no step beside the step's own row is a
-// record no entry leaves, and the move over it is refused by the primary key, whose refusal fails
-// the entry's transaction and leaves both rows as they stood.
 func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -206,9 +177,6 @@ func TestARowOfNoStepMovesToTheStepWhereNoRowOfTheStepStands(t *testing.T) {
 	})
 }
 
-// A task at its second implementer step has no handoff until that step reports, whatever its
-// earlier implementer step reported. Both starts keep their own stored run, and the task's place
-// selects its current step.
 func TestAnIssueHandedOffIsReadFromItsCurrentImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -248,14 +216,6 @@ func TestAnIssueHandedOffIsReadFromItsCurrentImplementersStep(t *testing.T) {
 	})
 }
 
-// A pull request lets an issue's implementation move on while it is open or merged as the issue's
-// own merge (LetsImplementationMove); none, a closed one and one that merged into another issue's
-// branch (PullRequest.MergedIntoIssueBase), which is no merge of the issue, let nothing move. The
-// list of issues handed off with no pull request that lets them move
-// (HandedOffWithoutOpenOrMergedPullRequest) reads the same rule in its SQL, so each issue here,
-// in implementing with its implementer's handoff and one pull request of its own, is listed exactly
-// where the predicate lets nothing move. The control is the merge into the default branch, which
-// lets the implementation move and is not listed.
 func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -274,7 +234,7 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 		{key: "LEGION-341", pr: &pullRequestOf{state: PullRequestOpen}, moves: true},
 		{key: "LEGION-342", pr: &pullRequestOf{state: PullRequestClosed}},
 		{key: "LEGION-343", pr: &pullRequestOf{state: PullRequestMerged}, moves: true},
-		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}},
+		{key: "LEGION-344", pr: &pullRequestOf{state: PullRequestMerged, stacked: true}, moves: true},
 	}
 	var listed []string
 	inTx(t, st, func(tx pgx.Tx) {
@@ -292,9 +252,13 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 				pr = &PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 40 + i, Branch: "legion/" + issue.Key, Base: issue.DefaultBranch,
 					HeadSHA: "handoff", Failing: []string{}, State: tc.pr.state}
 				if tc.pr.stacked {
-					pr.Base, pr.MergedIntoIssueBase = "legion/LEGION-341", true
+					pr.Base = "legion/LEGION-341"
 				}
 				must(t, records.PutPullRequest(ctx, tx, *pr))
+				if tc.pr.stacked {
+					_, err := tx.Exec(ctx, `update pull_requests set merged_into_issue_base = true where repo = $1 and number = $2`, pr.Repo, pr.Number)
+					must(t, err)
+				}
 			}
 			if got := LetsImplementationMove(pr); got != tc.moves {
 				t.Errorf("LetsImplementationMove of %s's pull request %+v = %t, want %t", issue.Key, tc.pr, got, tc.moves)
@@ -318,15 +282,6 @@ func TestTheHandedOffListReadsTheRuleOfLetsImplementationMove(t *testing.T) {
 	}
 }
 
-// Each task reads the completion of its current implementer step, including an ended stored run
-// while the task still waits in implementing. A later entry of another task of the same role and
-// an open pull request on that task's branch do not hide b's handoff. The pull request b's run
-// names does. The same tasks and completions under the issue's children wait are excluded by
-// StandingOfTask, not by the copied issue phase.
-//
-// Negative controls: replace the exact phases join in handedOffSQL with the role's row-now
-// lateral read to lose b's handoff; prefix the StandingOfTask guard's predicate with `false &&`
-// to list the issue awaiting its children too.
 func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -379,8 +334,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 					TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 			}
 			if one.ChildrenWait != nil {
-				// The wait of a plan of several tasks holds the start of the one task the test
-				// names, read from the store: b, whose step's completion the guard must leave out.
 				owned := *one.ChildrenWait
 				owned.Owner = taskOf(t, tx, one.Key, one.Generation, "b").ID
 				one.SetChildrenWait(&owned)
@@ -391,8 +344,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				StepTask: "b", StepPlace: 1, HandoffCommit: "b-head", CompletedAt: planGivenAt.Add(2 * time.Minute)}))
 			must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: one.Key, Role: claim.RoleImplementer, Claim: token + "-2",
 				StepTask: "a", StepPlace: 1}))
-			// b's step started first and a's since, each raising the implementer's entry on its run.
-			// A later move ended the other runs; b stays open until it names its pull request.
 			for _, started := range []struct {
 				task  string
 				entry int64
@@ -404,7 +355,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 				if started.task == "b" {
 					run = startEntryRun(t, tx, seeded, place, started.claim, started.entry, startedAt)
 				} else {
-					// Starting another task must not end b before its pull request is recorded.
 					var err error
 					run, err = startTestRun(ctx, tx, taskOf(t, tx, one.Key, one.Generation, started.task).ID,
 						place.TaskPlace(), started.claim, "", RunEntry{Entry: started.entry}, startedAt)
@@ -436,25 +386,6 @@ func TestEachTaskHandedOffIsReadFromItsOwnImplementersStep(t *testing.T) {
 	})
 }
 
-// One-task, upgraded-default and multi-task plans use the same stored task/run/branch rule.
-// The stale issue hold and a higher copied role entry are deliberate adverse inputs, not fixture
-// writers: neither copy owns the task's standing or completion. Ended runs remain readable while
-// the task waits in implementing. Legacy completions keep the stored zero time for an unknown
-// completion date. Dated reports from an older attempt or generation do not decide the result.
-// A pull request opened on the branch after a run ends cannot replace the pull request it names
-// or hide the handoff that still belongs to that run.
-//
-// Negative controls in handedOffSQL:
-//   - Replace its exact phases join with a lateral phases read for the issue and implementer,
-//     ordered by rowNowOrder("f") and limited to one. The first listed-run assertion then gets
-//     wrong-role-head instead of own-head.
-//   - Add `and issue.phase = 'implementing'` to its where clause. The same assertion gets none.
-//   - Replace its completion-date predicate with `and $2::timestamptz is not null`. This keeps
-//     the zero-time argument bound but lists the preceding attempt's report at the newer attempt.
-//   - Replace `f.completed_at = $2` with `(false and f.completed_at = $2)`. The legacy-completion
-//     assertion then lists nothing, although the handoff still belongs to its own stored run.
-//   - Restore branch-based pull request selection. The late-PR assertion then lists nothing,
-//     although the ended run still names its earlier closed pull request.
 func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -716,8 +647,6 @@ func TestReviewHistoryClonesMapsWithoutAttributingLegacyHeads(t *testing.T) {
 	}
 }
 
-// Another-agent selection uses review entries, not place order or a row's copy-forward entry.
-// Ties choose the greater token, regardless of map iteration or row order.
 func TestAnotherAgentsReviewUsesTheReviewEntryAndTokenWithinOneTask(t *testing.T) {
 	t.Parallel()
 	const second claim.Token = "legion-legion-legion-208-critic-2"

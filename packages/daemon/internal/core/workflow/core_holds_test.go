@@ -11,7 +11,7 @@ func TestReviewAndAttestationEnterRetroOrMerge(t *testing.T) {
 	mergeAfterReview := atReviewing(DecisionApproved, "h2")
 	mergeAfterReview.Tasks[0].Line = slices.Delete(mergeAfterReview.Tasks[0].Line, 4, 5)
 
-	retroAfterAttestation := mergedGateAt(mergedGateHolding, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false))
+	retroAfterAttestation := mergedGateAt(mergedGateHolding, PullRequestOpen, mergedGatePull(PullRequestOpen))
 	retroAfterAttestation.Tasks[1].Line = slices.Insert(retroAfterAttestation.Tasks[1].Line, 1,
 		LineStep{Phase: Retro, Role: Implementer, Claim: "impl-m"})
 

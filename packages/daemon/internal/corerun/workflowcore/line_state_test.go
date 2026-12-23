@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// loadedStateCase is one record state of a task, on its issue, and the core state the loader must give it.
 type loadedStateCase struct {
 	name  string
 	l     line

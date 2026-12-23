@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stepHead is the commit every completion of these tests reports.
 const stepHead = "0123456789abcdef0123456789abcdef01234567"
 
-// stepReports applies role's completion of key at its generation 1 with summary, naming the
-// handoff record handoffRecord ("" for none), as the route hands it to the engine, and fails the
-// test on a refusal.
 func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
 	t.Helper()
 	token := wakeTokenOf(t, key, role)
@@ -29,22 +25,8 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	}
 }
 
-// stepPlace is the step at place n of a task.
 func stepPlace(n int) record.TaskPlace { return record.TaskPlace{Kind: record.PlaceStep, Position: n} }
 
-// A completion of a phase its role has left is recorded on the role's row, and moves nothing,
-// where the daemon started the role and the role's run has reported nothing (the workflow core's leftItsPhase): on the
-// default plan, today's line, which an issue that ran with no plan rows takes at the upgrade
-// (seedAt), the tester's findings after the daemon moved the issue on without it.
-// The route read its entry before the fact's lock, and the fact carries it; the workflow core
-// judges it on the runs the fact's transaction reads, by rule 8 of its report. Here, on today's
-// line, the tester's turn took the task of entry `first`; a
-// move back the tester did not make sent the work back, the implementer's completion handed
-// testing to the tester again on entry `second`, and a second such move sent the work back before
-// that run reported. The tester's completion of entry `first` is refused
-// HANDOFF_NOT_CURRENT_PHASE, unspent, and the row keeps what it held: the route answers the same
-// for a role that does not work the issue's phase, behind its entry. The controls, the completion
-// of entry `second` and one of no entry, are recorded on the row.
 func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,35 +82,15 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 	}
 }
 
-// The completion route reads the entry a completion is of before the fact's lock (api's
-// answerCompletion), and the fact carries it; the workflow core judges it on the runs the fact's
-// transaction reads, by rule 8 of its report, so a completion of an entry raised in between moves
-// nothing. Here, on the plan `implementer tester
-// reviewer`, the route read the tester's entry `first` and passed the completion; then, while that
-// turn still ran, the tester's step was entered again on entry `second`, in one of two ways.
-// Forward: a move back the tester did not make sent the work back to implementing, and the
-// implementer's completion entered testing again. Back: the issue moved on to reviewing, and the
-// reviewer's move back to testing entered it again, which marks the entry as raised by a move back
-// (record.RunEntry.MovedBack). The completion carries entry `first`, as the route builds it.
-//
-// The tester's testing ends with a record: its behind completion is refused at a commit the pull
-// request has left. At the head the pull request is at, it is taken after the forward entry, as
-// the route takes it, and refused after the move back, which asks for testing's work to be done
-// again at the head already there. Each refusal is unspent and writes nothing on the row. The
-// controls are the completions of the entry that stands, which move the issue on to reviewing.
 func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// back is whether the reviewer's move back enters testing again, rather than the
-		// implementer's completion after a move back to implementing.
-		back   bool
-		stale  bool
-		commit string
-		// refused is the refusal's code, "" for a completion that is taken.
+		name    string
+		back    bool
+		stale   bool
+		commit  string
 		refused string
-		// then is the phase the issue stands in after the completion.
-		then phase.Phase
+		then    phase.Phase
 	}{
 		{"the tester's pass of the entry the forward entry left, at a commit the pull request left", false, true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
 		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, "head", "", phase.Reviewing},
@@ -146,7 +108,6 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			assertWalksAt(t, pool, engine, root.Key, phase.Testing, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, claim.RoleTester).Entry.Entry
 
-			// While the tester's turn of entry `first` still runs, step 2 is entered again.
 			if tc.back {
 				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
 				assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(3))
@@ -190,11 +151,6 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 	}
 }
 
-// The workflow's own stale-entry refusal queues the task of the entry the phase is on to the claim
-// in the fact's transaction, as the route's does: here the tester's step was entered again on
-// entry `second` and that entry's start is gone from the outbox, as one the outbox fenced out is,
-// so the tester's claim is owed it (OwedEntry). The refusal of its completion of entry `first`
-// leaves a start of entry `second` queued for it, with that entry's task.
 func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -225,11 +181,7 @@ func TestTheWorkflowsStaleEntryRefusalQueuesTheTaskOfTheEntryThePhaseIsOn(t *tes
 	}
 }
 
-// The checker, a role of the issue's plan, runs as step, which ends with no handoff record: its
-// completion of an entry raised after the route's read is refused HANDOFF_STALE_ENTRY whatever
-// commit it names, records nothing on the row, and leaves the fact unspent; the issue stays at
-// step 2. The control completes the entry that stands, starting merging with the retro beside it.
-func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
+func TestAPlanRoleStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -253,8 +205,6 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 			assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
 			first := roleEntryOf(t, pool, engine, root.Key, "checker").Entry.Entry
 
-			// A move back the checker did not make, while its turn of entry `first` still runs;
-			// then the implementer's fix enters step 2 again.
 			move(t, pool, engine, root.Key, TriggerBackward, stepPlace(1), record.PhaseRow{})
 			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(1))
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "rebased", "impl-2")
@@ -293,19 +243,6 @@ func TestADeploymentStepCompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(
 	}
 }
 
-// The workflow judges a completion's entry after the generation's and the architect's refusals,
-// before any answer that writes, so a completion of an entry raised after the route's read is
-// refused by the entry fence, and not answered by any rule after it. Here, on the plan
-// `implementer tester`, the route read the tester's entry `first` and passed the completion,
-// which names the handoff record test-1; then, while that turn still ran, a move back
-// the tester did not make sent the work back, the ready transition of implementing
-// (TriggerImplementationReady) entered testing again on entry `second`, and the owner stopped the
-// task at step 2. The workflow core reads a stopped task as standing in held (its standing), so
-// the issue stands in held, where the tester works
-// no phase, and every one of the three completions is refused HANDOFF_NOT_CURRENT_PHASE. What the
-// entry fence decides is whether the completion is spent: the fence refuses the completion of
-// entry `first` unspent, before the rule of the phase, and the controls, the completion of entry
-// `second` and one of no entry, reach that rule and are spent. None of them writes.
 func TestACompletionOfAnEntryRaisedBeforeItsTaskWasHeldIsUnspent(t *testing.T) {
 	t.Parallel()
 	const held = "the tester does not run phase held of LEGION-208; this completion changed nothing"

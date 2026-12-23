@@ -2,21 +2,19 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// AwaitingChildren is the phase of a task whose start the issue's wait on its open children holds.
 const AwaitingChildren Phase = "awaiting_children"
 
 const TaskAwaitingChildren TaskState = "awaiting_children"
 
-// EffectAwaitChildren names the start a wait on open children holds in place of owing it.
 const EffectAwaitChildren EffectKind = "await_children"
 
 const NoticeAwaitingChildren = "awaiting-children"
 
-// ChildrenWait is the issue's wait on its open Dispatch children; Start "" is no wait.
 type ChildrenWait struct {
 	Owner    string
 	Start    Phase
@@ -31,6 +29,11 @@ type OpenChild struct {
 	Cycle  string
 }
 
+const (
+	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
+	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
+)
+
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
 	if !st.childrenHold(t, ended.Phase) {
 		return false
@@ -40,13 +43,19 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason s
 	return true
 }
 
-// childrenHold says whether an open Dispatch child of the issue holds t's start at its place: a
-// start of planning through accepting, or of step, out of one of them (from), on a pull request that
-// has not merged as the issue's own. An open child binds no task, so it holds the start of a plan of
-// one task alone, and a wait holds one start, so an issue that waits already holds no other.
+func acceptanceHoldOf(s State) (code, names string, holds bool) {
+	switch {
+	case len(s.Beneath) > 0:
+		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
+	case len(s.OpenChildren) > 0:
+		return signOffChildOpen, openChildNames(s.OpenChildren), true
+	}
+	return "", "", false
+}
+
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	merged := s.PullRequest.State == PullRequestMerged
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }
@@ -59,13 +68,6 @@ func openChildHolds(p Phase) bool {
 	return false
 }
 
-// awaitChildren holds t's start at its place on the issue's wait on its open children. The moment
-// of the wait outlives it: every run started before it ran up to a phase the wait stopped, and the
-// return starts that work again on an entry of its own, so no such run reports its phase. The owner
-// is told the wait in place of the step's end (ended), since no phase starts. The wait's reason
-// names what the held start was for (heldCause). The await_children effect carries the move's own
-// reason (Owe.Reason), which the held task names, and that cause (Notice.Why), which names the
-// record's wait, as main's engine did for its own held move (holdForChildren).
 func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	s := st.s
 	step := t.Line[t.At-1]
@@ -95,10 +97,6 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
 }
 
-// childrenReturnPlace is the place the return out of the wait takes the start held at t's place
-// where its pull request has not merged: a held testing, reviewing, step or accepting after the
-// implementer's step comes back as the first step after it, whose round reads the children's
-// merges; every other held start comes back as itself.
 func childrenReturnPlace(t Task) int64 {
 	switch t.Line[t.At-1].Phase {
 	case Testing, Reviewing, StepPhase, Accepting:
@@ -112,8 +110,6 @@ func childrenReturnPlace(t Task) int64 {
 	return implementing + 2
 }
 
-// claimOf is the claim a start of t's step at place runs on: the line step's, but at the retro of a
-// task whose owner does it, since no step of the task implements, the issue's own architect's.
 func claimOf(s State, t Task, place int64) string {
 	step, _ := stepAt(t, place)
 	if step.Phase == Retro && t.OwnersRetro {

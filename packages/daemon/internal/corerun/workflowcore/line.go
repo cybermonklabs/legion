@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// line is one task of an issue's run as the core reads it: the task's plan row, whether it is one
-// (false for the one task of a run with no plan rows, which walks today's steps), its plan steps by
-// place from 1, and the phases of its line: one for each step, then, where the task merges, the
-// retro and the merge, or the merge alone where the run walks the retro beside it (the engine's
-// Walk.walkLine). The core numbers places along that line from 1, so a step keeps its plan place,
-// and the retro and the merge, both at plan place 0, take the places after the task's last step.
 type line struct {
 	task    record.PlanTask
 	planned bool
@@ -90,8 +84,6 @@ func lineOf(lines []line, task string) (line, bool) {
 	return line{}, false
 }
 
-// runTask is the task l's runs are kept under: its plan task, and for a run with no plan rows the
-// task default the engine runs today's steps under (plan.DefaultTask).
 func (l line) runTask() string {
 	if !l.planned {
 		return plan.DefaultTask
@@ -99,7 +91,6 @@ func (l line) runTask() string {
 	return l.task.Task
 }
 
-// lineOfRun is the line whose runs are kept under task.
 func lineOfRun(lines []line, task string) (line, bool) {
 	for _, l := range lines {
 		if l.runTask() == task {
@@ -109,8 +100,6 @@ func lineOfRun(lines []line, task string) (line, bool) {
 	return line{}, false
 }
 
-// place is the core's place of tp on l, 0 for no act and for a place l's line does not hold: the
-// retro of a run that walks it beside the merge among them.
 func (l line) place(tp record.TaskPlace) int64 {
 	switch tp.Kind {
 	case record.PlaceStep:
@@ -125,7 +114,6 @@ func (l line) place(tp record.TaskPlace) int64 {
 	return 0
 }
 
-// after is the place of p on l past its steps, 0 where l holds none.
 func (l line) after(p phase.Phase) int64 {
 	for i := len(l.steps); i < len(l.phases); i++ {
 		if l.phases[i] == p {
@@ -135,7 +123,6 @@ func (l line) after(p phase.Phase) int64 {
 	return 0
 }
 
-// taskPlace is the record's place of the core's place p on l.
 func (l line) taskPlace(p int64) record.TaskPlace {
 	switch {
 	case p <= 0 || p > int64(len(l.phases)):
@@ -148,13 +135,10 @@ func (l line) taskPlace(p int64) record.TaskPlace {
 	return record.TaskPlace{Kind: record.PlaceMerge}
 }
 
-// role is the role that works the core's place p on l (record.PlaceRole).
 func (l line) role(p int64) claim.Role {
 	return record.PlaceRoleAt(l.steps, l.taskPlace(p))
 }
 
-// placeOfRole is the first place of l that role works, 0 for none: where the one row of each role
-// of a run with no plan rows stands.
 func (l line) placeOfRole(role claim.Role) int64 {
 	for p := int64(1); p <= int64(len(l.phases)); p++ {
 		if l.role(p) == role {
@@ -164,9 +148,6 @@ func (l line) placeOfRole(role claim.Role) int64 {
 	return 0
 }
 
-// rowPlace is the core's place of row, a phases row of l's task: its step place, the retro on the
-// implementer's row and the merge on the merger's at plan place 0, and on a run with no plan rows
-// the place of its role.
 func (l line) rowPlace(row record.PhaseRow) int64 {
 	switch {
 	case !l.planned:
@@ -181,7 +162,6 @@ func (l line) rowPlace(row record.PhaseRow) int64 {
 	return 0
 }
 
-// rowKey is the step task and step place of the phases row of the core's place p on l.
 func (l line) rowKey(p int64) (string, int) {
 	if !l.planned {
 		return "", 0
@@ -189,10 +169,6 @@ func (l line) rowKey(p int64) (string, int) {
 	return l.task.Task, l.taskPlace(p).Position
 }
 
-// lineSteps is l's line as the core reads it: each place's phase, the role that works it, the
-// claim its start runs under (record.StepRunClaim), whether its step is of the type
-// implementation, whether it attests its task's inputs (record.AttestingStep), its plan step's type
-// and whether the owner does it.
 func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 	steps := make([]workflow.LineStep, len(l.phases))
 	for i := range l.phases {
@@ -259,7 +235,6 @@ func (l line) at(issue record.Issue) int64 {
 	return 0
 }
 
-// recordState is the record's state of a task the core moved into state.
 func recordState(state workflow.TaskState) record.TaskState {
 	switch state {
 	case workflow.TaskDone:

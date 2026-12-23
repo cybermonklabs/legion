@@ -206,6 +206,7 @@ func wantRetryStart(t *testing.T, h *harness, target retryWorker, fresh bool) {
 }
 
 func TestRetryRoutesRestartOnlyTheRequestedRunningTask(t *testing.T) {
+	t.Parallel()
 	for _, door := range []struct {
 		name   string
 		fresh  bool
@@ -287,17 +288,8 @@ func stoppedTaskRetry(t *testing.T, stopped bool) (*harness, *factRecorder, clai
 	return h, facts, token
 }
 
-// A retry of the worker of a task its owner stopped is answered as main answered it: 409
-// TASK_STOPPED, the stop's sentence and what starts the task again (intake.RetryOfStoppedTask), at
-// each door a retry of a phase worker comes through (restartWorkedPhase, intake.RestartPhase). The
-// operator's `legion claims retry` and the controller's retry answer it as their refusal; the
-// operator's `legion claims retry --fresh-session` and the controller's fresh_session, which left
-// the claim's session behind first, answer it in their sentence (refusedAfterTheForget). Nothing
-// starts and the hold stays. The workflow core alone answers PHASE_NOT_RESTARTED there: it reads
-// the stopped task as a task its role does not work (retryJudge). The control is the twin, the
-// same worker of the task running at that step, whose retry is not refused and starts the
-// implementer.
 func TestARetryOfAnOwnerStoppedTaskAnswersItsStop(t *testing.T) {
+	t.Parallel()
 	const stop = "task default of LEGION-209 was stopped by its owner; a later version of the plan that changes the task starts it again at its first step (register_plan), and a task that never started waits for its gate and its line first. This retry changed nothing."
 	plain := []freshSessionDoor{
 		{"the operator's retry", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, _ http.Header) *httptest.ResponseRecorder {

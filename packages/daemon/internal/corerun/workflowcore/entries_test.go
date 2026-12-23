@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// After a generation clear the role's entry goes on from the highest the record holds for it, as
-// the engine raises it: a reviewer whose run of an earlier generation raised entry 3 is owed entry
-// 4 by the tester's pass, and the engine's start raises the same.
 func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)
@@ -42,9 +39,6 @@ func TestAnEntryGoesOnFromTheHighestAnEarlierGenerationLeft(t *testing.T) {
 	}
 }
 
-// A move into the merge over a pull request GitHub already merged as the issue's own takes that
-// merge through the engine's move: no merger starts, the merge step's record is written whole, and
-// the task is done at its merge.
 func TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)

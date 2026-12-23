@@ -31,8 +31,6 @@ const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
 
-// role is the role whose work the hold keeps from the issue, the role of its phase on today's line
-// for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
@@ -206,11 +204,6 @@ func TestAnOperatorsRetryOfAStoppedTaskIsRefused(t *testing.T) {
 	}
 }
 
-// seedSilentWorker records role's claim of issue as the silence repair finds a worker it would
-// prompt (aSilentTester, for any role): the admission slot the issue's phase keeps, or its open
-// tree, the role's phase row, the run of its step naming the entry the claim was last given
-// (seedEntry), and the claim up and between turns, holding no task, its agent's last step two
-// hours before the clock.
 func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
 	t.Helper()
 	if record.KeepsSlot(issue) {

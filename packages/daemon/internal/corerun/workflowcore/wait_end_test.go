@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A pass the merge's gate holds at its step, waiting for the attestation, ends the step's run in
-// the same apply with the end the core named, as the engine's waitAttestation did: the issue is
-// written where the step began to wait, so the fact's settle ends the run passed, and no later fact
-// finds it open and ends it as stopped.
 func TestAPassTheGateHoldsEndsItsRunPassedAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)

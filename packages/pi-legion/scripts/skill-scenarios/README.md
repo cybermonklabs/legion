@@ -589,7 +589,7 @@ It refuses the case where the catch-up cannot be written from the record as of t
 
 - the catch-up's card states a hand-over, `handed_over` or `carried` with any value but `false`, which the head daemon states from its record of the hand-over and the world does not seed;
 
-- the catch-up's reason names a root resting on the approval of an issue the owner owns (the clause "; resting on the approval of " that a daemon before store migration `20261223082430_obsolete_holds` wrote), or the session received a `resting-root on <issue>` notice, which only such a daemon sent, whose own time is after T and at or before the moment.
+- the catch-up's reason names a root resting on the approval of an issue the owner owns (the clause "; resting on the approval of " that a daemon before store migration `20261223231252_obsolete_holds` wrote), or the session received a `resting-root on <issue>` notice, which only such a daemon sent, whose own time is after T and at or before the moment.
   The head daemon has no resting-root rule, and the world seeds no other root, so it cannot represent the world that owner worked in;
 
 - a root that can rest at the moment on an owned issue the daemon holds in the workflow, which no notice need show: Dispatch's observations hold no gate row, the daemon of a root in another project tells the ancestor's architect nothing of the rest (`workflow/gate_basis.go` `ancestorInLiveTree`), and a notice can go to a sub-owner or arrive after the moment.

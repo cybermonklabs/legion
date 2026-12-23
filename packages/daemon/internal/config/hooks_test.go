@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A file that names `hooks:` runs the hooks it names and no default beside them, read whole and
-// in file order: the first over every move back (`moves: any`) with its words in the key, the
-// second over two named moves with the file they are read from. The file the second names is
-// never written here, because this loader reads no file it names: the path is resolved against
-// the configuration's directory and kept (boot reads the words, ReadHookPrompt).
 func TestLoadReadsTheHooks(t *testing.T) {
 	path := writeConfigFile(t, minimalFile+`hooks:
   - name: stuck
@@ -56,10 +51,6 @@ func TestLoadReadsTheHooks(t *testing.T) {
 	}
 }
 
-// A file that names no `hooks:` key runs the one hook the daemon ships (DefaultHooks), and one
-// that writes the empty list runs none: the empty list is the operator switching the shipped hook
-// off, which is why the key is read as a pointer. The shipped hook's words are its constant,
-// DefaultWorkBackPrompt: what they say is prose for the roles, which no unit test holds.
 func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
 	if err != nil {
@@ -86,18 +77,8 @@ func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
 	}
 }
 
-// aHook is minimalFile carrying the hooks the row writes, as a flow sequence so one row of
-// TestLoadRefuses is one line: every refusal of a single hook names it `hooks[0]`.
 func aHook(mappings string) string { return minimalFile + "hooks: [" + mappings + "]\n" }
 
-// A task in another order than today's moves back by its own order, so a hook's `moves` names a
-// move between any two different workflow phases: testing-reviewing, the move back of a task whose
-// review comes before its test, loads. A step of a role an issue's plan defines runs as step, so a
-// move into or out of step loads, and so does step-step, the move back from one such step to
-// another. A step that runs again at its own place returns to itself, so testing-testing,
-// reviewing-reviewing and implementing-implementing load too; any other phase paired with itself
-// is refused, since it is no move, by its place in the list, as every word that is no move is. The
-// twin: a move back of today's line still loads.
 func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	for _, move := range []string{"testing-reviewing", "reviewing-implementing", "step-implementing", "implementing-step", "step-step",
 		"testing-testing", "reviewing-reviewing", "implementing-implementing"} {
@@ -116,14 +97,6 @@ func TestAHookNamesAMoveOfAnyOrder(t *testing.T) {
 	}
 }
 
-// A hook that names a move no task's line makes back would never fire, so the loader refuses it,
-// naming the move and why: each step phase, step among them, to retro or to merging, and retro to
-// merging, since the retro and the merge end every line; and implementing to testing, reviewing or
-// accepting, since every tester, reviewer and acceptance step comes after the implementer's. These
-// 16 and the reason each refusal names are written out here, not read from the code under test.
-// The twin: each of the other 44 pairs of MovePairs loads, a move back of today's line, one of
-// another order, one of a step of a role an issue's plan defines and a step's return to itself
-// alike.
 func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	noLine := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",
@@ -152,11 +125,6 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	}
 }
 
-// Boot reads a hook's prompt_file (ReadHookPrompt) and refuses one that is missing or blank,
-// naming the hook by its name where the name has a name's shape (nameShape: `stuck`,
-// `back-to-implementing`) and by its place otherwise (`Stuck`), and naming the path, and the
-// read's error, which repeats it, where the file writes prompt_file in a path's shape
-// (`prompts/missing.md`), and the key and why alone otherwise (`Prompts/Missing.md`).
 func TestReadHookPromptNamesTheHookAndThePathWhereEachHasItsShape(t *testing.T) {
 	for _, tc := range []struct {
 		name, hook, promptFile string

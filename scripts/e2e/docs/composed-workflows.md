@@ -4,6 +4,11 @@ This proof checks the issue scalar's reader release through real Dispatch, the f
 The default selects the available `readers` case.
 The `obsolete-holds` case checks the upgrade of a database that earlier releases wrote, including their obsolete holds, and the way back.
 
+`bazel test //scripts:composed_workflows_test` runs the `readers` case.
+The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
+The test uses no Git history or network download.
+`//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
+
 Run this proof in CI or a build Job, not in an issue pod:
 
 ```sh
@@ -78,7 +83,7 @@ Keep logs, dumps and installed source archives out of the repository.
 The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
 Capture overlays never change a producer's production or generated source.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
-This overlay compiles that release's `PlanDocument` as a test binary.
+The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.

@@ -27,13 +27,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// ownerBound is the silence bound of the owner's tests below (config.Config.WorkerSilence).
 const ownerBound = 30 * time.Minute
 
-// acceptanceRig is LEGION-208, a root of its own, standing at its acceptance on the default steps
-// with the run of step 5 open since started, and its own architect's claim, the owner of the
-// acceptance, in the state the case gives it, its last step at stepped. task is the task the
-// plan's rows name, "default" for a run with no plan rows.
 type acceptanceRig struct {
 	ownerBase
 	st    *store.Store
@@ -42,7 +37,6 @@ type acceptanceRig struct {
 	task  string
 }
 
-// ownerAt is how newOwnerRig seeds the owner's claim and the run of its acceptance.
 type ownerAt struct {
 	state            supervise.ClaimState
 	by               supervise.SuspendSource
@@ -68,8 +62,6 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	return r
 }
 
-// seedPlan writes the default steps as the issue's owner-given plan, task a waiting for the
-// issue's seed (seedIssueAt) to place it at its acceptance, step 5.
 func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -98,8 +90,6 @@ func (r *acceptanceRig) exec(sql string, args ...any) {
 	}
 }
 
-// ownerEngine is the workflow engine of the owner's tests over records and st's pod tables, at the
-// moment at, as the daemon builds it (engineConfig), with the silence bound ownerBound.
 func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Time) *workflow.Engine {
 	t.Helper()
 	tables, err := st.PodRecordsOf("LEGION")
@@ -110,21 +100,17 @@ func ownerEngine(t *testing.T, st *store.Store, records record.Store, at time.Ti
 		Pods: tables, Clock: func() time.Time { return at }, WorkerSilence: ownerBound}, quietLogger(), workflowtest.Core)
 }
 
-// ownerRoot is LEGION-208, a root of its own, standing in phase at with status.
 func ownerRoot(at phase.Phase, status string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 1}
 }
 
-// ownerChild is LEGION-209, the child of LEGION-208, at its acceptance.
 func ownerChild() record.Issue {
 	return record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Parent: new("LEGION-208"), Title: "child", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 		Rank: "V", LastDispatchSeq: 1}
 }
 
-// ownerBase is what each rig of the owner's tests stands on: a pool of its own that holds the rig's
-// issues, the record store, and the moment at the rig starts at.
 type ownerBase struct {
 	t       *testing.T
 	ctx     context.Context
@@ -133,7 +119,6 @@ type ownerBase struct {
 	at      time.Time
 }
 
-// newOwnerBase is an ownerBase whose pool holds issues.
 func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 	t.Helper()
 	b := ownerBase{t: t, ctx: context.Background(), pool: isolatedOutboxPool(t), records: record.NewStore(),
@@ -144,8 +129,6 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 	return b
 }
 
-// ownerBaseBeforeRuns holds the schema before the step runs' migration. Its callers write
-// historical issues and runs with that schema's columns, then migrate before any current reader.
 func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
 	t.Helper()
 	st, _ := storeBefore(t, migrationsFrom(t, stepRunsMigrationSuffix)...)
@@ -163,8 +146,6 @@ func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *stor
 	return b, st
 }
 
-// putOwnerClaim stores token's claim, the own architect of issue in tree, in state (suspended by by
-// where it is suspended) and in session, as the store holds a claim the daemon launched.
 func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState,
 	by supervise.SuspendSource, session string) {
 	t.Helper()
@@ -175,8 +156,6 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 	}
 }
 
-// seedAcceptanceRun dates the acceptance's first run from the issue's seed (seedIssueAt), or starts the next run after its
-// predecessor ended. It keeps the store-issued identity and the exact requested attempt and claim.
 func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, mark record.StepRun, started time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -223,14 +202,11 @@ func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts 
 	}
 }
 
-// ownerRunner is the daemon's executor over pool and records on the clock now, with publisher
-// answering each publish and sup supervising the owner's claim.
 func ownerRunner(pool *store.Pool, records record.Store, publisher outboxNotices, sup *supervisor, now func() time.Time) *outbox {
 	return &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup,
 		project: "legion", now: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
 }
 
-// architectStarts is how many starts of key's architect the outbox holds: a relaunch of the owner.
 func architectStarts(t *testing.T, pool *store.Pool, key string) int {
 	t.Helper()
 	var starts int
@@ -241,11 +217,8 @@ func architectStarts(t *testing.T, pool *store.Pool, key string) int {
 	return starts
 }
 
-// release arms the backstops the release of LEGION-208's pod arms (outbox.armBackstops), with a
-// backstop_minutes of an hour.
 func (r *acceptanceRig) release() { r.releaseWith(time.Hour) }
 
-// releaseWith is release with backstop as backstop_minutes.
 func (r *acceptanceRig) releaseWith(backstop time.Duration) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.records, project: "legion", dispatchProject: "LEGION", trees: r.st,
@@ -255,7 +228,6 @@ func (r *acceptanceRig) releaseWith(backstop time.Duration) {
 	}
 }
 
-// backstops is each open backstop of the owner, by id, with the moment it comes due.
 func (r *acceptanceRig) backstops() map[int64]time.Time {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select id, due_at from pod_wake_backstops where issue = $1 and role = 'architect' and not fired`, r.issue.Key)
@@ -275,8 +247,6 @@ func (r *acceptanceRig) backstops() map[int64]time.Time {
 	return open
 }
 
-// fire applies the fire of the owner's one open backstop at the moment at, as the wake tick does
-// (fireDueBackstops), and answers the moment it was due.
 func (r *acceptanceRig) fire(at time.Time) time.Time {
 	r.t.Helper()
 	open := r.backstops()
@@ -294,8 +264,6 @@ func (r *acceptanceRig) fire(at time.Time) time.Time {
 	return time.Time{}
 }
 
-// told is how many owner-steps of LEGION-208 the outbox holds, and wakes how many starts of its
-// architect a backstop's wake queued.
 func (r *acceptanceRig) told() (told, wakes int) {
 	r.t.Helper()
 	if err := r.pool.QueryRow(r.ctx, `select
@@ -307,17 +275,6 @@ func (r *acceptanceRig) told() (told, wakes int) {
 	return told, wakes
 }
 
-// The sweep mints an owner's silence for an architect idle past the bound over the open run of
-// its acceptance, past the bound too, keyed on that run: the real sweep (tellSilentPhaseWorkers),
-// on a clock moved past the bound, mints one fact naming LEGION-1's architect, and none for
-// LEGION-2's, whose issue holds no open run, or LEGION-4's, whose own session says it waits on
-// background work. The same sweep before the bound has passed mints none for the owner. A later
-// run of LEGION-1's acceptance, with the owner still silent, is a fact under another id. A phase
-// worker's silence is minted as before.
-//
-// The control: tellSilentPhaseWorkers with its append of a silent architect to the owners dropped,
-// and the architect branch's continue kept, skips every architect's claim and mints the tester's
-// fact alone.
 func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
@@ -331,8 +288,6 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	acceptance := record.StepPlace{Task: "default", Kind: "step", Place: 5}
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// begin starts a run of key's acceptance at start under its own architect, as the store keeps
-	// it, and answers it as the store reads it.
 	begin := func(key string) record.Run {
 		t.Helper()
 		var run record.Run
@@ -373,9 +328,6 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	runs := map[string]record.Run{"LEGION-1": begin("LEGION-1"), "LEGION-4": begin("LEGION-4")}
 	clock := &heldClock{at: start.Add(ownerBound / 2)}
 	var minted []sweptFact
-	// The supervisor's store answers the tester's read of the issues waiting on another issue
-	// (issuesReleasedForWait), none here. The open runs are the store's own read
-	// (workflowRuntime.openRuns).
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
 		plan: plan{clock: clock}, supervisor: &supervisor{store: outboxTreeStore(t, pool)},
 		applySweepFacts: func(_ context.Context, facts []sweptFact) error {
@@ -431,12 +383,6 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 	}
 }
 
-// The release of the owner's pod while its acceptance waits arms the owner's backstop, as a
-// release arms a phase worker's at its phase, and the backstop's fire, with the owner silent past
-// the bound, queues exactly one owner-step and the wake of the owner's claim.
-//
-// The control: armBackstops with its accepting branch deleted arms no backstop for an architect,
-// so the owner has none and nothing wakes it.
 func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -453,15 +399,6 @@ func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	}
 }
 
-// A store the release before wrote holds LEGION-208 at the default acceptance:owner, whose
-// owner's pod that release released with no backstop and no queued notice, in two rows: an issue
-// with plan rows, and an issue of a run with no plan rows. After the boot, on a clock moved past
-// the bound, the first wake tick arms the owner's backstop, and its fire queues exactly one
-// owner-step and the wake of the owner's claim, with no act of the operator. The next tick adds
-// nothing.
-//
-// The controls: the boot with no repair of a missing backstop leaves the owner with nothing that
-// wakes it; and an owner-step sent only on plan rows fails the row of no plan rows.
 func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -535,19 +472,6 @@ func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
 	}
 }
 
-// An owner's launch tells its acceptance again only to a session that was not told it. The mark
-// of whom the owner-step reached (record.Store.MarkOwnerStepTold, which the outbox writes at the
-// publish by ownerToldMark) names the owner's session ses-owner at launch 1. Then:
-//
-//   - a ready of launch 2 in the same session, a relaunch that resumed it, tells nothing;
-//   - a ready in a fresh session is told the acceptance once;
-//   - a ready of a launch that does not resume the session told, where the mark names a launch
-//     and no session, is told once, and a ready of the launch the mark names tells nothing;
-//   - the launch after the operator's retry of the failed owner is told once, whatever session it
-//     resumes, since the failure forgets the mark (workflow's forgetOwnerTold).
-//
-// The control: a catch-up that reads no mark tells every launch, the one that resumed the session
-// told among them.
 func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -618,7 +542,6 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	})
 }
 
-// markOwnerStepTold records the recipient of notice, refusing a notice with no stored run.
 func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, issue string, notice record.NoticeStep, told record.OwnerTold) error {
 	run, found, err := records.RunOfNotice(ctx, tx, issue, notice)
 	if err != nil {
@@ -630,58 +553,27 @@ func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	return records.MarkOwnerStepTold(ctx, tx, run.Ref, told)
 }
 
-// ownerToldMarkOf is the mark the outbox writes for a publish the listener forwarded to session,
-// read from the owner's claim at launch in that session (ownerToldMark).
 func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
 	told, _ := ownerToldMark(supervise.Claim{Generation: launch, Session: session}, session)
 	return told
 }
 
-// ownerToldMigration is the migration that adds the three told columns of step_starts.
 const ownerToldMigration = 20261128211638
 
-// stepRunsMigration is the migration that makes step_starts one row for each run of a step, which
-// stands above the told migration, so the release before the told migration holds none of it.
 const stepRunsMigration = 20261207052831
 
-// legacyReviewerRunsMigration is the migration that writes the ended run of a reviewer's step that
-// no start recorded, on the run rows the step runs make (20261210084214_legacy_reviewer_runs), so
-// it stands above the told migration too, the release before holds none of it, and it applies only
-// after the step runs.
 const legacyReviewerRunsMigration = 20261210084214
 
-// generationBoundsMigration bounds step_starts.generation, a column the step runs add
-// (20261215102522_plan_run_generation_bounds), so it applies only after the step runs and the
-// release before holds none of it either.
 const generationBoundsMigration = 20261215102522
 
-// signOffTimeMigration adds the moment of each sign-off to step_sign_offs, a table the step runs
-// make (20261217084900_step_sign_off_time), so it applies only after the step runs and the release
-// before holds none of it either.
 const signOffTimeMigration = 20261217084900
 
-// noRoundCountMigration drops the round counts of phases and plan_tasks
-// (20261217084908_no_round_count), columns the step runs copy, so it applies only after the step
-// runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
 const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"
 
-// ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
-// add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
-// the step runs.
 const ownerPlanSelectionMigration = 20261221115720
 
-// A database the release before wrote, filled by plain SQL in the columns of that release, holds
-// one issue at accepting on the default steps and another at retro, each with its open run that
-// an earlier release started with no agent. It boots on this release (Store.Migrate applies the
-// told migration, the step runs' migration, 20261207052831, which names each run's claim, and
-// 20261210084214 and 20261215102522 after it), and each issue goes on: the silent pass queues the accepting issue's owner-step;
-// the test then marks it told on the new columns, as the outbox does at a publish
-// (record.Store.MarkOwnerStepTold), and the root architect's sign_off takes the accepting issue to its retro;
-// the other issue's implementer moves it back to implementing, a new start that resets the told columns.
-// The control: the same database booted with no told migration fails the mark, whose columns it
-// lacks.
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -701,14 +593,10 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
 			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
 			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration ||
-			strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix)
+			migration.Version == flowRunsMigration || strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix)
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
-	// The two issues in the release before's columns, as that release writes them: it names no
-	// issues.issue_state and no plan task column the step runs add (plan_tasks.hold_origin_unknown),
-	// so no writer of this release seeds them. Neither holds plan rows: the step runs' fill writes
-	// each its plan of one task, default, of today's steps, standing where it stands.
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, default_branch, github_repo) values
 		('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'accepting', 1, 'needs_review', 'U', 1, 'acme/widgets', 'main', 'acme/widgets'),

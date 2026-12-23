@@ -1,9 +1,9 @@
--- The check before the upgrade to store migration 20261223082430_obsolete_holds. It reads the
+-- The check before the upgrade to store migration 20261223231252_obsolete_holds. It reads the
 -- database of the release before and writes nothing. It answers one row for each stop of that
 -- migration: the stop's message as the migration raises it (condition), how many rows of the
 -- database meet it (rows), and their issues in key order (issues). The migration stops at the
 -- first of these it meets; this check counts each of them, so an upgrade over a database where
--- every count is 0 does not stop at the migration. docs/rollbacks/20261223082430_obsolete_holds.md
+-- every count is 0 does not stop at the migration. docs/rollbacks/20261223231252_obsolete_holds.md
 -- says how to run it and how to clear each stop it counts. The store's migration loader reads only
 -- the *.up.sql files of the migrations directory, so this file is never applied.
 --

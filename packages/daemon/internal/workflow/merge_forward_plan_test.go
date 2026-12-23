@@ -1,10 +1,5 @@
 package workflow
 
-// A merge forward that lands starts no review round and asks the reviewer nothing, whatever the
-// issue's task's steps and wherever its reviewer step stands (mergeForwardLanded): the landing in
-// merging tells the merger alone, and a merger that enters merging after the landing is started at
-// the merged head (mergedForwardHead).
-
 import (
 	"reflect"
 	"strings"
@@ -21,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedConflictIssue is seedConflictIssue on a run with plan rows: the owner's plan whose steps
-// are steps, with task a running at the place of at (the step whose role runs as at, its retro or
-// its merge), the Dispatch status of at, and pr as the record holds the pull request. The plan is
-// written once the issue is recorded and before the copy of where its rows put it
-// (seedConflictIssueOn), so its one task is a, never today's default beside it.
 func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, steps ...string) *pgxpool.Pool {
 	t.Helper()
 	place := record.TaskPlace{Kind: record.PlaceRetro}
@@ -52,10 +42,6 @@ func plannedConflictIssue(t *testing.T, at phase.Phase, pr record.PullRequest, s
 	})
 }
 
-// A confirmed conflict with main is still recorded during testing, even if required CI has no
-// result on the head. Main can move again before the tester finishes. Neither move should ask the
-// implementer to merge or tell the tester to stop. The recorded conflict requires a merge forward
-// when the task reaches merging.
 func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 	t.Parallel()
 	pr := record.PullRequest{Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}
@@ -66,8 +52,6 @@ func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 	for i, head := range []string{conflictHead, forwardHead} {
 		elapsed := time.Duration(i) * time.Hour
 		if i > 0 {
-			// The tester can push its evidence during the round. The next move of main can
-			// give that head a conflict too, even though no required check has run there.
 			applyRefusingNothing(t, pool, readsAfter(elapsed), intake.PullRequestSynchronized{
 				Repo: push.Repo, Number: 42, Branch: "legion/LEGION-208", Base: push.Branch,
 				HeadSHA: head, Before: conflictHead, Sender: "legion-tester[bot]"})
@@ -108,10 +92,6 @@ func TestMainConflictsDoNotInterruptTesting(t *testing.T) {
 	}
 }
 
-// askedInReviewing is a pull request whose record holds the implementer's ask of the merge forward
-// of conflictHead, made in reviewing while a check the base requires was not green, and not landed.
-// Where every step of the task has run, a conflict waits for the merger (cybermonklabs/legion#4979),
-// so an ask of the implementer stands there only where it was made at an earlier step.
 func askedInReviewing() record.PullRequest {
 	pr := settledGreen("lint")
 	pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Reviewing,
@@ -119,7 +99,6 @@ func askedInReviewing() record.PullRequest {
 	return pr
 }
 
-// toldWho is each merge-forward message as the role it goes to and its step, in the order written.
 func toldWho(messages []record.MergeForwardMessage) []string {
 	told := make([]string, len(messages))
 	for i, message := range messages {
@@ -128,17 +107,13 @@ func toldWho(messages []record.MergeForwardMessage) []string {
 	return told
 }
 
-// A landed merge forward starts no review round and asks the reviewer nothing, whatever the task's
-// steps: on a plan with a reviewer step as on one with none, the landing in merging tells the
-// merger alone, and a merger that enters merging at the head a merge forward left is started at
-// that head (mergedForwardHead) and told how to merge it (record.MergedHeadApproval).
 func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	for _, tc := range []struct {
 		name  string
 		steps []string
-		last  phase.Phase // the phase of the plan's last step
+		last  phase.Phase
 	}{
 		{name: "a plan with no reviewer step", steps: []string{"implementer", "tester"}, last: phase.Testing},
 		{name: "a plan with a reviewer step", steps: []string{"implementer", "reviewer"}, last: phase.Reviewing},
@@ -163,10 +138,6 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 				}
 			})
 
-			// Where every step of the task has run a conflict waits for the merger
-			// (cybermonklabs/legion#4979), so a merge forward lands in retro only where the implementer
-			// was asked at an earlier step, here the plan's last step, while a required check had no
-			// green result, and its merge lands once the issue is in retro.
 			t.Run("a merger entering merging after the landing", func(t *testing.T) {
 				pr := settledGreen("lint")
 				pr.MergeForward = &record.MergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer, Phase: tc.last,
@@ -193,15 +164,6 @@ func TestAMergeForwardAsksNoReviewWhateverTheTasksSteps(t *testing.T) {
 	}
 }
 
-// A landed merge forward starts no review round and makes no automatic ask of the reviewer,
-// wherever the task's reviewer step stands. A reviewer step that already ran stands on its
-// approval; a reviewer step still to come reviews the head the issue
-// stands at when it runs. So under `implementer reviewer tester` a landing in testing tells the
-// tester the landing and asks the reviewer nothing, and under `implementer reviewer
-// acceptance:owner` and `implementer acceptance:owner reviewer` a landing in accepting or retro
-// asks nobody. Where every step of the task has run - accepting as the last step, or the retro - a
-// conflict waits for the merger, so a merge that lands there is one the implementer was asked for
-// at an earlier step (askedInReviewing).
 func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 	t.Parallel()
 	rules := requiresCurrent
@@ -247,12 +209,6 @@ func TestAMergeForwardAsksNoReviewWhereverTheReviewerStepStands(t *testing.T) {
 	}
 }
 
-// Where every step of the task has run, the merge comes next (classify.MergeComesNext): the retro,
-// and accepting where no step of the task follows the acceptance. There a confirmed conflict asks
-// nobody, whatever the base's rules, and waits for merging, where the merger merges the base
-// forward (cybermonklabs/legion#4979). In accepting that a step follows, the step still to run
-// needs a head the base's checks run on, so a required check that is not green asks the
-// implementer at once, naming that check. Merging asks the merger whatever the task's steps.
 func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -289,14 +245,6 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 	}
 }
 
-// The reviewer's approval of a head held in a confirmed conflict ends its round and moves the
-// issue to the task's next step (reviewRound). With every check the base requires green on the
-// head, the conflict asked nothing when it was confirmed, and the move asks nothing either,
-// wherever it goes: into accepting that a tester step follows, where the tester works at that head
-// first, or into the retro of a task whose last step is the review. The conflict waits for
-// merging, and the move into merging asks the merger (cybermonklabs/legion#4979,
-// mergeForwardOnEntry). A move into accepting as the task's last step runs the same code as the
-// first case, so it is no case of its own.
 func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"lint"}}
@@ -336,36 +284,27 @@ func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 	}
 }
 
-// completesImplementingAt is the implementer's completion of implementing at conflictHead, two
-// minutes after the first conflicting read, without the merge forward asked of that head.
 func completesImplementingAt(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer), Summary: "implemented", Commit: conflictHead, HandoffRecord: "implement-1", HandoffVersion: 1})
 }
 
-// implementerAsked is the implementer's ask of the merge forward of conflictHead in at, for why.
 func implementerAsked(at phase.Phase, why record.ConflictWhy) record.MergeForwardMessage {
 	return record.MergeForwardMessage{Role: claim.RoleImplementer, Step: record.MergeForwardAsk, Head: conflictHead, Base: "main",
 		Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 }
 
-// sentAgain is ask as askAgain queues it at launch: it carries launch
-// (record.MergeForwardMessage.SentLaunch).
 func sentAgain(ask record.MergeForwardMessage, launch uint64) record.MergeForwardMessage {
 	ask.SentLaunch = launch
 	return ask
 }
 
-// withChecks is message, an ask or a hold of required-check-not-green, naming checks, the required
-// checks with no pass on the head that a read's ask names (record.MergeForwardMessage.Checks).
 func withChecks(message record.MergeForwardMessage, checks ...string) record.MergeForwardMessage {
 	message.Checks = checks
 	return message
 }
 
-// An ask made in implementing covers implementing alone (mergeForwardOnEntry), and a move to where
-// the merge comes next asks nothing at a conflicting head (classify.MergeComesNext). A parent whose
 // last step is the implementer's and that has nothing beneath it moves into its retro at the
 // implementer's completion: the move asks nobody, since the merge comes next, so the implementer is
 // told there that the merge is no longer its work, while the ask of implementing stays on the
@@ -419,9 +358,6 @@ func TestAParentMovedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) {
 	}
 }
 
-// A head or base move asks for a read of an active issue's open pull request in planning,
-// whether the planner runs before or after the implementer. A backlog issue asks for no read.
-// A move into planning after implementing reconsiders an open merge request for that phase.
 func TestAPlannerAfterTheImplementerIsReadForAConflictAndAskedTheMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -481,9 +417,6 @@ func TestAPlannerAfterTheImplementerIsReadForAConflictAndAskedTheMerge(t *testin
 	})
 }
 
-// A merge request from implementing is withdrawn once on entry into testing, retro, or an
-// acceptance with no later task step. The recorded conflict is kept and the entry into merging
-// asks the merger without waiting for another conflict read.
 func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
@@ -491,9 +424,6 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 		return record.MergeForwardMessage{Role: role, Step: step, Head: conflictHead, Base: "main", Phase: at, Repo: "sjawhar/legion", PullRequest: 42, Why: why}
 	}
 	inImplementing := withChecks(ask(claim.RoleImplementer, record.MergeForwardAsk, phase.Implementing, record.ConflictCheckNotGreen), "ci")
-	// completes is LEGION-208 on the plan steps, asked in implementing to merge the base forward
-	// onto the conflicting head, and its implementer's completion of implementing at that head
-	// without the merge.
 	completes := func(t *testing.T, steps ...string) *pgxpool.Pool {
 		t.Helper()
 		pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), steps...)
@@ -521,11 +451,9 @@ func TestAnAskOfImplementingIsWithdrawnBeforeTestingOrTheMerge(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name  string
-		steps []string
-		next  phase.Phase
-		// signsOff is whether the plan holds the owner's sign-off, which takes the issue from
-		// accepting into retro.
+		name     string
+		steps    []string
+		next     phase.Phase
 		signsOff bool
 	}{
 		{name: "the plan implementer", steps: []string{"implementer"}, next: phase.Retro},

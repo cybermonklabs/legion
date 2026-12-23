@@ -6,7 +6,7 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // more tasks recorded no needs, served it at `phase: held` with `holdReason: plan-sinks`
 // (record.HoldPlanSinks) and the phase the hold was from in `heldFrom`, and refused its agents'
 // calls `409 PLAN_SINKS_HELD`. This release holds no issue so and answers no call that code: store
-// migration 20261223082430_obsolete_holds releases each such hold. The entry stays for the value it
+// migration 20261223231252_obsolete_holds releases each such hold. The entry stays for the value it
 // added to `holdReason`. A caller below this entry's contract reads `holdReason` with a `z.enum` of
 // the three reasons before it and refuses the whole body for another, so the daemon serves it an
 // issue held for that reason with no `holdReason`, as a hold of no reason is served: the stand-in

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const obsoleteHoldsVersion = 20261223082430
+const obsoleteHoldsVersion = 20261223231252
 
 const obsoleteHoldsRelease = "the release that releases obsolete holds"
 
@@ -26,7 +26,7 @@ func movePairBeforeSameStep(from, to phase.Phase) bool {
 	return onLine(from) && onLine(to) && (from != to || from == phase.Step)
 }
 
-// The way back of 20261223082430_obsolete_holds deletes each queued hook prompt of a step's return
+// The way back of 20261223231252_obsolete_holds deletes each queued hook prompt of a step's return
 // to itself, which this release queues and the preceding release refuses at every attempt
 // (movePairBeforeSameStep): implementing-implementing, testing-testing and reviewing-reviewing,
 // one that a stopped daemon still leased among them. Every other row stays as it was: a hook

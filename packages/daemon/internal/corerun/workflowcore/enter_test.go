@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// plannedRig is a rig at planning whose planner completed its plan at c1 under its run of entry 1,
-// and the report that completion carries.
 func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	t.Helper()
 	r := newRig(t, phase.Planning)
@@ -24,9 +22,6 @@ func plannedRig(t *testing.T) (*rig, workflow.Handoff) {
 	return r, workflow.Handoff{Word: "plan", Version: 1, Role: "planner", Session: "ses-planner", Head: "c1", Summary: "planned", Body: planBody}
 }
 
-// The core's move enters the place the core chose and no other: a move from planning straight to
-// testing, which the engine's table would never choose, stands the task at testing with the
-// tester's start and the issue's testing status, and the planner's run ends as the core named it.
 func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	t.Parallel()
 	r, planned := plannedRig(t)
@@ -50,8 +45,6 @@ func TestAMoveEntersThePlaceTheCoreChose(t *testing.T) {
 	}
 }
 
-// A move back into the task's implementation step enters it through the engine's move, which
-// drops the merge forward that step owns, as every move into that step does.
 func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)
@@ -74,8 +67,6 @@ func TestAMoveIntoTheImplementationStepDropsItsMergeForward(t *testing.T) {
 	}
 }
 
-// A role's phases row of no step stands for the row of each step of that role with no row of its
-// own, as record.StepRowOf reads it: the reviewer's approval on such a row is the review step's.
 func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing)
@@ -90,8 +81,6 @@ func TestARowOfNoStepStandsForItsRolesSteps(t *testing.T) {
 	}
 }
 
-// A run whose place a later version of the plan left off its task's line still reaches the core,
-// at place 0, with the phase its start recorded.
 func TestARunOffItsTasksLineKeepsItsRecordedPhase(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing)

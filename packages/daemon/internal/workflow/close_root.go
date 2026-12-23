@@ -31,12 +31,6 @@ func (e *Engine) closeRoot(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot
 	return intake.Result{}, e.leave(ctx, tx, *root, "done", "its root architect (close_root)")
 }
 
-// CloseRootRefusal is the refusal the root architect's close_root fact meets as the daemon records
-// its root now, nil where the close is taken, and nil for an issue it does not record: the fences
-// every architect's request meets (requestRefusal), as the fact meets them (Engine.apply), then
-// every refusal of closeRoot, read and never written, so the close_root route judges a close in a
-// read-only transaction before it writes anything in Dispatch, and the fact judges it again in its
-// own.
 func (e *Engine) CloseRootRefusal(ctx context.Context, tx pgx.Tx, fact intake.CloseRoot) (*intake.Refusal, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil {
@@ -62,9 +56,6 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
 			root.Merge.Number, root.Key, root.Key)).Refusal, nil
 	}
-	// A held root whose read of its branches decides nothing yet (intake.CloseBranchesUnread) is
-	// refused so only after every refusal the record makes alone, so the route's judgement before
-	// its read of GitHub (api's refusedBeforeRead) answers each of those whatever GitHub answers.
 	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
 	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
@@ -85,53 +76,27 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
+		refusal, _ := hold.refusal(root.Key)
 		return refusal.Refusal, nil
 	}
 	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
+	if refusal, refuses := held.refusal(root.Key); refuses {
 		return refusal.Refusal, nil
 	}
 	return unread, nil
 }
 
-// closeRootWriteAhead says whether fact is the event of a close_root's own done write that the
-// daemon has not recorded as a close: the daemon wrote it (intake.DispatchIssue.DaemonActor), and
-// the record still holds the issue in the workflow (record.InWorkflow). Every other done the
-// daemon writes, a close status row, is queued by a fact that took the issue out of the workflow
-// first. The route writes the done before the close's fact, and writes back the status it replaced
-// when that fact is refused, so the event is no departure: left on it, a tree whose first phase
-// started after the route's judgement would be closed with no refusal, and the write back, which
-// writes nothing over an issue out of the workflow, could not undo it.
 func closeRootWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Status == record.DoneStatus && recorded != nil && record.InWorkflow(*recorded)
 }
 
-// closableAtPhase says whether a root at this phase has started no phase of its tree, which is
-// what close_root ends. Both are states a root sits in with its design gate unanswered.
 func closableAtPhase(p phase.Phase) bool {
 	return p == phase.Admitted || p == phase.AwaitingPerson
 }
 
-// heldCloseRefusal judges close_root of root, a held root in the workflow, nil where the close is
-// taken: where none of its work ran, so the close loses nothing. It is refused, as a tree past its
-// first phase is (CLOSE_AFTER_PHASE_STARTED), naming what ran, where any of these holds:
-//   - A claim of the root in any role but the architect's, in any state and of any generation,
-//     ever began a turn (record.IssueClaim.Turned). The tree's architect is no worker of it, and
-//     a claim of a child is the child's, which OpenBeneath and acceptanceHeld judge.
-//   - The record holds an open pull request of the root: its task's own, another on its branch,
-//     or one it links (record.Store.PullRequestSetsOf).
-//   - held, the route's read of GitHub, shows a branch of the root's plan (record.IssueBranches)
-//     holding a commit the root's default branch lacks, or an open pull request on one.
-//
-// A held that is nil, or that read none of a branch the plan names now, is refused
-// CLOSE_BRANCHES_UNREAD: the route read GitHub only where it found the root held, so the root came
-// to be held, or its plan gained a branch, after that read, and its architect closes again on a
-// fresh one. A commit pushed between the route's read and this fact goes unseen: a held root runs
-// no worker, so only a person pushes there.
 func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Issue, held *intake.HeldRead) (*intake.Refusal, error) {
 	from := "no phase"
 	if root.Hold != nil && root.Hold.From != "" {

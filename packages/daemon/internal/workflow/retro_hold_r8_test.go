@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// heldParentNeverReleased is a Dispatch child of LEGION-208 its architect filed and never
-// released: the daemon keeps no record of it, only its mirror of what Dispatch shows.
 const heldParentNeverReleased = "LEGION-211"
 
 func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
@@ -27,10 +25,6 @@ func reviewingWithoutAcceptance(t *testing.T, pool *pgxpool.Pool, engine *Engine
 	assertWalksAt(t, pool, engine, key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 }
 
-// approvesReviewOf settles key's review round as approved, as settleRound moves it: the
-// reviewer's phases row as the round left it, with the handoff the retro's task names written to
-// the store so a later read of the row finds it, and no reason (review.go's roundApproved).
-// The approval and ancestry evidence name the PR head; the report keeps its own handoff commit.
 func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	row := roleRowOf(t, pool, engine, key, claim.RoleReviewer)
@@ -68,13 +62,11 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 			if !ready {
 				t.Fatal("the task's inputs are not ready for the read the test writes")
 			}
-			// A read of the PR head that found every input the task carries, and the inputs it compared.
 			task.JoinedInputs[record.HeadReadKey(task.Task)] = pr.HeadSHA
 			task.JoinedInputs[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(inputs)
 			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
 				return err
 			}
-			// The pass persists the scope's join snapshot, so read the ancestry evidence into it.
 			s, err = firstScope(ctx, tx, engine, issue)
 			if err != nil {
 				return err
@@ -96,8 +88,6 @@ func TestReviewStartsRetroWithoutWaitingForAPendingBasis(t *testing.T) {
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
 		Branch: "legion/" + basisAncestor, HeadSHA: "head", Failing: []string{}})
 	reviewingWithoutAcceptance(t, pool, engine, basisAncestor)
-	// R, a view on P, admitted in its own tree as seedGatedTree records it, its spec step waiting
-	// on P's approval request.
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U",
 		HandedOver: true, LastDispatchSeq: 1, ViewOf: basisAncestor})

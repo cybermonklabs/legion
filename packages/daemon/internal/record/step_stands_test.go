@@ -13,21 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// StepStands is the one check of whether a start or a delivery queued for a phase on a run is
-// still its claim's work (supervise.Deps.StepStands, and the outbox's finish of a start row): the
-// claim runs an open run of the issue at that generation whose place's phase is that phase, and
-// whose task is neither held nor stopped. A start of the phase its claim's open run stands at
-// stands; a start of a phase that run has left, or has not reached, stands no longer, and neither
-// does one on an earlier run, one of a claim whose run there has ended, or one whose task is held
-// or stopped. It reads the runs and the task rows and never the copy of the issue's phase, so a
-// copy that names another phase moves no answer.
-//
-// The faults it catches are a check of the copy of the issue's phase (its control: stepStandsSQL
-// joined to issues on `issues.phase = $4`, under which the start of testing stands no longer once
-// the copy names reviewing), and a check that leaves the task's hold out (its control:
-// stepStandsSQL without its `not exists` clause, under which the held and the stopped task's
-// start stands).
 func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -40,8 +27,6 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 		return got
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing, as the entry into testing opens it, and
-		// ended the implementer's run before it.
 		seeded := seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			name       string
@@ -83,12 +68,8 @@ func TestAStepStandsWhereItsClaimsOpenRunStandsAtItsPhase(t *testing.T) {
 	})
 }
 
-// A completion is of the phase of its claim's run (Run.Phase, on the run RunOfClaim reads): the
-// phase of the place of the run the claim runs, or last ran, at the generation, as the plan rows
-// of that generation read it, and none for a claim that runs no run there. The tester's open run
-// is of testing, the implementer's ended run of implementing whatever the issue stands at, and the
-// reviewer, whose step no run has reached, runs no run and completes no phase.
 func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -96,7 +77,6 @@ func TestACompletionIsOfThePhaseOfItsClaimsRun(t *testing.T) {
 		"legion-legion-legion-209-reviewer"
 	issue := issueFixture("LEGION-209")
 	inTx(t, st, func(tx pgx.Tx) {
-		// The seed opened the tester's run at testing and ended the implementer's before it.
 		seedAt(t, tx, issue, phase.Testing)
 		for _, tc := range []struct {
 			token claim.Token

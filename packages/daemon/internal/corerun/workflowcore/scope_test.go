@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// openRunClaim is the claim of the issue's open run of role, the run the seed opened at its phase,
-// which no start raised an entry for.
 func (r *rig) openRunClaim(role string) string {
 	r.t.Helper()
 	var token string
@@ -24,11 +22,6 @@ func (r *rig) openRunClaim(role string) string {
 	return token
 }
 
-// A report that names no task is read on the task of its claim's run as the engine's completion
-// reads it, the run's entry 0 among them, and that run, holding no entry, fences no entry the
-// report names (rule 8 of the workflow core's report compares entries only where both are above
-// 0): the implementer's completion is taken. Its task's pull request
-// stands open at the report's commit.
 func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing)
@@ -47,10 +40,6 @@ func TestAReportIsReadOnItsClaimsRunWhatEverItsEntry(t *testing.T) {
 	}
 }
 
-// An issue with no plan rows is its one task "" on today's line (the engine's noPlanScope), so
-// its implementer's completion is read on that task and taken. GitHub's pull request of the
-// completion could not be read and the record's stands open at another head, so the completion is
-// held where it is (a run with no plan rows starts no step).
 func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Implementing)
@@ -81,12 +70,6 @@ func TestAnIssueWithNoPlanRowsIsItsOneTask(t *testing.T) {
 	}
 }
 
-// The owner's acceptance raises no entry, and the core keeps its run with none (doc.go: an accepting
-// place keeps a run of its role and claim with no entry, not given), so the load gives that run as
-// the record holds it: the run the seed opened at accepting, place 5 of today's line, under the
-// architect's claim. Without it the core reads the task at its acceptance as having no run in the
-// current generation (latestRunAt): it asks no read of the task's head there, and the settle's last
-// pass returns the task as one that cannot be read (unreadable) at the owner's sign-off.
 func TestTheOwnersAcceptanceLoadsItsRunWithNoEntry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)

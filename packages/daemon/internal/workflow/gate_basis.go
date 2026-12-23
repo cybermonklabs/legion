@@ -17,19 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// basisOpenedLine is the first line of the message posted on a root's issue for each step an
-// ancestor's approval opens (R2), by which a reader counts such messages.
 const basisOpenedLine = "Design gate opened on an ancestor's approval."
 
-// registeredBasis is the basis fact rests the step on, stamped with the engine's own time of the
-// registration (record.GateBasis.RegisteredAt, the waiting line's moment for a step a basis
-// opens), or nil for a registration with none. A registration of a step that already stands on
-// this same basis at this version (stored, the step's row of this document, nil for none),
-// standing open or pending on the same request, is the same registration made again, and keeps
-// the first one's time: the moment the step opened, or opens once the person answers, does not
-// move when the architect registers it again (R2). A step the deployment does not gate asks
-// nobody and opens at its registration, as every registration did under `gates.design: off`, so
-// it takes no basis either. The value is a copy: the fact is the API's.
 func (e *Engine) registeredBasis(fact intake.GateRegistered, ungated bool, stored *record.DesignGate, version int) *record.GateBasis {
 	if fact.Basis == nil || ungated {
 		return nil
@@ -42,9 +31,6 @@ func (e *Engine) registeredBasis(fact intake.GateRegistered, ungated bool, store
 	return &basis
 }
 
-// standsOn says whether gate already stands on basis as it would register: open on the same
-// document of the same ancestor at the same version, or pending on that version through the same
-// request.
 func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 	switch {
 	case !sameBasis(gate.Basis, &basis):
@@ -71,14 +57,6 @@ func (e *Engine) acceptedBasis(ctx context.Context, tx pgx.Tx, fact intake.GateR
 	return result, nil
 }
 
-// ancestorLeft is the act by which ancestor left R1's first condition, as the end of a pending
-// step's wait names it, or "" where it has not: why, what the daemon's own store shows
-// (record.BasisAcceptance), comes first, then the ancestor's Dispatch status, "" for none read, and
-// whether it carries the legion label (labelled). The pending-basis seed's read of Dispatch gives
-// the status and the label (judgeBasisRead), an event of the ancestor's issue gives its own to say
-// whether it can be a cue at all (readBasisOnCue), an event no session made that ends the wait
-// itself gives the status the copy of Dispatch shows (endPendingOnLeave), and the daemon's own
-// move of the ancestor gives why alone (movedAccepted).
 func ancestorLeft(ancestor, why, status string, labelled bool) string {
 	switch {
 	case why != "":
@@ -95,11 +73,6 @@ func movedAccepted(key string, to phase.Phase) string {
 	return ancestorLeft(key, fmt.Sprintf("The daemon moved %s into %s", key, to), "", true)
 }
 
-// recordViewOf writes the view fact a registration of root's spec step carries (Issue.ViewOf, R4):
-// the ancestor whose requirement blocks the root's documents read as a view on, "" for none. It is
-// what that registration read of the root's documents, so the newest registration's fact stands;
-// a registration of another step reads no view and leaves the fact as it is. root is updated in
-// place, so the caller's copy stays the row.
 func (e *Engine) recordViewOf(ctx context.Context, tx pgx.Tx, root *record.Issue, step record.DesignStep, viewOf string) error {
 	if step != record.DesignStepSpec || root.ViewOf == viewOf {
 		return nil
@@ -108,8 +81,6 @@ func (e *Engine) recordViewOf(ctx context.Context, tx pgx.Tx, root *record.Issue
 	return e.WriteIssue(ctx, tx, *root)
 }
 
-// sameBasis says whether a and b rest a step on one ancestor's approval: the same document of the
-// same ancestor at the same version, or no basis at all.
 func sameBasis(a, b *record.GateBasis) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -119,27 +90,6 @@ func sameBasis(a, b *record.GateBasis) bool {
 
 const ancestorOpenedStep = "An ancestor's approval opened the %s step of %s."
 
-// tellOpened queues the design-approved notice of a registration, or of the opening of a step that
-// waited on an ancestor's request, that opened gate on root. For a step a person's approval of the
-// root's own document opened, the notice names the version registered and reviewer, the person
-// whose approval the read carried, as it always has, with Dispatch's mark of that approval and the
-// document approved (record.Notice.Review and Artifact), so a decision kept from it is asked by
-// Dispatch's order and of its own document (SupersedingApproval). In hash mode the gate opens on
-// Dispatch's verdict for the version registered whatever version the approval is of
-// (dispatch://INFRA-6065 R5), and the notice names the version the person approved (Departure D6),
-// which is the approval the gate holds and so the one the predicate finds standing. For a step an
-// ancestor's approval opened it names that basis: the ancestor's document for the step as its
-// reference, the version that person's approval stands for (record.GateBasis.Version, which names
-// no version a person approved; dispatch://INFRA-6065 R5) and that person, with a reason that
-// names the root's version and says that no person approved it (R1, R2).
-// The notice also tells the architect that it now owns the work (designApproved).
-//
-// The notice tells a person's decision, so it is asked first whether that decision is still the
-// person's word, as every sender of one asks and as the relay of this notice asks it again
-// (NoticeSuperseded, the outbox's parkDecision): of gate as the opening leaves it, under the steps
-// the deployment gates. One that is no longer their word is told to nobody. A basis names the
-// ancestor's document, which no gate of root holds, so it is asked of no gate and stands
-// (RefSuperseded).
 func (e *Engine) tellOpened(ctx context.Context, tx pgx.Tx, root string, gate record.DesignGate, reviewer string) error {
 	step := gate.Step.OrSpec()
 	notice := record.Notice{Kind: "design-approved", Version: approvedNamed(gate, gate.LatestVersion), Actor: reviewer, Ref: stepRef(root, step),
@@ -183,12 +133,6 @@ func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record
 	return nil
 }
 
-// basisOpenedMessage is the message posted on root's Dispatch issue for a step an ancestor's
-// approval opened (R2): its first line (basisOpenedLine), then one fact to a sentence: the step;
-// the root's document and the version registered, which no person approved; the ancestor, its
-// document and the version a person's approval of it stands for (record.GateBasis.Version); that
-// person and Dispatch's time of the approval; the ancestor's requirements the root's checks serve;
-// the architect session that registered it; and, quoted, the architect's reason. It asks nothing.
 func basisOpenedMessage(root string, gate record.DesignGate) string {
 	step := gate.Step.OrSpec()
 	basis := gate.Basis
@@ -232,8 +176,6 @@ func basisOpenedMessage(root string, gate record.DesignGate) string {
 	return strings.TrimSuffix(body.String(), "\n")
 }
 
-// servesSentence names the ancestor's requirements the checks of root serve, as a basis recorded
-// them.
 func servesSentence(root, ancestor string, serves []string) string {
 	if len(serves) == 0 {
 		return fmt.Sprintf("The daemon records no requirement of %s that the checks of %s serve.", ancestor, root)
@@ -241,9 +183,6 @@ func servesSentence(root, ancestor string, serves []string) string {
 	return servesOpening(root, ancestor) + ": " + strings.Join(serves, ", ") + "."
 }
 
-// servesOpening is the opening of each text that names the ancestor's requirements the checks of
-// root serve: servesSentence's, and the basis-opened message's line above the list of them
-// (basisOpenedMessage).
 func servesOpening(root, ancestor string) string {
 	return fmt.Sprintf("The checks of %s serve these requirements of %s", root, ancestor)
 }
@@ -265,8 +204,6 @@ func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) 
 	return record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
 }
 
-// ofAnotherProject says whether key is an issue of another project than the daemon's own, where
-// the daemon names one, by the one rule for the project of a key (claim.KeyOfProject).
 func (e *Engine) ofAnotherProject(key string) bool {
 	return e.cfg.Project != "" && !claim.KeyOfProject(e.cfg.Project, key)
 }
@@ -288,49 +225,12 @@ func (e *Engine) leaveBases(ctx context.Context, tx pgx.Tx, root record.Issue) e
 	return nil
 }
 
-// What a step on an ancestor's approval takes after its registration (R1, R3). A step that waits,
-// closed, on the ancestor's open approval request opens or ends that wait on Dispatch's state as
-// Dispatch shows it now, which the step's pending-basis seed reads and the workflow judges by one
-// verdict (pendingBasisRead, judgeBasisRead): each event that can change that state
-// (pendingBasisCue) queues the seed. Other ends happen in the transaction of the act that makes
-// them, and queue no seed: an event no session made, of the ancestor's issue, while the copy of
-// Dispatch shows the ancestor in retro (endPendingOnLeave); a parent's move to awaiting its
-// children over an accepting status, which ends the waits on it before its write
-// (awaiting_children.go's endsAcceptedBases); the daemon's own move of the ancestor into retro or
-// merging (endPendingOn); and a newer version or review of the root's own document
-// (applyArtifact). The person's approval of the version, as the latest review of the latest
-// version, opens the step, as a registration on that approval would; a changes request on that
-// version, a newer version of the ancestor's document, the request closed with no approval of
-// that version, and the ancestor leaving R1's first condition end the wait.
-// A step that stands open on an ancestor's approval changes on nothing done to the ancestor's
-// document, and passes on one act alone: a person's changes request on the version it rests on,
-// made after that approval.
-
-// basisEndedAnswer opens the detail of a root's wait on a person that the end of its step's wait
-// on an ancestor's request answered (tellPendingEnded). The wait is answered as a changes request
-// answers it (record.AnsweredByChanges), since the contract's answeredBy enum, which refuses a
-// value it does not list, has no value of its own for it; but no person asked for changes on the
-// root's own document, so the detail is what ended the wait instead, naming the act, the
-// ancestor's document and its version, after this prefix, by which a resume tells it from a
-// person's changes request. The prefix is stored in the wait's answered detail and parsed back
-// from it at the resume (resumeTask) and at a leave before the resume (basisEndedWait, read by
-// untellUnresumedChanges), either of which can come after a deploy, so a release that changes its
-// words must go on reading the words a release before it stored as well, as gateOffAnswer says of
-// every such mark.
 const basisEndedAnswer = "the wait on an ancestor's approval ended: "
 
-// basisEndedWait says whether waiting was answered by the end of a step's wait on an ancestor's
-// request (basisEndedAnswer) rather than by a person's changes request on the root's own
-// document.
 func basisEndedWait(waiting record.Awaiting) bool {
 	return waiting.AnsweredBy == record.AnsweredByChanges && strings.HasPrefix(waiting.AnsweredDetail, basisEndedAnswer)
 }
 
-// reviewPlace is where a review stands in its issue's Dispatch event log, as a told-once mark keys
-// it (tellChanges, tellBasisChanges): Dispatch's time of the review, which every carrier has (the
-// live event's created_at, the approval read's at and the review list's created_at are one
-// transaction's now()), else its sequence, else none. The time comes first because a read that
-// gives no sequence, as the review list gives none, must key a review as its live event does.
 func reviewPlace(mark record.EventMark) string {
 	switch {
 	case !mark.At.IsZero():
@@ -341,27 +241,19 @@ func reviewPlace(mark record.EventMark) string {
 	return "none"
 }
 
-// documentOf names issue's document for step as a sentence names it: the document, its issue and
-// its reference.
 func documentOf(issue string, step record.DesignStep) string {
 	return fmt.Sprintf("the %s of %s (%s)", step.Document(), issue, stepRef(issue, step))
 }
 
-// waitEnded says that root's step no longer waits on basis's request, which every telling of a
-// pending step's end says after the act that ended it.
 func waitEnded(root string, step record.DesignStep, basis record.GateBasis) string {
 	return fmt.Sprintf("The %s step of %s no longer waits on approval request %s of version %d of %s.",
 		step, root, basis.Pending.Ask, basis.Version, documentOf(basis.Issue, step))
 }
 
-// stepClosed says how a step whose wait ended without opening stands: closed, and registered on
-// the root's own document with no basis (record.EndPendingBasis).
 func stepClosed(root string, step record.DesignStep) string {
 	return fmt.Sprintf("The step stays closed, registered on %s with no basis.", documentOf(root, step))
 }
 
-// changesAct is a changes request on version of document by actor, with the reason the read gave,
-// as the act that ends a pending step's wait.
 func changesAct(actor dispatch.Actor, version int, document, reason string) string {
 	if reason == "" {
 		return fmt.Sprintf("%s requested changes on version %d of %s.", cmp.Or(actor.Name(), "A person"), version, document)
@@ -369,17 +261,10 @@ func changesAct(actor dispatch.Actor, version int, document, reason string) stri
 	return fmt.Sprintf("%s requested changes on version %d of %s: %q.", cmp.Or(actor.Name(), "A person"), version, document, reason)
 }
 
-// newerVersionAct is a version of document newer than asked, the version a pending step's request
-// asks a person to approve, as the act that ends the step's wait.
 func newerVersionAct(newer int, document string, asked int) string {
 	return fmt.Sprintf("Version %d of %s is newer than version %d, which the request asks a person to approve.", newer, document, asked)
 }
 
-// ownDocumentEnded is what ended gate's wait on its ancestor's request when fact, an event of the
-// root's own document at the version registered or a later one, ended it and left the row as
-// updated (applyArtifact): a person's approval, which opened the step on that approval; a person's
-// changes request; Dispatch's verdict that the approval of the root's own document stands, which
-// opened the step on it (dispatch://INFRA-6065); or a newer version, once it settled.
 func ownDocumentEnded(root string, gate, updated record.DesignGate, fact intake.DispatchArtifact) string {
 	step := gate.Step.OrSpec()
 	own := documentOf(root, step)
@@ -402,21 +287,6 @@ func ownDocumentEnded(root string, gate, updated record.DesignGate, fact intake.
 		updated.LatestVersion, own, record.RegisteredRootVersion(gate), ended, stepClosed(root, step))
 }
 
-// basisArtifact applies an event of an ancestor's document to the steps of other roots that name
-// that document as their basis (Store.GatesForBasisArtifact), whatever tree the ancestor is in or
-// none, which is why dispatchArtifact runs it before and apart from the ancestor's own gates. To a
-// step that waits on the ancestor's request the event is a cue (pendingBasisCue), and it queues
-// that step's pending-basis seed, whose read of Dispatch opens or ends the wait (readBasisLater):
-// the event itself opens and ends nothing. A step that stands open on the ancestor's approval
-// changes on nothing done to that document (R3) but two acts: it passes on a person's changes
-// request on the version it rests on, made after that approval (tellBasisChanges), and stays open;
-// and it closes on Dispatch's verdict that the ancestor's approval no longer stands
-// (ancestorVerdictEndsBasis, dispatch://INFRA-6065 R5), which endOpenBasis tells. A row of a step
-// the deployment does not gate holds nothing and takes no event, as artifactIgnored rules for a
-// root's own document (eachWaitingRoot). Every other step takes nothing from the event, and its
-// root is not read: most events on a basis document change nothing for a step that stands open on
-// it, a version that owes its digest (a prose edit of the ancestor's document) and a verdict that
-// the approval stands among them.
 func (e *Engine) basisArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	gates, err := e.store.GatesForBasisArtifact(ctx, tx, fact.ArtifactID)
 	if err != nil {
@@ -437,21 +307,6 @@ func (e *Engine) basisArtifact(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	})
 }
 
-// ancestorVerdictEndsBasis says whether fact, an event or read of an ancestor's document, ends
-// gate, a step that stands open on that document (record.DesignGate.OnBasis), by Dispatch's
-// verdict that the ancestor's approval no longer stands (dispatch://INFRA-6065 R5): an
-// artifact.digest of the basis version or a later one whose approval_current is false, or a read
-// of the document (the gate seed's, readsVerdict) that owes no digest and shows the approval not
-// standing (dispatch.Approval.Stands). A verdict that the approval stands, a version that owes its
-// digest, and every fact of a Dispatch that gives no verdict end nothing.
-//
-// Only a verdict marked after the approval the basis rests on (GateBasis.Approval) ends it: the
-// digest's own mark, or the read's verdict mark (VerdictMark), each a place in the ancestor's own
-// event log, as BasisChangesRequest compares a changes request. Dispatch fills a version before a
-// person approves it, so the fill's digest of the basis version that says the approval is not
-// current comes before that approval, and one delivered late or again, by the intake's lag, a
-// replay or the boot catch-up, or a seed's read taken before the approval and applied after the
-// registration, is older than the approval and changes nothing a newer fact decided (R3).
 func ancestorVerdictEndsBasis(gate record.DesignGate, fact intake.DispatchArtifact) bool {
 	if !gate.OnBasis() || fact.ArtifactID != gate.Basis.ArtifactID || fact.Verdict == nil || *fact.Verdict {
 		return false
@@ -490,31 +345,10 @@ func (e *Engine) endOpenBasis(ctx context.Context, tx pgx.Tx, root record.Issue,
 		Ref: stepRef(basis.Issue, step), Reason: what})
 }
 
-// BasisChangesRequest says whether a review of an ancestor's document is the one act on it that
-// gate, a step standing open on that document, passes on (R3): a changes request (changes) by a
-// person on the version the basis names, which Dispatch recorded after the approval the step
-// opened on. Both marks are places in the ancestor's own event log, so they compare. The live
-// event (basisArtifact), the gate seed's read (basisChangesRead) and the gate seed's choice of the
-// reviews it reads (the outbox's seedGateBasis) all ask it. A step a read opened on the person's
-// approval (judgeBasisRead) took the place of that approval, the latest review then, so no changes
-// request older than it passes.
 func BasisChangesRequest(gate record.DesignGate, changes bool, version int, actor dispatch.Actor, mark record.EventMark) bool {
 	return gate.OnBasis() && changes && version == gate.Basis.Version && actor.Person() && mark.After(gate.Basis.Approval)
 }
 
-// pendingBasisCue says whether fact, an event of an ancestor's document, of its approval request
-// or of its issue, is a cue for gate: a step that waits, closed, on that request
-// (record.DesignGate.PendingOnBasis), for which such an event queues the step's pending-basis seed
-// (readBasisLater), whose read of Dispatch opens or ends the wait (pendingBasisRead,
-// judgeBasisRead), or ends the wait itself (endPendingOnLeave). The cues are an event of the basis
-// document at the basis version or a newer one, other than the basis version's own version event;
-// a close of the pending request; and an event of the ancestor's issue. Dispatch's verdict on a
-// version of the basis document (artifact.digest) is such an event: a read made while that version
-// owed its digest decided nothing, so the digest that settles it reads again. It is the one place
-// an event of the ancestor's is judged a cue for a particular step. A step has one cue more, as
-// readBasisLater names it: a fact that settles the root's own row while the step still waits
-// (applyArtifact), since a read made while the root's own fill window held the step decided
-// nothing either.
 func pendingBasisCue(gate record.DesignGate, fact intake.Fact) bool {
 	if !gate.PendingOnBasis() {
 		return false
@@ -532,8 +366,6 @@ func pendingBasisCue(gate record.DesignGate, fact intake.Fact) bool {
 	return false
 }
 
-// basisVerdictKind is what a basisVerdict does to a step's wait on an ancestor's request: nothing
-// (basisUnchanged), open the step (basisOpens), or end the wait (basisEnds).
 type basisVerdictKind int
 
 const (
@@ -542,11 +374,6 @@ const (
 	basisEnds
 )
 
-// basisVerdict is what Dispatch's state now does to a step waiting, closed, on an ancestor's
-// request for a person's approval of a version (judgeBasisRead), as kind says: open the step on
-// the person's approval, at approval in the ancestor's event log and by approver; end the wait,
-// text being the act that ended it and actor who made it ("" for nobody); or change nothing, text
-// being why.
 type basisVerdict struct {
 	kind     basisVerdictKind
 	text     string
@@ -555,45 +382,6 @@ type basisVerdict struct {
 	approver string
 }
 
-// judgeBasisRead is the one verdict on read, the pending-basis seed's read of Dispatch
-// (pendingBasisRead), for gate, a step that waits, closed, on the ancestor's request for a
-// person's approval of the basis version (dispatch://INFRA-3320, R1). Dispatch's state now decides
-// it, and never the event that queued the seed. accepted is what the daemon's own store shows of
-// the ancestor's acceptance, read only where the verdict asks it.
-//
-//   - A version of the document newer than the basis version ends the wait, unless a person's
-//     approval of the basis version stands for it (approvesVersion, below), or the read is
-//     Dispatch's carry of a person's approval that it carried onto the basis version
-//     (dispatch.CarryOpens), which opens the step as that approval would.
-//   - With the basis version the latest, its latest review decides. A person's approval of it
-//     (dispatch.Approval.ByPerson) opens the step at that review's place in the ancestor's event
-//     log, on an ancestor that still meets R1's first condition as the store and the read show
-//     it, and ends the wait on one that has left it. A changes request on it ends the wait,
-//     whoever made it. An approval that is no person's — a session's, an App's, Dispatch's own, a
-//     plan review, or one that names nobody — decides nothing: the ancestor's leaving R1's first
-//     condition ends the wait, and nothing else changes anything.
-//   - With no such review, the request no longer open, closed or replaced by another
-//     (RequestClosed), ends the wait. The seed read the request's close from Dispatch by its id
-//     (intake.BasisRead.Closed), and the end names who closed it (the actor the close names, or
-//     someone Dispatch does not name) and the state Dispatch shows it in, and takes that actor as
-//     its own. Where the ancestor has left R1's first condition, the end names that leave first
-//     and then the close. A read in this case that carries no close is no read the seed makes,
-//     and is an error rather than an end that names nobody.
-//   - With the request still open, the ancestor's leaving R1's first condition ends the wait, and
-//     nothing else changes anything.
-//
-// In hash mode (a read whose approval carries digest_owed, dispatch://INFRA-6065 R5), the basis
-// version is approved where Dispatch reports the approval of that version standing
-// (dispatch.Approval.Stands), whatever the latest version: such an approval of the basis version
-// decides as above, and a newer version ends the wait unless the standing approval is a person's
-// or Dispatch's carry of one. A read that shows the digest owed decides nothing, the ancestor's
-// leave included: Dispatch's verdict on that version is still to come, and its artifact.digest is
-// a cue that reads again (pendingBasisCue).
-// A read of a Dispatch that sends no digest_owed keeps the rules above exactly.
-//
-// So an event delivered late or replayed changes nothing that Dispatch no longer shows: an approval
-// a later changes request superseded opens nothing, a changes request older than the request ends
-// nothing, and the close of a request the issue's reopen opened again ends nothing.
 func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func() (string, error)) (basisVerdict, error) {
 	basis := *gate.Basis
 	document := documentOf(basis.Issue, gate.Step.OrSpec())
@@ -652,16 +440,6 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 	return basisVerdict{text: "Dispatch shows the ancestor's request still open on its version, so the step waiting on it neither opens nor ends"}, nil
 }
 
-// RequestClosed says whether approval, Dispatch's approval of an ancestor's document, shows ask,
-// the request for a person's approval of version that a step waits on, no longer open with no
-// approval of that version: version is the latest, its latest review neither approves it nor asks
-// for changes on it, and the document holds no open request or another one. A read that owes the
-// digest of its latest version shows none of that yet (dispatch://INFRA-6065 R5), and an approval
-// of version that Dispatch reports standing for a later one approves it (approvesVersion). It is
-// judgeBasisRead's closed case, and the pending-basis seed asks it of its own read to decide
-// whether to read the request's close from Dispatch as well (the outbox's readBasis), so the seed
-// reads the close in that case alone and the verdict finds the close on every read that asks for
-// it.
 func RequestClosed(approval dispatch.Approval, version int, ask string) bool {
 	if approval.OwesDigest() {
 		return false
@@ -671,24 +449,10 @@ func RequestClosed(approval dispatch.Approval, version int, ask string) bool {
 		(approval.State != "awaiting" || approval.AskID != ask)
 }
 
-// approvesVersion says whether approval, Dispatch's approval of a document, approves version of
-// it, as the pending-basis judge reads it (judgeBasisRead, RequestClosed): an approval of version
-// that Dispatch reports standing (dispatch.Approval.Stands, dispatch://INFRA-6065 R5), which from
-// a Dispatch that sends digest_owed is whatever the latest version, and from one that sends none
-// an approval of the latest version, today's rule. Both callers pass a basis version, which is
-// never 0 (record.Store.PutGate and the pending-basis seed refuse one).
 func approvesVersion(approval dispatch.Approval, version int) bool {
 	return approval.Stands() && approval.Version != nil && *approval.Version == version
 }
 
-// readBasisLater queues the pending-basis seed of gate, a step of root that waits, closed, on an
-// ancestor's request, for an event that is a cue for it (pendingBasisCue), or for a fact that
-// settles the root's own row while the step still waits (applyArtifact). The seed reads Dispatch,
-// and that read opens or ends the wait (pendingBasisRead), so an event delivered late or replayed
-// is judged by what Dispatch shows when the seed runs. An event no session made, of the ancestor's
-// issue, while the copy of Dispatch shows the ancestor in retro ends the wait itself instead
-// (endPendingOnLeave), as a parent's move to awaiting_children does (endsAcceptedBases), and queues
-// no seed.
 func (e *Engine) readBasisLater(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate) error {
 	basis := *gate.Basis
 	e.logOnCommit(ctx, "workflow: an event is a cue for a step waiting on an ancestor's request, so the step's pending-basis seed reads Dispatch",
@@ -735,11 +499,6 @@ func (e *Engine) openPendingBasis(ctx context.Context, tx pgx.Tx, root record.Is
 	return opened, e.tellOpened(ctx, tx, root.Key, opened, "")
 }
 
-// pendingEnd is what ended a step's wait on an ancestor's request, as tellPendingEnded tells the
-// end: Dispatch's state as the pending-basis seed's read finds it, or as an event no session made,
-// of the ancestor's issue, finds it in the copy of Dispatch (endedByRead, pendingBasisRead and
-// endPendingOnLeave), the daemon's own move of the ancestor into retro or merging (endedByMove,
-// endPendingOn), or an act on the root's own document (endedByOwnDocument, applyArtifact).
 type pendingEnd int
 
 const (
@@ -748,10 +507,6 @@ const (
 	endedByOwnDocument
 )
 
-// endPendingBasis ends gate's wait on the ancestor's request without opening it, act being what
-// ended it, actor who made it ("" for nobody) and by how it ended (endedByRead or endedByMove):
-// the step stays closed and registered on the root's own document with no basis
-// (record.EndPendingBasis), and the end is told (tellPendingEnded).
 func (e *Engine) endPendingBasis(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate, act, actor string, by pendingEnd) error {
 	step := gate.Step.OrSpec()
 	basis := *gate.Basis
@@ -791,8 +546,6 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 	case root.AwaitingPerson() && root.Awaiting.AnsweredAt == nil:
 		e.logOnCommit(ctx, "workflow: the end of a step's wait on an ancestor's request answers the root's wait on a person", "issue", key,
 			"step", step, "ask", basis.Pending.Ask)
-		// The act is of the ancestor's document and no review of the root's own, so the answer
-		// records no document (waitAnswer): the resume asks no person's word of it (answeredDecision).
 		return e.answerWait(ctx, tx, *root, waitAnswer{by: record.AnsweredByChanges, detail: basisEndedAnswer + what})
 	case root.AwaitingPerson() && by == endedByOwnDocument:
 		e.logOnCommit(ctx, "workflow: a root waiting on a person is told by its resume of the act on its own document that ended its step's wait", "issue", key,
@@ -804,29 +557,6 @@ func (e *Engine) tellPendingEnded(ctx context.Context, tx pgx.Tx, key string, st
 		Ref: stepRef(basis.Issue, step), Reason: what})
 }
 
-// tellBasisChanges passes on review, a person's changes request on the version of the ancestor's
-// document that gate, a step of root, stands open on, made after the approval the step opened on
-// (R3): basis-changes-requested to the root's architect, naming the ancestor's document, the
-// version, the person and their reason, and, where the daemon records the ancestor in a live tree
-// (ancestorInLiveTree), the same keyed by the ancestor, so it reaches the architect that owns the
-// ancestor (the outbox's owningArchitect), naming the root and the requirements it serves. The step
-// stays open. Each review is told once, whatever carries it (the live event, a seed's read) and in
-// whatever order: the told-once mark is keyed by the review's place in the ancestor's event log
-// (reviewPlace), as tellChanges marks a changes request on the root's own document, so a second
-// changes request on the same version is told as well.
-//
-// Each copy carries Dispatch's mark of the review and the document reviewed (record.Notice.Review
-// and Artifact), so the one predicate orders it against a person's approval by Dispatch's order
-// and asks it of its own document (SupersedingApproval) wherever it is asked: here, of the
-// ancestor's copy, and of either copy at its delivery and at a clear of its generation
-// (record.ChangesRequest). The copy keyed by the ancestor names the ancestor's own document, so it
-// is a person's decision that the ancestor's gates can answer (dispatch://INFRA-3136/spec R2): it
-// is asked first, as tellOpened asks, of the ancestor's gates under the steps the deployment gates
-// (NoticeSuperseded), and one the person's approval already followed, as where a seed's read or a
-// late event carries the review after the person approved a later version of the ancestor's
-// document, is queued for nobody and only logged. The root's copy names another issue's document
-// than the root's own, which no gate of the root holds, so asked there it stands (RefSuperseded),
-// and it is queued as before.
 func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate, review intake.BasisReview) error {
 	basis := *gate.Basis
 	step := gate.Step.OrSpec()
@@ -874,24 +604,6 @@ func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Is
 	return e.notice(ctx, tx, basis.Issue, told)
 }
 
-// readBasisOnCue queues the pending-basis seed of every step of another root that fact, the close
-// of an approval request or an event of an issue, is a cue for (pendingBasisCue, readBasisLater),
-// whatever tree the ancestor is in or none: the seed's read of Dispatch opens or ends the wait. A
-// close reaches the steps that wait on that request as an ancestor's (Store.GatesByPendingAsk,
-// since the root-only ask mirror records no ancestor's ask). A person's answer of an approval
-// request is no cue: it is a review, which Dispatch writes in the answer's transaction and whose
-// artifact.* event, appended after the ask's, is the cue (basisArtifact), and a question is no
-// request a step waits on (an ask whose kind an older Dispatch does not say is read). An event of
-// an issue that shows it leaving R1's first condition (Dispatch shows it done or retro, or it no
-// longer carries the legion label) reaches the steps that wait on a request of that issue
-// (Store.GatesRestingOn). Most events that reach here are of issues nothing waits on, and most
-// issue events show no leave, so the steps are read only for an event that can be a cue. A row of
-// a step the deployment does not gate holds nothing and takes no event (eachWaitingRoot).
-//
-// A person's issue event whose ancestor the daemon's copy of Dispatch now shows in retro ends those
-// waits itself, in its own transaction (endPendingOnLeave), rather than leaving the end to a seed
-// that reads Dispatch later: by then a status write of the daemon's own may have put the ancestor
-// back.
 func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	var gates []record.DesignGate
 	var err error
@@ -924,61 +636,6 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 	})
 }
 
-// endPendingOnLeave ends gates, the steps that wait, closed, on a request of fact's issue, when
-// fact, an event no session made, of that issue and showing it leaving R1's first condition, comes
-// while the daemon's copy of Dispatch shows the issue in retro, and answers whether it ended them.
-// It ends each wait with the act the seed's verdict names for that status ("Dispatch shows
-// LEGION-100 retro, so LEGION-100 is accepted."), told as that verdict's end is (endedByRead). The
-// daemon's own acceptance of the ancestor already ended these waits when the daemon made it
-// (endPendingOn).
-//
-// Retro is the one accepting status that a write of the daemon's own can put back: the status
-// repair, at boot or on its tick, writes the phase's status over a person's retro the record holds,
-// and so does the move to awaiting_children, whose waits endsAcceptedBases ends before that write.
-// A seed the outbox runs after such a write reads the ancestor back in its phase's status, finds
-// what the registration's seed found, and ends nothing, and nothing cues the step again. Ending
-// here takes the order of those rows out of the person's move. Done takes the issue out of the
-// workflow and drops every status write queued for it (dispatchIssue), so no write of the
-// daemon's own undoes it, and the seed ends its waits as it reads Dispatch: by the close of the
-// request Dispatch withdraws at the done, naming who closed it, or by the done itself. A leave by
-// the label alone, which no write of the daemon's own undoes either, stays with the seed too.
-//
-// The copy is the first handler of every fact, so in this transaction it already holds the event's
-// status where the event is the newest reading of the issue; each of its values is the one its
-// newest reading carried (record.DispatchIssueRow). That is the freshness check this end needs,
-// since this handler runs before the engine's sequence fence (dispatchIssue): an event delivered
-// late or replayed, after the issue moved on, finds the copy showing the newer status, ends
-// nothing, and leaves the wait to the seed, whose verdict reads the same copy first
-// (record.SeedAcceptance).
-//
-// It ends nothing on a session's write (intake.DispatchIssue.ActorSession), which the daemon may
-// set back (sessionStatusWrite) later in this transaction. The daemon's own retro needs no rule
-// here: a sign_off's write ahead of its fact is no cue at all (signOffWriteAhead), and every other
-// retro the daemon writes is of an issue its record holds accepted, whose move ended these waits.
-// Nor does it end them while the daemon has a set-back over retro queued
-// (record.ReassertedStatuses): a session's write queues one, and so does a sign_off's route before
-// it writes retro ahead of its fact (api's queueSetBack), so an event no session made, of the
-// issue, in either window finds no acceptance, and the seed takes no such status as acceptance
-// either: a move the daemon refuses accepts nothing. A later status change that the daemon did not
-// make retires such a set-back first, in its own transaction (dispatchIssue's
-// retireSupersededSetBacks), so a person's retro after a session's is not held to the set-back of
-// the session's write.
-//
-// It ends them only on the event that moves the issue into retro, not on an edit made while retro
-// stood. Every fact's own status must be the copy's retro, whether or not the fact changed the
-// status. So a person's changed done, and an edit of a done issue, stay on the seed path, whose
-// verdict names whoever closed the request, even where a later reading has put the copy at retro.
-// For an event that Dispatch's changed list says moved the status
-// (intake.DispatchIssue.StatusChanged), its sequence must also be at least the one the record last
-// took from Dispatch (record.Issue.LastDispatchSeq), where the daemon records the issue. The
-// sequence leaves an older or replayed change to the seed, and lets through the change a listing
-// recorded at this very sequence before its event arrived. Such a change ends the waits even where
-// the record holds retro from an earlier event, because a status event between the two, a write of
-// the daemon's own among them, has not been applied. For every fact without that bit, the record's
-// Dispatch status is the second test: where the record already holds retro as what Dispatch last
-// showed (record.Issue.DispatchStatus), the retro came by an earlier event, perhaps a sign_off's
-// write ahead of a fact since refused, whose write back and the set-back it retired can both come
-// before this edit's event reaches the daemon; the seed reads Dispatch instead.
 func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, gates []record.DesignGate) (bool, error) {
 	if fact.ActorSession != "" {
 		return false, nil
@@ -1020,26 +677,10 @@ func (e *Engine) endPendingOnLeave(ctx context.Context, tx pgx.Tx, fact intake.D
 	return true, nil
 }
 
-// signOffWriteAhead says whether fact is the event of the retro write a sign_off that accepts the
-// issue makes, which the daemon has not recorded as an acceptance: the daemon wrote it
-// (intake.DispatchIssue.DaemonActor), and the record holds the issue in the workflow and not
-// accepted (record.Accepted). A sign_off its plan moves to a later step writes nothing ahead, and
-// every other retro the daemon writes, an outbox row or the status repair, is of an issue the
-// record holds accepted already. Such an event is no cue for the pending-basis seed
-// (dispatchIssue's readBasisOnCue): the write reaches Dispatch before the sign-off's fact and is
-// written back when the fact is refused. The fact the workflow takes moves the issue into retro,
-// or into merging on the line of the retro beside the merge, and that move ends the waits on it
-// (startMove's endPendingOn); a seed read in the window before a refused sign-off's write back
-// would end them on an ancestor nobody accepted. A
-// registration on the issue is refused all the same from the write on, since register_gate reads
-// the retro Dispatch shows (record.BasisAcceptance).
 func signOffWriteAhead(recorded *record.Issue, fact intake.DispatchIssue) bool {
 	return fact.DaemonActor && fact.Status == PhaseStatus(phase.Retro) && recorded != nil && record.InWorkflow(*recorded) && !record.Accepted(*recorded)
 }
 
-// endPendingOn ends every step of another root that waits, closed, on a request of ancestor
-// (PendingOn), act being what ended it (endPendingBasis). A step standing open on ancestor's
-// approval stays open (R3).
 func (e *Engine) endPendingOn(ctx context.Context, tx pgx.Tx, ancestor, act string) error {
 	pending, err := PendingOn(ctx, e.store, tx, ancestor)
 	if err != nil {
@@ -1050,12 +691,6 @@ func (e *Engine) endPendingOn(ctx context.Context, tx pgx.Tx, ancestor, act stri
 	})
 }
 
-// PendingOn is every step of another root, of every tree, that waits, closed, on a request of
-// ancestor (Store.GatesRestingOn, with the steps that rest on it alone left out), in issue and then
-// step order. The daemon's own move of the ancestor ends them (endPendingOn), the status repair
-// waits on their queued seeds (correctStatuses' rule 8), and the outbox queues their seeds where a
-// set-back of the ancestor finishes without writing under a person's accepting move (the daemon's
-// finishUnwritten).
 func PendingOn(ctx context.Context, store record.Store, tx pgx.Tx, ancestor string) ([]record.DesignGate, error) {
 	gates, err := store.GatesRestingOn(ctx, tx, ancestor)
 	if err != nil {
@@ -1070,11 +705,6 @@ func PendingOn(ctx context.Context, store record.Store, tx pgx.Tx, ancestor stri
 	return pending, nil
 }
 
-// eachWaitingRoot calls do for each of gates, steps on an ancestor's approval (waiting on its
-// request, or, for basisArtifact, standing open on it), with the root it is a step of, in order,
-// and stops at do's first error. A row of a step the deployment does not gate holds nothing and
-// takes no event, as artifactIgnored rules for a root's own document, and a step of a root the
-// daemon no longer records has no root to act on, so neither is done.
 func (e *Engine) eachWaitingRoot(ctx context.Context, tx pgx.Tx, gates []record.DesignGate, do func(root record.Issue, gate record.DesignGate) error) error {
 	for _, gate := range gates {
 		if !e.gatesStep(gate.Step) {
@@ -1137,20 +767,11 @@ func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.Pe
 	return intake.Result{}, err
 }
 
-// PendingBasisSeedWaits says whether seed, a pending-basis seed of the root key, reads a wait its
-// fact could still open or end: the fence pendingBasisRead applies before it judges, short of the
-// deployment's gated steps, which the outbox does not hold. Where it answers false the read would
-// change nothing, so the leave drops such a seed that waits to run (dropUnreadRows) and the
-// outbox finishes one without reading Dispatch: while Dispatch fails, such a read would retry for
-// ever, since no event waits on it.
 func PendingBasisSeedWaits(ctx context.Context, store record.Store, tx pgx.Tx, key string, seed record.PendingBasisSeed) (bool, error) {
 	_, _, waits, err := seedWait(ctx, store, tx, key, seed)
 	return waits, err
 }
 
-// seedWait reads the root key and the gate of seed's step, and says whether that gate still waits
-// on seed (record.DesignGate.WaitsOnSeed). The root is nil where key has no record or stands at
-// another generation than the one that registered the step.
 func seedWait(ctx context.Context, store record.Store, tx pgx.Tx, key string, seed record.PendingBasisSeed) (*record.Issue, record.DesignGate, bool, error) {
 	root, err := store.Issue(ctx, tx, key)
 	if err != nil || root == nil || root.Generation != seed.Generation {
@@ -1164,11 +785,6 @@ func seedWait(ctx context.Context, store record.Store, tx pgx.Tx, key string, se
 	return root, gate, ok && gate.WaitsOnSeed(seed), nil
 }
 
-// basisChangesRead applies the gate seed's read of a person's changes request on the ancestor's
-// version a step stands open on (intake.BasisChangesRead): it is passed on as its live event
-// would pass it on (tellBasisChanges, once per review), and only for a root of that generation
-// whose step still stands open on that same basis and whose approval Dispatch recorded before the
-// changes request.
 func (e *Engine) basisChangesRead(ctx context.Context, tx pgx.Tx, fact intake.BasisChangesRead) (intake.Result, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil || root.Generation != fact.Generation {

@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Reading plan_tasks from multiple generations can give the core duplicate
-// task IDs or a task that belongs to a previous run of the issue.
 func TestLoadOnlyIncludesTasksOfTheCurrentGeneration(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning)

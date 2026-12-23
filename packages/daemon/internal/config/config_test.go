@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The smallest file that loads: the three Stage 1 keys and the Stage 3 workflow keys with no
-// environment fallback.
 const minimalFile = `project: DEMO
 state_dir: /var/lib/legion
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -44,12 +42,6 @@ github_apps:
 nats_urls: [nats://127.0.0.1:4222]
 `
 
-// The five `gates.design` shapes the configuration check drives `legion config check`
-// against: a list, the empty list, no `gates` key at all, a word the key does not take, and a
-// list naming one step twice. Each is a whole legion.yaml but for the one thing it tests, so the
-// check reads the OK line or the refusal and nothing else can be what failed. Their paths are
-// relative, which the loader resolves against the file: the check writes the two bearer files
-// beside the file it writes, wherever it writes it.
 const gatesListFile = `project: DEMO
 state_dir: ./state
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
@@ -148,8 +140,6 @@ gates:
   design: [spec, criteria, spec]
 `
 
-// The refusals of the replaced keys, of app_logins, and of gates.merge, quoted here so a change to
-// any of them fails a test.
 const (
 	wantDispatchMcpURLMessage  = "dispatch_mcp_url was replaced by dispatch_url (the service base URL, no /mcp)"
 	wantDispatchProjectMessage = "dispatch_project was replaced by projects"
@@ -169,8 +159,6 @@ func writeConfigFile(t *testing.T, body string) string {
 	return path
 }
 
-// withNATSPassword is a nats_urls line holding before and then a URL at host whose user legion has
-// password, a made-up value, built here so that no source line holds a URL with a password.
 func withNATSPassword(password, host string, before ...string) string {
 	last := "nats://legion:" + password + "@" + host
 	quoted := make([]string, 0, len(before)+1)
@@ -186,10 +174,6 @@ func envMap(pairs map[string]string) func(string) string {
 	return func(name string) string { return pairs[name] }
 }
 
-// `state_dir` is resolved against the file that set it, as the shipped loader resolves it
-// (loadConfigFromFile, config.ts). Taking the string as read would make the daemon's state
-// directory depend on the cwd `legion start` was launched from, and a `legion stop` from elsewhere
-// would look somewhere else.
 func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	path := writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: state", 1))
 
@@ -202,10 +186,6 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-// A state directory whose workspaces would be laid out under /vws/workspaces, where every
-// workspace is read as a virtual-mode pod's, is refused: /vws itself, and one under
-// /vws/workspaces. A state directory under /vws that lays out nothing there loads, as main loads
-// it: /vws/legion and /vws/state/legion, and /vwsx beside it.
 func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
 	load := func(dir string) (Config, error) {
 		return Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
@@ -224,10 +204,6 @@ func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
 	}
 }
 
-// defaultsFor is the Config minimalFile resolves to on port: every key it leaves out at its default,
-// on the loopback bind and the tmux runtime, with the API on port, the worker stream on `port + 1`
-// and a loopback daemon URL — except omp_invocation, which has none: the OMP fork pin's one home
-// is the repository's .omp-pin.
 func defaultsFor(port int) Config {
 	return Config{
 		Project:                                 "DEMO",
@@ -251,7 +227,7 @@ func defaultsFor(port int) Config {
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
-		WorkerWakesPerMinute:                    8,
+		WorkerWakesPerMinute:                    0,
 		FactScope:                               FactScopeTree,
 		WorkerWakeBurst:                         1,
 		GitHubGraphQLShare:                      0.5,
@@ -265,22 +241,18 @@ func defaultsFor(port int) Config {
 			Implement: GitHubApp{AppID: "1", PrivateKey: "implement-test-key", Installations: map[string]string{}},
 			Review:    GitHubApp{AppID: "2", PrivateKey: "review-test-key", Installations: map[string]string{}},
 		},
-		Linger:               72 * time.Hour,
-		ProductionCheckBound: 336 * time.Hour,
-		PodUpdateGrace:       30 * time.Minute,
-		StalledTreeNotice:    6 * time.Hour,
-		WorkerSilence:        30 * time.Minute,
-		WorkerBackground:     4 * time.Hour,
-		ControllerLaunch:     ControllerLaunchOperator,
-		ConsumerNames:        consumernames.ModeFixed,
-		// The controller replacement bounds a file that names neither key runs on
-		// (dispatch://INFRA-2045 R2 and R3).
+		Linger:                  72 * time.Hour,
+		ProductionCheckBound:    336 * time.Hour,
+		PodUpdateGrace:          30 * time.Minute,
+		StalledTreeNotice:       6 * time.Hour,
+		WorkerSilence:           30 * time.Minute,
+		WorkerBackground:        4 * time.Hour,
+		ControllerLaunch:        ControllerLaunchOperator,
+		ConsumerNames:           consumernames.ModeFixed,
 		ControllerTurnBound:     90 * time.Minute,
 		ControllerSessionMaxAge: 72 * time.Hour,
 		Hooks:                   DefaultHooks(),
-		// The worker stall-watch numbers this daemon's own environment sets, which noEnv sets
-		// none of: the plugin's own defaults, which the backstop's floor is computed from.
-		StallLimits: StallLimits{CallGrace: StallCallGrace, Step: StallStep},
+		StallLimits:             StallLimits{CallGrace: StallCallGrace, Step: StallStep},
 	}
 }
 
@@ -291,16 +263,12 @@ func TestLoadMinimalFileAppliesDefaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := defaultsFor(13370)
-	// The file holds postgres_dsn and both App keys, so the file itself is one of the keys the
-	// daemon reads, and the loader records where it is (DaemonKeyFiles).
 	want.ConfigFile = path
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, want %+v", cfg, want)
 	}
 }
 
-// Stage 2 command paths only need the local daemon record. They keep loading until Task 3.12
-// wires the workflow's App and Dispatch clients, which is the first operation that needs them.
 func TestLoadAllowsStage2ConfigWithoutWorkflowKeys(t *testing.T) {
 	_, err := Load(writeConfigFile(t, "project: DEMO\nstate_dir: /var/lib/legion\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"), noEnv)
 
@@ -309,13 +277,6 @@ func TestLoadAllowsStage2ConfigWithoutWorkflowKeys(t *testing.T) {
 	}
 }
 
-// A `project` the contract takes for no Dispatch project key is refused when the settings load,
-// naming the key: eleven capitals, one past the ten the contract's PROJECT_KEY_PATTERN takes
-// (claim.ProjectKeyPattern), and a key in lower case. The value is named only where it has a key's
-// shape, as the lower-case key has and the capitals have not. The refusal is the loader's, so it
-// comes before the boot opens or migrates its store or mints any credential: the file's
-// postgres_dsn points at a port nothing serves and its implement App's key is read by a command
-// that leaves a mark when it runs, and the load answers with the key's refusal and leaves no mark.
 func TestLoadRefusesAProjectKeyTheContractRefusesBeforeTheStoreOrAnyCredential(t *testing.T) {
 	for key, named := range map[string]string{"INFRASTRUCT": "project", "demo": `project "demo"`} {
 		t.Run(key, func(t *testing.T) {
@@ -338,8 +299,6 @@ func TestLoadRefusesAProjectKeyTheContractRefusesBeforeTheStoreOrAnyCredential(t
 			}
 		})
 	}
-	// The same file with a key the contract takes loads, its App key command run, so the mark is
-	// what tells a refusal that came first from one that came after the command.
 	mark := filepath.Join(t.TempDir(), "minted")
 	body := strings.Replace(minimalFile, "private_key: implement-test-key", fmt.Sprintf("private_key_command: %q", "touch "+mark+"; printf implement-test-key"), 1)
 	if _, err := Load(writeConfigFile(t, body), noEnv); err != nil {
@@ -350,10 +309,6 @@ func TestLoadRefusesAProjectKeyTheContractRefusesBeforeTheStoreOrAnyCredential(t
 	}
 }
 
-// Every key Stage 2 models, set to a value other than its default, lands in Config as written —
-// a relative path resolved against the file's directory, as the shipped loader resolves
-// `instructions`, `envoy_token_file`, `nats_nkey_seed_file`, and `operator_token_file`
-// (loadConfigFromFile, config.ts).
 func TestLoadReadsEveryStage2Key(t *testing.T) {
 	path := writeConfigFile(t, minimalFile+`port: 14000
 daemon_url: http://127.0.0.1:14000/
@@ -389,13 +344,10 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 
 	want := defaultsFor(14000)
-	// The file holds postgres_dsn and both App keys, so the loader records where it is
-	// (DaemonKeyFiles).
 	want.ConfigFile = path
 	want.DaemonURL = "http://127.0.0.1:14000"
 	want.OmpInvocation = "mise x github:acme/omp@1 -- omp"
 	want.OmpLaunchPrefix = []string{"env", "OMP_PROFILE=legion", "--", "env", "OMP_PROFILE=legion", "--"}
-	// In file order: the variable OMP reads, and the secretsd key that holds it.
 	want.ProviderKeys = []ProviderKey{
 		{Env: "GEMINI_API_KEY", Secret: "GEMINI_API_KEY_TESTS"},
 		{Env: "ANTHROPIC_API_KEY", Secret: "ANTHROPIC_API_KEY"},
@@ -417,8 +369,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.WorkerWakeBurst = 3
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
 	want.EnvoyURL = "http://127.0.0.1:19020"
-	// A set, as the shipped `readStringArray` makes it (config.ts): the repeat is dropped, first
-	// occurrence kept. The launch prefix is argv and keeps its repeats (readArgv, config.ts).
 	want.NatsURLs = []string{"nats://127.0.0.1:4222", "nats://127.0.0.1:4223"}
 	want.EnvoyTokenFile = "/run/legion/ENVOY_TOKEN"
 	want.NatsNkeySeedFile = filepath.Join(dir, "secrets/legion-pane.nk")
@@ -427,8 +377,6 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	}
 }
 
-// Stage 3's keys are settled here so later workflow tasks receive one fully validated daemon
-// configuration rather than parsing their own YAML fragments.
 func TestLoadReadsEveryStage3Key(t *testing.T) {
 	path := writeConfigFile(t, strings.ReplaceAll(minimalFile, "dispatch_url: http://127.0.0.1:8080\n"+
 		"dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"+
@@ -505,22 +453,13 @@ hooks:
 	}
 }
 
-// The broker's lines in the tests below: the setting on, and kubernetesFile's bearer file, which
-// the setting replaces.
 const (
-	brokerOn          = "dispatch_token_broker: true\n"
-	dispatchTokenLine = "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"
-	// exchangeAudienceBlock is a runtime.kubernetes.agent_secrets block that names the exchange
-	// audience every pod's roles trade for their own Dispatch tokens under the setting.
+	brokerOn              = "dispatch_token_broker: true\n"
+	dispatchTokenLine     = "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n"
 	exchangeAudienceBlock = "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
 		"      exchange_audience: legion-broker-exchange\n"
 )
 
-// `dispatch_token_broker: true` makes the daemon's Dispatch credential its own pod identity,
-// traded at the secrets broker. Under runtime kubernetes, beside dispatch_token_file, without
-// dispatch_url, and without
-// runtime.kubernetes.agent_secrets.exchange_audience it is each refused, naming the key; with
-// dispatch_url and the audience it loads, and that dispatch_url needs no token file.
 func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	broker := kubernetesWith(dispatchTokenLine, brokerOn)
 	noURL := strings.Replace(broker, "dispatch_url: https://dispatch.internal.example\n", "", 1)
@@ -554,11 +493,6 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-// Under runtime tmux `dispatch_token_broker: true` is the daemon's own credential alone: a pane has
-// no identity to trade, so dispatch_token_file stays beside it as the panes' bearer, and the
-// setting needs no exchange audience. Without dispatch_token_file it is refused, naming the key
-// and why; with it the file loads beside the setting, its path resolved against the configuration's
-// directory, and without dispatch_url the setting is refused as under kubernetes.
 func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
@@ -589,11 +523,6 @@ func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 	}
 }
 
-// `dispatch_token_transition_file` names the file holding the shared Dispatch token a launch into a
-// pod built before dispatch_token_broker gets (dispatch://INFRA-4425 R4), so the loader takes it
-// only beside `dispatch_token_broker: true`: without the setting, or with it false, the file is
-// refused naming both keys. Beside it the file loads, its path resolved against the
-// configuration's directory as dispatch_token_file's is.
 func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	const transition = "dispatch_token_transition_file: tokens/DISPATCH_TOKEN\n"
 	const refusal = "dispatch_token_transition_file is set but dispatch_token_broker is not true: the file holds the shared Dispatch token a pod built before dispatch_token_broker gets, so the daemon reads it only under that setting"
@@ -619,13 +548,6 @@ func TestDispatchTokenTransitionFileNeedsTheBroker(t *testing.T) {
 	}
 }
 
-// `gates.design` takes the steps a deployment gates, in the order it names them, and the two
-// words it took before the list as the lists they mean. A key that names nothing, written as
-// `design:` or as the empty string, is the unset key the loader read before the list, the single
-// step spec. A value it does not take, and a list naming one step twice, are refused by a
-// message naming what the key takes. The `decisions` step an earlier release gated is refused by
-// a message of its own, which says the step is gone, that decisions are nodes of the spec, and to
-// gate `spec`, and still names the steps the key takes.
 func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -672,12 +594,6 @@ func TestLoadReadsTheDesignGateSteps(t *testing.T) {
 	}
 }
 
-// A Config nobody gave a Gates field gates the spec. The zero value is what every rig that
-// builds a Config literal holds, and a gate that waves a root's spec through because a field
-// was left out is a gate nobody notices is gone; the value a deployment writes for `off` is a
-// list that is empty rather than absent, so the two are told apart by the field being nil.
-// This asserts the zero value itself, so a field added to Gates later breaks a test here rather
-// than the gate of a deployment.
 func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
 	var cfg Config
 	if want := []record.DesignStep{record.DesignStepSpec}; !reflect.DeepEqual(cfg.Gates.Steps(), want) {
@@ -690,9 +606,6 @@ func TestTheZeroValueOfGatesGatesTheSpec(t *testing.T) {
 	}
 }
 
-// A project's slack_channels are the Slack channel ids whose @-mentions reach its controller, kept
-// in the order the file writes them, on a deployment whose daemon launches that controller
-// enrolled with the secrets broker (slackChannelsFile).
 func TestLoadReadsProjectSlackChannels(t *testing.T) {
 	cfg, err := LoadForValidation(writeConfigFile(t, slackChannelsFile("[C00000000, G00000001]", true, true)), noEnv)
 	if err != nil {
@@ -703,8 +616,6 @@ func TestLoadReadsProjectSlackChannels(t *testing.T) {
 	}
 }
 
-// slackChannelsFile is kubernetesFile with the project's slack_channels set to channels, under
-// `controller: daemon` when daemon is true and with an agent_secrets block when enrolled is.
 func slackChannelsFile(channels string, daemon, enrolled bool) string {
 	body := kubernetesWith("  LEGSMOKE: {}\n",
 		"  LEGSMOKE: { slack_channels: "+channels+" }\n")
@@ -717,12 +628,6 @@ func slackChannelsFile(channels string, daemon, enrolled bool) string {
 	return body
 }
 
-// The controller the daemon launches answers a project's Slack mentions once it is enrolled with
-// the secrets broker: its enrollment gives it a broker identity, and the broker grants the Slack
-// bot token (LEGION_SLACK_BOT_TOKEN, a shared agent secret) to a session with one. So a project
-// names Slack channels only where both hold, and anywhere else the loader refuses them, naming
-// why, rather than start a controller that hears mentions it can never answer. An empty list
-// names no channel.
 func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T) {
 	const why = "needs controller: daemon and runtime.kubernetes.agent_secrets: Slack replies need the daemon-launched controller enrolled with the secrets broker, which grants it the Slack bot token (LEGION_SLACK_BOT_TOKEN)"
 	for _, tc := range []struct {
@@ -747,12 +652,6 @@ func TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker(t *testing.T
 	}
 }
 
-// A channel belongs to one project: the loader refuses a channel named twice, in one project or in
-// two, and an id that is not a Slack channel's, which would make a subject no mention is published
-// under. Such an id is named as written only where it has a key's shape, and by its number
-// otherwise. A channel named twice is named as written only where it holds no token's run in any
-// case, and by the two entries otherwise: a channel id is capitals and digits, and an id such as
-// C00000000 holds a run of hex digits.
 func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 	for _, tc := range []struct{ name, projects, want string }{
 		{
@@ -811,12 +710,6 @@ func TestLoadRefusesProjectSlackChannels(t *testing.T) {
 	}
 }
 
-// `deploys` is still a known key of a project and nothing is read from it: a file that sets it
-// loads, and every project that names it raises one warning, in file order, naming the key,
-// saying the daemon no longer wakes a production check from a deploy run and asking for the
-// key's removal. INFRA's own deployment file still writes it, and a reader that refused it
-// would make this release that deployment's outage, on a schedule this repository does not
-// control (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
 func TestLoadWarnsOncePerProjectThatStillSetsDeploys(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    deploys:\n"+
@@ -839,9 +732,6 @@ func TestLoadWarnsOncePerProjectThatStillSetsDeploys(t *testing.T) {
 	}
 }
 
-// Nothing is read from `deploys`, so no value of it is refused any more: what the deleted reader
-// took for a list of entries, and what it refused as a workflow no run could name, each load and
-// warn alike.
 func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 	for _, tc := range []struct{ name, deploys string }{
 		{"one mapping where the reader wanted a list", "{repo: sjawhar/legion, workflow: .github/workflows/envoy.yaml, step: Apply}"},
@@ -862,11 +752,6 @@ func TestLoadReadsNothingFromProjectDeploys(t *testing.T) {
 	}
 }
 
-// A project's commit_issue_trailer_repos are the repositories whose commits a pane stamps with
-// the issue key, each a parsed repository, kept in the file's order. A project that names none,
-// or names an empty list, has none. The key only selects among the project's repositories, so
-// two projects may each name one side of a configured rename, which is two projects' own
-// selections and not one list naming one repository twice.
 func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    commit_issue_trailer_repos: [acme/widgets, acme/infra]\n"+
@@ -899,13 +784,6 @@ func TestLoadReadsProjectCommitIssueTrailerRepos(t *testing.T) {
 	}
 }
 
-// The loader refuses a commit_issue_trailer_repos entry it could stamp no commit for, or that
-// names one repository the list already names: a value that is no owner and name, one repository
-// twice, a repeat differing only in case — GitHub compares a name without case — and a repeat a
-// configured repository_renames pair makes one repository, which readCommitIssueTrailerRepos
-// cannot see because a project is read before the renames settle (checkCommitIssueTrailerRenames).
-// A repository that holds a token's run in any case, as a real name can (`Python3Utilities`), is
-// named by its entry's place alone.
 func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 	for _, tc := range []struct{ name, repos, renames, want string }{
 		{
@@ -956,9 +834,6 @@ func TestLoadRefusesProjectCommitIssueTrailerRepos(t *testing.T) {
 	}
 }
 
-// watchedWorkflowsFile is minimalFile with DEMO's watched_workflows set to entries, each a YAML
-// value written as one item of a block list: an entry's events are comma-separated, and a flow
-// list would read the comma as the end of the entry.
 func watchedWorkflowsFile(t *testing.T, entries ...string) string {
 	t.Helper()
 	var list strings.Builder
@@ -972,12 +847,6 @@ func watchedWorkflowsFile(t *testing.T, entries ...string) string {
 	return body
 }
 
-// A project's watched_workflows are the workflows whose completed runs on their repository's
-// default branch reach its controller, each read into its repository, its file and the trigger
-// events it names, in the file's order, of the entries and of each entry's events alike; an entry
-// that names no event watches schedule runs alone. The owner and the repository keep the file's
-// spelling, which the documentation asks to be GitHub's: Envoy's topics are case-sensitive. A
-// project that names none, or names an empty list, has none.
 func TestLoadReadsProjectWatchedWorkflows(t *testing.T) {
 	body := strings.Replace(minimalFile, "projects:\n  DEMO: {}\n", "projects:\n"+
 		"  DEMO:\n    watched_workflows:\n"+
@@ -1005,17 +874,6 @@ func TestLoadReadsProjectWatchedWorkflows(t *testing.T) {
 	}
 }
 
-// The loader refuses a watched_workflows entry no topic could be named for, or that names one
-// workflow the list already names, and every refusal names the key and the entry's place in the
-// list, and the entry where it has an entry's shape: a repository GitHub serves no repository
-// under; a file that is no file name of .github/workflows; an entry of another shape, a string or
-// not; an "@" with no event or an empty one; a name that is not one of GitHub's trigger events,
-// compared with case, as a workflow's `on:` writes it; one event twice; and one workflow in two
-// entries, the owner and the repository compared without case, as GitHub compares them, and the
-// file with case, as a repository's files are named. Two files that differ in case alone are two
-// workflows, and both load. An entry of no entry's shape is named by its place, with its
-// repository where that has a repository's shape and an event where that has a key's shape; a
-// value that is no string is named by its kind.
 func TestLoadRefusesProjectWatchedWorkflows(t *testing.T) {
 	const form = `"<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
 	const fileRule = `the workflow file is not a file name of .github/workflows: letters, digits, ".", "_" and "-", ending in ".yml" or ".yaml"`
@@ -1097,8 +955,6 @@ func TestLoadRefusesProjectWatchedWorkflows(t *testing.T) {
 	}
 }
 
-// A watched_workflows that is no list is refused, naming the key and the value it read where that
-// has an entry's shape, and the value's kind otherwise.
 func TestLoadRefusesProjectWatchedWorkflowsThatAreNoList(t *testing.T) {
 	const each = `, not a list of entries, each "<owner>/<repo>/<file>", optionally followed by "@" and the trigger events that count, comma-separated`
 	for value, want := range map[string]string{
@@ -1113,12 +969,6 @@ func TestLoadRefusesProjectWatchedWorkflowsThatAreNoList(t *testing.T) {
 	}
 }
 
-// An entry takes every event GitHub triggers a workflow on, each as the workflow's `on:` writes
-// it: the events of
-// https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows,
-// as read on 2026-11-27. Some never start a run on the repository's own default branch (the pull
-// request events, merge_group, workflow_call, and release and create for a tag); the loader takes
-// them, and such an entry hears nothing, as running-legion.md says.
 func TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent(t *testing.T) {
 	for _, event := range []string{
 		"branch_protection_rule", "check_run", "check_suite", "create", "delete", "deployment",
@@ -1141,10 +991,6 @@ func TestWatchedWorkflowsAcceptEveryGitHubTriggerEvent(t *testing.T) {
 	}
 }
 
-// Unlike slack_channels (TestSlackChannelsNeedTheDaemonsControllerEnrolledWithTheBroker), a
-// project's watched_workflows needs no `controller` setting, no runtime and no secrets broker: the
-// list loads for the operator's controller under the kubernetes runtime with no broker, and under
-// the tmux runtime for either controller.
 func TestWatchedWorkflowsNeedNoControllerSetting(t *testing.T) {
 	const list = "    watched_workflows:\n      - acme/widgets/x.yaml@schedule,push\n"
 	tmux := strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO:\n"+list, 1)
@@ -1241,8 +1087,6 @@ func TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM(t *testing.T) {
 	}
 }
 
-// A private_key_command a signal ended has no status, so its refusal names the signal: read as a
-// status, it was `failed (exit -1)`.
 func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) {
 	body := strings.Replace(minimalFile, "private_key: implement-test-key", `private_key_command: "echo dying >&2; kill -KILL $$"`, 1)
 
@@ -1253,12 +1097,6 @@ func TestLoadRefusesAPrivateKeyCommandASignalEndedNamingTheSignal(t *testing.T) 
 	}
 }
 
-// A private_key_command's stderr is quoted by keyCommandShown (stage3.go): a word of the command
-// of 10 characters or more (here a made-up secretsd key name, which can be the key itself pasted
-// in its place) stands as `[a word of the command]`, and a stderr that still holds part of one, or
-// a PEM block's first line, is not quoted at all; then every token's run left in the text,
-// wherever it stands and in any case, stands as `[a token's run]`. The live lines it writes to the
-// daemon's stderr keep the same rule a line at a time.
 func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	const name = "madeUp_App_Key_Name_0123456789"
 	for _, tc := range []struct{ name, command, want string }{
@@ -1293,9 +1131,6 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 		"granted, unended\n"; live.String() != want {
 		t.Fatalf("the live lines = %q, want %q", live.String(), want)
 	}
-	// A key pasted in the command's place is the command's first word: the shell's refusal quotes
-	// it (`sh: 1: <key>: not found`), and the refusal and the live line show it as a word of the
-	// command. The key is a made-up base64 blob.
 	const pasted = "TWFkZVVwUGFzdGVkQXBwS2V5MDEyMzQ1Njc4OQ"
 	body := strings.Replace(minimalFile, "private_key: implement-test-key", "private_key_command: "+pasted, 1)
 	_, err := Load(writeConfigFile(t, body), noEnv)
@@ -1308,21 +1143,8 @@ func TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey(t *testing.T) {
 	if want := "sh: 1: [a word of the command]: not found\n"; live.String() != want {
 		t.Fatalf("the live line = %q, want %q", live.String(), want)
 	}
-	// A token's run is found in the text, never in the command's words: one the command wrote
-	// inside a longer word (`app/<run>`, `--name=<run>`) and the program printed alone, one in mixed
-	// case that the command never wrote whole, a run of 16 letters that holds no digit, which only
-	// the rule's run of 16 finds, and a key of fewer than 10 characters pasted in the command's
-	// place, which holds no run of 10 for the rule above to find, are each in neither the refusal
-	// nor the live line, in any case. A URL the program prints keeps its password out of both too,
-	// whether its user holds a run, is a word of the command, or neither: the URL rule
-	// reads the text first, before the scrub writes `[a token's run]` or Withheld writes `[a word
-	// of the command]`, either of whose spaces would end the URL ahead of the password, and the live
-	// line, which no later rule reads, takes it as the refusal does. The command builds each URL
-	// from short pieces, so no word of the command holds it whole.
 	hex, alphanumeric, password := "dead"+"beef", "Kq7Zm2"+"Xw9R", "hunter"+"-two"
-	// The run of 16 letters is joined at run time, as the command prints it, so no line holds it.
 	letters := "Qwerty" + "Asdfgh" + "Zxcv"
-	// The URL's scheme is written in two pieces, so no line here holds a URL with its userinfo whole.
 	scheme := "https:" + "//"
 	for _, tc := range []struct{ name, command, stderr, want, run, password string }{
 		{name: "a run inside app/<run>, printed alone", command: `x=app/` + strings.ToUpper(hex) + `; echo "error: key ${x#app/} not found" >&2; exit 3`,
@@ -1390,8 +1212,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			body: strings.Replace(minimalFile, "dispatch_url: http://127.0.0.1:8080\n", "dispatch_url: http://127.0.0.1:8080/mcp/\n", 1),
 			want: "dispatch_url must be the dispatch service base URL, not the /mcp endpoint",
 		},
-		// Boot needs each of these for a workflow, so the loader refuses the file, in the words of
-		// its own refusal: `legion config check` never passes a file `legion start` refuses.
 		{
 			name: "dispatch_url without dispatch_token_file",
 			body: strings.Replace(minimalFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1),
@@ -1428,16 +1248,11 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 			want: `projects key "demo" must match ^[A-Z][A-Z0-9]{1,9}$`,
 		},
 		{
-			// The contract's project key is at most ten characters (claim.ProjectKeyPattern). Eleven
-			// capitals have no key's shape (keyShape), so the refusal names the key by its line and
-			// never by its text (unknownKeyAt), and still names the pattern.
 			name: "projects key is eleven characters",
 			body: minimalFile + "projects: {INFRASTRUCT: {}}\n",
 			want: "unknown key at line 18 under projects, whose name has no key's shape (" + keyShapeWords + "): a project's key must match ^[A-Z][A-Z0-9]{1,9}$",
 		},
 		{
-			// The daemon takes each issue's repository from Dispatch, so a file that still names a
-			// repository is refused, naming where the repository comes from.
 			name: "a project names its repository",
 			body: strings.Replace(minimalFile, "DEMO: {}", "DEMO: { repo: acme/widgets }", 1),
 			want: `Unknown key "projects.DEMO.repo": the daemon takes each issue's repository from Dispatch, which resolves it from the issue, its ancestors or the project`,
@@ -1520,10 +1335,6 @@ func TestLoadRefusesEveryStage3Key(t *testing.T) {
 	}
 }
 
-// Under `github_apps.one_app_for_both_roles` the review role is the implement App, whole, so a
-// review block that differs from implement is refused: by another app_id, naming both Apps, or by
-// another credential or other installations, naming the credential. Each refusal names the three
-// keys the reader must reconcile.
 func TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp(t *testing.T) {
 	keys := []string{"github_apps.one_app_for_both_roles", "github_apps.review", "github_apps.implement"}
 	for _, tc := range []struct {
@@ -1549,10 +1360,6 @@ func TestOneAppForBothRolesRefusesAReviewThatIsNotTheImplementApp(t *testing.T) 
 	}
 }
 
-// `github_apps.one_app_for_both_roles`, a project's switch to one App, is read through Load so the
-// resolved Apps carry it (ResolveGitHubApps): true where the review role names the implement App,
-// its id compared trimmed as the loader reads an id, and off where the file leaves it out or sets
-// it false, the two Apps then read as they always were.
 func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T) {
 	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
 	if !strings.Contains(minimalFile, reviewApp) {
@@ -1590,11 +1397,6 @@ func TestGitHubAppsOneAppForBothRolesIsReadWhereBothRolesNameOneApp(t *testing.T
 	}
 }
 
-// Under `github_apps.one_app_for_both_roles` a file may leave the review role out, and the review
-// role then works as the implement App: Load gives it that App's id and its resolved key, running
-// the App's private_key_command once for both roles, and `legion config check`'s loader takes the
-// same file. Without the setting the file is refused (TestLoadRefusesEveryStage3Key, "github_apps
-// review is absent").
 func TestOneAppForBothRolesTakesAFileThatLeavesTheReviewRoleOut(t *testing.T) {
 	runs := filepath.Join(t.TempDir(), "runs")
 	reviewApp := "  review:\n    app_id: \"2\"\n    private_key: review-test-key\n"
@@ -1681,10 +1483,6 @@ func TestResolveGitHubAppsRefusesAgentTierPrivateKey(t *testing.T) {
 	}
 }
 
-// An App key pasted where private_key_secret's name goes is named in no refusal of the secrets
-// path: the setting is named, and the key stands as keyNameShown, as provider_keys' does. Made up
-// of letters, digits and underscores it passes as a name. Rows: no secrets command on PATH, a
-// secrets command that fails echoing what it was asked for, and one whose status is not one.
 func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 	const pasted = "madeUp_appKey_pasted_0123456789Zz"
 	for name, tc := range map[string]struct{ script, want string }{
@@ -1719,8 +1517,6 @@ func TestAPrivateKeySecretRefusalNamesNoKey(t *testing.T) {
 	}
 }
 
-// `worker_stream_port` defaults to one past `port` (resolveDaemonConfig, config.ts), which is why
-// it has to move with a file that moves `port`.
 func TestWorkerStreamPortDefaultsToOnePastPort(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 20000\n"), noEnv)
 	if err != nil {
@@ -1753,10 +1549,6 @@ func TestEndpointURLKeepsAPath(t *testing.T) {
 	}
 }
 
-// The nats_urls lists the unquoted-item, mixing and address rules leave alone load: a quoted item,
-// tagged or not, and a block list carrying a user name (neither is split at a comma), an all-ws and
-// an all-nats list, the quoted password a withNATSPassword row writes, and a bracketed IPv6 address
-// with a port beside a host that names none.
 func TestNatsURLsThatLoad(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
@@ -1786,12 +1578,6 @@ func TestNatsURLsThatLoad(t *testing.T) {
 	}
 }
 
-// A file whose YAML does not parse is refused naming the line yaml.v3 names, and none of yaml.v3's
-// message, which can quote the file's text: in an unquoted flow item, a credential holding a comma
-// and then a `*` reads as an alias, and yaml.v3 quotes the letters, digits, `_` and `-` after the
-// `*` as the name of an anchor it does not know. Every loader that parses YAML refuses so: the boot
-// load, `legion config check`'s, the controller's and a pod file's. A message that names a line
-// keeps that line alone.
 func TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt(t *testing.T) {
 	const password = "madeUpNatsHead,*madeUpAliasRun0123456789,madeUpNatsTail"
 	aliased := "nats_urls: [nats://legion:" + password + "@127.0.0.1:4222]\n"
@@ -1896,11 +1682,6 @@ func TestLoadRefuses(t *testing.T) {
 			body: minimalFile + "daemon_url: http://127.0.0.1:13370/?x=1\n",
 			want: "daemon_url must not include a query string or fragment",
 		},
-		// Every refusal of a nats_urls entry names it by its position alone, never by any of its
-		// text: a query can hold a token, and a credential holding a "/", "?", "#", space or comma
-		// ends url.Parse's authority early or is no userinfo it reads, so its password's head reads
-		// as the port, a token written as the user parses with its head as the host, and nothing
-		// that removes a URL's userinfo finds the credential to cut.
 		{
 			name: "nats_urls entry with a query string",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
@@ -1944,25 +1725,18 @@ func TestLoadRefuses(t *testing.T) {
 			want: `nats_urls entry 1 cannot be read: it holds a comma, which the NATS client reads as a list of servers: list each server as its own nats_urls entry, and write a comma in a credential percent-encoded (%2C)`,
 		},
 		{
-			// Two servers in one entry: before, the entry loaded and the NATS client split it, and it
-			// is refused with the comma's reason, which says how to list them.
 			name: "nats_urls entry that lists two servers",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				`nats_urls: ["nats://127.0.0.1:4222,nats://127.0.0.1:4223"]`+"\n", 1),
 			want: `nats_urls entry 1 cannot be read: it holds a comma, which the NATS client reads as a list of servers: list each server as its own nats_urls entry, and write a comma in a credential percent-encoded (%2C)`,
 		},
 		{
-			// Two servers with a space after the comma, which endpointURL alone refuses as no valid
-			// URL: the comma is tested first, so the reason still says how to list them.
 			name: "nats_urls entry that lists two servers with a space after the comma",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				`nats_urls: ["nats://127.0.0.1:4222, nats://127.0.0.1:4223"]`+"\n", 1),
 			want: `nats_urls entry 1 cannot be read: it holds a comma, which the NATS client reads as a list of servers: list each server as its own nats_urls entry, and write a comma in a credential percent-encoded (%2C)`,
 		},
 		{
-			// An unquoted flow list splits a credential at its comma into two entries before any
-			// entry holds a comma, the made-up token's head the first entry's host. The second,
-			// unquoted and carrying a user name, is refused by position, whatever its scheme.
 			name: "nats_urls unquoted list that splits a credential at its comma",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				"nats_urls: [nats://madeUpNatsTokenHead,nats://madeUpNatsTokenTail@127.0.0.1:4222]\n", 1),
@@ -1975,25 +1749,18 @@ func TestLoadRefuses(t *testing.T) {
 			want: `nats_urls entry 2 carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list`,
 		},
 		{
-			// Quoted, the same two entries pass the unquoted-item rule; the list's tail rule still
-			// refuses the second for its scheme.
 			name: "nats_urls quoted list whose later entry carries a user name and a foreign scheme",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				`nats_urls: ["nats://madeUpNatsTokenHead", "x://madeUpNatsTokenTail@127.0.0.1:4222"]`+"\n", 1),
 			want: `nats_urls entry 2 cannot be read: it carries a user name or password and names none of the schemes nats, tls, ws and wss, as the part after a comma in a credential does once the list is split on its commas; in a nats or tls list such a URL connected before, but a credential split there has its head dialled and printed as a host: name the URL's scheme, and write a comma in a credential percent-encoded (%2C)`,
 		},
 		{
-			// The NATS client refuses a list that mixes websocket and other servers at boot; the
-			// loader refuses it first, by position.
 			name: "nats_urls list that mixes nats and ws",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				`nats_urls: ["nats://127.0.0.1:4222", "ws://127.0.0.1:8080"]`+"\n", 1),
 			want: `nats_urls entry 2 cannot be read: the list mixes websocket (ws, wss) and other (nats, tls) schemes, which the NATS client refuses; list servers of one kind`,
 		},
 		{
-			// A websocket entry whose path stops parsing once decoded, as the NATS client's handshake
-			// decodes it: it loaded before and the daemon's connect then refused it; the loader now
-			// refuses it with natsurl's reason.
 			name: "nats_urls websocket entry whose path stops parsing once decoded",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				`nats_urls: ["ws://127.0.0.1:4222/%25zz"]`+"\n", 1),
@@ -2006,15 +1773,11 @@ func TestLoadRefuses(t *testing.T) {
 			want: `nats_urls entry 1 cannot be read: an "@" stands after its host, as it does where a credential in its userinfo holds a "/", "?" or "#"; write such a credential percent-encoded`,
 		},
 		{
-			// A plain item written with an explicit tag is split at its commas as an untagged one is,
-			// so it is refused as unquoted (yaml.v3 gives it TaggedStyle, no quoting bit).
 			name: "nats_urls tagged plain item that carries a user name",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
 				"nats_urls: [nats://127.0.0.1:4222, !!str nats://madeUpNatsUser@127.0.0.1:4223]\n", 1),
 			want: `nats_urls entry 2 carries a user name or password in an unquoted [...] list item; quote it, or write the list as a block list`,
 		},
-		// An entry whose host and port the NATS client cannot dial loaded, and boot failed on it with
-		// the dial's error; it is refused by position, without a lookup or a dial.
 		{
 			name: "nats_urls entry with a port past 65535",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
@@ -2033,7 +1796,6 @@ func TestLoadRefuses(t *testing.T) {
 				`nats_urls: ["nats://::1:4222"]`+"\n", 1),
 			want: `nats_urls entry 1 cannot be read: its host and port are no address the NATS client can dial; write an IPv6 host in brackets ([::1]:4222), and a port from 1 to 65535 or none`,
 		},
-		// An entry that is empty or no string is refused by its position, with none of its text.
 		{
 			name: "nats_urls empty entry",
 			body: strings.Replace(minimalFile, "nats_urls: [nats://127.0.0.1:4222]\n",
@@ -2056,9 +1818,6 @@ func TestLoadRefuses(t *testing.T) {
 			body: minimalFile + "envoy_url: https://envoy.example#fragment\n",
 			want: "envoy_url must not include a query string or fragment; use URL userinfo or a secret for credentials",
 		},
-		// A made-up token holding a "/", written as the user: url.Parse ends the authority at the
-		// "/", so the token's head reads as the host and the "@" stands in the path. Each key refuses
-		// it, naming the key and quoting none of it.
 		{
 			name: "envoy_url naming a token that holds a / as its user",
 			body: minimalFile + "envoy_url: https://madeUpEnvoyToken/rest@envoy.example\n",
@@ -2120,9 +1879,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "worker_boot_timeout_seconds * worker_boot_registration_deadline_intervals must be at most 2147483",
 		},
 		{
-			// A count carries no bound of its own, so the product is judged by division: this
-			// many intervals times the default 120-second timeout is a negative number of
-			// seconds, which a multiplied check would have found at most the bound.
 			name: "the registration deadline's intervals wrap the product",
 			body: minimalFile + "worker_boot_registration_deadline_intervals: 9223372036854775807\n",
 			want: "worker_boot_timeout_seconds * worker_boot_registration_deadline_intervals must be at most 2147483",
@@ -2213,9 +1969,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: "nats_nkey_seed_file must not be empty",
 		},
 		{
-			// A pane runs `secrets` with no terminal and no session token, which is what secretsd
-			// scopes a request by: it decrypts nothing there. A provider key reaches OMP through
-			// provider_keys instead.
 			name: "omp_launch_prefix running secrets",
 			body: minimalFile + "omp_launch_prefix: [secrets, ANTHROPIC_API_KEY, --]\n",
 			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
@@ -2226,8 +1979,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `omp_launch_prefix runs "secrets", which cannot decrypt inside a Go pane (it runs with no terminal and no session token); name the keys in provider_keys instead`,
 		},
 		{
-			// A deployment names each secret per environment (GEMINI_API_KEY_TESTS) while OMP reads
-			// the provider's own variable (GEMINI_API_KEY), so the one shape says both.
 			name: "provider_keys as a list",
 			body: minimalFile + "provider_keys: [GEMINI_API_KEY_TESTS]\n",
 			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
@@ -2237,9 +1988,6 @@ func TestLoadRefuses(t *testing.T) {
 			body: minimalFile + "provider_keys: GEMINI_API_KEY_TESTS\n",
 			want: "provider_keys must be a mapping of the variable OMP reads to the key that holds it (a secretsd key, or file:/abs/path under runtime tmux; under runtime kubernetes, a key of the providers Secret), e.g. {GEMINI_API_KEY: GEMINI_API_KEY_TESTS}",
 		},
-		// A refusal of a provider key's variable or value names its entry by position, or by the
-		// variable it is for, never its text: what is refused can be the provider's key itself,
-		// pasted where a name goes, and `legion stop` prints this error as it is.
 		{
 			name: "provider_keys with a variable that is not a variable name",
 			body: minimalFile + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS, 1PASSWORD: ONEPASSWORD_TESTS}\n",
@@ -2251,9 +1999,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `provider_keys entry 1: its key (the variable OMP reads) must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// A key made only of letters, digits and underscores, which a shell takes as a variable
-			// name: it would become the entry's name in every line about it, so it is refused for its
-			// lowercase letters.
 			name: "provider_keys with a name-shaped provider's key pasted where the variable goes",
 			body: minimalFile + "provider_keys: {GEMINI_API_KEY: GEMINI_API_KEY_TESTS, MadeUpProviderKey0123456789abcdefXYZ: OPENAI_API_KEY_TESTS}\n",
 			want: `provider_keys entry 2: its key (the variable OMP reads) must be an upper-case environment variable name (upper-case letters, digits, and underscores, not starting with a digit)`,
@@ -2274,8 +2019,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `provider_keys value for GEMINI_API_KEY names a file by a path that is not absolute; write file:/abs/path`,
 		},
 		{
-			// A made-up nkey seed pasted after `file:` where the path goes: the refusal is the
-			// whole text, so it holds none of it.
 			name: "provider_keys with a seed pasted where the file's path goes",
 			body: minimalFile + "provider_keys: {GEMINI_API_KEY: \"file:SUAMADEUPPASTEDSEEDSHAPE0123456789ABCDEFGHIJKLMNOPQRSTUV\"}\n",
 			want: `provider_keys value for GEMINI_API_KEY names a file by a path that is not absolute; write file:/abs/path`,
@@ -2402,15 +2145,11 @@ func TestLoadRefuses(t *testing.T) {
 			want: `runtime.tmux.pane_env entry 1: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// A credential pasted where a variable name goes, a made-up one: the refusal names the
-			// entry by its position and quotes none of it.
 			name: "runtime.tmux.pane_env with a credential pasted as a variable",
 			body: minimalFile + "runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan, \"madeUp-pane-credential-0123456789\": x}}}\n",
 			want: `runtime.tmux.pane_env entry 2: its key must be an environment variable name (letters, digits, and underscores, not starting with a digit)`,
 		},
 		{
-			// A value on tmux's command line is visible to every process on the host; a secret
-			// reaches a pane as a file.
 			name: "runtime.tmux.pane_env naming a credential",
 			body: minimalFile + "runtime: {tmux: {pane_env: {LEDGER_TOKEN: hunter2}}}\n",
 			want: "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line",
@@ -2431,14 +2170,11 @@ func TestLoadRefuses(t *testing.T) {
 			want: "runtime.tmux.pane_env entry 1: its value must be a string",
 		},
 		{
-			// A credential made only of letters, digits and underscores passes the name rule; with
-			// a null value the refusal names the entry by position and quotes none of it.
 			name: "runtime.tmux.pane_env with a token-shaped name and a null value",
 			body: minimalFile + "runtime: {tmux: {pane_env: {ELAN_HOME: /opt/elan, madeUp_pane_credential_0123456789: null}}}\n",
 			want: "runtime.tmux.pane_env entry 2: its value must be a string",
 		},
 		{
-			// PI_CONFIG_FILES separates its overlays with `:`, so it could not name this path.
 			name: "runtime.tmux.pi_config_files naming a path holding the separator",
 			body: minimalFile + "runtime: {tmux: {pi_config_files: [/etc/legion/a.yml, /etc/legion:operator/overlay.yml]}}\n",
 			want: "runtime.tmux.pi_config_files entry 2 holds `:`, which separates the overlays PI_CONFIG_FILES names",
@@ -2475,7 +2211,6 @@ func TestLoadRefuses(t *testing.T) {
 			want: `hooks[1].name is "stuck", which hooks[0] already carries: a hook is named once, and its name is what every prompt it publishes carries`,
 		},
 		{
-			// A name of the role grammar has a name's shape too (nameShape), so it is named.
 			name: "two hooks of one name of the role grammar",
 			body: aHook("{name: work-back, on: work_back, every: 1, roles: [tester], prompt: Words.}, " +
 				"{name: work-back, on: work_back, every: 2, roles: [reviewer], prompt: More words.}"),
@@ -2609,10 +2344,6 @@ func TestLoadRefuses(t *testing.T) {
 	}
 }
 
-// A file that sets `roles` is refused whatever its value, a role, no role or null among them, with
-// a refusal that names the setting and the two places a role comes from instead: a plan_role block
-// of an issue's plan and a repository's role file under .legion/roles. The same file without the
-// key loads, `role_types` beside it included, so the refusal is of `roles` alone.
 func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{
@@ -2637,9 +2368,6 @@ func TestLoadRefusesTheRolesSettingNamingWhatReplacesIt(t *testing.T) {
 	}
 }
 
-// A hook may not name the architect among its roles, beside a role it may name. The refusal is a
-// hookRoleRefusal: the key that names the role, the first hook's `roles`, and the role it names,
-// the architect, read as values rather than as the words of its sentence.
 func TestLoadRefusesAHookNamingTheArchitect(t *testing.T) {
 	t.Parallel()
 	_, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, roles: [tester, architect], prompt: Words.}")), noEnv)
@@ -2672,9 +2400,6 @@ func TestLoadReadsPostgresDSNFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// A postgres_dsn whose made-up password leaves part of itself after pgx's user part (a password
-// holding an unencoded "@", one holding an "@" and then a "/", or a "/" after digits) is refused by
-// the key it came from, the file's or LEGION_POSTGRES_DSN, and no part of the password is printed.
 func TestLoadRefusesAPostgresDSNWhosePasswordSpills(t *testing.T) {
 	const fileDSN = "postgres_dsn: postgres://legion@127.0.0.1:5432/legion\n"
 	for name, tc := range map[string]struct{ dsn, spilled string }{
@@ -2727,8 +2452,6 @@ func TestLoadReadsAdmissionCapFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// A rate of 0 turns the pacing off, so it is the one wake pacing value the loader takes at zero:
-// the burst is how many wakes may leave at once, and a burst of none would release nothing.
 func TestLoadAcceptsAWakeRateOfZero(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"worker_wakes_per_minute: 0\n"), noEnv)
 	if err != nil {
@@ -2739,9 +2462,6 @@ func TestLoadAcceptsAWakeRateOfZero(t *testing.T) {
 	}
 }
 
-// Every refused wake pacing value names its own key, which is what an operator reading
-// `legion config check` needs: which of the two the daemon would not take. The assertion
-// is on the key's name rather than the sentence, so rewording a refusal is no test change.
 func TestLoadRefusesAWakePacingValueNamingItsKey(t *testing.T) {
 	for _, tc := range []struct{ name, line, key string }{
 		{"a rate below zero", "worker_wakes_per_minute: -1", "worker_wakes_per_minute"},
@@ -2782,31 +2502,18 @@ func TestLoadReadsRuntimeAsItsDiscriminator(t *testing.T) {
 	}
 }
 
-// Each top-level key of the earlier schema (38 keys, nats_daemon_nkey_seed_file among them since
-// #1494) plus the new postgres_dsn, the wake pacing's two keys, the daemon's Dispatch broker's
-// two and nats_daemon_service_token_file, and the class it is in, but for the keys minimalFile
-// loads (TestLoadMinimalFileAppliesDefaults) and the refusals TestLoadRefuses holds word for word.
-// No shipped key may fall through to the typo refusal, and none is accepted without being
-// modelled, but for a warned key, which is accepted, read for nothing, and answered with a warning
-// rather than a refusal.
 func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	const (
-		modelled = "modelled"
-		tossed   = "tossed"
-		// warned is a key the loader accepts and ignores, keeping its warning (config.warnedKeys).
-		warned = "warned"
-		// kubernetesOnly is a modelled key the tmux file this test loads refuses by name.
+		modelled       = "modelled"
+		tossed         = "tossed"
+		warned         = "warned"
 		kubernetesOnly = "kubernetes-only"
 	)
 	for _, tc := range []struct {
-		key   string
-		line  string
-		class string
-		// want is the refusal, or a warned key's warning; a warned row with none holds only the
-		// one warning that names its key.
-		want string
-		// wantPrefix, where set, replaces want: the refusal must start with it, and the reason that
-		// follows is the message's own wording.
+		key        string
+		line       string
+		class      string
+		want       string
 		wantPrefix string
 	}{
 		{key: "port", line: "port: 13370", class: modelled},
@@ -2852,7 +2559,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "worker_silence_minutes", line: "worker_silence_minutes: 45", class: modelled},
 		{key: "worker_background_hours", line: "worker_background_hours: 6", class: modelled},
-		// The row holds the one warning for the key; its words are warnedKeys' own.
 		{key: "max_fix_attempts", line: "max_fix_attempts: 3", class: warned},
 		{key: "review_round_cap", line: "review_round_cap: 3", class: warned},
 		{
@@ -2925,10 +2631,6 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 	}
 }
 
-// A file carrying max_fix_attempts loads, and every other key of it loads with it: the warned key
-// is read for nothing, so nothing it says and nothing beside it changes. A value of any shape
-// passes, since no value is read. The keys that genuinely no longer exist stay refusals
-// (TestLoadClassifiesEveryShippedKey's tossed class), which is what keeps the two kinds apart.
 func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	for _, line := range []string{"max_fix_attempts: 3", "max_fix_attempts: nonsense", "max_fix_attempts: null"} {
 		t.Run(line, func(t *testing.T) {
@@ -2955,13 +2657,6 @@ func TestAWarnedKeyLoadsWithEveryOtherValueIntact(t *testing.T) {
 	}
 }
 
-// advertise_host is the host of every pod's `--connect tcp://<host>:<port>`, which the shim reads as
-// a URL (shim.ParseAddress, internal/shim/config.go) and refuses with anything beyond a host and a
-// port, and the daemon adds the port itself (shimAddress, internal/daemon/daemon_supervision.go).
-// So the loader refuses, by its exact message, every value that is not an IP address or a DNS name:
-// under runtime: kubernetes, the one runtime that reads advertise_host, so no other refusal can
-// stand in for this one, rather than `legion config check` passing a file no pod boots on. The
-// refusal quotes no value: a URL with a made-up user name and password pasted there is a row.
 func TestAdvertiseHostMustBeABareHost(t *testing.T) {
 	const refused = "advertise_host must be an IP address or a DNS name, with no scheme, port, path or brackets: the daemon adds worker_stream_port itself"
 	for _, tc := range []struct{ name, yaml, want string }{
@@ -2980,8 +2675,6 @@ func TestAdvertiseHostMustBeABareHost(t *testing.T) {
 		{"a URL with a made-up user name and password", `"http://madeUpHostUser0123:` + `madeUpHostPassword0123@legion-daemon.legion.svc"`, refused},
 		{"a dotted capital I", "nas.\u0130nternal.example", `advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
 		{"a Kelvin sign", "\u212Aube.example", `advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
-		// A non-ASCII host behind a made-up user name and password: refused before the shape check,
-		// and named by the key alone.
 		{"a non-ASCII URL with userinfo", `"https://madeUpAsciiUser0123:` + `madeUpAsciiPassword0123@dash.ex` + "\u00e4" + `mple"`,
 			`advertise_host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII`},
 		{"blank", `""`, "advertise_host must not be empty"},
@@ -2995,8 +2688,6 @@ func TestAdvertiseHostMustBeABareHost(t *testing.T) {
 	}
 }
 
-// A bare host name and a bare IP address, IPv6 included, both pass under runtime: kubernetes, the
-// one runtime that reads advertise_host.
 func TestAdvertiseHostAcceptsABareHostOrIPAddress(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"a DNS name", "legion-daemon.legion.svc"},
@@ -3029,11 +2720,6 @@ func TestLoadNamesAFileItCannotRead(t *testing.T) {
 	}
 }
 
-// `capabilities.decided` records the operator's decision on a deployment capability, by name, with
-// the reason the daemon's report then shows in the gap's place (capabilities.Deployment). A name
-// the daemon does not measure from its deployment is refused naming the ones it does, and a blank
-// reason is refused: it would record nothing. Nothing is refused for being decided while present —
-// the report calls such a decision moot.
 func TestLoadReadsCapabilityDecisions(t *testing.T) {
 	t.Run("every decidable name, with its reason", func(t *testing.T) {
 		cfg, err := Load(writeConfigFile(t, minimalFile+`capabilities:
@@ -3087,17 +2773,6 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 	}
 }
 
-// An unknown key whose name has no key's shape (keyShape: the configuration's grammar, with no run
-// of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and
-// digits) is named by its line alone, wherever it stands, so a credential pasted where a key goes
-// prints nowhere: at the root, under a described mapping, under a project, under
-// capabilities.decided, in a controller configuration, as a project's key, and as an entry of the
-// lists keyed by a role, a pod or an
-// experiment. The keys are made-up tokens in four shapes: one holding "-", longer than the 32
-// characters an experiment's name takes, one holding upper-case letters, a lower-case hex token of
-// 40 digits, and a lower-case base36 token of 34 characters with no run of hex digits; the last
-// two fit the grammar. A key of the grammar is still named as written, and so is a short token of
-// the grammar's letters (`abc_0123456`), the stated residual.
 func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 	load := func(path string) error { _, err := Load(path, noEnv); return err }
 	validate := func(path string) error { _, err := LoadForValidation(path, noEnv); return err }
@@ -3137,9 +2812,6 @@ func TestAnUnknownKeyOfNoKeyShapeIsNamedByItsLine(t *testing.T) {
 	}
 }
 
-// A legion.yaml, a controller.yaml and a pod file that yaml.v3 cannot decode are refused in fixed
-// words (yamlerr.Reason), never in yaml.v3's: a value written after a "*", here a made-up
-// password, is an anchor yaml.v3's own error names.
 func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 	const credential = "madeUpYamlPassword0123"
 	for name, tc := range map[string]struct {

@@ -15,40 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// CompletionRunner is the workflow core's runner (Runner), which decides what a phase worker's
-// completion advances: Apply applies it, and ApplyJudged applies it under a judge of what its step
-// emits (corerun.Runner.ApplyJudged).
 type CompletionRunner interface {
 	Apply(ctx context.Context, subject, key string, e composed.WorkflowEvent) (corerun.Result[composed.WorkflowEffect], error)
 	ApplyJudged(ctx context.Context, subject, key string, e composed.WorkflowEvent,
 		keeps func(effects []composed.WorkflowEffect) bool) (corerun.Result[composed.WorkflowEffect], error)
 }
 
-// Completion is the handler a completion is applied through: the runner's apply of the core's
-// report of it (ReportOf) under key, its event key, carrying the moment the route received it
-// (intake.HandoffComplete.Received) as its source time. The completion route and every test that
-// applies a completion run it inside the fact's own transaction (intake.ApplyFact), which holds the
-// fact lock every writer of the workflow's tables takes, ahead of the other handlers, admission's
-// among them, which read the move it makes.
 func Completion(runner CompletionRunner, key string) intake.Handler {
 	return completion{runner: runner, key: key}
 }
 
-// Judge is Completion that keeps only a refusal: the runner applies it under a judge
-// (CompletionRunner.ApplyJudged) that keeps a step whose answer is a refusal (AnswerOf), so a
-// refusal is applied, saved, carried and answered as Completion's is, its key spent or left unspent
-// as the step says. A completion the
-// step takes is not applied: the handler answers ErrTakes, which fails the fact's transaction, so
-// the fact's processed mark and every other handler's write roll back with it, nothing is saved and
-// no key is spent. The completion route judges a completion that carries a handoff record this way
-// before it writes that record to Dispatch, then applies it with the record through Completion under
-// the same key. The core judges a completion from nothing of its record: it reads the record's id,
-// version and session only once it takes the completion.
 func Judge(runner CompletionRunner, key string) intake.Handler {
 	return completion{runner: runner, key: key, judge: true}
 }
 
-// ErrTakes is Judge's answer for a completion the workflow core takes.
 var ErrTakes = errors.New("the workflow core takes this completion; its judgment applied nothing")
 
 type completion struct {
@@ -79,14 +59,10 @@ func (c completion) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (inta
 	return CompletionResult(result, f), nil
 }
 
-// refuses says whether effects, what a step of a report emitted, answer a refusal (AnswerOf).
 func refuses(effects []composed.WorkflowEffect) bool {
 	return AnswerOf(corerun.Result[composed.WorkflowEffect]{Effects: effects}).Refusal != nil
 }
 
-// SpentOnRefusal says, in tx, whether the workflow core spent key, the event key of a completion of
-// issue, on its refusal of that completion: the result it stored under key answers a refusal. It is
-// false where the core stored a take under key, and where it stored nothing there.
 func SpentOnRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (bool, error) {
 	var stored []byte
 	err := tx.QueryRow(ctx, `select effects from core_events where core = $1 and subject = $2 and key = $3`, Name, issue, key).Scan(&stored)
@@ -103,19 +79,8 @@ func SpentOnRefusal(ctx context.Context, tx pgx.Tx, issue, key string) (bool, er
 	return refuses(effects), nil
 }
 
-// AlreadyRecordedCode is the code of a completion the workflow core holds as recorded already: its
-// key spent by an earlier apply (Answer.Recorded), or a merger's completion sent again that the
-// merger's receipt says the core took, which the step refuses with this code itself, unspent. The
-// completion route answers either in its own words.
 const AlreadyRecordedCode = "HANDOFF_ALREADY_RECORDED"
 
-// CompletionResult is the intake result of result, the runner's apply of f. A completion already
-// recorded, its key spent before, is a 409 AlreadyRecordedCode refusal, since intake.ApplyHandlers
-// carries a handler's refusal and no handler's Duplicate. A refusal of the step is answered with its
-// status, code and words, and leaves the fact's key unmarked where the runner left its own unspent,
-// so the same completion is judged again. A taken completion names each role whose task on f's task
-// it owes, in the order the core owes them (intake.Result.Started): the next workers the completion
-// started, one where the core owes one.
 func CompletionResult(result corerun.Result[composed.WorkflowEffect], f intake.HandoffComplete) intake.Result {
 	answer := AnswerOf(result)
 	if answer.Recorded {

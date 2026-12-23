@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rollForwardWithoutPlan runs the step-record ways back, then models the issue-plan way back's
-// loss of key's plan and its step-row stamps at that historical schema boundary. That way back
-// also clears task-stopped and children reasons and removes the outbox rows the older release
-// cannot read. The real roll forward then supplies the default plan before the next boot.
 func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	rollBackStepRecords(t, pool)
@@ -32,8 +28,6 @@ func rollForwardWithoutPlan(t *testing.T, pool *pgxpool.Pool, key string) {
 	rollForwardStepRecords(t, pool)
 }
 
-// stepRunsOf is each run of key in step_starts, `<task> <kind> <place> <starts> <run>`, by its place
-// and its count.
 func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select task || ' ' || kind || ' ' || place || ' ' || starts || ' ' || run
@@ -56,16 +50,6 @@ func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 	return runs
 }
 
-// A run whose place no step of the walk of its run holds ends at the next settle of its issue,
-// stopped, and the daemon logs why. The way back of a rollback dropped the plan rows of task a
-// while the implementer ran task a's step 1, so after the roll forward the issue walks today's
-// line, where no step is task a's: no start and no end of that line names the place, and the
-// settle, which reads every open run of the issue a fact touched, is where it ends. Its end is the
-// record its start wrote, ended, under the id of that start, and it names the session and the
-// model of the daemon's read of the implementer at that end, as every end of a run does. The runs
-// of today's line go on as any run does: the boot opens implementing's, the move to testing ends
-// it and starts testing's, which stays open. The control is the same issue with its plan rows
-// kept: task a's step 1 ends passed with the move, naming the same read, and nothing is logged.
 func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	t.Parallel()
 	for _, dropped := range []bool{true, false} {

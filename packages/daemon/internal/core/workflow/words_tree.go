@@ -57,10 +57,6 @@ func childCycleSentences(open []OpenChild) string {
 	return sentences.String()
 }
 
-// heldCause is what the start a wait holds was for: the reason of the notice the move would have
-// told of the step it ended (replaced: a move back's "moved back to … by the …: …"), as main's
-// engine read it first (awaiting_children.go heldCause, replaced.Reason); else the review that
-// moved the task, or else the completion of the step it left.
 func heldCause(from Phase, ended string, movedBack bool, replaced string) string {
 	switch {
 	case replaced != "":
@@ -77,7 +73,6 @@ func childrenWaitReason(parent, cause string, open []OpenChild) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", cause, parent, openChildNames(open))
 }
 
-// startNamed uses the role to distinguish starts of plan steps that share phase step.
 func startNamed(t Task, place int64) string {
 	step := t.Line[place-1]
 	if step.Phase == StepPhase && step.Role != "" {
@@ -91,7 +86,7 @@ func awaitingChildrenWords(parent string, t Task, cause string, open []OpenChild
 		parent, startNamed(t, t.At), cause, parent, openChildNames(open)) + childCycleSentences(open)
 	back := ""
 	if place := childrenReturnPlace(t); place != t.At {
-		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)", startNamed(t, place))
+		back = fmt.Sprintf(", as %s unless its pull request merged meanwhile", startNamed(t, place))
 	}
 	return words + fmt.Sprintf(" The wait ends when no child under %[1]s is open: each one released and run until it leaves the workflow, closed, moved to icebox, or moved out from under %[1]s to an issue outside its tree or to no parent."+
 		" Then %[1]s goes back to the start it held by itself%[4]s, on a task that names each child that merged during the wait; the return asks for no forward merge, and each testing round of %[1]s runs on its head merged with the tip of the pull request's base branch."+

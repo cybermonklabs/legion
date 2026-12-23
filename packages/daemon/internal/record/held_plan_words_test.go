@@ -21,8 +21,6 @@ func planHoldFacts(trees []string) LineFacts {
 	return facts
 }
 
-// heldFactsOf is the facts the ladder reads over issues, built as HeldList and Waiting build
-// them: the records by key, the live roots and the chain over the records the read leaves out.
 func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 	byKey := make(map[string]Issue, len(issues))
 	for _, issue := range issues {
@@ -32,6 +30,7 @@ func heldFactsOf(issues []Issue, facts LineFacts) HeldFacts {
 }
 
 func TestTheHeldListNamesTheChildrenOfANativeWait(t *testing.T) {
+	t.Parallel()
 	const parent, child, done = "LEGION-30", "LEGION-31", "LEGION-32"
 	waiting := linePartIssue(parent, parent, "in_progress", phase.AwaitingChildren, parent)
 	active := linePartIssue(child, parent, "in_progress", phase.Implementing, child)
@@ -50,12 +49,8 @@ func TestTheHeldListNamesTheChildrenOfANativeWait(t *testing.T) {
 	}
 }
 
-// A merged issue whose close waits stands in verifying, a phase no role works that keeps no slot,
-// so the ladder reads its own word for it (close_waits) and names nobody, not at_work, whose
-// sentence that the issue's workers run is false of it. The control is an issue in merging, which
-// keeps no slot and is not held either and so reads at_work. Both stand in trees whose gates are
-// open and whose lifecycles the workflow holds, so no word above answers first.
 func TestAnIssueInVerifyingReadsCloseWaitsNotAtWork(t *testing.T) {
+	t.Parallel()
 	verifying := linePartIssue("LEGION-85", "LEGION-85", "testing", phase.Verifying, "LEGION-85")
 	merging := linePartIssue("LEGION-86", "LEGION-86", "needs_review", phase.Merging, "LEGION-86")
 	issues := []Issue{verifying, merging}

@@ -41,12 +41,10 @@ func walkTargetToAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 	}
 }
 
-// subArchitect is the claim of the architect of key, a sub-architect of LEGION-208's tree.
 func subArchitect(t *testing.T, key string) claim.Token {
 	return claim.Token(treeRoleToken(t, key, claim.RoleArchitect))
 }
 
-// openStepOf is the run of the step key stands in, as a route reads it (record.Store.OpenStep).
 func openStepOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.StepEntry {
 	t.Helper()
 	var entry record.StepEntry
@@ -62,8 +60,6 @@ func openStepOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) re
 	return entry
 }
 
-// personsTodoOnChild is a person's todo on key, a child of parent, in Dispatch: it re-enters a
-// recorded child at its next generation (ReenterChild).
 func personsTodoOnChild(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent string) {
 	t.Helper()
 	todo := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.updated", Status: "todo",
@@ -89,24 +85,12 @@ var architectsRequests = []architectsRequest{
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 }
 
-// requestWindow is what commits between an architect's route's read and its fact (between; nil
-// for the control), and the refusal the fact then answers (want), from the record read before the
-// fact, the record after it and the run of a step that stands after it.
 type requestWindow struct {
 	name    string
 	between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
 	want    func(read, now record.Issue, nowEntry record.StepEntry, fact intake.Fact) *intake.Refusal
 }
 
-// The sign-off and backward-move routes read the record before the fact lock to judge the
-// requester and identify the issue's generation and the run of the accepting step.
-// Between the route read and its fact, an adoption can take the sub-architect's own issue out of
-// the tree, a person can move it under a sibling's sub-architect or re-enter it at its next
-// generation, and a move back can send the work back so that accepting starts again. The fact
-// judges each again on the record it reads (Engine.Apply) and refuses, unspent, with nothing moved:
-// ISSUE_OUTSIDE_TREE, ISSUE_NOT_OWNED, the request's own STALE_GENERATION, and for accepting its
-// STALE_ENTRY. Each control is the same request with no change between the read and the fact, and
-// it moves the issue.
 func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, request := range architectsRequests {
@@ -171,9 +155,6 @@ func TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	}
 }
 
-// staleGenerationOf returns the expected refusal for an architect's request read at an earlier
-// issue generation. It uses StaleGeneration for other requests and the workflow core's unspent
-// refusal for a backward move.
 func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {
 	move, ok := fact.(intake.BackwardMove)
 	if !ok {
@@ -184,9 +165,6 @@ func staleGenerationOf(fact intake.Fact, now uint64) *intake.Refusal {
 		move.Generation, move.Issue, move.Issue, now)}
 }
 
-// staleEntryOf is the refusal of fact, an architect's request about accepting its route read at an
-// earlier run of accepting than now: the request's own (intake.EnteredRequest's StaleEntry), and
-// for the move back the workflow core's, in the same words.
 func staleEntryOf(fact intake.Fact, now record.StepEntry) *intake.Refusal {
 	move, ok := fact.(intake.BackwardMove)
 	if !ok {

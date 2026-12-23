@@ -48,25 +48,12 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
-		// A pair a task of an earlier release kept of its `decisions` step names a document no step
-		// of this release records, so the rewrite names no approval, as the record's read of the pair
-		// leaves it (record.Store.UnclaimedKept).
 		// kept for one release: design-gate-rows
 		if stays.Step != "" && !stays.Step.Valid() {
 			stays.KeptApproval = record.KeptApproval{}
 		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
-				// The row this mark named is not this delivery's any more, and only these take a
-				// row a delivery holds: a newer decision on the same reference replaced it, an
-				// earlier send released it to the tree its issue moved to, or that tree's start or
-				// catch-up claimed or told it once its issue left (this delivery's hold is void
-				// there). Either way something else answers the person, and this task names it no
-				// longer. What keeps the claim store's put-back (putBackARetakenConfirmation) to
-				// its one case is that write's own reading — it puts a row back only where this
-				// claim's confirmation told it and the machine is taking that confirmation back —
-				// and not this narrowing, which runs at a send and so never at all for a task the
-				// root cannot hear yet.
 				continue
 			}
 			issue, err := w.records.Issue(ctx, tx, mark.Issue)
@@ -84,9 +71,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		decided, stays = workflow.KeptDecisionsTask(gates, w.gatedSteps, c.Tree, stays)
-		// The told standing alone withholds the kept approval from this send, and nothing has ended
-		// its row, so this delivery lets go of it: held on, the confirmation would delete a row
-		// whose approval the task sent did not name.
 		if workflow.KeptApprovalWithheld(gates, w.gatedSteps, c.Tree, named.KeptApproval) {
 			if err := w.records.ReleaseHeldApproval(ctx, tx, c.Token, d.ID, c.Tree, named.KeptApproval); err != nil {
 				return err
@@ -125,9 +109,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	if task == "" {
 		return "", nil, nil, nil
 	}
-	// A task that names no decision now carries no kept record, which would have this delivery
-	// hold what it no longer says: the write above forgot or released each row the task named and
-	// this send dropped, but for the row of a kept approval that no longer stands.
 	var kept []byte
 	if len(stays.Decisions) > 0 || stays.Approved != 0 {
 		var err error
@@ -142,10 +123,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 	return task, kept, news, nil
 }
 
-// narrowedNews is the narrowed text of d, a root architect's held task (rootTask), with the news
-// d carries rendered after it: the news's own text (record.DeliveryNews.Task) becomes task, and the
-// one render every task of news goes through (designNews) renders the two again, so the news it
-// answers is exactly what the text it answers names. A task that carries no news is task alone.
 func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d supervise.Delivery, task string) (string, []byte, error) {
 	if len(d.News) == 0 {
 		return task, nil, nil
@@ -163,13 +140,6 @@ func (w *workflowRuntime) narrowedNews(ctx context.Context, c supervise.Claim, d
 	return w.designNews(ctx, c, narrowed)
 }
 
-// resumeTaskNow is the resume task delivery d carries the wait of (supervise.Delivery.Resume),
-// written from the record as it stands now: the root's gates and its ask mirror rows, read in one
-// transaction, rendered by the one rule (workflow.ResumeAwaitedRootTask), which asks of every
-// review it names, a changes request or an approval, whether it is still the person's word
-// (workflow.SupersedingApproval), and of every approval request whether the gate's approval
-// answered it. A read that fails returns its error, as the kept-decisions answer above does: the
-// machine sends nothing then, and the next trigger asks again.
 func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, error) {
 	var waiting record.Awaiting
 	if err := json.Unmarshal(d.Resume, &waiting); err != nil {
@@ -186,8 +156,6 @@ func (w *workflowRuntime) resumeTaskNow(ctx context.Context, c supervise.Claim, 
 	return task, nil
 }
 
-// resumeJSON encodes the wait a resume start answers for the delivery to carry and the claim
-// store to persist (supervise.Delivery.Resume). A start that is no resume carries nothing.
 func resumeJSON(waiting *record.Awaiting) ([]byte, error) {
 	if waiting == nil {
 		return nil, nil

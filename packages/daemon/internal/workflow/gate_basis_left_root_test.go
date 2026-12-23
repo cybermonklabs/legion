@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root that leaves the workflow ends its pending wait. A late approval or its seed read
-// must not open the step, post a message or tell the root's architect. A pending row left
-// by an earlier writer must also end without opening.
 func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	approved := dispatch.Approval{IssueKey: basisAncestor, State: "approved", LatestVersion: 4, Version: new(4), At: basisApprovedAt.Add(24 * time.Hour),
@@ -71,15 +68,6 @@ func TestAPendingBasisOpensNothingOnARootThatLeftTheWorkflow(t *testing.T) {
 	}
 }
 
-// A step still waiting on an ancestor's request on a root out of the workflow, as a release that
-// does not end such waits at a root's leave leaves it (a rollback, then this release again), ends
-// with nobody told when the pending-basis seed that request's close queues reads it closed with no
-// approval, as the person's approval opens nothing there (dispatch://INFRA-3320, R3 and R8): the
-// root's tree runs nothing, so neither architect has a step to hear of. The root is moved to the
-// backlog in the store, with no leave of this release, and the ancestor's close withdraws the
-// request: the step stays closed, registered on the root's own document with no basis and resting
-// on nothing, and beside the seed the close queues no basis-ended notice, no message and no other
-// row.
 func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := registeredPending(t)
@@ -104,13 +92,6 @@ func TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestClo
 	}
 }
 
-// A registration that carries a basis on a root that has left the workflow takes no basis
-// (dispatch://INFRA-3320, R3 and R8): the root's architect can still be in the turn the leave
-// suspends, and its register_gate on an ancestor's approval, pending or standing, then lands after
-// the leave. The step is written as a registration with no basis writes it: registered on the
-// root's own document, closed, with no basis and resting on nothing. Nobody is told anything of a
-// basis: the root's issue gets no message, the root's architect no design-approved notice, and no
-// pending-basis seed is queued.
 func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

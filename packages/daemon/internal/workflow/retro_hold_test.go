@@ -14,14 +14,11 @@ import (
 
 const heldParentChild = "LEGION-209"
 
-// approveReview settles LEGION-208's review round as approved (approvesReviewOf).
 func approveReview(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	approvesReviewOf(t, pool, engine, "LEGION-208")
 }
 
-// retroStarts is the count of starts of the latest run step_starts holds for the retro of key,
-// and how many runs of the retro it holds, whatever task they are kept under: one row for each run.
 func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, rows int) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `select coalesce(max(starts), 0), count(*) from step_starts where issue = $1 and kind = 'retro'`, key).Scan(&starts, &rows); err != nil {
@@ -30,7 +27,6 @@ func retroStarts(t *testing.T, pool *pgxpool.Pool, key string) (starts int64, ro
 	return starts, rows
 }
 
-// startsIn is the starts of role key's outbox holds of phase p.
 func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p phase.Phase) []record.SuperviseRequest {
 	t.Helper()
 	var in []record.SuperviseRequest
@@ -42,9 +38,6 @@ func startsIn(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, p p
 	return in
 }
 
-// A merger's move back out of merging into the retro starts the retro at once while a child of
-// the parent still works: no hold and no wait on the children stands before a retro. The child
-// stays beneath its parent; the move does not end it.
 func TestAMergerMovesItsTaskBackToRetroWhileAChildIsOpen(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

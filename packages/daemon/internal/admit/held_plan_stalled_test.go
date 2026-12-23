@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The hold an owner's plan makes silences no tree (silencedTree): a task that was stopped
-// (task_stopped) stands on an issue that has had its start and stands in held, which the rule
-// reads as stopped before it reads any word (lineHolds.waitsByDesign, its last clause). So a quiet
-// tree of it is told.
-//
-// The control is a tree whose root waits on a person, with a child at admitted that the same
-// Dispatch blocker shape holds: every issue of it waits by design, so it is silent, and a pass
-// that names the stopped task's tree is a pass that still leaves a waiting tree alone.
 func TestAHoldOfAPlanIsNoWaitByDesign(t *testing.T) {
 	t.Parallel()
 	bound := deploymentBound(t, "")

@@ -11,18 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A move into the merge over a pull request GitHub already merged as the issue's own takes that
-// merge through the engine's move also where the step emits, before the take, a carrier that runs
-// the apply's queued starts: here the ancestry read the core asks of a passed task (finishAttested,
-// at the head of the merge's gate), whose carrier is not early and so runs the queued starts first
-// (Core.Carry). Save leaves the move into the merge to the take (save.go's deferMove); the take
-// finds that move still left to it, so no merger starts, the merge step's record is written whole
-// once, and the task stands at its merge.
-//
-// The fault it catches is the queued starts writing every move Save left (runStarts), the take's
-// move among them, before the take's carrier claims it: the take then finds no move left and the
-// apply fails ("the step moved the task into its merge place in no move Save left", Core.takeMerge).
-// TestAMergeAlreadyMadeIsTakenAtTheMoveIntoMerging is the same step with the take alone.
 func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)
@@ -52,10 +40,6 @@ func TestAMergeAlreadyMadeIsTakenBehindACarrierThatRunsTheQueuedStarts(t *testin
 	}
 }
 
-// A move into verifying that no take of a merge claims fails the apply, naming the task and its
-// place: runStarts leaves such a move for the take's claim, so where no take claims it the move is
-// written by no one, and the apply must not commit as though it were. The step here moves the task
-// from the owner's acceptance into its merge, verifying, and emits no take_merge.
 func TestAMoveIntoVerifyingNoTakeClaimsFailsTheApply(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)

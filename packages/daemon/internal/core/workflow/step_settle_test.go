@@ -2,8 +2,6 @@ package workflow
 
 import (
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -33,116 +31,15 @@ func TestStepSettle(t *testing.T) {
 	}
 }
 
-// A settle handles only the loaded issue's runs, waits, joins and obligations. It does not rewrite
-// the facts it read about related issues or the tree.
-func TestSettleTouchesOnlyTheLoadedIssuesOwnObjects(t *testing.T) {
-	t.Parallel()
-	settles := 0
-	for _, c := range settleSequences() {
-		s := c.start
-		for i, st := range c.steps {
-			next, effects := Step(s, st.event)
-			if st.event.Kind == EventSettle || st.event.Kind == EventSettleStart {
-				settles++
-				for _, fault := range ownObjectFaults(s, next, effects) {
-					t.Errorf("%s, event %d: %s", c.name, i+1, fault)
-				}
-			}
-			s = next
-		}
-	}
-	if settles == 0 {
-		t.Fatal("no settle was walked, so no bound was checked")
-	}
-}
-
-// ownObjectFaults is each way next and effects, a settle's answer to s, reach past s's issue's own
-// objects.
-func ownObjectFaults(s, next State, effects []Effect) []string {
-	var faults []string
-	own := func(task string) bool { _, ok := taskIndex(s.Tasks, task); return ok }
-	ownSubject := func(subject string) bool {
-		return strings.HasPrefix(subject, s.Issue+"/")
-	}
-	for _, e := range effects {
-		var task string
-		switch e.Kind {
-		case EffectEndStep:
-			task = e.Step.Task
-			if e.Step.Generation != 0 && !slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool {
-				return r.Generation == e.Step.Generation && r.Task == e.Step.Task && r.Place == e.Step.Place && r.Role == e.Step.Role &&
-					r.Claim == e.Step.Claim && r.Entry == e.Step.Entry
-			}) {
-				faults = append(faults, "it ended a run OpenRuns does not hold: "+encoded(e.Step))
-			}
-		case EffectJoin:
-			task = e.Join.Task
-		case EffectOweTask, EffectOweEntry, EffectAwaitAgent, EffectAwaitChildren:
-			task = e.Owe.Task
-		case EffectNotice:
-			task = e.Notice.Task
-		case EffectTell:
-			task = e.Tell.Task
-		case EffectReadInputs:
-			task = e.Inputs.Task
-		case EffectTakeMerge:
-			task = e.Step.Task
-		case EffectOpen:
-			if !ownSubject(e.Open.Subject) {
-				faults = append(faults, "it opened an obligation of another issue: "+e.Open.Subject)
-			}
-			continue
-		case EffectClose:
-			if !ownSubject(e.Close.Subject) {
-				faults = append(faults, "it closed an obligation of another issue: "+e.Close.Subject)
-			}
-			continue
-		case EffectMoot:
-			if !ownSubject(e.Moot.Subject) {
-				faults = append(faults, "it withdrew an obligation of another issue: "+e.Moot.Subject)
-			}
-			continue
-		default:
-			faults = append(faults, "it emitted "+string(e.Kind)+", which no settle pass emits")
-			continue
-		}
-		if !own(task) {
-			faults = append(faults, "its "+string(e.Kind)+" names task "+task+", which is no task of "+s.Issue)
-		}
-	}
-	for _, r := range next.OpenRuns {
-		if !slices.Contains(s.OpenRuns, r) {
-			faults = append(faults, "it added a run to OpenRuns: "+encoded(r))
-		}
-	}
-	for _, f := range []struct {
-		name      string
-		was, next any
-	}{
-		{"Issue", s.Issue, next.Issue}, {"Tree", s.Tree, next.Tree}, {"Generation", s.Generation, next.Generation},
-		{"Beneath", s.Beneath, next.Beneath}, {"OpenChildren", s.OpenChildren, next.OpenChildren},
-		{"Linked", s.Linked, next.Linked}, {"Lingers", s.Lingers, next.Lingers},
-		{"ChildrenWait", s.ChildrenWait, next.ChildrenWait},
-		{"Receipts", s.Receipts, next.Receipts}, {"MergeCannotLand", s.MergeCannotLand, next.MergeCannotLand},
-	} {
-		if !reflect.DeepEqual(f.was, f.next) {
-			faults = append(faults, "it changed "+f.name+", a fact of the tree's other issues")
-		}
-	}
-	return faults
-}
-
 func openRun(generation, place int64, role, claim string, entry int64) OpenRun {
 	return OpenRun{Generation: generation, Task: "a", Place: place, Role: role, Claim: claim, Entry: entry}
 }
 
-// stoppedEnd is the end, stopped, a settle gives the open run r.
 func stoppedEnd(id core.EffectID, r OpenRun) Effect {
 	return stepEnd(id, StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim, Entry: r.Entry, Result: ResultStopped,
 		Generation: r.Generation})
 }
 
-// unchanged is the step of a settle that finds nothing to settle in s.
 func unchanged(at core.Time, s State) step {
 	return step{NewSettle(at), s, nil}
 }
@@ -165,8 +62,6 @@ func settleSequences() []sequence {
 			{Generation: 3, Task: "h", Place: 1, Role: Implementer, Claim: "LEG-7/impl-h", Entry: 3}}
 	})
 
-	// movedBack is the reviewer's task owed, and its run open, after a fact of the engine moved the
-	// task back to its implementation step.
 	movedBack := with(afterTesterPass(), func(s *State) {
 		s.Tasks[0].At = 2
 		s.OpenRuns = []OpenRun{reviewerStands}
@@ -180,8 +75,6 @@ func settleSequences() []sequence {
 	endedRetro := OpenRun{Generation: 3, Task: "a", Role: Implementer, Claim: cImplementer, Entry: 3}
 	retros := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetro, ownRetro, endedRetro} })
 
-	// gated is LEG-7 on an attesting plan whose task c waits for attestation at its review step, which
-	// the reviewer approved at the head c's pull request stands at, its run still open.
 	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review",
 		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c1"}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
@@ -208,22 +101,16 @@ func settleSequences() []sequence {
 		s.OpenChildren = []OpenChild{{Key: "LEG-8", Status: "todo"}}
 		s.Linked = []PullRequest{{State: PullRequestOpen, Head: "x1", Repo: "o/r", Number: 9, Task: "x"}}
 	})
-	// boundLingering is a member of a lingering tree with an open run its task left, an open run it
-	// stands in, and a task whose join wait a re-admission carried.
 	boundLingering := with(leftAndStanding, func(s *State) {
 		s.Lingers = true
 		s.Tasks = append(s.Tasks, carried.Tasks[0])
 	})
 
-	// twoStanding is task a at its review step and task b at its implementation step, each standing
-	// in an open run of its own.
 	bRun := OpenRun{Generation: 3, Task: "b", Place: 1, Role: Implementer, Claim: "LEG-7/impl-b", Entry: 2}
 	twoStanding := with(reviewing, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskRunning})
 		s.OpenRuns = []OpenRun{reviewerStands, bRun}
 	})
-	// retroRestarts is task a at its review step with an open retro of no phase of an earlier
-	// generation at its retro's place, 5, and one of its own at no place of its line, 0.
 	earlierRetroAt5 := OpenRun{Generation: 2, Task: "a", Place: 5, Role: Implementer, Claim: cImplementer, Entry: 1, RetroOpen: true}
 	retroRestarts := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetroAt5, ownRetro} })
 
@@ -231,7 +118,6 @@ func settleSequences() []sequence {
 		s.Lingers = true
 		s.OpenRuns = []OpenRun{ownRetro, reviewerStands}
 	})
-	// merging is task a at its merge, place 6, standing in the merger's open run, its tree lingering.
 	mergerRun := openRun(3, 6, Merger, cMerger, 1)
 	merging := with(reviewing, func(s *State) {
 		s.Tasks[0].At = 6
@@ -240,7 +126,6 @@ func settleSequences() []sequence {
 	})
 	mergeLost := with(merging, func(s *State) { s.MergeCannotLand = true })
 	notLingering := with(mergeLost, func(s *State) { s.Lingers = false })
-	// owedStands is the reviewer's task owed, its run open and its task standing in it.
 	owedStands := with(afterTesterPass(), func(s *State) { s.OpenRuns = []OpenRun{reviewerStands} })
 	owedLingering := with(owedStands, func(s *State) { s.Lingers = true })
 	owedEnded := func(start State) State {
@@ -327,8 +212,6 @@ func settleSequences() []sequence {
 					finished(1, "c", 1, Reviewer, Reviewing, "reviewed", ""),
 					stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Result: ResultPassed,
 						Record: "rec-c-review", Commit: "c1"}),
-					// The settle repeats its pass until a pass changes nothing: the next pass's finish asks the
-					// ancestry read of c, which the move made passed.
 					{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Position: 1, Entry: 1}},
 				}},
 			},

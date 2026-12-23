@@ -158,7 +158,7 @@ func assertObsoleteHoldsPrecheck(t *testing.T, where string, got []obsoleteHolds
 }
 
 // The check before the upgrade (obsolete_holds_precheck.sql) counts each stop of
-// 20261223082430_obsolete_holds. Its rows name the migration's fifteen stops, each by the message
+// 20261223231252_obsolete_holds. Its rows name the migration's fifteen stops, each by the message
 // the migration raises, in the order the migration's text raises them; it reads in a read-only
 // transaction; and on the schema of the release before it counts 0 for each stop in an empty
 // store, and 1 for each on a fixture of one issue per stop beside five ordinary holds
@@ -221,7 +221,7 @@ func TestTheObsoleteHoldsPrecheckCountsEachStopOfItsMigration(t *testing.T) {
 }
 
 // A held task at a step place its plan holds no step at, within its count of steps (positions that
-// skip one), stops 20261223082430_obsolete_holds at its check of the task's place, naming the
+// skip one), stops 20261223231252_obsolete_holds at its check of the task's place, naming the
 // issue, and the check before the upgrade counts it there: LEGION-931, held at place 3 of steps 1,
 // 2 and 4. The control is LEGION-932, held at place 2 of the same steps, a place its plan holds:
 // the check counts it at no stop, and once LEGION-931 is cleared the migration releases it, its
@@ -269,7 +269,7 @@ func TestTheObsoleteHoldsMigrationStopsAtAStepPlaceItsPlanSkips(t *testing.T) {
 	}
 }
 
-// A held merge on the merger's open run gets the merger's start from 20261223082430_obsolete_holds,
+// A held merge on the merger's open run gets the merger's start from 20261223231252_obsolete_holds,
 // with an open step obligation for its entry, whatever the state of its pull request: LEGION-941's
 // merged, LEGION-942's open. The daemon's boot takes LEGION-941's merge (workflow's sweepMerged),
 // since a report of a merge the record already holds moves nothing (workflow's merged). Before,
@@ -322,7 +322,7 @@ select issue, 'acme/widgets', substr(issue, 8)::integer, 'legion/' || issue, '01
 }
 
 // A plan of two or more tasks at its issue's generation with no needs among them stops
-// 20261223082430_obsolete_holds, naming the issue, its generation, the plan's version and its
+// 20261223231252_obsolete_holds, naming the issue, its generation, the plan's version and its
 // tasks, and the check before the upgrade counts it: LEGION-951, at implementing, tasks a and b of
 // version 2. Intake takes no such plan, and a new generation copies none of which no one task takes
 // the merge (record.CanCarryPlan). The controls migrate once LEGION-951 is cleared:

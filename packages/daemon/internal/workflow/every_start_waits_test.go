@@ -14,38 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Every place a step starts waits when another task's running step holds its agent (Engine.start,
-// which hands the start to the workflow core, and the core's wait): in each row two tasks share agent k, x's step runs for k and the row's place
-// starts y's step of k, leaving one start of the row's role, the role of k's steps (x's), and y
-// waiting for k (plan_tasks.step_wait = 'agent' with its moment, no start counted and no step
-// record of it). A start names the claim of its role (record.SuperviseClaimNamed), and no step of
-// a row but k's is of the row's role, so the starts of that role are k's.
-//
-// Engine.start has five callers, and a row drives each:
-//   - Engine.startReady (tasks.go): a task's first start ("startReady");
-//   - Engine.transition (engine_transition.go): a transition to the next step ("transition"), a
-//     move back ("move back"), and the return from a review that requested changes ("requested
-//     changes");
-//   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
-//     ("restart");
-//   - Engine.StartWaitedStep (core_doors.go): the start the workflow core makes once a freed agent
-//     takes a waiting step ("settle's hand-on"), whose x and y each wait on the core's one wait
-//     their start opened while s held k (coreWait);
-//   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
-//     ("return from children"): y, held for its open child at its reviewer's step, comes back to
-//     its tester's step of agent k while x's tester's step runs k, and that start waits.
-//
-// A claim retry of an entered step only resends its own entry; it does not settle a review or
-// start the next step, so no row drives it.
-//
-// The fault it catches is any start of a step that the workflow core does not decide (its
-// controls: Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start that makes
-// the start where the engine stands rather than handing it to the core, failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()
-	// These rows seed y already running or stopped, so the issue is past admitted. Start the
-	// waiting x through the ready-task producer, as a plan update does, rather than reopen the
-	// gate, which correctly starts nothing once a task has left admitted.
 	startWaiting := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

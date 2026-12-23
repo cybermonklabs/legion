@@ -23,20 +23,8 @@ func walkTodaysLineToAccepting(t *testing.T, pool *pgxpool.Pool, engine *Engine,
 	}
 }
 
-// A run the release before started with no plan rows receives the default plan at the upgrade.
-// An architect's sign_off and request_backward_move on that run are judged again on the record
-// their fact reads, as they are on an owner's plan
-// (TestAnArchitectsRequestIsJudgedOnTheRecordItsFactReads). Between the route's read and the fact,
-// the root can leave and be admitted again with its work back where it stood, and in accepting a
-// move back can send the work back so that accepting starts again in the same generation. Each
-// such request is refused, unspent, with nothing changed: its STALE_GENERATION or its
-// STALE_ENTRY. Each control is the same request on the same record with nothing between, and it
-// acts.
 func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
-	// window is what commits between the route's read and the fact (between; nil for the
-	// control), and the refusal the fact then answers: its code, and the whole refusal from the
-	// fact, the issue as it stands after between and the run of the step it stands in then.
 	type window struct {
 		name    string
 		between func(t *testing.T, pool *pgxpool.Pool, engine *Engine)
@@ -69,8 +57,6 @@ func TestAnArchitectsRequestOnARunWithNoPlanRowsIsJudgedOnTheRecordItsFactReads(
 			t.Run(request.name+": "+window.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := stepEngine(nil)
-				// The issue-plan way back removes the old run's plan rows; the step-run upgrade
-				// restores today's default plan before the route reads the issue.
 				seedAt(t, pool, stepRoot(t, pool, phase.Reviewing), phase.Reviewing)
 				rollForwardWithoutPlan(t, pool, "LEGION-208")
 				move(t, pool, engine, "LEGION-208", TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})

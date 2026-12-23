@@ -13,41 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AssignTaskBranch gives task of the plan of issue at generation its GitHub branch and answers it:
-// the branch its row holds already, else the first name the generation has not given, in this
-// order: the issue's own branch (claim.IssueBranch), then each give of the task's slug
-// (claim.TaskBranchOfGive over plan.TaskSlug), legion/<issue>.<slug> first. GitHub keeps a branch
-// and its commits after the task that held it was stopped and a later version removed it, so a
-// name is given where the generation gave it (plan_branches, which neither DeleteTasks nor
-// DeletePlan deletes) and where another task of the generation holds it (BranchOf): a task that a
-// release before this one started works on the issue's own branch with no branch on its row, so
-// the issue's branch counts as given while such a task stands. So two tasks never share one name,
-// a task that starts after the first task to start was removed does not take the issue's branch,
-// and a removed id that comes back takes a later give of its slug.
-//
-// One case is different, so that a plan of one task goes on on the issue's branch: where the plan
-// holds this task alone and the generation gave each name it gave to the one task of a plan of one
-// (plan_branches.one_task), the names the generation gave are not counted, and the task takes the
-// issue's branch again. It serves a task that started on the issue's branch before tasks held
-// branches on their rows, and the one task of a plan of one whose task before it left the plan
-// under a release before this one: this release refuses a version that removes a task holding a
-// branch (workflow's compareVersion). Once the generation gave a name to a task of a plan of
-// several, no name is given twice in it, whatever its plan holds later.
-//
-// Every generation from the issue's newest next change on (issues.newest_next_change, the
-// generation that change opened, which the end of the change and a re-admission keep) also counts
-// each name a generation before that change gave, save the issue's own branch: that generation's
-// work merged, and GitHub keeps each of its branches, the join branches with them, at the head it
-// stood at then. So a task of the next change takes a name GitHub does not have, which the task's
-// branch row makes at the head of its base, and a task of a re-admission after it takes the name it
-// held in the change, as a re-admission gives each task its name again. The issue's own branch is
-// given again to the first task to start, as in every generation, and the next change's
-// issue_branch row moves it to the head of its base.
-//
-// The name is written on the task's row and among the names the generation gave, with whether the
-// plan held the task alone. The generation's task rows are locked first, so two transactions that
-// start two tasks of the issue at one time give their names one after the other. A task the plan
-// does not hold is refused, naming it.
 func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID) (string, error) {
 	describe := fmt.Sprintf("give task %s of %s at generation %d its branch", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -120,8 +85,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	for give := 1; given[branch]; give++ {
 		branch = claim.TaskBranchOfGive(task.issue, slug, give)
 	}
-	// The one name the generation can give again is the issue's branch, to the task a plan of one
-	// holds alone, so that name keeps its first row.
 	if _, err := tx.Exec(ctx, `insert into plan_branches (issue, generation, branch, one_task) values ($1, $2, $3, $4)
 		on conflict (issue, generation, branch) do nothing`, task.issue, int64(task.generation), branch, alone); err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
@@ -134,14 +97,6 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	return branch, nil
 }
 
-// SetJoinResult writes what the end of a join of task of the plan of issue at generation found, in
-// place of what the row held, in one write: needs, the needs whose merge into the branch the join
-// of its needs is made on GitHub refused as a conflict (the task's branch, or its join branch where
-// it has several needs), and unmerged, whether GitHub refused as a conflict the merge of the task's
-// join branch into the task's own branch. Only the task's own work on its branch makes that second
-// conflict, which a start again of the task meets, and its first step merges the join branch there
-// by hand. Each end of a join (the workflow's taskJoined) writes both, so the newest join is the one
-// its first step repairs. A task the plan does not hold is refused, naming it.
 func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, needs []string, unmerged bool) error {
 	describe := fmt.Sprintf("write the end of the join of task %s of %s at generation %d", task, issue, generation)
 	if needs == nil {
@@ -159,17 +114,6 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 	return nil
 }
 
-// ReleaseTask writes the held task of the plan of issue at generation free of its hold, with no hold
-// reason and no unknown origin of its hold (PlanTask.HoldOriginUnknown), at the place it stands: the
-// end of its hold, which moves it nowhere. No writer of this release holds a task: the held rows it
-// meets are ones an earlier release left that store migration 20261223082430_obsolete_holds did not
-// release (a held task of an earlier generation, or of an issue done or verifying), and ones an
-// earlier release wrote after a way back past that migration. A task held at an act runs again
-// there. A task held at no act, whose first act never went out, waits there for that act again
-// (TaskWaiting), as a task never held does, and its first step starts as every first step does
-// (workflow's StartFirstPhase, startReady): no act is no place a task runs at (StoredPlan.Running).
-// A release recovers no origin of a hold whose origin is unknown; it ends that hold. A task that is
-// not held, and a task the plan does not hold, are refused, naming it.
 func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) error {
 	describe := fmt.Sprintf("release task %s of %s at generation %d", task.id, task.issue, task.generation)
 	if task.zero() {
@@ -188,15 +132,6 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, task TaskID) erro
 	return nil
 }
 
-// WaitForJoin writes that the step at the place of the running task of the plan of issue at
-// generation waits for the join of its task's needs (StepWaitJoin), since at, and answers the
-// attempt of that join: the task's last attempt and one more, written in the same statement, so
-// each write of the wait names a join of its own. The task_branch row that makes the join carries
-// the attempt and the end of the join names it again (record.TaskBranch, intake.TaskJoined), so
-// the row and the end of a join that a stop and a later start of the task replaced are told from
-// the ones of the join that follows. Every move and every stop of the task ends the wait and keeps
-// the attempt (MoveTask, StopTask); SetStepWait with StepWaitNone ends it where the join ends. A
-// task that is not running and a task the plan does not hold are refused, naming it.
 func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, at time.Time) (int, error) {
 	describe := fmt.Sprintf("write that the step of task %s of %s at generation %d waits for its join", task, issue, generation)
 	var attempt int
@@ -213,18 +148,6 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 	return attempt, nil
 }
 
-// SetStepWait writes what the step at the place of the running task of the plan of issue at
-// generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
-// with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
-// is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A passed task waits only for the verifying of another task
-// (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
-// in place of its attestation. A held task that waited for a verifying gets its attestation wait
-// back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
-// for its release (ReleaseTask), and is written no other wait. A wait with no moment, no
-// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
-// another wait of a passed or a held task, a wait of a task of another state and a task the plan
-// does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
@@ -249,14 +172,6 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	return nil
 }
 
-// KeepWaitedStart writes start as what the start of the step at the place of the running task of
-// the plan of issue at generation kept for after the wait of that step for its join or its agent
-// (PlanTask.WaitedStart), in place of what the row kept: the workflow's Engine.start writes it in
-// the transaction that finds the step waiting, after its wait (WaitForJoin, SetStepWait), so the
-// start after the wait raises the entry and tells the task that start would have. Every move and
-// every stop of the task clears it (MoveTask, StopTask), and a carry that carries its run copies it
-// (CarryPlan). A task that is not running, whose step waits for neither, or that the plan does not
-// hold is refused, naming it.
 func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, start WaitedStart) error {
 	describe := fmt.Sprintf("keep the start of the step of task %s of %s at generation %d for after its wait", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait_from = $4, start_report = $5, start_reason = $6, start_task = $7, start_moved_back = $8,
@@ -276,15 +191,6 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 	return nil
 }
 
-// KeepStartAtNoAct writes reason and r as what the next start of task of the plan of issue at
-// generation names (PlanTask.WaitedStart.StartReason and Readmission), where the task waits at no
-// act: a restart waiting for unfinished needs keeps its reason, and a person's todo on a held root
-// keeps that re-admission for a stopped task waiting for its first step or its needs (workflow's
-// waitAtNoAct). Admission or a need's completion makes that start on a later fact (workflow's
-// startReady), which reads both before the task's arrival clears them (MoveTask). It writes both
-// whatever they hold, the empty reason and a nil r included; workflow's waitAtNoAct calls it only
-// where one of them holds something. A task that is not waiting at no act, or that the plan does
-// not hold, is refused, naming it.
 func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error {
 	describe := fmt.Sprintf("keep the next start of task %s of %s at generation %d at no act", task, issue, generation)
 	tag, err := tx.Exec(ctx, `update plan_tasks set start_reason = $4, start_readmission = $5
@@ -300,12 +206,6 @@ func (s *Postgres) KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-// ReportJoinedStep writes the report of the step at place, a step of the join at the place of the
-// running task of the plan of issue at generation, as taken (PlanTask.JoinReported), so that step
-// is no running step any longer, and returnTo, the step a failed report named as the one its task
-// returns to (0 for none), as the join's return where it is earlier than the one it kept
-// (PlanTask.JoinReturnTo). A place taken twice is kept once. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
 func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
 	describe := fmt.Sprintf("take the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
 	if place < 1 || returnTo < 0 {
@@ -325,13 +225,6 @@ func (s *Postgres) ReportJoinedStep(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
-// RetractJoinedReport takes back the report of the step at place, a step of the join at the place
-// of the running task of the plan of issue at generation (PlanTask.JoinReported), so that step runs
-// again, and writes returnTo, the step the join returns to (0 for none), in place of the one it
-// kept (PlanTask.JoinReturnTo): the caller decides whether the target a report named still holds,
-// as the workflow's startJoinedAgain keeps the current-head tester's and drops a stale tester's. A
-// place whose report the join has not taken stays untaken. A place below 1, a step to return to
-// below 0, and a task that is not running or not in the plan are refused.
 func (s *Postgres) RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error {
 	describe := fmt.Sprintf("take back the report of step %d of task %s of %s at generation %d", place, task, issue, generation)
 	if place < 1 || returnTo < 0 {

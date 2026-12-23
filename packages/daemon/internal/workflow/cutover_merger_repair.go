@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// cutoverMergerTold is the Dispatch message the cutover's repair posts on each issue whose merger
-// it owed a start (cutoverMergerRepair): the message dispatch://INFRA-3274/spec R2 asks for, which
-// says in plain words that the cutover left the merger stopped and owed the merger its merging
-// task. It says the daemon queued that task, not that it gave it: the start takes the slot mark
-// the slot rule gives `merging` (StartOrOwe), which is none, since merging is past the issue's
-// review (record.KeepsSlot), so admission holds nothing of it; but the daemon's outbox holds it
-// while the tree's design gate is closed (the outbox's mergerWaitsForTheDesignGate), so the boot
-// may give the merger nothing yet.
 const cutoverMergerTold = "The cutover from a Legion build with the phase `awaiting_merge` left the merger of this issue stopped. " +
 	"The idle release stopped the pod of the merger while the issue waited for its merge. " +
 	"Nothing would start the merger again. " +
@@ -58,9 +50,6 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 	return intake.Result{}, nil
 }
 
-// cutoverStoppedMerger is whether owner, a suspended owner of an unfinished phase in a running
-// tree (suspendedPhaseOwners), is a merger the cutover left stopped, by the terms of its own that
-// cutoverMergerRepair states.
 func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
 	issue, w := owner.scope.issue, owner.scope.walk
 	if owner.scope.at() != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
@@ -84,16 +73,8 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	return StartFor(owner.run, owner.root, issue.Generation, phase.Merging), nil
 }
 
-// oweCutoverMerger owes the stopped merger owner its merging task (cutoverMergerRepair): it
-// clears the merger's handoff on its phases row where the task of owner's scope stands, owes the
-// start the boot gives a claim the daemon itself suspended (startSuspendedOwner) from the entry
-// the merger's run there names (entryRunOn), posts the cutover's message on the issue, and logs on
-// commit the slot mark the queued start carries, read back from the merger's queued rows, since
-// the mark is StartOrOwe's to set.
 func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
 	issue, w := owner.scope.issue, owner.scope.walk
-	// The clear moves no entry, and the merger's run is the one the selection read: nothing between
-	// the two writes a queued row or the claim.
 	if err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger); err != nil {
 		return err
 	}
@@ -111,7 +92,6 @@ func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspende
 	if err != nil {
 		return err
 	}
-	// The merger's own merging start, not a start queued for news alone beside it (StartsWork).
 	var queued *record.SuperviseRequest
 	for i := range run.Queued {
 		if request := &run.Queued[i].Request; StartsWork(*request) && request.Phase == phase.Merging {

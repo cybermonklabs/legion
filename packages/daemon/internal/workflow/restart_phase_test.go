@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// implementingRoot is the root at its implementer's step of the plan `implementer tester`, moved
-// there by its gate's opening, so the implementer's run holds the entry that move raised.
 func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -23,10 +21,6 @@ func implementingRoot(t *testing.T, engine *Engine) (*pgxpool.Pool, record.Issue
 	return pool, root
 }
 
-// The operator's retry of a phase worker (`legion claims retry`) resends the step's existing entry
-// to the same claim, even if the claim already received it (record.SuperviseRequest.ResendEntry).
-// With `--fresh-session`, the retry starts the claim in a new session. The retry replaces the
-// pending start from the move (record.Store.EnqueueStart), leaving one start and no phase change.
 func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []bool{false, true} {
@@ -59,8 +53,6 @@ func TestTheOperatorsRetryResendsTheEntryItsStepStandsOn(t *testing.T) {
 	}
 }
 
-// The core refuses a retry of a role that works no step of the issue's task, and one in a
-// lingering tree, each starting nothing and moving nothing.
 func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()

@@ -6,9 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// A retro place waits for its own agent while that agent is busy, as a step place does: the retro's
-// agent is the implementer (R13), and an agent does one step at a time. It never waits for another
-// agent of the issue. doc.go says so in its line rules and at its agent wait.
 func TestARetroPlaceWaitsForItsOwnBusyAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

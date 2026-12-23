@@ -7,10 +7,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// A parent in its retro, or held from its retro by a failed claim or a stopped task, is one whose
-// head the daemon has accepted (Accepted), and OpenBeneath names the child beneath it whatever the
-// parent's acceptance.
 func TestAParentInOrHeldFromItsRetroIsAccepted(t *testing.T) {
+	t.Parallel()
 	parentKey := "LEGION-208"
 	child := Issue{Key: "LEGION-209", Tree: parentKey, Parent: &parentKey, Project: "LEGION", Phase: phase.Admitted, Generation: 1, Status: "todo"}
 	for _, tc := range []struct {

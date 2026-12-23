@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// oneTask is a plan of one task, id, whose block names steps in the grammar of ParseSteps; the
-// empty steps are a block with no `steps` at all.
 func oneTask(id, steps string) Plan {
 	parsed, err := ParseSteps(steps)
 	if err != nil {
@@ -23,9 +21,6 @@ func oneTask(id, steps string) Plan {
 	return Plan{Tasks: []Task{{ID: id, Steps: parsed}}}
 }
 
-// A step is a role or a role and a key, each matching [a-z][a-z0-9-]*, with one space between
-// two steps. A word with an upper-case letter, a second colon or an empty key is refused, so a
-// plan that Legion takes names each role and each key in one spelling.
 func TestParseSteps(t *testing.T) {
 	got, err := ParseSteps("implementer:cd reviewer:r")
 	if err != nil {
@@ -50,10 +45,6 @@ func TestParseSteps(t *testing.T) {
 	}
 }
 
-// Each step has one agent. The steps of one key are one agent, in any task; a step with no key is
-// an agent of that step alone, the same at each return to it; and the key owner is the owner of
-// the task. The fault: a keyed step given a fresh agent, so implementer:a and tester:a run in two
-// sessions.
 func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 	t.Parallel()
 	steps, err := ParseSteps("implementer:a tester:a reviewer acceptance:owner")
@@ -81,12 +72,6 @@ func TestStepsOfOneKeyHaveOneAgent(t *testing.T) {
 	}
 }
 
-// An agent's ID is the string a start names it by and a claim records the agent of its session by
-// (AgentID), in the form claims.session_agent's fill writes it: `key:<key>` for the agent of a key
-// in any task, `step:<place>:<task>` for the agent of a step with no key. Two agents are one
-// exactly when their IDs are equal: the steps of one key, and a return to a step with no key, give
-// one ID, and another step, another task or a key give another, even where a task's id holds a
-// colon and a digit. The fault: two agents read as one, so the second resumed the first's session.
 func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -113,8 +98,6 @@ func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 	}
 }
 
-// The default steps walk today's serial line: the five steps' phases in order, the tester before
-// the reviewer, then Legion's own retro and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	if got := Line(DefaultSteps(), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
@@ -126,10 +109,6 @@ func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	}
 }
 
-// The work of an issue merges once, at the end of the task no task needs, so only the task that
-// merges walks Legion's retro and merge after its steps: a task another task needs ends at its
-// last step. The fault it catches is a task that does not merge running a retro and a merge of its
-// own (its control: Line appending them whatever merges says).
 func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	steps, _ := ParseSteps("implementer reviewer")
 	if got, want := Line(steps, false), []phase.Phase{phase.Implementing, phase.Reviewing}; !reflect.DeepEqual(got, want) {
@@ -140,8 +119,6 @@ func TestALineOfATaskThatDoesNotMergeEndsAtItsLastStep(t *testing.T) {
 	}
 }
 
-// Each of Legion's own roles of a step is one of five, with the type of work it does and the phase
-// it runs as, on Oh My Pi.
 func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	want := map[string]RoleDef{
 		"planner":     {Name: "planner", Type: TypePlanning, Phase: phase.Planning, Backend: "omp"},
@@ -160,10 +137,6 @@ func TestBuiltinRolesAreLegionsFiveStepRoles(t *testing.T) {
 	}
 }
 
-// How a step runs is decided by its role alone: each of Legion's five roles of a step runs as its
-// own phase, and every other role, a role of the issue's plan or of the plan, runs as the phase
-// step, in the line too. No type is read, so a role of the issue's plan whose type is review still
-// runs as step.
 func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	for role, want := range map[string]phase.Phase{
 		"planner": phase.Planning, "implementer": phase.Implementing, "tester": phase.Testing,
@@ -186,8 +159,6 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 }
 
-// CommitsInPhase is false for the reviewer and the project controller; it is true for every
-// built-in role that commits to the issue's shared working copy in its phase.
 func TestCommitsInPhaseForBuiltinRoles(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -212,11 +183,6 @@ func TestCommitsInPhaseForBuiltinRoles(t *testing.T) {
 	}
 }
 
-// A role the issue's plan defines commits in its phase by the plan's type: a plan's role of type
-// review commits nothing, is a review worker and is read so on its issue alone (RoleCommits), and
-// a plan's role of any other type commits. A plan names no role of Legion's, so a role of the plan
-// of a Legion name is not read. A read of the plan that fails is the reading's error, with no
-// answer, and a nil RoleCommits reads the built-in roles.
 func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 	review, testing := &PlanRole{Name: "critic", Type: TypeReview}, &PlanRole{Name: "critic", Type: TypeTesting}
 	for _, tc := range []struct {
@@ -279,8 +245,6 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 	}
 }
 
-// A task with neither steps nor a sub-owner runs the project's default steps, and a block
-// whose `steps` is empty is the same as a block with none. Neither check refuses such a plan.
 func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	defaults := DefaultSteps()
 	if got := StepsOf(Task{ID: "a"}, defaults); !reflect.DeepEqual(got, defaults) {
@@ -313,13 +277,6 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	}
 }
 
-// FromBlocks reads each `plan_task` block as a task, in the document's order, with what each
-// attribute says: each `needs` word as the id of the task it names, and a word that names no task
-// of the plan kept whole in Unresolved. A block whose parent is a task with a sub-owner is a part
-// of that task, by its id, and each block's `parent` is kept whole as who its parent is
-// (ParentRef), a requirement of another document among them. Each `plan_role` block is a role the
-// plan defines, read whole: its name (the block's id), its type, its model and its prompt (the
-// block's text). Every other block is the document's prose and no part of the plan.
 func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	t.Parallel()
 	p, err := FromBlocks("plan-md", planDocument, 3, []Block{
@@ -352,8 +309,6 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 		t.Fatalf("FromBlocks =\n%+v\nwant\n%+v", p, want)
 	}
 
-	// The blocks FromBlocks cannot read at all: steps outside the grammar, a task or a role with
-	// no id, and one id on two blocks of the plan.
 	if _, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "a", Type: "plan_task", Attributes: map[string]string{"steps": "implementer Reviewer"}}}); err == nil ||
 		!strings.Contains(err.Error(), "task a") || !strings.Contains(err.Error(), `"Reviewer"`) {
 		t.Fatalf("FromBlocks(steps outside the grammar) error = %v, want one naming task a and the word", err)
@@ -368,16 +323,11 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 			t.Errorf("FromBlocks(%s) = %+v, want an error", name, p)
 		}
 	}
-	// A document with no task block is read, as a plan with no task, which Validate refuses.
 	if p, err := FromBlocks("plan-md", planDocument, 1, []Block{{ID: "intro", Type: "paragraph", Text: "No task here."}}); err != nil || len(p.Tasks) != 0 {
 		t.Fatalf("FromBlocks(no task block) = %+v, %v, want a plan with no task and no error", p, err)
 	}
 }
 
-// The roles a step can name are Legion's, then the plan's own, each role of the plan a role of Oh
-// My Pi with its type and its model, and Legion's own roles before the plan's (Validate refuses a
-// plan that takes such a name). The answer is a fresh map, so the deployment's roles stay as they
-// were.
 func TestRolesOfIsLegionsRolesThenThePlans(t *testing.T) {
 	d := Deployment{Roles: BuiltinRoles()}
 	deployed := maps.Clone(d.Roles)
@@ -401,9 +351,6 @@ func TestRolesOfIsLegionsRolesThenThePlans(t *testing.T) {
 	}
 }
 
-// RoleOf takes the plan's definition of a name exactly where SourceOf gives the name to the plan: a
-// name the plan defines that is none of Legion's. A name the plan does not define, and a name of
-// Legion's whatever the plan says, keep the deployment's definition.
 func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -431,7 +378,6 @@ func TestRoleOfTakesThePlansDefinitionForANameOfItsOwnAlone(t *testing.T) {
 	}
 }
 
-// A task block's `merges` is true unless the block leaves the attribute out or writes `false`.
 func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -453,20 +399,6 @@ func TestTheBlockReadsMergesByItsValue(t *testing.T) {
 	}
 }
 
-// CanMoveBack holds every pair MovePairs holds but the 16 no line of a task Supported takes makes
-// as a move back, written out here rather than read from the checks: each step phase, step among
-// them, to retro or to merging, and retro to merging, since the retro and the merge end every
-// line, and implementing to testing, reviewing or accepting, since the steps that read the
-// implementer's pull request come after it. Among the 44: a move back of another order than
-// today's (testing-reviewing, on implementer reviewer tester), a planner's move back to the
-// implementer (planning-implementing, on implementer tester planner), the merge's move back to the
-// retro, the moves of a step of a role the issue's plan defines, which may stand before the
-// implementer or after it: step-implementing (implementer checker), implementing-step (checker
-// implementer tester) and step-step (implementer checker linter); and the returns of a step to
-// itself (phase.IsMovePair): testing-testing and reviewing-reviewing, the fail of the tester
-// and of the reviewer of a task that needs another and runs no implementer, and
-// implementing-implementing, an attester's fail that sends such a task's need back to its one
-// implementation step.
 func TestCanMoveBackHoldsTheMovesBackOfEveryLineSupportedTakes(t *testing.T) {
 	never := []string{
 		"planning-retro", "implementing-retro", "testing-retro", "reviewing-retro", "accepting-retro",

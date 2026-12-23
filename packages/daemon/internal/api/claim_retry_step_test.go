@@ -10,9 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// A role alone cannot select between two active reviewer claims. The operator and controller
-// each retry the claim they name, on its saved task and entry, without changing the other run.
 func TestARetryOfAClaimNamesTheClaimOfItsStep(t *testing.T) {
+	t.Parallel()
 	for _, operator := range []bool{true, false} {
 		name := "controller named claim"
 		if operator {
@@ -53,6 +52,7 @@ func TestARetryOfAClaimNamesTheClaimOfItsStep(t *testing.T) {
 }
 
 func TestRetryOfAnUnassignedClaimCannotRestartEitherReviewersStep(t *testing.T) {
+	t.Parallel()
 	h, _, a, b := runningRetryTasks(t, true)
 	stale, err := claim.AgentToken(testProject, retryIssue, "reviewer-3")
 	if err != nil {

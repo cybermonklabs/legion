@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The operator's retry binds the exact claim, including the role's original claim, to the open
-// run it reads. An old claim cannot restart the run that replaced it. A retry against admitted
-// work cannot replace the gate and the ordinary first start.
 func TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, entryIssue, claim.RoleImplementer)

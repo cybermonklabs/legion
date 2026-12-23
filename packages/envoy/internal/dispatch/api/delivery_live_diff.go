@@ -9,11 +9,6 @@ import (
 	"time"
 )
 
-// deliveryLiveEncoded is one computed body, encoded once: the body as the GET route writes it, and
-// each list item, map entry, count and whole field with its revision, so every subscriber of the
-// view diffs against the one encoding. revs is every revision the body holds: a snapshot sends it,
-// and a subscriber sent a delta against it holds it afterwards. It is shared by every subscriber
-// of the view and never mutated.
 type deliveryLiveEncoded struct {
 	kind   string
 	body   json.RawMessage
@@ -24,28 +19,17 @@ type deliveryLiveEncoded struct {
 	revs   DeliveryLiveRevs
 }
 
-// deliveryLiveItem is one list item: its id (a string id as it is, a numeric one in decimal), its
-// encoding and its revision.
 type deliveryLiveItem struct {
 	id  string
 	raw json.RawMessage
 	rev string
 }
 
-// deliveryLiveValue is one map entry's or whole field's encoding and revision.
 type deliveryLiveValue struct {
 	raw json.RawMessage
 	rev string
 }
 
-// encodeDeliveryBody encodes body, a view of kind's GET body, by its kind's field classes. It
-// refuses a list item without an id, and two items of one list with the same id, since either
-// would leave a page holding something no delta can reach. The body is json.Marshal's, read back
-// by field, and a map entry's revision is that of its encoding (deliveryLiveRevision). The
-// duration is how long its revisions took, the recompute's revision stage
-// (deliveryRecomputeTimes), which the caller takes from its own time of the call to leave the
-// encode stage. The revisions are timed where they are made, entry by entry, since each entry's
-// encoding is read just before its revision in the same loop.
 func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Duration, error) {
 	var revising time.Duration
 	classes, ok := deliveryLiveKinds[kind]
@@ -184,7 +168,6 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Durati
 	return encoded, revising, nil
 }
 
-// deliveryLiveItemID is a list item's "id": a string as it is, a number in its JSON form.
 func deliveryLiveItemID(item json.RawMessage) (string, error) {
 	var keyed struct {
 		ID json.RawMessage `json:"id"`
@@ -206,14 +189,10 @@ func deliveryLiveItemID(item json.RawMessage) (string, error) {
 	}
 }
 
-// deliveryLiveCountRevision is a count's revision: its JSON encoding's.
 func deliveryLiveCountRevision(count int) string {
 	return deliveryLiveRevision(strconv.AppendInt(nil, int64(count), 10))
 }
 
-// deliveryLiveRevisionWithout is a whole field's revision, over its encoding without the
-// subfields excluded leaves out: the timeline's measures move their computed_at, window and
-// freshness on every compute, and a page is sent the measures only when a number in them moved.
 func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
 	if len(excluded) == 0 {
 		return deliveryLiveRevision(value), nil
@@ -232,8 +211,6 @@ func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (stri
 	return deliveryLiveRevision(kept), nil
 }
 
-// snapshot is the snapshot frame of e for one subscription: the body, the change position it
-// reflects, when that change was recorded, and every revision.
 func (e deliveryLiveEncoded) snapshot(sub string, seq int64, changedAt *time.Time) DeliveryLiveSnapshot {
 	return DeliveryLiveSnapshot{
 		Type: "snapshot", Sub: sub, Seq: strconv.FormatInt(seq, 10), ChangedAt: changedAt,
@@ -241,16 +218,8 @@ func (e deliveryLiveEncoded) snapshot(sub string, seq int64, changedAt *time.Tim
 	}
 }
 
-// deliveryLiveNull is a map entry's value in a delta when the key left.
 var deliveryLiveNull = json.RawMessage("null")
 
-// diffDeliveryBody is what a subscriber holding held is sent so that it holds next: every list item
-// whose revision differs (whole, in the body's order) or that left (by id), every map entry and
-// count that differs (null for one that left), and every whole field that differs. The bool is
-// false when none of those differs, and the delta is then not sent; a field sent only with changes
-// (the window) never makes a delta by itself, and is included whenever it moved. Sub, Seq and
-// ChangedAt are the caller's.
-// After a delta is sent, the subscriber holds next.revs.
 func diffDeliveryBody(next deliveryLiveEncoded, held DeliveryLiveRevs) (DeliveryLiveDelta, bool) {
 	classes := deliveryLiveKinds[next.kind]
 	delta := DeliveryLiveDelta{

@@ -11,22 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The start the core owes on the report its step applied reads that report where the core read it,
-// so it starts even where the step cleared the row it completed from it (a task returned to the step
-// it stands at, a failure with no earlier implementation step), and the record holds no completion
-// of it: the owe is the core's decision to carry the report. A report the step did not apply (one the
-// core holds from another step) is carried by no row of the record and of no step's report, and a
-// start on it is refused; a report the core refuses is carried by no owe. In none of the three does
-// the record gain a completion the core did not make.
-//
-// The faults it catches: a carrier that reads only the record's rows (the first case fails on "the
-// record holds no completed row of that report", the completion route's 500 FACT_APPLY_FAILED), and
-// one that rebuilds a completion for any report the step saw (the second case starts where it must
-// be refused).
 func TestAStartOnTheReportItsStepAppliedReadsItWhereTheCoreReadIt(t *testing.T) {
 	t.Parallel()
-	// setup is task default at its testing step, the tester's run of entry 1 there, its report
-	// failing, and the owe of the tester's step again, one pass on, carrying that report.
 	setup := func(t *testing.T) (*rig, workflow.Report, workflow.Owe, workflow.Effect) {
 		t.Helper()
 		r := newRig(t, phase.Testing)
@@ -84,8 +70,6 @@ func TestAStartOnTheReportItsStepAppliedReadsItWhereTheCoreReadIt(t *testing.T) 
 
 	t.Run("an owe carrying a report the step did not apply is refused", func(t *testing.T) {
 		r, report, owe, end := setup(t)
-		// The step applies another report of the tester's; the owe carries the first, which the
-		// record does not hold, as a report the core holds from another step would be.
 		other := report
 		other.Key, other.Commit, other.Summary = "tester-other", "c4", "tests fail again"
 		_, err := r.scripted(func(s *workflow.State) { s.Tasks[0].Pass++ },

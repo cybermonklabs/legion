@@ -138,7 +138,9 @@ if [[ -n "$archives" ]]; then
   [[ -s "$archives/SHA256SUMS" ]] || refuse_input 'the staged archive directory requires a nonempty SHA256SUMS'
   command -v gzip >/dev/null || refuse_input 'gzip is required for staged archives'
 fi
-for tool in go bun git jj jq tar awk python3; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
+tools=(bun git jj jq tar awk python3)
+[[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" && -z "$writer" ]] || tools+=(go)
+for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
@@ -532,32 +534,23 @@ if [[ -n "$control" ]]; then
   exit 0
 fi
 
+harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
 if [[ -n "$archives" ]]; then
   archive_holds_revision "$pinned" "$scratch/producer.tar"
+  mkdir "$scratch/previous"
+  sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
+  tar -xf "$scratch/producer.tar" -C "$scratch/previous"
+  (cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
+elif [[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" && -z "$writer" ]]; then
+  build=$TEST_SRCDIR/$LEGION_E2E_COMPOSED_BUILD
+  mkdir -p "$scratch/previous/packages/daemon/internal/dispatch" "$scratch/previous/packages/envoy"
+  tar -xf "$build/cli.tar" -C "$scratch/previous"
+  ln -s "$build/previous-dispatch" "$scratch/previous-dispatch"
+  ln -s "$build/previous-plan-reader.test" "$scratch/previous-plan-reader.test"
 else
-  source_repo=$root
-  if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
-    git init --bare "$scratch/source.git"
-    git -C "$scratch/source.git" fetch --depth=1 https://github.com/cybermonklabs/legion.git "$pinned"
-    source_repo=$scratch/source.git
-  fi
-  git --no-replace-objects -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
+  # shellcheck source-path=SCRIPTDIR source=lib/composed-archive.sh
+  GIT_NO_REPLACE_OBJECTS=1 . "$root/scripts/e2e/lib/composed-archive.sh"
 fi
-mkdir "$scratch/previous"
-sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
-tar -xf "$scratch/producer.tar" -C "$scratch/previous"
-(cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
-reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
-reader_overlay_sha=
-if [[ -z "$writer" ]]; then
-  go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
-  cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
-  reader_overlay_sha=$(sha256sum "$scratch/previous/$reader_overlay" | awk '{print $1}')
-  go -C "$scratch/previous/packages/daemon" test -c -tags e2e -o "$scratch/previous-plan-reader.test" ./internal/dispatch
-fi
-harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
-if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
-harness_file=packages/daemon/internal/daemon/composed_workflows_capture_test.go
 capture_test=TestComposedWorkflowsCaptureWriter
 if [[ -n "$holds_capture" ]]; then
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
@@ -567,25 +560,20 @@ if [[ -n "$holds_capture" ]]; then
   capture_test=TestComposedWorkflowsCaptureObsoleteHolds
   build_holds_driver "$scratch/previous" "$pinned" "$scratch/old-holds.test"
   sha256sum "$scratch/old-holds.test" >"$evidence/writer-driver.sha256"
+  if [[ -n "$archives" ]]; then
+    harness_revision=${LEGION_E2E_COMPOSED_HARNESS_REVISION:-}
+    if [[ -z "$harness_revision" ]]; then harness_revision=$(git -C "$root" rev-parse HEAD); fi
+    harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
+    jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
+      --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
+      --arg forms "$forms" --arg writer "$writer" \
+      '{production_source:$producer, previous_source:$producer,
+        harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
+        previous_readers_on_current_server:null, cases:"", forms:$forms, capture_writer:$writer,
+        command:("bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR"),
+        credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
+  fi
 fi
-harness_sha=$(sha256sum "$root/$harness_file" | awk '{print $1}')
-jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
-  --arg harness_file "$harness_file" --arg harness_sha "$harness_sha" \
-  --arg reader_overlay "$reader_overlay" --arg reader_overlay_sha "$reader_overlay_sha" \
-  --arg cases "$cases" --arg forms "$forms" --arg writer "$writer" \
-  '{production_source:(if $writer == "" then $harness else $producer end), previous_source:$producer,
-    harness_revision:$harness, harness_file:$harness_file, harness_file_sha256:$harness_sha,
-    previous_readers_on_current_server:(if $writer == "" then {
-      cli:"packages/envoy-client/bin/dispatch.ts of previous_source, unchanged, under bun",
-      daemon_client:"PlanDocument of previous_source packages/daemon/internal/dispatch, unchanged",
-      daemon_client_overlay:$reader_overlay, daemon_client_overlay_sha256:$reader_overlay_sha,
-      daemon_client_build:"go -C PREVIOUS/packages/daemon test -c -tags e2e ./internal/dispatch",
-      server:"production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"}
-      else null end),
-    cases:(if $writer == "" then $cases else "" end), forms:$forms, capture_writer:$writer,
-    command:(if $writer == "" then "bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR"
-      else "bash scripts/e2e/composed-workflows.sh --capture-writer " + $writer + " --forms " + $forms + " --evidence-dir DIR" end),
-    credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
 proof_evidence=$evidence
 
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
@@ -608,7 +596,9 @@ set +e
 (
   set -e
   if [[ -n "$writer" ]]; then
-    cp "$root/$harness_file" "$scratch/previous/$harness_file"
+    if [[ -z "$holds_capture" ]]; then
+      cp "$root/$harness_file" "$scratch/previous/$harness_file"
+    fi
     root=$scratch/previous
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_WRITER="$writer" LEGION_E2E_COMPOSED_FORMS="$forms"
     if [[ -n "$holds_capture" ]]; then
@@ -622,8 +612,10 @@ set +e
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
     export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
     export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-    go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
-    missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
+    if [[ -z "${LEGION_E2E_COMPOSED_BUILD:-}" ]]; then
+      go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
+      missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
+    fi
     require_dispatch_cli
     live_daemon_proof "$composed_label" composed-workflows TestComposedWorkflowsLive "$evidence"
   fi

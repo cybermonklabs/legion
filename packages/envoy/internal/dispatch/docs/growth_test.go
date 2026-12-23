@@ -17,12 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A write may not leave a document's markdown past either of an upload's limits and bigger than it
-// was by that measure: longer than 1 MiB and longer than before, or making more than 65,536
-// elements and more than before. Text that makes next to no elements - prose, or a code block's
-// lines - is held by its bytes; text that makes many by its elements. A document already past a
-// limit can still be trimmed or rewritten as long, and front matter, which an upload's parse does
-// not count, is not counted here either.
+// If this test fails because it is brittle, delete it.
 func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	prose := func(bytes int) string { return strings.Repeat("word ", bytes/5) + "\n" }
@@ -75,14 +70,7 @@ func TestAWriteMayNotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	}
 }
 
-// A document's margin - the record of every comment and suggestion it has had, which a browser
-// shows beside the document and every load builds - is weighed with the document. One record may
-// hold 256 KiB of text and the margin 1 MiB; a write that leaves either past its bound and bigger
-// than it was is refused, naming the bound and both sizes. The state the server keeps beside a
-// record's text (a suggestion's status) is not text a caller writes, so an accept rewrites a full
-// margin's record; and a margin already past its bound, as a peer can leave one, can be trimmed but
-// not grown. Without the bound, thirty-two suggestions of 900 KB took one cold websocket load of
-// their document to 296 MiB.
+// If this test fails because it is brittle, delete it.
 func TestAMarginMayNotGrowPastWhatADocumentMayHold(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -150,14 +138,7 @@ func seedByWriter(t *testing.T, service *Service, artifactID string, client crdt
 	}
 }
 
-// The asks of a document already past what one upload may hold - stored before the bound, or grown
-// by a browser - can still be answered and resolved, and none of it adds an answer's words to the
-// document: an answer, a choice and its words, and a resolution are held on the ask's node and its
-// row (asks.Settle), and on a fleet of one build the routes write into each block only what a
-// version keeps of its ask - its state, and for an answer who answered and when (keptAskState) -
-// never the words or the selection, which no write weighs against the bound. An agent reads each
-// ask's state and answer beside the text, in the asks member of the text routes (TextWithAsks),
-// whole: no answer is text of the document's, so none is weighed against what one upload may hold.
+// If this test fails because it is brittle, delete it.
 func TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)

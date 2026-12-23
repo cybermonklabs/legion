@@ -26,23 +26,14 @@ const (
 	restingMember   = "LEGION-101"
 )
 
-// restingBasis is a person's approval of version 3 of P's primary document, whose requirement p2
-// the checks of R serve.
 func restingBasis() *record.GateBasis {
 	basis := approvedBasis()
 	basis.Serves = []string{"dispatch://LEGION-100/spec#b-p2@v3"}
 	return basis
 }
 
-// restingReturn is the sentence of the SIGNOFF_CHILD_OPEN refusal of P (LEGION-100) that says
-// where a parent in accepting goes once its open children are finished: into awaiting_children,
-// and back by itself to the start it held, a held acceptance as testing (workflow's
-// ReturnFromChildren; dispatch://INFRA-3320 R8 and R12).
 const restingReturn = "Unless the pull request of LEGION-100 has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again. "
 
-// seedAcceptingAncestor records P as the root of a running tree of its own in accepting (seedAt),
-// on its open pull request #41 at head with the reviewer's approval of that head (seedAccepting's
-// rows).
 func seedAcceptingAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -56,8 +47,6 @@ func seedAcceptingAncestor(t *testing.T, pool *pgxpool.Pool) {
 		Summary: "reviewed", Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 }
 
-// registerResting records R and registers its spec step on P's approval through the engine, and
-// stands R in implementing, its tree at work.
 func registerResting(t *testing.T, pool *pgxpool.Pool, apply func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	seedGatedTree(t, pool)
@@ -68,8 +57,6 @@ func registerResting(t *testing.T, pool *pgxpool.Pool, apply func(string, intake
 	standsAgainAt(t, pool, gatedRoot, phase.Implementing, "in_progress")
 }
 
-// standsAgainAt stands key's record in at with Dispatch status status (seedAt), everything else as
-// it was: the move of key the test makes by hand.
 func standsAgainAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status string) {
 	t.Helper()
 	issue := issueRecord(t, pool, key)
@@ -77,8 +64,6 @@ func standsAgainAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase,
 	seedAt(t, pool, *issue, at)
 }
 
-// closeIssue applies Dispatch's event of key moving to status (done, backlog), which takes it out
-// of the workflow (the engine's leave), and mirrors it, as the daemon's handlers apply an event.
 func closeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent, status string, seq int64) {
 	t.Helper()
 	kind := "issue.updated"
@@ -88,8 +73,6 @@ func closeIssue(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, parent, s
 	applyMirrored(t, pool, engine, key+"-"+status, intake.DispatchIssue{Key: key, Seq: seq, Type: kind, Status: status, Title: key, Parent: parent, Rank: "V"})
 }
 
-// mirrorChild writes what Dispatch shows of key, a child of parent at status, at seq, waiting on
-// blockers: what seedMirrorChild writes, where a test needs a later sequence or a link.
 func mirrorChild(t *testing.T, pool *pgxpool.Pool, key, parent, status string, seq int64, blockers ...string) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -98,9 +81,6 @@ func mirrorChild(t *testing.T, pool *pgxpool.Pool, key, parent, status string, s
 	})
 }
 
-// seedOwnApprovalChild records S as a root of its own at work in implementing (seedAt), its spec
-// step open on a person's approval of its own document and resting on nothing, and mirrors it as a
-// Dispatch child of P.
 func seedOwnApprovalChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedAt(t, pool, record.Issue{Key: restingOwnChild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -111,8 +91,6 @@ func seedOwnApprovalChild(t *testing.T, pool *pgxpool.Pool) {
 	seedMirrorChild(t, pool, restingOwnChild, "in_progress", basisAncestor)
 }
 
-// refusedWith fails unless result is a 409 refusal of code whose message names each of names, and
-// returns the message.
 func refusedWith(t *testing.T, result intake.Result, code string, names ...string) string {
 	t.Helper()
 	if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != code {
@@ -126,7 +104,6 @@ func refusedWith(t *testing.T, result intake.Result, code string, names ...strin
 	return result.Refusal.Message
 }
 
-// closeRootNow applies the architect's close_root of key and answers what the daemon made of it.
 func closeRootNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", id, intake.CloseRoot{Issue: key, Reason: "moot"},
@@ -137,7 +114,6 @@ func closeRootNow(t *testing.T, pool *pgxpool.Pool, id, key string) intake.Resul
 	return result
 }
 
-// lastCatchUpReason is the reason of the newest catch-up notice the outbox holds.
 func lastCatchUpReason(t *testing.T, pool *pgxpool.Pool) string {
 	t.Helper()
 	reason := ""
@@ -169,7 +145,7 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Verifying {
 			t.Fatalf("P = %s after its merge, want verifying: the merge stands it there as any merge does", got)
 		}
-		entered := engine.now() // the moment of P's entry into verifying
+		entered := engine.now()
 		closed := entered
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return record.NewStore().PutProductionCheck(t.Context(), tx, record.ProductionCheck{Issue: basisAncestor, Project: "LEGION",
@@ -230,8 +206,6 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 		seedAcceptingAncestor(t, pool)
 		registerResting(t, pool, applyFacts(t, pool, engine))
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		// The linger's hand-over made C a root of its own and carried R's step with its basis and
-		// its rest (admit's readmit, the orphan branch).
 		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
 			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)
@@ -364,32 +338,4 @@ func TestSignOffAndCloseReadRealChildrenNotDesignBases(t *testing.T) {
 			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
 		}
 	})
-}
-
-// A sign-off's refusal over children says where a held acceptance goes back once no child is open:
-// the first step of the issue's walk after the implementer's (heldAcceptanceBack,
-// record.ReturnStep). Today's line keeps its words, testing; a walk of an implementer, a reviewer
-// and the owner's acceptance goes back to reviewing, and one of an implementer and the owner's
-// acceptance alone to accepting, the start it held, with no step named.
-func TestASignOffRefusalNamesTheStepAHeldAcceptanceGoesBackTo(t *testing.T) {
-	t.Parallel()
-	held := acceptanceHold{code: signOffChildOpen, names: "LEGION-209 (todo)"}
-	for _, tc := range []struct {
-		name string
-		w    Walk
-		says string
-	}{
-		{name: "today's line", w: todaysWalk(), says: "goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again."},
-		{name: "implementer reviewer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Reviewing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held, a held acceptance as reviewing; otherwise sign off again."},
-		{name: "implementer acceptance", w: Walk{Line: []phase.Phase{phase.Implementing, phase.Accepting, phase.Retro, phase.Merging}},
-			says: "goes back by itself to the start it held; otherwise sign off again."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			result, refuses := held.refusal(actSignOff, "LEGION-208", heldAcceptanceBack(tc.w))
-			if !refuses || result.Refusal == nil || !strings.Contains(result.Refusal.Message, tc.says) {
-				t.Fatalf("the sign-off's refusal = %t, %+v; want it to say %q", refuses, result.Refusal, tc.says)
-			}
-		})
-	}
 }

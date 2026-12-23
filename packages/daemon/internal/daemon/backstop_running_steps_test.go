@@ -16,21 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A release arms a backstop for the released worker of each running step of its issue
-// (outbox.armBackstops over the steps that take work, getsBackstop): the issue, in implementing with
-// task a at the implementer's step and task b at the reviewer's, on a plan of two tasks whose
-// agents are implementer-a, reviewer-a, implementer-b and reviewer-b. Claims go by task, so the
-// worker of a's step is implementer-a's claim, and b's is reviewer-b's (getsBackstop reads each
-// claim's RunOfClaim and StepStands). Each is armed once; the implementer's and reviewer's own
-// claims, released beside them, work no step and are armed none. The test writes the plan rows
-// directly so the arming reads the two tasks already at their steps.
-//
-// The faults it catches are considering only one running step (control: armBackstops passes only
-// the first released claim to armBackstop) and allowing a role's non-worker claim to borrow a
-// task agent's run. For the latter control, getsBackstop selects the role's first open run from OpenRuns instead
-// of RunOfClaim, then passes run.Claim to StepStands and uses it as the idle facts' Token.
-// Each role has one open run here, so the role's own released claim borrows that run and gets
-// an unwanted backstop too.
 func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -93,8 +78,6 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 		t.Fatalf("seed the plan of %s: %v", issue.Key, err)
 	}
 	st := outboxTreeStore(t, pool, issue.Key)
-	// Each released claim as the idle release leaves it: suspended with the source `released`,
-	// serving the issue's generation.
 	agents := map[claim.Role]claim.Agent{claim.RoleImplementer: "implementer-a", claim.RoleReviewer: "reviewer-b"}
 	var want []string
 	for role, agent := range agents {
@@ -131,9 +114,6 @@ func TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep(t *testing.T) {
 	}
 }
 
-// A keyed claim can work a step of another role. Its backstop reads that role's served entry,
-// while keeping the claim's serving generation fence. The behind-entry and earlier-run cases
-// are controls: neither owes work that a backstop should wake.
 func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -167,8 +147,6 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "a", Position: 1, Role: "reviewer", Type: "review", Agent: "implementer"},
 					{Issue: pauseIssue, Generation: issue.Generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},
 				}
-				// The keyed claim works the reviewer's step: its stored run names it, the claim every
-				// reader after the start reads, whatever claim a start of that step would choose.
 				if err := seedRunningPlan(ctx, tx, r.pauses.records, version, tasks, steps,
 					map[string]record.RunEntry{"a": {Entry: 2}}, map[string]claim.Token{"a": token}); err != nil {
 					return err
@@ -217,8 +195,6 @@ func TestABackstopUsesTheServingRoleEntryOfAKeyedClaim(t *testing.T) {
 	}
 }
 
-// Two steps of the same role retain separate rows even when their plan has only one task.
-// Reading the role's latest row (entry 8) instead of its running step's row (entry 3) arms none.
 func TestABackstopOfAOneTaskPlanReadsItsOwnStepsRow(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)

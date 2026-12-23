@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A role that finished its phase stays live until its issue closes, so its claim can fail while
-// another role works the phase, or while its owner's stop holds the phase. The
-// architect is told in a worker-died naming the role and saying the phase is not its, and the
-// issue's phase stands: nothing is held for a role that holds no phase, and the controller is not
-// told of a phase that is not stalled. A lingering tree and a child that left the workflow tell
-// nobody, since their claims were suspended or closed. A child's own architect's failure holds
-// nothing either, even at accepting, its own phase, since claimFailed answers an architect before
-// it reads the phase: it is told in a worker-died of the architect on the child, which reaches the
-// architect above it, and that architect takes the child's notices until the daemon starts the
-// child's architect again (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt).
 func TestAFinishedRolesFailedClaimIsNoticedAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -167,12 +157,6 @@ func TestAStoppedChildOfAClosedTreeKeepsItsHoldButShowsNoReason(t *testing.T) {
 	}
 }
 
-// A lingering tree holds its members where they stood (TestNoFactMovesAMemberOfALingeringTree), so a
-// phase worker's failed claim there holds nothing and tells neither the architect nor the
-// controller. The tree architect's own failed claim holds no phase either, and is still told to the
-// issue's topic, lingering or not. It is not told to the controller: a lingering root is done, and
-// the controller's skill does nothing for a failed architect whose root is done, since the tree is
-// parked or closed already (#4065).
 func TestALingeringTreesFailedClaimHoldsNothingAndItsArchitectsIsStillTold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -238,7 +222,6 @@ func TestARestartInALingeringTreeChangesNothing(t *testing.T) {
 	}
 }
 
-// projectedHold is the issue's phase and hold reason as the state view shows them.
 func projectedHold(t *testing.T, pool *pgxpool.Pool, key string) (phase.Phase, string) {
 	t.Helper()
 	var state api.State
@@ -255,13 +238,10 @@ func projectedHold(t *testing.T, pool *pgxpool.Pool, key string) (phase.Phase, s
 	return state.Issues[key].Phase, state.Issues[key].HoldReason
 }
 
-// sameNotices compares two notice-row lists as slices.Equal would — an empty list equals a nil
-// want — through reflect.DeepEqual, since record.Notice holds a slice and is not comparable.
 func sameNotices(got, want []record.OutboxPayload) bool {
 	return len(got) == 0 && len(want) == 0 || reflect.DeepEqual(got, want)
 }
 
-// noticeRows is every notice and controller notice row's payload, oldest first.
 func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), "select id, kind, issue, payload from outbox where kind in ($1, $2) order by id",
@@ -303,12 +283,10 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
-		name string
-		// session is the session that writes the todo, and claims says it holds a claim in the tree.
+		name    string
 		session string
 		claims  bool
-		// told is the kind of the one notice the todo writes for the tree's architect, "" for none.
-		told record.NoticeKind
+		told    record.NoticeKind
 	}{
 		{name: "the tree's architect", session: "ses", claims: true},
 		{name: "a session outside the tree", session: "ses-outsider", told: "status-reasserted"},
@@ -321,8 +299,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: "U", HandedOver: true, LastDispatchSeq: 4}, phase.Held)
 			seedSlot(t, pool, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)})
-			// The counts three reviews that requested changes and two tester fails leave, on the
-			// root's one task (seedReturnCounts).
 			counted := record.ReturnCounts{Pass: 6,
 				BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}}
 			seedReturnCounts(t, pool, root, counted)
@@ -359,7 +335,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 				if notice, ok := added[0].(record.Notice); !ok || notice.Kind != tc.told || notice.Role != claim.RoleArchitect {
 					t.Fatalf("the todo's notice = %+v, want a %s for the architect", added[0], tc.told)
 				}
-				// The notice reaches the architect that owns the issue its row names: the root's.
 				if onRoot := noticesOf(t, pool, root, tc.told); len(onRoot) != 1 {
 					t.Fatalf("the %s notices on %s's rows = %+v, want the one the todo wrote", tc.told, root, onRoot)
 				}
@@ -371,7 +346,6 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 	}
 }
 
-// storedIssue is the record of key.
 func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	var got *record.Issue
@@ -388,7 +362,6 @@ func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	return *got
 }
 
-// slotCount is how many admission slots issue holds.
 func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	t.Helper()
 	var got int
@@ -398,14 +371,6 @@ func slotCount(t *testing.T, pool *pgxpool.Pool, issue string) int {
 	return got
 }
 
-// R2: an architect's claim failing holds nothing and writes no held notice, at admitted as at
-// accepting. Both phases are the architect's own (its admission, and the owner's acceptance on
-// today's line, recordtest.LineRole), and claimFailed answers an architect before it asks which
-// role works the phase: a tree's own architect is told in a
-// worker-died, and a child's own architect's failure, at accepting as anywhere, is told only in a
-// worker-died of the architect on the child, which reaches the architect above it, with no
-// controller copy (TestASubArchitectsFailedClaimTellsTheArchitectAboveIt). Nothing here reaches
-// HeldNotice, which is why no hold is ever recorded from either phase.
 func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"
@@ -431,8 +396,6 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 					"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park LEGION-209"}},
 		},
 		{
-			// The second failure finds the start the first queued still queued, and its notice says
-			// how to stop the owner as the first's does.
 			name: "a child's sub-architect that fails again while its start is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
 			want: []record.OutboxPayload{
 				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
