@@ -27,7 +27,7 @@ import {
 import { setDefaultFont } from "./default-font";
 import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
-import { isPhone, PHONE_WIDTH } from "./reading-pane";
+import { isPhone, SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -645,7 +645,7 @@ async function badgeOn(
     // coarse pointer's 44 px floors stay fixed. The viewport stays a phone's.
     await page.setViewportSize({ height: touchScreen.height, width: touchScreen.width });
     await setDefaultFont(page, touchScreen.rootFontPx);
-    expect(isPhone(page), `the viewport stays under ${PHONE_WIDTH} px`).toBe(true);
+    expect(isPhone(page), `the viewport stays under ${SPLIT_WIDTH} px`).toBe(true);
     expect(
       await page.evaluate(() => ({
         coarse: matchMedia("(any-pointer: coarse)").matches,
