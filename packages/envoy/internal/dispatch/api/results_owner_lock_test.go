@@ -302,42 +302,194 @@ func TestResultRecordedDuringAVerificationDraftUsesTheApprovedCheck(t *testing.T
 	}
 }
 
-func TestAnUnindexedApprovedVerificationDoesNotUseItsDraft(t *testing.T) {
+func TestResultForDraftOnlyCheckIsRecordedBeforeApproval(t *testing.T) {
 	t.Parallel()
-	const (
-		check   = "receipt"
-		project = "RESU"
-	)
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	issue := createInteractionIssue(t, handler, project, "An unindexed approval", "A spec\n")
+	handler, _, _ := newTestServer(t, testServerOptions{})
+	const project = "RESDA"
+	issue := createInteractionIssue(t, handler, project, "Record against a draft-only check", "A spec\n")
 	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	owner := "/api/v1/issues/" + issue.Key
-	document := uploadDocument(t, handler, owner, "verification.md",
-		checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully.")).Artifact.ID
+	approved := checkStatesBlock("approved", ciCheckOrdinary, "The command runs.")
+	document := uploadDocument(t, handler, owner, "verification.md", approved).Artifact.ID
 	approveVersion(t, handler, document, "alice", 1)
-	draft := uploadDocument(t, handler, owner, "verification.md",
-		checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	uploadDocument(t, handler, owner, "verification.md", approved+"\n"+
+		checkStatesBlock("draft-only", ciCheckOrdinary, "The command prints a receipt."))
+
+	recorded := recordStored(t, handler, issue.Key, "draft-only", headCommit)
+	if recorded.CheckVersion != 2 {
+		t.Fatalf("draft-only check recorded at version %d, want 2", recorded.CheckVersion)
+	}
+	if read := readResults(t, handler, issue.Key); len(read.Checks) != 1 || read.Checks[0].BlockID != "approved" {
+		t.Fatalf("checks before approval = %+v, want only the approved check", read.Checks)
+	}
+	approveVersion(t, handler, document, "alice", 2)
+	resultRead(t, readResults(t, handler, issue.Key), "draft-only", recorded.ID)
+}
+
+func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
+	t.Parallel()
+	const (
+		bound   = 20
+		project = "RESPA"
+	)
+	handler, database, deps := newTestServer(t, testServerOptions{deferBlockIndexBlocks: bound})
+	parent := createInteractionIssue(t, handler, project, "Parent with unindexed approval", "A spec\n")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
+	owner := "/api/v1/issues/" + parent.Key
+	padding := "\n" + strings.Repeat("- item\n", bound)
+	document := uploadDocument(t, handler, owner, "verification.md",
+		checkStatesBlock("parent", ciCheckOrdinary, "The parent check runs.")+padding).Artifact.ID
+	approveVersion(t, handler, document, "alice", 1)
+	uploadDocument(t, handler, owner, "verification.md",
+		checkStatesBlock("parent", ciCheckOrdinary, "The parent check prints a receipt.")+padding)
+	reconcileBlockIndexPass(t, deps)
+	requireIndexedAt(t, database, document, 2)
+	var indexed bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)
+	`, document).Scan(&indexed); err != nil || indexed {
+		t.Fatalf("the parent's approved version was indexed = %t (%v), want only the draft indexed", indexed, err)
+	}
+
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "Child", "parent": parent.Key, "force": true}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create child of %s: status=%d body=%s", parent.Key, response.Code, response.Body.String())
+	}
+	child := decodeBody[model.Issue](t, response)
+	uploadDocument(t, handler, "/api/v1/issues/"+child.Key, "verification.md",
+		checkStatesBlock("child", ciCheckOrdinary, "The child check runs."))
+	recorded := recordStored(t, handler, child.Key, "child", headCommit)
+	if recorded.CheckIssueKey != child.Key {
+		t.Errorf("result attaches to %s, want the child's own check on %s", recorded.CheckIssueKey, child.Key)
+	}
+}
+
+func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"approve the draft", "withdraw the only approval"} {
+		t.Run(action, func(t *testing.T) {
+			const repo = "acme/widgets"
+			checked := make(chan struct{}, 1)
+			proceed := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(proceed) })
+			defer unblock()
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil,
+				gitHubRoute{"GET /repos/acme/widgets/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+					if offerCheckRead(checked, struct{}{}, t.Context().Done()) == nil &&
+						awaitCheckGate(proceed, t.Context().Done()) == nil {
+						fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
+					}
+				}})
+			issue := issueInRepository(t, handler, "RESRA", repo, action)
+			publishGatedSteps(t, handler, issue.Project, []string{model.GatedStepSpec})
+			owner := "/api/v1/issues/" + issue.Key
+			document := uploadDocument(t, handler, owner, "verification.md",
+				checkStatesBlock("receipt", ciCheckOrdinary+` subject="code"`, "The command runs.")).Artifact.ID
+			approveVersion(t, handler, document, "alice", 1)
+			draft := func() {
+				uploadDocument(t, handler, owner, "verification.md",
+					checkStatesBlock("receipt", ciCheckOrdinary+` subject="graph"`, "The command prints a receipt."))
+			}
+			if action == "approve the draft" {
+				draft()
+			}
+			recorded := make(chan *httptest.ResponseRecorder, 1)
+			body := resultBody("receipt", "pass", headCommit, nil)
+			delete(body, "role")
+			go func() {
+				recorded <- dispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
+			}()
+			testwait.Receive(t, "the resolved result write to check the commit before locking the issue", checked)
+			switch action {
+			case "approve the draft":
+				approveVersion(t, handler, document, "alice", 2)
+			case "withdraw the only approval":
+				response := dispatchRequest(t, handler, http.MethodPost, versionReviewPath(document, "1"),
+					map[string]any{"state": "changes_requested", "reason": "Check the printed receipt."}, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("withdraw approval of v1: status=%d body=%s", response.Code, response.Body.String())
+				}
+				draft()
+			}
+			unblock()
+			response := testwait.Receive(t, "the result write to retry and answer", recorded)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("record after %s: status=%d body=%s, want 201", action, response.Code, response.Body.String())
+			}
+			got := decodeBody[recordedResult](t, response).Result
+			current := checkOf(t, readResults(t, handler, issue.Key), "receipt")
+			var subject string
+			if err := database.Pool.QueryRow(t.Context(), `select check_subject from check_results where id = $1`, got.ID).Scan(&subject); err != nil {
+				t.Fatalf("read the subject of result %s: %v", got.ID, err)
+			}
+			if got.CheckVersion != 2 || got.CheckSHA256 != current.SHA256 || subject != "graph" {
+				t.Errorf("result after %s has version %d, digest %s and subject %q, want v2's digest %s and subject graph",
+					action, got.CheckVersion, got.CheckSHA256, subject, current.SHA256)
+			}
+		})
+	}
+}
+
+func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *testing.T) {
+	t.Parallel()
+	const (
+		bound = 20
+		check = "receipt"
+		words = "The command exits successfully."
+	)
+	rig := newCheckStatesRigWith(t, "", checkStatesRigOptions{deferBlockIndexBlocks: bound})
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	owner := "/api/v1/issues/" + rig.issue
+	padding := "\n" + strings.Repeat("- item\n", bound)
+	first := uploadDocument(t, rig.handler, owner, "verification.md", checkStatesBlock(check, ciCheckOrdinary, words)+padding)
+	rig.verification = first.Artifact.ID
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	draft := uploadDocument(t, rig.handler, owner, "verification.md",
+		checkStatesBlock(check, ciCheckOrdinary+` when="after_merge"`, "The command prints a receipt.")+"\n"+
+			checkStatesBlock("draft-only", ciCheckOrdinary, "The receipt identifies the command.")+padding)
 	if draft.Version.Number != 2 {
 		t.Fatalf("the draft is version %d, want 2", draft.Version.Number)
 	}
-	tag, err := database.Pool.Exec(testwait.Context(t),
-		`delete from document_indexed_versions where artifact_id = $1 and version = 1`, document)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("remove the approved version's index record: %v (%v)", tag, err)
+	if indexed := blockIndexVersion(t, rig.database, rig.verification); indexed != nil {
+		t.Fatalf("the draft write indexed the document at version %d, want reconciliation to index it", *indexed)
 	}
+	reconcileBlockIndexPass(t, rig.served.deps)
+	requireIndexedAt(t, rig.database, rig.verification, 2)
+	var approvedIndexed bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)
+	`, rig.verification).Scan(&approvedIndexed); err != nil || approvedIndexed {
+		t.Fatalf("the approved version was indexed = %t (%v), want only the draft indexed", approvedIndexed, err)
+	}
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
 
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		var body any
-		if method == http.MethodPost {
-			result := resultBody(check, "pass", headCommit, nil)
-			delete(result, "role")
-			body = result
+	t.Run("read", func(t *testing.T) {
+		read := readResults(t, rig.handler, rig.issue)
+		if len(read.Checks) != 1 {
+			t.Fatalf("results include %d checks, want only the approved check %s", len(read.Checks), check)
 		}
-		response := dispatchRequest(t, handler, method, owner+"/results", body, "alice")
-		if response.Code != http.StatusConflict || responseCode(t, response) != "BLOCK_INDEX_OWED" {
-			t.Errorf("%s results: status=%d body=%s, want 409 BLOCK_INDEX_OWED instead of using the draft", method, response.Code, response.Body.String())
+		got := checkOf(t, read, check)
+		if got.Text != words || got.When != docs.CheckWhenBeforeMerge || got.Version != 1 || got.SHA256 == "" {
+			t.Errorf("result read = %+v, want the approved words, phase, version and digest", got)
 		}
-	}
+	})
+	t.Run("settle", func(t *testing.T) {
+		events := settleBy(t, rig, rig.settler)
+		wantEvents(t, "the approved before-merge check", events, stateWant{check, eachHeadH1, "no", "no_result"})
+		if version := events[0].Payload.CheckVersion; version == nil || *version != 1 {
+			t.Errorf("settlement published %+v, want version 1", events[0].Payload)
+		}
+	})
+	t.Run("record", func(t *testing.T) {
+		written := recordStored(t, rig.handler, rig.issue, check, eachHeadH1)
+		if written.CheckVersion != 1 || written.CheckSHA256 == "" {
+			t.Fatalf("recorded result = %+v, want the approved check's version and digest", written)
+		}
+		events := settleBy(t, rig, rig.settler)
+		wantEvents(t, "the result of the approved check", events, stateWant{check, eachHeadH1, "yes", ""})
+	})
 }
 
 // restoredCheckReads gates the marked request's first read of the Verification document on both

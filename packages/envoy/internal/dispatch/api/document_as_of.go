@@ -22,8 +22,8 @@ import (
 // newest version at the cut (versionAtTheCut). Each answer leaves out what the records at the cut
 // do not give (leaveOut).
 
-// versionAtTheCutStatement reads the newest version of document $1 that the artifact_versions
-// shadow gives at the cut: its number, its text (versions.TextOf, the empty text for a file
+// versionAtTheCutStatement reads version $2 of document $1, or its newest at the cut when $2
+// is zero: its number, its text (versions.TextOf, the empty text for a file
 // version), the schema version it declares (versions.SchemaVersionOf, 0 for none), the document
 // token that its writer stored with it, null for a version stored with no token, and whether it is
 // a file version (versions.IsFile) whose row holds no content and no sha256. A document with no
@@ -31,11 +31,11 @@ import (
 var versionAtTheCutStatement = `
 		select v.number, coalesce(` + versions.TextOf("v") + `, ''), coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.document_token,
 			` + versions.IsFile("v") + ` and v.content is null and v.sha256 is null
-		from artifact_versions v where v.artifact_id = $1
+		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
-// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of document $1's
-// newest version at the cut, N, which the artifact_versions shadow gives: each block id with the
+// blockIndexAtTheCutStatement reads what the block index recorded of the blocks of the same
+// version selected by versionAtTheCutStatement, N: each block id with the
 // text of the latest row of document_block_texts at or before N, the text recorded at the version
 // in which the text of the block last changed at N. A version writes a row where it changes the
 // text of a block, and a row with no text where it deletes the block (refs.PlanBlocks): such a
@@ -44,7 +44,8 @@ var versionAtTheCutStatement = `
 // read of the results at a cut takes no check's version or digest from it (checkBlocksAtTheCut).
 const blockIndexAtTheCutStatement = `
 		select t.block_id, t.text
-		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n
+		from (select max(v.number) as number from artifact_versions v
+			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
 		cross join lateral (
 			select distinct on (b.block_id) b.block_id, b.text
 			from document_block_texts b
@@ -54,8 +55,8 @@ const blockIndexAtTheCutStatement = `
 		where t.text is not null
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 
-// versionAtTheCut reads document artifactID's newest version at the cut ctx carries: its markdown
-// ("" for a document with no version then) with the schema version it declares, which admits it
+// versionAtTheCut reads the chosen version of artifactID, or the newest at the cut if zero:
+// its Markdown ("" for a document with no version then) with the schema version it declares, which admits it
 // before a parse of it, and the document token stored with it (nil for none). Where that version
 // is a file version whose row has null content and sha256, it holds no text, not even an empty
 // one, and the read answers as its error the refusal GET …/versions/{number} answers for that
@@ -63,14 +64,14 @@ const blockIndexAtTheCutStatement = `
 // asOfTypelessVersionAtACut. With blocks it also reads what the block index recorded of that
 // version's blocks: the text of each block, by block id (blockIndexAtTheCutStatement). One batch
 // sends the statements; each caller names the batch's error.
-func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks bool) (versions.Stored, *string, map[string]string, error) {
+func (s *server) versionAtTheCut(ctx context.Context, artifactID string, version int, blocks bool) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored
 	var token *string
 	var typeless bool
 	var texts map[string]string
 	batch := &pgx.Batch{}
-	batch.Queue(versionAtTheCutStatement, artifactID).QueryRow(func(row pgx.Row) error {
+	batch.Queue(versionAtTheCutStatement, artifactID, version).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&number, &stored.Text, &stored.SchemaVersion, &token, &typeless); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -78,7 +79,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 	})
 	if blocks {
 		texts = map[string]string{}
-		batch.Queue(blockIndexAtTheCutStatement, artifactID).Query(func(rows pgx.Rows) error {
+		batch.Queue(blockIndexAtTheCutStatement, artifactID, version).Query(func(rows pgx.Rows) error {
 			for rows.Next() {
 				var id, text string
 				if err := rows.Scan(&id, &text); err != nil {
@@ -107,7 +108,7 @@ func (s *server) versionAtTheCut(ctx context.Context, artifactID string, blocks 
 // the markdown itself for each version this build's renderer wrote: the one reading of the
 // version gives the markdown, its blocks and its asks.
 func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, blocks, kept bool) (docs.AskedText, *[]model.ArtifactBlock, error) {
-	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, blocks)
+	stored, token, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, blocks)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
@@ -134,7 +135,7 @@ func (s *server) artifactTextAtTheCut(ctx context.Context, artifactID string, bl
 // document artifactID's newest version then (blocksAtTheCut), admitted by the schema version it
 // declares before it is parsed (docs.VersionRenderingBlocks).
 func (s *server) artifactBlocksAtTheCut(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
-	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, true)
+	stored, _, recorded, err := s.versionAtTheCut(ctx, artifactID, 0, true)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
