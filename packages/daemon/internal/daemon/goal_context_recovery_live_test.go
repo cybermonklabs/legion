@@ -33,7 +33,7 @@ import (
 
 const (
 	recoveryInterval    = 1440 * time.Minute
-	recoveryContextMark = "Legion runtime: your goal and the board"
+	recoveryContextMark = "Legion runtime: goal context"
 	recoverySummaryV1   = "Keep one copy of each approved record."
 	recoverySummaryV2   = "Keep two copies of each approved record."
 	recoveryPlanTask    = "retention"
@@ -113,7 +113,7 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 		if summary < 0 {
 			t.Fatal("compact: the provider did not record the handoff request")
 		}
-		const prompt = "Read the board after compaction."
+		const prompt = "Read the plan's open tasks after compaction."
 		r.deliver(prompt)
 		request := r.firstRequest(mark + summary + 1)
 		if !strings.Contains(request.recent, prompt) {

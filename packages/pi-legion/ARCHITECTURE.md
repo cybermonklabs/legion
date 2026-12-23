@@ -47,6 +47,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
   A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
   An ordinary wake does not get the context.
+  The context links the selected plans and lists each open plan task with its state, worker activity and last movement.
   The context gives the architect the `read_goal_context` operation for any task or requirement lines that do not fit.
 
 ## Build and deploy

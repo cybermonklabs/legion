@@ -28,7 +28,7 @@ On a second root, which runs the default task, the child still supplies requirem
 The first plan also cites a requirement that its task does not serve.
 The context counts the citation as a link, not as proof that the task serves the requirement.
 
-The proof checks all 300 task lines of the first tree between the retained prefix and the omitted suffix, as well as all 60 requirement headlines and the 25 unlinked requirements.
+The proof checks all 300 lines from “Open plan tasks and their state” between the retained prefix and the omitted suffix, as well as all 60 requirement headlines and the 25 unlinked requirements.
 The approved version with longer headlines forces a headline cut after all task lines have been removed.
 For each cut, the driver calls the architect's actual `read_goal_context` operation using the emitted arguments and compares its ordered answer with the missing fixture records.
 It also checks the size of the full context and its capped sections, the links to the full documents, and that no plan body appears.

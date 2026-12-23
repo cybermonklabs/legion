@@ -3009,7 +3009,7 @@ test("read_goal_context returns the three cuts using the root architect's state 
   const schema = tool.parameters as z.ZodType;
   for (const part of ["tasks", "headlines", "unlinked"] as const) {
     const section = {
-      tasks: "Open tasks",
+      tasks: "Open plan tasks and their state",
       headlines: "Requirement headlines",
       unlinked: "Unlinked requirements",
     }[part];

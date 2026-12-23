@@ -230,7 +230,7 @@ function checkVersionedReads(label: string) {
   console.log(`ok ${label}: Dispatch reads ${routes.join(", ")}`);
 }
 
-const taskLines = lines(section("Open tasks"));
+const taskLines = lines(section("Open plan tasks and their state"));
 assert.ok(
   head.includes(`Approved spec version: ${fixture.approved}\n`),
   fixture.latest === 4
@@ -262,7 +262,7 @@ if (defaultRoot) {
   assert.ok(head.includes("60 requirements; 25 unlinked; 300 open tasks"));
   assert.ok(head.includes(`dispatch://${root}/artifact/${rootPlanSlug}@v7`));
 }
-assert.ok(head.startsWith("Legion runtime: your goal and the board\n"));
+assert.ok(head.startsWith("Legion runtime: goal context\n"));
 assert.ok(
   head.includes("Deliver the approved spec as fast as possible without compromising its goals.")
 );

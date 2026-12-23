@@ -4,7 +4,7 @@ import { DispatchServiceError, type RouteAnswer } from "@legion/envoy-client/dis
 import { messageFor } from "@legion/envoy-client/errors";
 import { z } from "zod";
 
-export const GOAL_CONTEXT_MARKER = "Legion runtime: your goal and the board";
+export const GOAL_CONTEXT_MARKER = "Legion runtime: goal context";
 export const GOAL_CONTEXT_LIMIT = 8_000;
 export const GOAL_CONTEXT_CAPS = { head: 600, summary: 1500, outcome: 800, unlinked: 1000 };
 
@@ -397,7 +397,12 @@ function render(root: string, read: GoalBoard) {
     "headlines",
     Number.POSITIVE_INFINITY
   );
-  const tasks = fitLines("Open tasks", lines.tasks, "tasks", room - characters(headlines.text));
+  const tasks = fitLines(
+    "Open plan tasks and their state",
+    lines.tasks,
+    "tasks",
+    room - characters(headlines.text)
+  );
   if (
     characters(headlines.text) +
       characters(tasks.text) +

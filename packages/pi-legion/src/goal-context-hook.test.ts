@@ -20,7 +20,7 @@ import {
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
 
-const marker = "Legion runtime: your goal and the board";
+const marker = "Legion runtime: goal context";
 const root = "GOAL-1";
 const omp = process.env.LEGION_TEST_OMP;
 const skip = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
@@ -207,7 +207,7 @@ export default function (pi) {
         return Response.json({ number: planVersion, markdown: "Private plan text.", blocks: [] });
       }
       if (url.pathname === `/api/v1/issues/${root}/artifacts/goal-check-md/text`) {
-        return Response.json({ version: 1, markdown: "## Outcome\n\nThe board was reviewed." });
+        return Response.json({ version: 1, markdown: "## Outcome\n\nOpen tasks reviewed." });
       }
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
@@ -357,6 +357,8 @@ test.skipIf(skip)(
     });
     expectNoContext([before]);
     expectContext([after], 4, 7);
+    expect(JSON.stringify(after.body)).toContain("## Open plan tasks and their state");
+    expectNoContext([finish]);
     await pane.end();
   },
   timeout

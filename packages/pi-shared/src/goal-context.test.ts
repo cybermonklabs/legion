@@ -193,11 +193,14 @@ test("the approved spec and selected plans are read at their immutable versions,
   expect(after).toContain("Spec 5");
 });
 
-test("the board reads worker state from the exact task claim, and age from the task's own last move", async () => {
-  const text = await textOf(fixture().input);
-  expect(text).toContain("ACME-1/selected-000: running; worker not working; moved 2 days ago");
-  expect(text).toContain("ACME-1/selected-001: running; worker working; moved 4 hours ago");
-  expect(text).toContain("ACME-2/child: pending; worker not working; never moved");
+test("open plan tasks show their state, worker activity and last movement", async () => {
+  const text = await textOf(fixture({ taskCount: 2 }).input);
+  expect(section(text, "Open plan tasks and their state").split("\n")).toEqual([
+    "- ACME-2/child: pending; worker not working; never moved",
+    "- ACME-1/selected-000: running; worker not working; moved 2 days ago",
+    "- ACME-1/selected-001: running; worker working; moved 4 hours ago",
+  ]);
+  expect(text.split("\n")[0]).toBe("Legion runtime: goal context");
   expect(text).not.toContain("other-tree");
   expect(text).not.toContain("ACME-1/ended");
   expect(text).not.toContain("ACME-1/left");
@@ -256,7 +259,7 @@ test("the remaining task lines give way before the requirement headlines do", as
   );
 });
 
-test("loss of the Dispatch read is not an empty board, and a child does not read Dispatch", async () => {
+test("a failed Dispatch read fails the goal context, and a child does not read Dispatch", async () => {
   const { input, docs, calls } = fixture();
   expect(await readGoalContext({ ...input, root: CHILD })).toEqual({ kind: "closed" });
   expect(calls).toEqual([]);
@@ -279,7 +282,7 @@ test("the outcome is read from the last saved version, not unsettled text", asyn
   expect(text).not.toContain("Not part of the outcome");
 });
 
-test("a saved goal-check document without an outcome does not hide the goal or board", async () => {
+test("a saved goal-check document without an outcome does not hide the goal or open tasks", async () => {
   const { input, docs } = fixture({ taskCount: 1, requirementCount: 1 });
   docs.set(atOutcome, { version: 2, markdown: "## Loop breaker\n\nNo outcome was recorded." });
   const text = await textOf(input);
