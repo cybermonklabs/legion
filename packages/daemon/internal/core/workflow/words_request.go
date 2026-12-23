@@ -7,7 +7,7 @@ import (
 
 // The words of the three requests the workflow core takes: the move back (request_backward_move),
 // the retry of a step's worker (legion claims retry) and the scope of an owner's act. Each is the
-// engine's sentence, word for word. The Lean copy's RequestWords.lean holds the same words.
+// engine's sentence, word for word.
 
 // taskNotAtPhaseWords is the engine's intake.TaskNotAtPhase.
 func taskNotAtPhaseWords(issue, task string, stands, at Phase) string {

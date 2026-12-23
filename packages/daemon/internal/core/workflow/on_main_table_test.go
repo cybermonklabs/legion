@@ -10,8 +10,7 @@ import (
 // "On main" is one per-task fact, R7's two ways at once (onMain). A task whose own pull request is
 // open, whose last passed head the loader found on the issue's base branch (PassedHeadOnMain), stands
 // as every rule of merged work reads it. Each case runs with the fact and again without it, the
-// control: the case and its control differ in that field alone. The copy is Cores/Workflow (onMain,
-// Types.lean's passedHeadOnMain).
+// control: the case and its control differ in that field alone.
 
 // onMainFact sets, or clears, the fact on each task of s named in ids.
 func onMainFact(s State, on bool, ids ...string) State {
@@ -86,7 +85,7 @@ func TestOnMainTable(t *testing.T) {
 		// site5_control_running_open state.
 		// The merge's gate of a task whose read lacks an input: on main it opens, and the move into the
 		// merge takes no merge, since the task's own pull request is open (takesMergeAtMove), so its
-		// merger's start is owed as usual (the copy's OnMainProbe trace).
+		// merger's start is owed as usual.
 		{name: "the_merge_gate_of_a_task_on_main_opens",
 			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
 			on:    []string{"m"},

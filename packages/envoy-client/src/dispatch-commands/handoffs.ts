@@ -4,23 +4,18 @@ import { type CommandContext, type DispatchToolResult, optionalNumber, stringArg
 import { refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 
-/** `dispatch handoff-write`: record this phase's handoff on the issue. */
 export async function handoffWriteCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, issue, hostSession } = context;
-  // The Legion daemon accepts a handoff only from the session that holds the phase's claim,
-  // so a write names this session and no stand-in.
   if (!hostSession) {
     throw new Error("host session id is required for dispatch handoff-write");
   }
   let recorded: HandoffSummary;
   try {
-    // The body goes as the schema passed it, the text the caller wrote, never re-encoded.
     recorded = await client.writeHandoff(issue(), stringArg(args, "phase"), {
       actor,
       body: stringArg(args, "body"),
     });
   } catch (error) {
-    // The description names ISSUE_CLOSED and CAP_EXCEEDED, so the code reaches the caller.
     throw refusalWithCode(error);
   }
   return withWriteRecipients(
@@ -37,7 +32,6 @@ export async function handoffWriteCommand(context: CommandContext): Promise<Disp
   );
 }
 
-/** `dispatch handoff-read`: the newest handoff of one phase, or the version named. */
 export async function handoffReadCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, issue } = context;
   const issueKey = issue();
@@ -48,8 +42,6 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
     if (version === undefined) {
       handoff = await client.latestHandoff(issueKey, phase);
     } else {
-      // Dispatch reads a handoff by id or the phase's newest, so a named version is found in
-      // the issue's list (newest first, without bodies) and then read by its id.
       const listed = await client.listHandoffs(issueKey);
       const ofPhase = listed.filter((summary) => summary.phase === phase);
       const match = ofPhase.find((summary) => summary.version === version);
@@ -66,11 +58,8 @@ export async function handoffReadCommand(context: CommandContext): Promise<Dispa
       handoff = await client.handoff(match.id);
     }
   } catch (error) {
-    // HANDOFF_NOT_FOUND is named in the description, so the code reaches the caller.
     throw refusalWithCode(error);
   }
-  // One line about the record, then the body exactly as stored. A handoff the issue's Legion
-  // daemon wrote as itself for a step names that step's session after the daemon (step_session).
   const forStep = handoff.step_session === undefined ? "" : ` for session ${handoff.step_session}`;
   return {
     text: `${handoff.issue_key} ${handoff.phase} handoff, version ${handoff.version} (id ${handoff.id}), written by ${actorText(handoff.author)}${forStep} at ${handoff.created_at}\n${handoff.body}`,
