@@ -147,7 +147,7 @@ private theorem replyDrain (merge : OpaqueMerge.State) (bad : Bool) :
       · refine ⟨x, ?_, rfl, rfl⟩
         change put (world s).dispatch.issues 0
           (some { afterRow with row := afterRow.row.edit .in_progress false }) i = some x
-        rw [put, if_neg atIssue]
+        rw [put, ite_eq_right atIssue]
         exact found
   · rintro _ ⟨kind, _⟩ _ captured
     cases kind <;> cases captured
