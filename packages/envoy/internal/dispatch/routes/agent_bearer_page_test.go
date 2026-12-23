@@ -498,6 +498,80 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 	})
 }
 
+// An authorized HTTP edit queues for the document lock before a refused socket edit
+// does, so its own transaction meets the refused update while flushing the room.
+func TestLiveEditRetriesAfterFlushingARefusedSocketUpdate(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	rig := newAgentBearerRigWithCheck(t, fake, 15*time.Second)
+	losing, scope := rig.openDocument(t, cookieHeader(rig.owner))
+	if scope != "read-write" {
+		t.Fatalf("the socket opened as %q, want read-write", scope)
+	}
+	rig.roomState(t, losing)
+	rig.giveProjectAway(t)
+	healthy, _ := rig.openDocument(t, cookieHeader(rig.other))
+	rig.roomState(t, healthy)
+	beforeText, beforeVersion := rig.storedDocument(t)
+
+	gate, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if _, err := gate.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1))`, rig.artifactID); err != nil {
+		t.Fatal(err)
+	}
+	const written = "Written by the new owner over HTTP."
+	edit := func() *httptest.ResponseRecorder {
+		return rig.cookieRequestAs(t, rig.other, http.MethodPost, "/api/v1/artifacts/"+rig.artifactID+"/edits",
+			map[string]any{"ops": []map[string]string{{"op": "replace", "find": "The spec.", "with": written}}})
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- edit() }()
+	testwait.Until(t, "the authorized HTTP edit to wait for the document lock", func() (bool, bool) {
+		var waiting bool
+		err := rig.database.Pool.QueryRow(t.Context(), `
+			select exists (
+				select 1 from pg_locks
+				where locktype = 'advisory' and not granted and objsubid = 1
+				  and database = (select oid from pg_database where datname = current_database())
+				  and classid::bigint = ((hashtext($1)::bigint >> 32) & 4294967295)
+				  and objid::bigint = (hashtext($1)::bigint & 4294967295))`, rig.artifactID).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+	const denied = "Typing after losing access, under a waiting HTTP edit."
+	typeParagraph(t, losing, denied)
+	const losingPeer = 2001
+	if err := losing.SetAwareness(losingPeer, map[string]bool{"typed": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := healthy.AwaitAwareness(t, func(state map[uint64]json.RawMessage) bool { return state[losingPeer] != nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	first := testwait.Receive(t, "the authorized HTTP edit's answer", done)
+	var refusal struct{ Code string }
+	if err := json.Unmarshal(first.Body.Bytes(), &refusal); err != nil || first.Code != http.StatusServiceUnavailable || refusal.Code != "DOC_SERVICE_UNAVAILABLE" {
+		t.Errorf("the first HTTP edit answered %d %s, want 503 DOC_SERVICE_UNAVAILABLE", first.Code, first.Body.String())
+	}
+	testwait.Receive(t, "the losing socket to close", losing.Ended)
+	if text, version := rig.storedDocument(t); text != beforeText || version != beforeVersion {
+		t.Errorf("the refused transaction changed version %d to %d: %q", beforeVersion, version, text)
+	}
+	if retry := edit(); retry.Code != http.StatusOK {
+		t.Fatalf("the same HTTP edit answered %d %s, want 200", retry.Code, retry.Body.String())
+	}
+	if text, version := rig.storedDocument(t); version <= beforeVersion || strings.Count(text, written) != 1 || strings.Contains(text, denied) {
+		t.Errorf("the retry's stored version %d holds %q, want only the authorized edit", version, text)
+	}
+}
+
 // The lost-access socket is writable at admission. Keep the check clock fixed and
 // block the append while both peers send, so a store refusal must retire their room.
 func writeAfterProjectLoss(t *testing.T, bearer bool) {

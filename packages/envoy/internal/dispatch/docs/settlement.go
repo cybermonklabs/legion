@@ -457,11 +457,10 @@ func (st *settlement) abandon(err error) settleOutcome {
 }
 
 // endsOnRefusal is whether err, a settlement's failed store write, ends the settlement on an update
-// of its room the store never takes (endOnRefusedUpdate) rather than as a fault: the closed
-// issue's refusal of its own flush (ErrIssueClosed), or the refusal of a flush of an instance
-// that holds an update the store never will (errRoomDroppedRefusal).
+// of its room the store never takes (endOnRefusedUpdate) rather than as a fault: a closed issue's
+// refusal, a socket's loss of project access, or an instance that already holds a refused update.
 func endsOnRefusal(err error) bool {
-	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal)
+	return errors.Is(err, ErrIssueClosed) || errors.Is(err, errRoomDroppedRefusal) || errors.Is(err, errSocketProjectAccess)
 }
 
 // endOnRefusedUpdate ends a settlement whose room took an update the append gate refused because

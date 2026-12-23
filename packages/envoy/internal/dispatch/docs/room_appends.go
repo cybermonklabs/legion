@@ -91,7 +91,7 @@ type BrowserUpdate struct {
 	refusedCut *[][2]uint64
 }
 
-var errSocketProjectAccess = errors.New("the document socket no longer has project access")
+var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has project access", ErrServiceUnavailable)
 
 type parkedWriteAdmissionKey struct{}
 
