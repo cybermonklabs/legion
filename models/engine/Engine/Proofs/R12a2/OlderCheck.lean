@@ -433,7 +433,7 @@ private def stopResult (merge : OpaqueMerge.State) (wrong : Bool) : RuleRunner.S
 private def cleaned (merge : OpaqueMerge.State) (wrong : Bool) : RuleRunner.State :=
   slotReleased (retirement (stopResult merge wrong))
 
-private def prefixState (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) : RuleRunner.State :=
+private def sharedState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n ≤ 6 then grantLaunchState merge n else
   match n with
   | 7 => configuredReadyBuffer merge
@@ -441,7 +441,11 @@ private def prefixState (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) : R
   | 9 => based merge
   | 10 => withOldMark merge
   | 11 => submitted merge
-  | 12 => submittedBoth merge
+  | _ => submittedBoth merge
+
+private def prefixState (merge : OpaqueMerge.State) (wrong : Bool) (n : Nat) : RuleRunner.State :=
+  if n ≤ 12 then sharedState merge n else
+  match n with
   | 13 => closeResult merge wrong
   | 14 => stopResult merge wrong
   | 15 => retirement (stopResult merge wrong)
@@ -555,7 +559,10 @@ private theorem sharedGrantEdges (merge : OpaqueMerge.State) (wrong : Bool) (n :
   have b : n + 1 ≤ 6 := by omega
   have c : n ≤ 16 := by omega
   have d : n + 1 ≤ 16 := by omega
-  simp only [prefixState, a, b, prefixOwner, prefixEvent, within, ite_true, prefixSender, c, d, tag]
+  have pre : n ≤ 12 := by omega
+  have post : n + 1 ≤ 12 := by omega
+  simp only [prefixState, sharedState, a, b, pre, post, prefixOwner, prefixEvent, within, ite_true,
+    prefixSender, c, d, tag]
   cases wrong
   · exact normalComposed (grantLaunchStep merge n within) quiet
   · exact normalComposed (closeMutantGrant merge n within) quiet
@@ -1036,7 +1043,8 @@ private theorem olderSameStates :
   change (olderCheckRun mergeBoot false).state m = (olderCheckRun mergeBoot true).state m ∧
     (olderCheckRun mergeBoot false).sender m = (olderCheckRun mergeBoot true).sender m
   rw [left.1, left.2, right.1, right.2]
-  older_index m <;> first | omega | exact ⟨rfl, rfl⟩
+  have earlyMail : m ≤ 16 := by omega
+  simp only [prefixState, before, prefixSender, earlyMail, ite_true, and_self]
 
 private theorem olderSameEvents :
     ∀ m < 12, olderGood.owner m = olderBad.owner m ∧ olderGood.event m = olderBad.event m ∧
