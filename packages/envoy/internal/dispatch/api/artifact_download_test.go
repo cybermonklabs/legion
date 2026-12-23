@@ -189,12 +189,6 @@ func documentAtTwoVersions(t *testing.T, handler http.Handler, route downloadRou
 	return spec
 }
 
-// A file's or an image's version read at its version address, with no parameter, saves under its
-// artifact's name on each of the four version routes: the latest version under the name itself,
-// an older one with -v<number> before its extension. The name goes in twice: as filename*, the
-// UTF-8 name a browser reads, and as filename, an ASCII form for a client that reads only that,
-// with each character outside printable ASCII, each `"` and each `\` written as `_`. A path
-// separator is `_` in both. Every other header of the version address stays as it was.
 func TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -225,9 +219,6 @@ func TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute(t *testing.T) {
 	}
 }
 
-// An older version's number goes before the extension, which starts at the last `.` after the
-// name's first character: a name with no `.`, or whose only `.` opens it, takes the number at its
-// end, and of two extensions only the last follows the number.
 func TestAnOlderVersionDownloadTakesItsNumberBeforeTheExtension(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -247,12 +238,6 @@ func TestAnOlderVersionDownloadTakesItsNumberBeforeTheExtension(t *testing.T) {
 	}
 }
 
-// Each control character (Cc) and each bidirectional control (Bidi_Control) of a name is one `_` in
-// both forms of the saved name: a control character has no place in a file name, and a
-// bidirectional control can draw a name's extension in a false order, so a program reads as a
-// picture. Every other character stays in filename*, the zero-width joiner inside an emoji
-// included, and is one `_` per character in the ASCII filename. The upload trims space at the two
-// ends of a name, so each control character here sits inside it.
 func TestAVersionDownloadNameWritesEveryUnsafeCharacterAsAnUnderscore(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -271,9 +256,6 @@ func TestAVersionDownloadNameWritesEveryUnsafeCharacterAsAnUnderscore(t *testing
 	}
 }
 
-// The download address, ?download=true, names a file's and an image's version as the version
-// address does, on each of the four routes, and has a browser ask again before it uses a copy it
-// holds: the name an older version saves under changes when a newer version arrives.
 func TestTheDownloadAddressNamesAFileAndAsksAgainOnEveryRoute(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -298,10 +280,6 @@ func TestTheDownloadAddressNamesAFileAndAsksAgainOnEveryRoute(t *testing.T) {
 	}
 }
 
-// At its download address a document's version is its Markdown file, on each of the three routes
-// that reach a document (a conversation holds files and images alone): the text the JSON answer's
-// markdown member holds, an older version's own, saved under the name the document holds at the
-// moment of the read, with .md added where that name ends in no Markdown extension.
 func TestTheDownloadAddressAnswersADocumentAsItsMarkdownFile(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)
@@ -335,9 +313,6 @@ func TestTheDownloadAddressAnswersADocumentAsItsMarkdownFile(t *testing.T) {
 	}
 }
 
-// A document's version read without download=true answers the JSON it answered before the
-// download address existed, whatever else the parameter says: only the exact value true asks for
-// the file, so download=false, download=1 and an empty download= each read as no parameter.
 func TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue(t *testing.T) {
 	t.Parallel()
 	handler, routes := downloadRoutes(t)

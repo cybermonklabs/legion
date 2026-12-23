@@ -1,11 +1,5 @@
 //go:build unix
 
-// packages/envoy/cmd/cipher/pod_enroll_test.go
-//
-// `enroll --pod` against a projected token file and a fake broker: what the pod reads, what it
-// sends the broker, what it writes, and what it says when the file, the token or the broker
-// refuses it. The broker here is servePodBroker (pod_broker_test.go), which records the token
-// login, the enrollment and the renewal this mode makes.
 package main
 
 import (

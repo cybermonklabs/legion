@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The command's refusals come before anything starts, each naming what is missing, as a usage error.
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -46,7 +45,6 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-// A claude that cannot be started is the bridge's failure, exit 1, naming it.
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -58,9 +56,6 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	}
 }
 
-// A tmux pane's processes get SIGHUP when the pane or its server goes (kill-pane, kill-server):
-// the bridge ends then as it ends on SIGTERM, stopping Claude Code and removing its inbox's
-// directory, so nothing it made stays in TMPDIR.
 func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	t.Parallel()
 	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
@@ -78,9 +73,6 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	}
 }
 
-// The shim dies with its pane, so the bridge's stdout has no reader through its shutdown, while
-// Claude Code's last lines are still read and answered: a frame the bridge writes then fails, is
-// logged, and ends nothing, rather than SIGPIPE ending the bridge before it removes its inbox.
 func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	t.Parallel()
 	toolCall := filepath.Join(t.TempDir(), "tool-call.json")
@@ -98,8 +90,6 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	}
 }
 
-// Claude Code ends a turn and exits before the shim has read any of it: the bridge waits for the
-// shim to read every frame, the turn's agent_end among them, whole, and exits as Claude Code did.
 func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 	t.Parallel()
 	turn := filepath.Join(t.TempDir(), "turn")
@@ -164,10 +154,6 @@ func goneShim(t *testing.T) *os.File {
 	return stdout
 }
 
-// The bridge's own lines pass the URL rule. A turn's outcome that cannot be reported is logged
-// through redact.RequestError, for the report's route under the daemon's URL as the pane names it
-// (LEGION_DAEMON_URL), user name and query included: the line holds redact.RequestError's text for
-// that route and the dial's error, and neither the user name nor the query reaches the pane.
 func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 	t.Parallel()
 	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))

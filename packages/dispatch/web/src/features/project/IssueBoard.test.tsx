@@ -705,10 +705,6 @@ test("a landed keyboard move's claim ends with it, so a later draw of someone el
   }
 });
 
-// Guard: the board's claim lives with its move and the read the move ends with, not with the
-// press (`moveFocus`), so a move the reader stopped, which may have been made, is still claimed
-// as its card goes back and as the read after it draws the card where the move put it: the focus
-// follows the card both times.
 test("guard: a keyboard move the reader stopped, drawn made by the read after it, keeps the focus on its card", async () => {
   jest.useFakeTimers();
   const down = new NetworkError("/api/v1/issues/CORE-2", new TypeError("Failed to fetch"));
@@ -941,11 +937,8 @@ test("clearing an own P2 on the board keeps P2 pending until the answer says it 
   }
 });
 
-/** CORE-1 at its own P0, with no issue above it to inherit from. */
 const ownP0 = issue({ key: "CORE-1", priority: 0, status: "todo" });
 
-/** A pick of CORE-1's priority from its card on the Board with lanes: the priority it picks from
- *  and how its write ends, in words, then the row it picks and that ending. */
 const lanePicks = [
   ["Unset of an own P2", "lands with Dispatch's answer", "Unset", "answer"],
   [
@@ -963,18 +956,11 @@ const lanePicks = [
   ],
 ] as const;
 
-// The card is drawn in the lane of the priority it works at, so what draws the pick moves it to
-// another lane and draws its trigger anew there: an Unset of an own P2 inheriting P0 at the
-// pick's landing, long after the press; a P3 of an own P0 at the press, back to P0 as the pick
-// the reader stopped is put back, and to P3 again once the read after it draws it made. The pick
-// is the reader's while its write is out and through the read that draws it, so the focus follows
-// the card's own trigger each time.
 test.each(lanePicks)(
   "with lanes on, a pick of %s that %s hands the focus to the moved card's own Priority trigger in the lane it ends in",
   async (_from, _ending, picked, ending) => {
     jest.useFakeTimers();
     const save = Promise.withResolvers<Issue>();
-    // A write the reader stops is tried until then: each attempt here fails on the network.
     const down = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
     const patchIssue = answerIssuePatches().mockImplementation(() =>
       ending === "stopped" ? Promise.reject(down) : save.promise

@@ -55,8 +55,6 @@ export interface AskAssignWrites {
   readonly live: ReadonlySet<string>;
   readonly of: (askId: string) => AskAssignWrite;
   readonly out: ReadonlySet<string>;
-  /** The press the reader made the newest save of `askId` under (`pressOfWrite`), its press's or
-   *  its Retry's; null where none was made here. */
   readonly pressOf: (askId: string) => WritePress;
 }
 
@@ -75,9 +73,6 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
   const [entries, setEntries] = useState<ReadonlyMap<string, AssignEntry>>(() => new Map());
   const [drawn] = useState(() => new Map<string, number>());
   const [made] = useState(() => new Map<string, RefObject<IssueAssigneeWrite>>());
-  /** The press each ask's newest save was made under (`pressOfWrite`), its press's or its
-   *  Retry's, which the save's hold through the Inbox's read after it lands keeps live
-   *  (`AssignWrite`). */
   const [pressed] = useState(() => new Map<string, WritePress>());
   const update = useCallback(
     (askId: string, change: (entry: AssignEntry) => AssignEntry) => {
@@ -215,9 +210,6 @@ function AssignWrite({
   }, [askId, made]);
   const client = useQueryClient();
   const [, holdThrough] = useReadBound(inboxKey);
-  // The write store starts the Inbox read without awaiting it. Keep the save out until that read
-  // can report who the question now waits on, with its press's hand-off live. The landing is
-  // noted while rendering, so no commit reports the save done before that read.
   const [landing, setLanding] = useState({ pending: write.pending, reading: false });
   if (landing.pending !== write.pending) {
     setLanding({ pending: write.pending, reading: landing.pending && !write.failed });

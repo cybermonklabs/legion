@@ -1,46 +1,3 @@
-// priority_speed_test.go is what the `advances` relation and the priorities read cost at a
-// deployment's size: a page of the issue listing with the relation read in place against the
-// same page without it, and the whole priorities body and its summary against fixed ceilings,
-// logged beside the paged listing they stand beside. The corpus both are measured over is one
-// build (priority_speed_seed_test.go), and what each number is held to is written at the test
-// that holds it.
-//
-// # One corpus, two tests
-//
-// A database storetest.Open hands back lives as long as the test it was opened for, and these
-// are two tests, so the second could not read the first's. Within one process of the test binary
-// they reuse the first set of readings taken whole over one corpus (speedCorpusReadings).
-//
-// # What these numbers are, and what they are not
-//
-// The relation read is held to counts of work, not to a time (speedWork): the rows every node of
-// the statement's plan produced or read and threw away, and the shared buffers it accessed, as
-// Postgres counts them while it runs the statement. A busy box makes the same plan do the same
-// work more slowly, and the plan is made from the corpus's own statistics (settleSpeedCorpus),
-// not from the box, so the counts do not move with its load. They are taken under both plans the
-// server runs the statement with (speedCustomPlans): the plan made for the page's own arguments
-// and the generic plan a connection's later runs get. When the read was timed instead, the box's
-// load decided the ratio both ways: correct code read at 2.2 times the page without it in a
-// whole-package run on a loaded box, over the bound, and a listing that walks each row's chain on
-// its own read at 1.51 to 1.92 times with the box out of the way (two CPUs of their own,
-// 2026-11-20) and passed, where its rows stand 4.6 times apart.
-//
-// The Go side of the relation read, the scan of its three columns into each row and the merge of
-// each row's own ids with the ids it inherits (advancesScan), is held in the objects the page's
-// scan allocates beyond the same scan without the relation (speedScanAllocsPerID). The timed row
-// covered it inside its noise; a change there that costs CPU and allocates nothing more is held
-// by no test now.
-//
-// The priorities read is held to counts too (speedRequestWork): the statements the server sends
-// to answer it and the round trips they go in, as the traced pool it reads through sees them
-// (speedTrace), and the buffer accesses of each of those statements under both plans, counted as
-// the relation read's are, against a fixed ceiling for each read and plan. Those counts do not
-// move with the box's load; the read's times do. The times, the whole body under two seconds and
-// at most five times the listing and the summary under 300 ms, are held by
-// TestPrioritiesReadTimeOnTheClock alone, over a corpus of its own, in benchtime's timing lane,
-// which CI never opens (priority_speed_timing_test.go). The Go side of the read is held in what it
-// allocates for each relation the store holds more (speedPriorityGrowth); its body's encoding,
-// its fixed costs and any spill of a statement to temporary files are in no count.
 package api
 
 import (
@@ -130,31 +87,6 @@ func speedCorpusReadings(t *testing.T) speedReadings {
 	return *measuredSpeedReadings
 }
 
-// TestAdvancesListingSpeed holds the `advances` relation's own cost on the listing: one page of
-// 250 issues by the statement the server runs, against the same page by the one statement text
-// that leaves the relation out (issueSummaryQuery's readAdvances). Both run on the same corpus
-// with the same arguments, so what is between them is the relation read alone — the reading of
-// the tuple log for every issue of the page's chains and the three columns' join — and it is held
-// to at most twice the work of the page without it (speedWork). The walk up the page's chains is
-// in both: the page's components, repository and priority read it too (issueSummaryQuery).
-//
-// The statement is counted under both plans the server runs it with (speedCustomPlans), each
-// against one reference: the page without the relation under the plan made for its arguments,
-// the fewest rows and buffer accesses it takes. Under each plan the relation read is held to
-// twice the reference in rows and in buffer accesses. The generic plan was once held to 3.25
-// times in buffer accesses, since before dispatch://INFRA-5609 shared one walk among the page's
-// values that plan read each step of the relation's own walk through a probe of issues_pkey and
-// correct code accessed 2.94 times the reference (8662 against 2946); with the shared walk it
-// accesses 1.02 times (build Job infra-5609-r4-proof-t9kdf, 2026-11-28), so twice holds both.
-// The reference is the custom plan's page because, before that change, no bound separated against
-// the page without the relation under its own generic plan (5344): the listing that walked each
-// row's chain on its own accessed 1.99 times it, correct code 1.62.
-// The Go side of the read, the scan of the three columns and the merge of each row's ids, is held
-// in allocations (speedScanAllocs).
-//
-// The page is the heaviest the corpus holds: the chain as deep as the parent-depth cap, the
-// issue that states every priority the store holds, and the issues below both.
-//
 //nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestAdvancesListingSpeed(t *testing.T) {
 	readings := speedCorpusReadings(t)
@@ -186,57 +118,6 @@ func TestAdvancesListingSpeed(t *testing.T) {
 	}
 }
 
-// TestPrioritiesReadSpeed holds the priorities read to what the page that draws it can afford, in
-// the work it costs rather than the time it takes (speedRequestWork): the whole body in the two
-// statements and two round trips it is written as, over a store of twenty priorities and 400
-// relations, and the summary the navigation rail reads on every page in its two statements and
-// two round trips, each in no more shared buffer accesses than its fixed ceiling under each plan
-// (speedBodyCustomBuffers and the three beside it). Hit plus read is every page a statement asked
-// for, cached or not, so the count is the read's work and not the cache's state. Each request
-// sends the sight gate's one resolve of what the caller sees beside the read's own statements,
-// which the count of its statements and round trips holds and names, and which no ceiling holds:
-// the ceilings are the read's own, set before the gate sent it, and a line of its own says what
-// the resolve took (speedRequestWork.gate).
-//
-// The ceilings were once ratios to the paged listing of every open issue, the read the priorities
-// read stands beside and the one a reader already waits for: the body at no more than five times
-// its buffer accesses and the summary at no more than one time, which is how the issue wrote its
-// bounds in time (the body under five times the listing's time and under two seconds, the summary
-// under 300 ms). That tied one route's bound to another route's cost, and the listing moved on its
-// own: its generic plan read 9,162 buffer accesses when the bound was written, and 5,785 under
-// each plan after #5361 (the plan made for its arguments as well as the generic one), and 568
-// once INFRA-5609 walked its rows' chains once, while the priorities read went from 20,188 and
-// 6,345 to 3,503 and 915 and has not grown since. The listing's tenfold speed-up then failed this
-// test on a read that did no more work. The ceilings stand at about twice the priorities read's
-// own counts on main, each strictly below what the ratios allowed it before that speed-up
-// (5 x 5,785 and 5,785, under either plan), so the bound is tighter than it was. The ratio to the
-// listing is still logged, as information.
-//
-// The work is counted under both plans a connection runs each statement with
-// (speedCustomPlans): a connection runs every statement of the three requests under the plan made
-// for its arguments five times and under the generic plan from then on (twelve runs of each
-// request on one connection gave five custom plans and seven generic ones for every statement,
-// pg_prepared_statements, PostgreSQL 18.6, 2026-11-22), so the two are what a reader waits for on
-// a connection's first five reads and on every read after. Main's code at f04675be reads 3,503
-// buffer accesses for the body under both plans, and 474 for the summary under the plan made for
-// its arguments and 915 under the generic plan.
-//
-// The rows each plan's nodes produced or threw away are reported beside the buffer accesses and
-// held to nothing: the body's statements aggregate the seed's descent through hash joins where
-// the listing walks one page through its indexes, so a row of one is not the work of a row of the
-// other. Under the generic plans the body produced 10.75 times the listing's rows (438,298 against
-// 40,786) when it accessed 2.20 times its buffers, and when the two were timed side by side the
-// body took 3.10 times the listing (47.4 ms against 15.3 ms, the least of 21 runs each).
-//
-// The Go side of each read, the scan of its rows and the building of the body, is held in what
-// it allocates for each relation the store holds more (speedBodyAllocsPerRelation,
-// speedSummaryAllocsPerRelation): the objects a read allocates over the corpus's relations and
-// over speedCorpusMoreRelations more, the faults it answers the same at both. What it allocates
-// whatever the store holds is held by no bound.
-//
-// Buffer accesses are hit and read shared blocks. A statement that spills a hash or a sort to
-// temporary files reads and writes temporary blocks, which no count here reads.
-//
 //nolint:paralleltest // it counts allocations with testing.AllocsPerRun, which counts every goroutine of the process, and reads the memo measuredSpeedReadings, which speedCorpusReadings writes with no lock.
 func TestPrioritiesReadSpeed(t *testing.T) {
 	readings := speedCorpusReadings(t)

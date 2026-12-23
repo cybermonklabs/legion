@@ -59,23 +59,6 @@ func rowRuleRoot(t *testing.T, pool *pgxpool.Pool, row rowRuleCase, rank string)
 }
 
 // If this test fails because it is brittle, delete it.
-// An issue holds one of the cap's rows from the moment the daemon starts it while it stands in a
-// phase that keeps one, save while it waits on another issue there (releaseSlotsForWaits, which
-// no issue here does): admitted, awaiting_person, planning, implementing, testing and reviewing
-// keep a row, and accepting, retro and merging keep none (record.KeepsSlot; in the default steps,
-// the phases after the review), so a step after accepting whose phase keeps a slot waits for one
-// again. A hold keeps the row of the phase it came from, because that is where the work stands
-// (record.StandsAt), and a hold the record names no phase for keeps one: the daemon knows only
-// that the issue is held.
-//
-// The first reading gives one started issue each phase and runs one admission pass over them.
-// Four of them carry a row the release before this one wrote, which is what this change finds
-// in a running deployment, and the pass deletes those four rows and no others.
-//
-// Then the work of two of them comes back: the architect sends one from accepting and one from
-// retro to implementing, each owing its implementer a start. With the cap full each waits among
-// the issues whose work came back, which is ahead of an issue whose first phase has yet to
-// start, and each takes a row again as the rows free.
 func TestOnlyPhasesUpToReviewHoldASlot(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

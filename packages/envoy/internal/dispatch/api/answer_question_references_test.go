@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An answer reads its ask's question again with the whole grammar, so a bare key the question
-// named before its issue existed is the question's edge to that issue once the issue exists and
-// the ask is answered: the issue's creation writes nothing of the ask, and the answer's
-// resolution of the question finds the issue.
 func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -37,12 +33,6 @@ func TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted(t *testing.T
 	}
 }
 
-// An answer that leaves its ask's question citing what it cited leaves the question's references
-// as they stood, each row whole, and settles every row the ask owes a reference queue: the whole
-// grammar's, the forms queue, and the three a delete from that one relays into, the Decisions
-// page's two and the store forms'. Each row is written before the answer as a build before this
-// one, or a migration's seed, leaves it, and the answer owes the forms queue the ask again itself
-// (the asks trigger on its answer).
 func TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

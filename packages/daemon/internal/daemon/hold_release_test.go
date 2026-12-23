@@ -34,15 +34,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// shelvedEvents is the event feed of a fake Dispatch that a row fills before it publishes: its
-// reader of Dispatch's events (intake.ConsumerSpec.ReadDispatchEvent) is the feed's Read, which
-// answers the event shelved under the issue key and id asked, and false for none.
 type shelvedEvents struct {
 	dispatchtest.Feed
 }
 
-// shelve stores the event the Envoy envelope carries, as Dispatch stores it, under its issue key
-// and id, and answers the envelope, for the row to publish.
 func (s *shelvedEvents) shelve(t *testing.T, envelope []byte) []byte {
 	t.Helper()
 	var wire struct {
@@ -62,9 +57,6 @@ func (s *shelvedEvents) shelve(t *testing.T, envelope []byte) []byte {
 	return envelope
 }
 
-// readOr is Read, and for an event the row did not shelve, unshelved's answer: the read-back of
-// the stand-in the shelf is part of, which fails its test (dispatchtest.NoStoredEvents), so any
-// read but of an event the row stored fails the row.
 func (s *shelvedEvents) readOr(ctx context.Context, key string, id int64, unshelved func(context.Context, string, int64) (json.RawMessage, bool, error)) (json.RawMessage, bool, error) {
 	if event, ok, _ := s.Read(ctx, key, id); ok {
 		return event, true, nil
@@ -109,8 +101,6 @@ func TestPollHoldReleaseClosesAHeldRootOnAQuietStreamWithinABound(t *testing.T) 
 	}); err != nil {
 		t.Fatalf("seed root: %v", err)
 	}
-	// target is far past anything an ack floor on this empty stream will ever reach: only idle —
-	// a fresh consumer with nothing ever published to it — can close this hold.
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-EDGE", ResolvedRepo: "sjawhar/legion", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 1000, intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false})
@@ -151,7 +141,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	const giveUpDeliveries = 3
-	// The fake Dispatch the pinned event is read back from: the row shelves it before it publishes.
 	var events shelvedEvents
 	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
 		Project: "LEGION", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: time.Second, Logger: log,
@@ -165,7 +154,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(record.NewStore(), engine, 1, "LEGION", log)
-	// The engine, but for the pinned event, whose every handling fails as a defect's would.
 	const pinned = "LEGION-301"
 	var failures atomic.Int64
 	failing := applyFunc(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -190,7 +178,6 @@ func TestPollHoldReleaseReleasesOnceTheEventThatPinnedTheFloorIsGivenUp(t *testi
 	if err != nil {
 		t.Fatalf("publish the pinned event: %v", err)
 	}
-	// The boot's listing is held until the consumer's floor reaches the pinned event.
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-300", ResolvedRepo: "acme/widgets", Title: "edge", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, int64(ack.Sequence), intake.DispatchConsumerPosition{})
@@ -352,7 +339,6 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
-	// The check must reject a short position applied while held, including a zero floor.
 	for _, control := range []struct {
 		name  string
 		floor int64
@@ -388,8 +374,6 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	testwait.Eventually(t, "the poll releases the hold once the floor reaches the target", func() bool { return !admission.Held() })
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
-	// The poll's closing pass applies an empty position once the hold clears, but only when a tick
-	// comes before cancel. Apply that position here, so the counter must omit it on every run.
 	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "dispatch-position:control:released",
 		intake.DispatchConsumerPosition{}, engine, admission, positions); err != nil {
 		t.Fatalf("apply the released control position: %v", err)
@@ -404,8 +388,6 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	}
 }
 
-// movingPositionReader answers an ack floor one higher on every read, from 1, until it answers
-// reach, which it answers from then on.
 type movingPositionReader struct {
 	mu    sync.Mutex
 	floor int64
@@ -419,8 +401,6 @@ func (r *movingPositionReader) DispatchPosition(context.Context) (intake.Dispatc
 	return intake.DispatchConsumerPosition{AckFloorStream: r.floor}, nil
 }
 
-// positionCounter records the ack floor of each committed DispatchConsumerPosition applied while
-// admission was held, and nothing of any other fact.
 type positionCounter struct {
 	admission *admit.Admission
 	mu        sync.Mutex
@@ -429,7 +409,6 @@ type positionCounter struct {
 
 func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	position, ok := fact.(intake.DispatchConsumerPosition)
-	// Admission clears its hold in an earlier commit hook, so decide before commit.
 	if !ok || !c.admission.Held() {
 		return intake.Result{}, nil
 	}
@@ -442,14 +421,12 @@ func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact)
 	return intake.Result{}, nil
 }
 
-// count is how many position facts applied while held committed.
 func (c *positionCounter) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.floors)
 }
 
-// shortOf is the ack floors below target of position facts applied while held and committed.
 func (c *positionCounter) shortOf(target int64) []int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -462,8 +439,6 @@ func (c *positionCounter) shortOf(target int64) []int64 {
 	return short
 }
 
-// failingOnceHandler fails ApplyFact's first call to it — rolling back that whole transaction,
-// admission's own effects included — and succeeds on every call after.
 type failingOnceHandler struct {
 	mu     sync.Mutex
 	failed bool
@@ -479,20 +454,14 @@ func (h *failingOnceHandler) Apply(context.Context, pgx.Tx, intake.Fact) (intake
 	return intake.Result{}, nil
 }
 
-// failingPositionReader fails DispatchPosition the first failures calls, as a transient JetStream
-// read error would, then answers position on every call after.
 type failingPositionReader struct {
 	mu       sync.Mutex
 	failures int
 	calls    int
 	position intake.DispatchConsumerPosition
-	// gate, while set, parks every read until it closes (park).
-	gate chan struct{}
+	gate     chan struct{}
 }
 
-// park has every later read wait until the returned release, so the poll, which reads the position
-// only while a hold stands, can act on no hold the test makes before the test has seen it. The
-// reading the poll gets after the release is the same position as before.
 func (f *failingPositionReader) park() (release func()) {
 	f.mu.Lock()
 	gate := make(chan struct{})
@@ -506,14 +475,10 @@ func (f *failingPositionReader) park() (release func()) {
 	}
 }
 
-// pilotDispatch answers ListIssues with a fixed summary list, as workflowRuntime.reconcile reads
-// it, and refuses everything else this test does not need.
 type pilotDispatch struct {
 	noArtifacts
 	summaries []dispatch.IssueSummary
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t         testing.TB
 }
 
 func (d *pilotDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -584,17 +549,10 @@ func (d *pilotDispatch) PutDesignGates(context.Context, string, []dispatch.Desig
 	return nil
 }
 
-// filteringDispatch honors the statuses argument exactly as the real HTTPClient does: only
-// summaries whose status is in the requested set, or every summary when the caller asks for none.
-// pilotDispatch above ignores that argument entirely, so it cannot catch a boot listing that
-// silently narrows its own status filter — only a stub that filters like Dispatch's real client
-// can.
 type filteringDispatch struct {
 	noArtifacts
 	summaries []dispatch.IssueSummary
-	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
-	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
-	t testing.TB
+	t         testing.TB
 }
 
 func (d *filteringDispatch) ListIssues(_ context.Context, _ string, statuses []string) ([]dispatch.IssueSummary, error) {
@@ -707,10 +665,6 @@ func TestReconcileHoldsAKeyTheBootListingShowsOutOfTheWorkflowStatusWindow(t *te
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	// A message ahead of the consumer's own ack floor, never consumed in this test, is what keeps
-	// caughtUp false: the label-adding LEGION-EDGE event itself, still sitting on the stream
-	// unconsumed, is exactly the real event Reconcile's own listing snapshot cannot yet be told
-	// apart from.
 	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.LEGION-EDGE.issue.created", []byte(`{"seq":1,"type":"issue.created","payload":{"status":"backlog"}}`)); err != nil {
 		t.Fatalf("publish LEGION-EDGE's own pending event: %v", err)
 	}
@@ -759,8 +713,6 @@ func TestReconcileOnThePilotsShapeAdmitsOnlyTheLabeledTodoRootQuickly(t *testing
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	// Another project's daemon already published to the shared stream before this one ever opens
-	// its consumer.
 	if _, err := js.Publish(context.Background(), "notifications.dispatch.issue.OTHER-1.issue.updated", []byte(`{"seq":1,"type":"issue.updated","payload":{"status":"todo"}}`)); err != nil {
 		t.Fatalf("publish another project's event: %v", err)
 	}
@@ -868,8 +820,6 @@ func TestPollHoldReleaseWarnsWhenAHoldPersistsPastItsBound(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind record, want it held")
 	}
 
-	// A reader stuck at an ack floor that never reaches target 5: the hold this poll would
-	// otherwise never explain.
 	reader := &failingPositionReader{position: intake.DispatchConsumerPosition{AckFloorStream: 0, Idle: false}}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
@@ -918,10 +868,6 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
 	}
 
-	// The real ticker runs the whole time, on its own short schedule, against a reader that
-	// always fails: its own held-phase reads never reach ApplyFact, but it still observes Held()
-	// true on every tick — driving the wasHeld bookkeeping this test needs — before this test
-	// clears the hold by hand below.
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: "CAPTURE", bootID: "test-boot", log: log, holdPollInterval: 5 * time.Millisecond,
@@ -937,10 +883,6 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 		return reader.calls > 0
 	})
 
-	// release's own transaction commits here — its advisory lock is transaction-scoped and frees
-	// right at commit — but its commit hook, which clears pending, has not run yet: the exact
-	// window a concurrent event can land in. The hook registered first runs first, so the newer
-	// labeled todo event lands in that window: LEGION-RACE is still in pending.
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
@@ -969,12 +911,10 @@ func TestANewerLabeledEventInTheWindowBetweenReleasesCommitAndItsCommitHookIsRec
 		t.Fatalf("apply position fact: %v", err)
 	}
 
-	// The release's commit hook has run after the racing event's, clearing pending.
 	if admission.Held() {
 		t.Fatal("Held() = true after the commit hook ran, want the hold cleared")
 	}
 
-	// The poll alone notices the hold cleared and asks for rank for the newly recorded root.
 	waitPollClosingPass(t, pool)
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
@@ -1003,8 +943,6 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind unlabeled record, want it held")
 	}
 
-	// failing fails its very first Apply call — reserved for the closing pass below, since the
-	// always-failing reader keeps every held-phase tick from ever reaching ApplyFact at all.
 	failing := &failingOnceHandler{}
 	w := &workflowRuntime{
 		pool: pool, admission: admission, handlers: []intake.Handler{engine, admission, failing},
@@ -1021,9 +959,6 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 		return reader.calls > 0
 	})
 
-	// The exact window between the commit and its hook leaves LEGION-RACE recorded but unpromoted once
-	// pending clears: the hook registered first, which applies the racing event, runs before the
-	// release's own.
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		pg.OnCommit(ctx, func() {
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "label-added-in-race-window", intake.DispatchIssue{
@@ -1041,8 +976,6 @@ func TestPollHoldReleaseRetriesAFailedClosingPass(t *testing.T) {
 		t.Fatal("Held() = true after the commit hook ran, want the hold cleared")
 	}
 
-	// Require the closing pass itself to commit after the injected failure before the fixture
-	// answers rank. A decision from an earlier pass cannot prove the poll retried.
 	waitPollClosingPass(t, pool)
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
@@ -1065,9 +998,6 @@ func waitPollClosingPass(t *testing.T, pool *store.Pool) {
 	})
 }
 
-// reconcileAdmission runs admission's boot reconcile as the workflow runtime does (reconcile): in
-// its own transaction, opened as the runtime's is (store.TransactScoped), settling the runs its
-// writes end before it commits, and running the commit hooks it registered once that commits.
 func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admission, summaries []dispatch.IssueSummary, target int64, position intake.DispatchConsumerPosition) {
 	t.Helper()
 	listed := make([]intake.DispatchIssue, len(summaries))
@@ -1085,8 +1015,6 @@ func reconcileAdmission(t *testing.T, pool *store.Pool, admission *admit.Admissi
 	}
 }
 
-// The three admission log lines this proof reads, each the one an operator reads in the daemon's
-// own output.
 const (
 	holdingMessage   = "admission reconcile: holding roots for the Dispatch consumer to reach a stream position"
 	releaseMessage   = "admission: the Dispatch consumer has caught up; releasing held roots"
@@ -1132,10 +1060,6 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	}); err != nil {
 		t.Fatalf("seed roots: %v", err)
 	}
-	// LEGION-HELD's summary stands ahead of its own record, so the boot read holds it, while
-	// LEGION-NEXT's is level with its record and holds nothing. The target is far past anything an
-	// ack floor on this empty stream will ever reach, so only the quiet consumer's idle reading,
-	// taken by the runtime's own ticker, closes the hold.
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-HELD", ResolvedRepo: "sjawhar/legion", Title: "LEGION-HELD", Status: "todo", Rank: "A", HandedOver: true, LastSeq: 2},
 		{Key: "LEGION-NEXT", ResolvedRepo: "sjawhar/legion", Title: "LEGION-NEXT", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 1},
@@ -1169,10 +1093,6 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 	testwait.Eventually(t, "the held root takes the free slot once the quiet stream's idle ticker releases it", func() bool {
 		return slices.Contains(tickSlotted(t, pool), "LEGION-HELD")
 	})
-	// The cancel can land while the release's commit is on its way to the server, already visible
-	// to tickSlotted; store.Transact waits for that commit's reply, and reads its outcome from the
-	// store when the reply is lost, so once done closes, the slot the release took has its line in
-	// the log.
 	cancel()
 	testwait.Receive(t, "the hold-release poll to return after its cancel", done)
 
@@ -1186,15 +1106,6 @@ func TestAHeldRootKeepsItsPlaceOnTheRuntimeUntilItsOwnReleaseAdmitsIt(t *testing
 			releaseLine = line
 		case strings.Contains(line, slotTakenMessage):
 			takenLines = append(takenLines, line)
-			// Each line is a hook of its transaction's commit (pg.OnCommit), and within one
-			// transaction the hooks run in the order they were registered: the release registers
-			// its line before its pass takes any slot, so a slot the release's own pass takes is
-			// logged after the release line. Across transactions the line order is not the commit
-			// order in general, since a commit whose outcome the store could not yet say runs its
-			// hooks later. Here the boot pass and the poller's passes run one after another and
-			// each receives its commit's reply, so a slot line before the release line is a slot
-			// an earlier pass took while the root was still held. Which issue holds the row is
-			// read from the slots table below, not from the lines.
 			takenBeforeRelease = takenBeforeRelease || releaseLine == ""
 		}
 	}

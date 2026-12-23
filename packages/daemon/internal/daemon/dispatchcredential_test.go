@@ -28,18 +28,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// daemonBrokerToken is the access token credentialBroker mints for the daemon, and
-// daemonSubjectToken the projected service-account token the daemon's pod trades for it: neither
-// may reach a log, and only the first may reach Dispatch.
 const (
 	daemonBrokerToken  = "broker-access-token-5d1c"
 	daemonSubjectToken = "projected-subject-token-8b2e"
 )
 
-// credentialBroker is the secrets broker's token endpoint and nothing else: it answers the nth
-// trade, counting from zero, with what answer gives.
 type credentialBroker struct {
 	url    string
 	trades atomic.Int64
@@ -62,7 +58,6 @@ func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any
 	return broker
 }
 
-// mintsTheDaemonsToken is a broker answer that trades every time for daemonBrokerToken.
 func mintsTheDaemonsToken(int64) (int, map[string]any) {
 	return http.StatusOK, map[string]any{
 		"access_token": daemonBrokerToken, "token_type": "DPoP", "expires_in": 3600,
@@ -70,15 +65,12 @@ func mintsTheDaemonsToken(int64) (int, map[string]any) {
 	}
 }
 
-// credentialRequest is one request as credentialDispatch received it, at the time it arrived.
 type credentialRequest struct {
 	method, target, body string
 	header               http.Header
 	at                   time.Time
 }
 
-// credentialDispatch is a stand-in for Dispatch: GET /api/v1/whoami answers whoami, the issue list
-// answers none, and every other route `{}`. It keeps every request.
 type credentialDispatch struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -108,15 +100,12 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 	return d
 }
 
-// received is every request the stand-in has received, in order.
 func (d *credentialDispatch) received() []credentialRequest {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]credentialRequest(nil), d.requests...)
 }
 
-// daemonWhoami is what Dispatch answers GET /api/v1/whoami for the daemon's token of project's
-// daemon, which a fixed-session entry naming the operator mints.
 func daemonWhoami(project string) map[string]any {
 	return map[string]any{
 		"kind": "agent", "owner": "ada@example.com", "project": project, "scopes": []string{},
@@ -124,8 +113,6 @@ func daemonWhoami(project string) map[string]any {
 	}
 }
 
-// podIdentity is the environment of a daemon pod that proves its own identity at broker: the three
-// variables R2 names, the projected token in a file of its own.
 func podIdentity(t *testing.T, broker string) map[string]string {
 	t.Helper()
 	return map[string]string{
@@ -135,24 +122,19 @@ func podIdentity(t *testing.T, broker string) map[string]string {
 	}
 }
 
-// getenvOf is os.Getenv over env.
 func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
 }
 
-// brokerConfig is a daemon of project EXAMPLE on dispatch_token_broker, writing Dispatch at url.
 func brokerConfig(url string) config.Config {
 	return config.Config{Project: "EXAMPLE", DispatchURL: url, DispatchTokenBroker: true}
 }
 
-// settledDispatch is the Dispatch transport boot settles for cfg (settleCredentials), with no Envoy
-// bearer and no release: what openWorkflow's client sends through.
 func settledDispatch(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
 	settled, err := settleCredentials(ctx, cfg, "", "", contractDeclarationEvery, getenv, log)
 	return settled.dispatch, err
 }
 
-// writeSecret writes value to a file of its own and answers its path.
 func writeSecret(t *testing.T, name, value string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -356,8 +338,6 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 	}
 	client := daemonDispatchClient(cfg, transport, "", quietLogger())
 	ctx := context.Background()
-	// The stand-in answers `{}`, so each read fails to decode what it wanted; what is held here is
-	// the request each sent.
 	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
 	_, _ = client.Approval(ctx, "doc-1")
 	if err := client.PostMessage(ctx, "EXAMPLE-1", "The daemon's notice.", ""); err != nil {
@@ -443,8 +423,6 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 		environ = append(environ, name+"="+value)
 	}
 
-	// The boot's own path: prepare reads the transition file (readBoot), and the credential is
-	// settled from what prepare planned.
 	if _, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir, environ...)}); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
@@ -546,11 +524,8 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 // TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath: once boot has settled the daemon's
 // Dispatch credential at the real broker, the client's own renewal loop trades for the next token
 // when boot's comes due, with no Dispatch call made, so the first call after that presents a new
-// token that the broker issued before the call was sent: no call traded for it. The broker's
-// tokens live 40 s, so boot's comes due 20 s after it was issued, and the transport presents it
-// until 10 s before it lapses (cipherclient's liveMargin), 30 s after it was issued. The call goes
-// 29 s after boot's trade returned. A transport with no renewal loop fails either way: before 30 s
-// it presents boot's token, and after it the call trades for a token issued as it was sent.
+// token that the broker issued before the call was sent: no call traded for it. The test fires
+// the first renewal timer and waits for the client to hold the broker's answer before calling Dispatch.
 func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	t.Parallel()
 	const lifetime = 40 * time.Second
@@ -560,16 +535,27 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 		cipherclient.BrokerURLVar: rig.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: writeSecret(t, "daemon-exchange-token", rig.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")),
 	}
-	transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
+	due := make(chan time.Time, 1)
+	armed := make(chan time.Duration, 1)
+	renewals := make(chan string, 1)
+	settled, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", contractDeclarationEvery, getenvOf(env), quietLogger(), brokerRenewalHooks{
+		after: func(wait time.Duration) <-chan time.Time {
+			armed <- wait
+			return due
+		},
+		renewed: func(ctx context.Context, token *cipherclient.Token) error {
+			select {
+			case renewals <- token.AccessToken:
+			case <-ctx.Done():
+			}
+			return nil
+		},
+	})
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
-	// Boot's token was issued before this, so the renewal loop's timer fires by booted + 20 s, and
-	// the renewal has until the call, less the second exp rounds to, to land: 8 s for the timer's
-	// wake and one trade, whatever boot's own trade took.
 	booted := time.Now()
-	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), transport)
-	// presented makes one Dispatch call, answering the token it carried and when it was sent.
+	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), settled.dispatch)
 	presented := func() (string, time.Time) {
 		t.Helper()
 		sent := time.Now()
@@ -586,15 +572,24 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	}
 
 	boot, _ := presented()
-	time.Sleep(time.Until(booted.Add(lifetime - 11*time.Second)))
+	if wait := testwait.Receive(t, "the first renewal timer", armed); wait <= 0 || wait > lifetime/2 {
+		t.Fatalf("the first renewal timer waits %s, want a pending timer within the boot token's half-life", wait)
+	}
+	due <- time.Now()
+	held := testwait.Receive(t, "the off-request-path renewal", renewals)
+	issuedBy := time.Now().Truncate(time.Second)
+	testwait.Eventually(t, "the broker's issuance second to precede the call by a full second", func() bool {
+		return issuedBy.Before(time.Now().Add(-time.Second))
+	})
 	renewed, sent := presented()
 	if renewed == boot {
 		t.Fatalf("the call %s after boot presented boot's token, want the one the renewal loop traded for when boot's came due",
 			sent.Sub(booted).Round(time.Second))
 	}
+	if renewed != held {
+		t.Fatal("the call did not present the token held by the renewal loop before the call")
+	}
 
-	// When the broker issued the renewed token: its expiry less its life, read back at the
-	// broker's introspection as the listener reads it.
 	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/introspect", strings.NewReader(url.Values{"token": {renewed}}.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -613,15 +608,12 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	if err := json.NewDecoder(response.Body).Decode(&read); err != nil || response.StatusCode != http.StatusOK || !read.Active || read.Exp == 0 {
 		t.Fatalf("introspect the renewed token: %d %+v (%v), want a live token with its expiry", response.StatusCode, read, err)
 	}
-	// exp is whole seconds, so a token issued in the second the call was sent could read as up to
-	// a second earlier: before that second is what proves the trade came first.
 	if issued := time.Unix(read.Exp, 0).Add(-lifetime); !issued.Before(sent.Add(-time.Second)) {
 		t.Fatalf("the broker issued the renewed token at %s, want it issued before the call that presented it was sent, at %s: that call traded for it",
 			issued.Format(time.RFC3339), sent.Format(time.RFC3339Nano))
 	}
 }
 
-// mustJSON is value as JSON, with its keys sorted.
 func mustJSON(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)

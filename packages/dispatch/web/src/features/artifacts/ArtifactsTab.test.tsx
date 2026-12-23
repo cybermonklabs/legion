@@ -332,9 +332,6 @@ test("a staged file's Upload and Cancel hand the focus to the bar's Upload as th
   }
 });
 
-// An upload still out past the write deadline, where Upload's own hold keeps the press live no
-// longer, keeps its press the reader's while it is out: its late landing takes the staged line
-// away, and the line hands the focus to the bar's Upload, as after a landing in time.
 test("a staged file's Upload that lands past the write deadline hands the focus to the bar's Upload as the line goes", async () => {
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(

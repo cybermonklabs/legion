@@ -283,8 +283,6 @@ func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Iss
 	standAsRows(t, pool, issue.Key)
 }
 
-// The SQL's testing prefilter also sees serial testing. That is not an open review, and must
-// neither send the review notice nor consume its wait before the serial review resumes.
 func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -328,18 +326,6 @@ func (s *pullRequestReadCount) PullRequestRowByNumber(ctx context.Context, tx pg
 	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
 }
 
-// The entry-sweep gate reads a due wait's pull request only where the sweep could leave the wait,
-// in a review that is not open. The sweep clears or expires a due wait of an open review whatever
-// its pull request holds, so the gate opens on it with no read of the pull request, and the sweep
-// it lets run reads it once. In serial testing the gate reads it: it stays shut on a wait that
-// still holds there, and opens on a dead one, which the sweep then clears with no notice, reading
-// its pull request once.
-//
-// The faults it catches are a gate that reads every due wait's pull request, as the sweep does
-// (its control: the gate as the sweep's whole read, which reads #42 once in the open review), a
-// gate that reads the pull request in serial testing but opens on no wait there (its control:
-// dueWait.acts answering false after heldOn), and a sweep that reads a wait's pull request twice
-// (its control: heldOn reading again when it has read).
 func TestTheDeferredReviewGateReadsAPullRequestOnlyWhereTheSweepCouldLeaveTheWait(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

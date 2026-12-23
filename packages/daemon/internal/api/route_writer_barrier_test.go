@@ -40,9 +40,6 @@ func operatorAuthorization() http.Header {
 	return http.Header{"Authorization": {"Bearer " + testOperatorToken}}
 }
 
-// TestEveryRouteWriterTakesTheSharedBarrier holds the project barrier exclusive and makes each
-// route's request: the transaction the route runs waits behind the holder. Its control, for each
-// row, is the same request with no barrier held, which the route answers at once.
 func TestEveryRouteWriterTakesTheSharedBarrier(t *testing.T) {
 	t.Parallel()
 	for _, row := range routeWriterRows {

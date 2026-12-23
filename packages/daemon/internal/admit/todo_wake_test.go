@@ -96,9 +96,6 @@ func finishTodoWake(t *testing.T, pool *pgxpool.Pool, row record.OutboxRow, at t
 	})
 }
 
-// A committed todo event keeps its first issue and original due across a stop before payment.
-// Boot and recovery use the same durable intent even with owed=paid=0. Their final slot judgement
-// either releases the wake or consumes it; freeing a slot later cannot revive a consumed wake.
 func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) {
 	t.Parallel()
 	const first, second, running = "LEGION-FIRST", "LEGION-SECOND", "LEGION-RUNNING"
@@ -189,8 +186,6 @@ func TestAnUnlabelledTodoWakeSurvivesAStopUntilTheBootsPayingPass(t *testing.T) 
 	}
 }
 
-// A failure after admission has written its intent or paid it rolls back that effect too. A
-// rolled-back payment can neither release an unjudged wake nor lose a held one by consuming it.
 func TestATodoWakeIntentAndItsPaymentRollBackWithTheirFacts(t *testing.T) {
 	t.Parallel()
 	for _, full := range []bool{false, true} {
@@ -240,9 +235,6 @@ func (h abortTodoFact) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Resul
 	return intake.Result{}, h.err
 }
 
-// The paying transaction releases its wake even when the store cannot yet report its commit.
-// After that wake is delivered, a later event's held row survives the older pass's real late
-// hooks, both before and after a newer pass pays it. No in-memory deletion decides either row.
 func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *testing.T) {
 	t.Parallel()
 	for _, payBeforeHook := range []bool{false, true} {
@@ -289,8 +281,6 @@ func TestTheLateHookOfAPassWhoseOutcomeWasUnknownLeavesANewerTodoWakeOwed(t *tes
 	}
 }
 
-// Only a real paying pass may consume an intent. Facts with no promotion pass leave it held,
-// even when they judge the admission block for their own purpose.
 func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -323,8 +313,6 @@ func TestAFactWithoutAPayingPassLeavesTheTodoWakeHeld(t *testing.T) {
 	assertTodoWakeRow(t, pool, "LEGION-1", fixedNow, fixedNow.Add(todoWakeDelay))
 }
 
-// A normal todo notice already awaiting publication supersedes the held intent. Payment consumes
-// only the held row and leaves the publishable notice's identity, payload and due time alone.
 func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -345,9 +333,6 @@ func TestAPublishableTodoWakeCoversAHeldIntent(t *testing.T) {
 	assertTodoWakeRow(t, pool, publishable.Issue, publishable.CreatedAt, publishable.NextAt)
 }
 
-// Two unknown commits can report in reverse order after another event has committed. Both
-// payments already changed their own rows durably, so neither late hook may consume that event's
-// newer intent, and the next pass must still release it at its own original due time.
 func TestTwoLateTodoPaymentHooksCannotConsumeANewerIntent(t *testing.T) {
 	t.Parallel()
 	r := newOutcomeRig(t)

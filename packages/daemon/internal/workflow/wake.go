@@ -23,16 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Pods is the daemon's record of its released pods as the workflow reads and writes it: the Envoy
-// listener's liveness report, the claims a release left released, the wake that brings one back,
-// and the backstop a wake fires. The daemon hands one in (Config.Pods, the store's own
-// PodRecordsOf), which holds the project as the claim-keyed tables spell it, so the engine carries
-// one project and reaches Postgres through an interface here as it does through record.Store.
-//
-// A wake is taken whole by TakePodWake: the resume recorded against the release the wake ends,
-// or against the pause that holds it, which the claim's one open resume refuses a second of. Only
-// that claim's backstop is cancelled; another claim of the same role keeps its backstop.
-// part of it.
 type Pods interface {
 	RecordListenerReady(ctx context.Context, tx pgx.Tx, at time.Time) error
 	ReleasedClaimOfToken(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (supervise.Claim, bool, error)
@@ -59,26 +49,10 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail string, pause int
 		WakeKind: kind, WakeDetail: detail, Pause: pause}
 }
 
-// PauseWakeRow is the start a project's pause owes a role it stopped with a launch owed: the row
-// the stop transaction writes beside its held wake (pods.WakePause, decision 6 of
-// dispatch://INFRA-3759), in wakeRow's shape, marked with the wake's kind and the pause, so it
-// finishes without acting once a park, a close or a moved phase has taken the role over (decision
-// 10). The outbox holds it while a pause stands, as it holds every start of a paused project. It
-// carries no task and no detail: the task the role holds pending, if any, is what its launch
-// delivers.
 func PauseWakeRow(issue record.Issue, role claim.Role, pause int64) record.SuperviseRequest {
 	return wakeRow(issue, role, pods.WakePause, "", pause, "")
 }
 
-// A wake report that finds its claim in a release that has not ended is applied again every
-// wakeRetryInRelease, until WakeHeldForRelease after the report's own time. That limit is longer
-// than INFRA's 610-second bound on a stop (runtime/sandbox), so a release that ends records the
-// claim inside it. A release that has not ended by then has a fault of its own, and the wake is
-// dropped with one warning (listenerWakeInRelease). WakeHeldForRelease is R3's bound on the
-// release too (dispatch://INFRA-3589): a teardown whose record of the release cannot be written
-// runs again until its first attempt at or past WakeHeldForRelease after the release's mark,
-// which finishes without that record and clears the mark in the transaction that settles the
-// wakes taken under it (internal/daemon's recordGivenUp and settleGivenUp).
 const (
 	wakeRetryInRelease = 30 * time.Second
 	WakeHeldForRelease = 15 * time.Minute
@@ -101,56 +75,20 @@ const (
 const cancelledWakePreamble = "An idle release of your issue's pod stopped your role, and that release did not finish, " +
 	"so your role goes on in the same pod. Your session, your workspace and any work you had not pushed are as you left them. "
 
-// WakeStop is what stopped the session a wake brings back, which the wake's task names first.
 type WakeStop int
 
 const (
-	// StoppedByRelease: an idle release stopped the session and took its pod, which the wake
-	// brings back as a fresh pod. The release applies the workspace check before taking a disk;
-	// a retained volume can outlive the pod (WorkspaceAfterRelease).
 	StoppedByRelease WakeStop = iota
-	// StoppedByPause: a project's pause stopped the session and kept its pod, its workspace and
-	// its unpushed work as they were (decision 16 of dispatch://INFRA-3759).
 	StoppedByPause
 	stoppedByCancelledRelease
-	// StoppedByExit: the agent's own exit stopped the session of a tree root's architect, which
-	// the exit suspended rather than retired (supervise.SuspendedByExit). A message published to its
-	// role topic, a message to its session or on a topic it follows, a notice the daemon holds for it,
-	// or a task wakes it as a released claim is woken (listenerWakeExited).
 	StoppedByExit
 )
 
-// WorkspaceAfterRelease is the shared workspace notice in the wake task of a role whose pod was
-// released (WakeTask) and in the role plugin's notice when its launcher recreated the workspace
-// (packages/pi-shared/src/workspace-recreated.ts). It describes what the workspace read protects
-// before a release takes a disk, what a recreated workspace holds, and what work can still be lost.
-// A retained volume can outlive the pod, so the text says what happens when the disk goes with it.
-// The text is workspace-after-release.txt beside this file, embedded here and read by the plugin's
-// test, which holds the plugin's copy to the data file; the file's final newline is not included.
 var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 
 //go:embed workspace-after-release.txt
 var workspaceAfterReleaseFile string
 
-// WakeTask is the one task a woken role is given, the sentence its first turn reads before
-// anything else: what stopped its session, which wake brought it back and what that wake was
-// about. A message Envoy kept for the role can reach the woken session as a card before this task
-// does, so the role message sentence says so. R6 asks for exactly one such task or message per
-// wake, and the outbox row that carries it is written in the wake's own transaction, so a wake
-// that commits has its task and one that does not has neither.
-//
-// The first sentences name what stopped the session: an idle release, which took the pod, or a
-// project's pause, which kept it (stop, decision 16 of dispatch://INFRA-3759).
-//
-// The texts of the two message wakes hold whether or not Envoy stored the message. The wake
-// report does not say whether it did, so each text says what happens to a message Envoy stored
-// and to one it did not.
-//
-// The wake's task is never the phase's work, and for the reviewer it still ends with the daemon's
-// sentence of the review round (reviewround.RoundSentence), which the queue appends to it as to
-// every task of the reviewer (queuedRow, namingTheReviewRound). The reason is the reviewer's
-// normal path: one waiting for CI it cannot judge yet is released after the idle period and woken
-// by the CI settlement, so the wake is its newest task.
 func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {
@@ -194,31 +132,6 @@ func wakeWords(stop WakeStop) (preamble, away, backstop string) {
 	return wakePreamble, releaseAway, releaseBackstop
 }
 
-// CancelledWakeTask is the task a cancelled release's resume of a role carries in place of the
-// wake the cancel dropped (store.CancelIssueRelease): kind and detail are the dropped wake's, as
-// its start records them (record.SuperviseRequest.WakeKind and WakeDetail), and task is the task
-// of the start it dropped. A wake taken after the release recorded the role does not cancel the
-// release, but a cancel for another cause can still follow it, and then the pod never went away.
-//
-// Three wakes reach the role only through that task: a CI settlement, whose woken role is told no
-// message of its own (tellChecks), the backstop, and the time of a declared wait, whose task is the
-// wait's own text (waitDue). For those the answer depends on what stopped the session the task was
-// written for. A task that begins with WakeTask of the wake for a
-// session an idle release stopped (StoppedByRelease) says that the pod was released, which the
-// cancel makes false. Its answer is WakeTask of the same wake for a release that did not finish
-// (stoppedByCancelledRelease), and then the rest of the task, so the review round's sentences the
-// queue appended stay: the retell TakenOverWakeTask makes (retellWakeTask). A task that begins
-// with WakeTask of the wake for a session a project's pause stopped (StoppedByPause) was taken
-// while the release stood (store.PodRecords.PauseOfWake). It says that the pod was kept. The
-// cancel kept the pod, so those words stay true, and the answer is that task as it is: the role
-// must still read the settlement, the backstop or the wait's text. A task that begins with neither
-// is no task this daemon wrote for that wake, and answers "".
-//
-// Every other wake answers "": a message wake's message reaches the session anyway, so the
-// resume needs none of its text. The text of a message wake for a session a release stopped also
-// says that the message came "while your pod was gone", which the cancel makes false. The one
-// resume that carries a message wake's task is that of a root architect a retro's finding woke,
-// whose builder takes the task from TakenOverWakeTask instead.
 func CancelledWakeTask(kind, detail, task string) string {
 	if kind != pods.WakeChecks && kind != pods.WakeBackstop && kind != pods.WakeWaitTime {
 		return ""
@@ -232,57 +145,16 @@ func CancelledWakeTask(kind, detail, task string) string {
 	return ""
 }
 
-// PausedWakeTask is the task of a wake that a cancel of an idle release keeps while the project
-// is paused (store.CancelIssueRelease, store.ReleaseCancelPause.WakeTask, decision 12 of
-// dispatch://INFRA-3759): kind and detail are the wake's, as its start records them, and task is
-// the task its start carries, which WakeTask wrote for a session an idle release stopped
-// (StoppedByRelease). That release did not finish, so it took no pod. The cancel records the role
-// as stopped by the pause, and the pause's resume starts the role in the pod it was in. So the
-// answer is the task WakeTask writes for a session the pause stopped (StoppedByPause): the same
-// wake and detail, under the pause's words. The review round's sentences that the queue appended
-// stay. A task that does not begin with WakeTask of the wake for a session a release stopped is
-// answered as it is. ReleasedWakeTask is its inverse.
 func PausedWakeTask(kind, detail, task string) string {
 	told, _ := retellWakeTask(kind, detail, task, StoppedByRelease, StoppedByPause)
 	return told
 }
 
-// ReleasedWakeTask is the task of a wake that a release's record retells (store.RecordPodRelease,
-// store.PodRelease.WakeTask), and that the finish of a replacement that took a pod a pause held
-// retells (store.Store.FinishPodReplacement): kind and detail are the wake's, as its start records
-// them, and task is the task its start carries. A wake of a role that a project's pause stopped,
-// taken while a release that recorded the role still stood, or before such a replacement ended the
-// pause's hold, is told the pause's words (WakeTask, StoppedByPause), which say that the pod was
-// kept. That record, or that finish, is the moment the pod goes: the role comes back in a new pod,
-// with a workspace made again from what was pushed (WorkspaceAfterRelease).
-// So the answer is the task WakeTask writes for a session an idle release stopped
-// (StoppedByRelease): the same wake and detail, under the release's words. The review round's
-// sentences that the queue appended stay. A task that does not begin with WakeTask of the wake for
-// a session the pause stopped is answered as it is. It is the inverse of PausedWakeTask.
 func ReleasedWakeTask(kind, detail, task string) string {
 	told, _ := retellWakeTask(kind, detail, task, StoppedByPause, StoppedByRelease)
 	return told
 }
 
-// TakenOverWakeTask is the task of a wake's start that a cancel of an idle release keeps, paused
-// or not, for a role that release stopped and no cancel resumes (store.CancelIssueRelease,
-// store.ReleaseCancelPause.TakenOverWakeTask): a role whose claim a close, a linger or an operator
-// took over after the wake, and a role whose stop suspended its claim as `released` without the
-// record of that on the release's mark. kind and detail are the wake's, as its start records them,
-// and task is the task the start carries. That start brings the role back: it finishes without
-// acting under a close or a linger, it runs when an operator resumes the claim, and it resumes a
-// claim that is still `released` in the pod that stayed. WakeTask wrote its task for a session an
-// idle release stopped (StoppedByRelease), and it says that the pod was released. The cancel made
-// that false: the release did not finish, and the pod never went away. So the answer is the same
-// wake and detail in the words of a release that did not finish (stoppedByCancelledRelease). The
-// wake's own sentences stay, a message wake's among them, because the role reads this start's task
-// when it comes back. The review round's sentences that the queue appended stay too. A task that
-// does not begin with WakeTask of the wake for a session a release stopped is answered as it is.
-//
-// The cancel's resume of a tree root's architect that a retro's finding woke (the daemon's
-// releaseResume, record.SuperviseRequest.RetroWake) carries the task of the wake's start it
-// dropped in the same words, a message wake's included: that task is what makes the architect's
-// delivery a retro wake's, which retroWakeOwed reads as the wake still owed.
 func TakenOverWakeTask(kind, detail, task string) string {
 	told, _ := retellWakeTask(kind, detail, task, StoppedByRelease, stoppedByCancelledRelease)
 	return told
@@ -899,12 +771,6 @@ func (e *Engine) startAlreadyQueued(ctx context.Context, tx pgx.Tx, issue *recor
 	return true, nil
 }
 
-// OpenStepsOf is each running step of issue that takes work (record.Issue.Running), in task id
-// order. An issue that stands at no step has none (record.RunningOf: admitted, awaiting_person,
-// awaiting_children, verifying and done), a stopped task's step is no running step, and a held
-// issue's or a held task's steps come back only with a release of the hold. For an issue of one
-// task it answers the one step whose role works the phase it stands in, and none where no worker
-// does. Whether a step takes work is record.Issue.TakesWork.
 func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	var open []record.RunningStep
 	for _, step := range issue.Running {
@@ -915,18 +781,6 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	return open
 }
 
-// RetroWakeOf is the retro after a close that a wake of issue's claim token is for, at now: run is
-// the run of the issue's open retro after its close where token is that retro's agent, and
-// architect is true where issue is its tree's root, token is that root's own architect and the tree
-// takes the wake of a retro's finding (record.Store.TreeTakesRetroWake: a retro after a close of an
-// issue of the tree is open, or the last one ended within the hour Envoy keeps the finding's
-// message, pods.RetroWakeWindow, since the retro's agent reports a moment after it publishes);
-// neither where the claim serves no such retro. It is the one rule of which claims a retro after a
-// close holds the pod for (pods.Standing.RetroHolds), which the workflow's wake of a released claim
-// (wakeReleased), its wake of a root architect a role message names (retroWake), the outbox's wake
-// for a delivery it holds (internal/daemon's retroHoldsClaim) and the boot's start of a claim the
-// project release stopped (OutOfWorkflowStartOf) each read in the transaction it runs in, so they
-// bring the same claims back.
 func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
 	open, err := records.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil {

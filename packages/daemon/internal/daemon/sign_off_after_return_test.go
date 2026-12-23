@@ -32,8 +32,6 @@ func TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging(t *testing.T) {
 	r.givePlan("implementer", "tester", "acceptance:owner")
 	r.openGate(phase.Implementing)
 
-	// headCovered fails the test unless an ancestry read covered task a's head at stepRecordsHead,
-	// the head of every completion of the walk, once the sign-off named by which moved the issue on.
 	headCovered := func(which string) {
 		t.Helper()
 		stored := r.storedPlan(r.key, 1)
@@ -52,8 +50,6 @@ func TestTheSecondSignOffAtTheSameHeadAfterAReturnReachesMerging(t *testing.T) {
 	r.runStep("acceptance:owner", answerPass, phase.Merging)
 	headCovered("first")
 
-	// The retro beside the merge rates the plan, and the merger, in the turn of its merging task,
-	// sends the work back to implementing at the same head.
 	r.retro()
 	merger := r.worker(claim.RoleMerger)
 	if told := takeText(merger); !strings.Contains(told, "Phase: merging.") {

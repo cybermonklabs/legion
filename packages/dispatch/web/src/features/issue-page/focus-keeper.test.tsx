@@ -465,12 +465,6 @@ test("a site that hands the focus on from a passive effect keeps its own choice"
   }
 });
 
-/**
- * A region in the page's main content whose Retry the reader presses, with a Next control after
- * the region that takes Retry's place in main once Retry goes. The press stays live while the hold
- * Retry's press begins is on, as a press does while its write is out. The keeper's one fallback
- * can hold the focus unless `fallbackDisabled`.
- */
 function HeldRetryRegion({
   fallbackDisabled,
   gone,
@@ -501,9 +495,6 @@ function HeldRetryRegion({
   );
 }
 
-// The shared hand-off of a held control asks the keeper first: where a fallback can hold the
-// focus the keeper places it, and only where none can does the shared walk over main land on the
-// control that took Retry's place.
 test.each([
   { fallbackDisabled: false, landing: "First fallback" },
   { fallbackDisabled: true, landing: "Next" },

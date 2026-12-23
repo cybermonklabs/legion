@@ -1,14 +1,3 @@
-// packages/envoy/cmd/cipher/cli_printed_test.go
-//
-// What the forms print about a value a person typed or set: a flag's value that does not parse,
-// keygen's help, AGENT_SECRETS_ENROLL_WAIT, an argument a form does not take, a settings-file key,
-// an id that cannot be in a call's path, an unknown form, and the route of a failed call whose path
-// holds a typed id. Each names the flag, the variable or the form, and never the value: a URL
-// flag's value can carry a credential, and an argument in the wrong place is where a person who
-// pasted one puts it. Each test runs a form in-process (runIn), or the client's revoke calls where
-// no form reaches the line alone, with a made-up secret where a person could put one, and a
-// control row that shows the clean case still works. keydir_printed_test.go holds the files that
-// hold a key or a sign-in.
 package main
 
 import (

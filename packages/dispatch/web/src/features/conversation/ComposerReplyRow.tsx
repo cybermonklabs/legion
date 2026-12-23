@@ -12,15 +12,12 @@ export function ComposerReplyRow({
   standing,
 }: {
   readonly cancelReply: () => void;
-  /** The composer's field, which keeps the draft once the reply ends. */
   readonly field: RefObject<MentionFieldHandle | null>;
   readonly footTone: string;
   readonly replyQuote: ReactElement | false;
   readonly sending: boolean;
   readonly standing: boolean;
 }): ReactElement | null {
-  // The reader's own Cancel reply takes this line away under a composer that stays, so the focus
-  // goes to its field. A host that takes the whole composer away gives the focus back itself.
   const cancelled = useRef(false);
   const cancelLeft = useFocusHandOff(() => field.current?.textarea(), cancelled);
   if (replyQuote === false) return null;

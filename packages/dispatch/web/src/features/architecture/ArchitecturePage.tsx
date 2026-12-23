@@ -147,15 +147,12 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
-      // Its key prefixes the project's own list, so both refresh.
       queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
     ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
     method: "POST",
     write: (repo, bounds) => api.syncArchitectureSource(project, repo, bounds),
-    // Dispatch records an access failure it refuses with on the source's row, so a refused
-    // Refresh reads the tree again too, though its press has ended.
     onError: (error) => {
       if (!endedWithoutVerdict(error)) void readTree();
     },

@@ -23,13 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// helperInThisProcess is the pane user's helper of the configure-credential op as these rows stand
-// it in: a paneuser.Switch that makes the op in this process, as this process's user, which the
-// rows stand the pane user in with, through the fix-up `legion worker-shim host
-// configure-credential` makes (ConfigurePaneUsersCloneCredentials), and that writes each line that
-// helper writes: a clone line for each clone it rewrote, a passed line for each entry it passed
-// over, and its done line. cmd/legion's TestTheHelpersCredentialFixUpPassesWhatAPaneLeftBelowTheClones
-// runs the helper itself.
 type helperInThisProcess struct{}
 
 func (helperInThisProcess) Host(ctx context.Context, op string, request any, answer func(line []byte) error) error {
@@ -59,14 +52,10 @@ func (helperInThisProcess) Host(ctx context.Context, op string, request any, ans
 	return broke
 }
 
-// refusingSwitch is a paneuser.Switch whose every helper is refused before it runs, as sudo refuses
-// a run its rule does not admit.
 type refusingSwitch struct{ err error }
 
 func (s refusingSwitch) Host(context.Context, string, any, func([]byte) error) error { return s.err }
 
-// olderClone makes a git repository at dir whose credential helper is an earlier daemon's, as the
-// boot's fix-up finds a clone that daemon provisioned, and answers dir.
 func olderClone(t *testing.T, dir string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o750); err != nil {
@@ -77,9 +66,6 @@ func olderClone(t *testing.T, dir string) string {
 	return dir
 }
 
-// rowsClone is the shared clone of acme/widgets every row leaves its entry beside, an earlier
-// daemon's whose helper the fix-up rewrites, under the layout a provision makes above it
-// (ensureLayout) with modes.
 func rowsClone(t *testing.T, stateDir string, modes paneuser.Modes) string {
 	t.Helper()
 	located, err := workspace.Location(stateDir, ghrepo.MustParse("acme/widgets"), "WIDGETS-1")
@@ -92,7 +78,6 @@ func rowsClone(t *testing.T, stateDir string, modes paneuser.Modes) string {
 	return olderClone(t, located.Clone)
 }
 
-// configOf is the local configuration of the repository at dir, "" for no repository.
 func configOf(t *testing.T, dir string) string {
 	t.Helper()
 	if dir == "" {
@@ -101,8 +86,6 @@ func configOf(t *testing.T, dir string) string {
 	return git(t, dir, "config", "--list", "--local")
 }
 
-// logLinesNaming is every line of logs that names path as the value of key, as the text handler
-// writes it.
 func logLinesNaming(logs, key, path string) []string {
 	var named []string
 	for _, line := range strings.Split(logs, "\n") {
@@ -113,19 +96,10 @@ func logLinesNaming(logs, key, path string) []string {
 	return named
 }
 
-// cloneEntries are what a pane can leave below the shared clones, `<state_dir>/repos/github.com`,
-// which the pane user writes at every level: each leaves its entry under root, beside the row's
-// own clone of acme/widgets, and answers its path and, where it leads to or is a repository of
-// its own, that repository, whose configuration the fix-up must leave as it was.
 var cloneEntries = []struct {
-	name  string
-	leave func(t *testing.T, root string) (left, kept string)
-	// refusesWithNoPaneUser is whether the fix-up of a deployment with no pane user stops the boot
-	// over the entry: every entry there is then the daemon's own.
-	refusesWithNoPaneUser bool
-	// aCloneToTheBackfill is whether the boot's backfill of the records' repositories, which reads
-	// the clones' names and nothing in them, takes the entry for a clone, and
-	// backfillRefusesWithNoPaneUser whether its read with no pane user stops the boot over it.
+	name                          string
+	leave                         func(t *testing.T, root string) (left, kept string)
+	refusesWithNoPaneUser         bool
 	aCloneToTheBackfill           bool
 	backfillRefusesWithNoPaneUser bool
 }{
@@ -326,8 +300,6 @@ func TestTheBootsCredentialFixUpWithNoPaneUserNamesItsBound(t *testing.T) {
 		answered <- reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(nil, tools, ""), quietLogger())
 	}()
 
-	// A fix-up that waits on the blocked git past its bound waits for ever: no process writes the
-	// FIFO. testwait.Receive catches that.
 	err = testwait.Receive(t, "the fix-up's answer", answered)
 
 	var ended *paneuser.BoundError
@@ -380,7 +352,6 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		host func(t *testing.T) paneuser.Switch
-		// says is what the boot's one line must name of why.
 		says []string
 	}{
 		{
@@ -441,11 +412,6 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 	})
 }
 
-// neverAnswers is the pane user's helper as a pane that holds the boot's fix-up makes it: the
-// configure-credential helper never answers, as one the pane stopped with SIGSTOP, or one whose git
-// blocks on a clone the pane owns, does not, so the act waits until its context ends and then
-// answers that end, as the switch does (paneuser.Switch). Every other op answers nothing, as
-// paneUserSwitch's do.
 type neverAnswers struct{ account paneuser.Account }
 
 func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []byte) error) error {
@@ -472,11 +438,9 @@ func (h neverAnswers) Host(ctx context.Context, op string, _ any, _ func(line []
 func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.T) {
 	budget, bound := bootTimeout, cloneCredentialFixUpBound
 	t.Cleanup(func() { bootTimeout, cloneCredentialFixUpBound = budget, bound })
-	// The budget holds the boot's steps on a loaded machine; the fix-up's bound outlasts it.
 	bootTimeout = 5 * paneusertest.RowBound
 	cloneCredentialFixUpBound = bootTimeout + paneusertest.RowBound
 	cfg := testConfig(t)
-	// A project of the deployment's own, for which boot resolves the git the fix-up runs.
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
@@ -495,7 +459,6 @@ func TestABootServesWhereItsCredentialFixUpAsThePaneUserNeverAnswers(t *testing.
 	}
 }
 
-// oneFixUpFailure fails t unless logs holds exactly one warning, which names each of says.
 func oneFixUpFailure(t *testing.T, logs string, says ...string) {
 	t.Helper()
 	var warned []string

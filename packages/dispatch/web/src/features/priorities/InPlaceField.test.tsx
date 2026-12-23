@@ -115,7 +115,6 @@ test.each([
   const writes: string[] = [];
   function Page() {
     const [kept, setKept] = useState<readonly string[]>(initialKept);
-    // The shell draws priorities inside main.
     return (
       <main>
         <button type="button">Back</button>

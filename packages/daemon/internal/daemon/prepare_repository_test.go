@@ -15,11 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// recordedIssueRuntime is a workflow runtime over one recorded issue, LEGION-301 on acme/widgets,
-// whose repository state holds a read of acme/widgets and of zeta/tools at main, as earlier
-// preparations would have kept them (repositories.fill), and whose GitHub is github and whose
-// installations are installs. Its Dispatch counts the reads a preparation makes of the issue's
-// row (IssueRow), which for a recorded issue is none.
 func recordedIssueRuntime(t *testing.T, github string, installs *installations) (*workflowRuntime, *detailDispatch) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -33,8 +28,6 @@ func recordedIssueRuntime(t *testing.T, github string, installs *installations) 
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github, defaultBranchTTL, time.Now)}, client
 }
 
-// refusingGitHub fails the test on every request: what a preparation that must read GitHub nothing
-// is run against, since the read itself, and not what it answers, is what these cases are about.
 func refusingGitHub(t *testing.T) string {
 	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

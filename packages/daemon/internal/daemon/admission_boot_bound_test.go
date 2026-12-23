@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// admissionReconcileSleeping lists one issue and delays its insert inside PostgreSQL, rather
-// than the HTTP read, so the test exercises the reconcile's transaction bound.
 func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxpool.Pool) {
 	t.Helper()
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {

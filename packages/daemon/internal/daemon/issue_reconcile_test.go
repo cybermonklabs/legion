@@ -32,28 +32,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The board of the issue reconcile's tests (reconcileIssues): reconcileRunning is a root at work in
-// implementing, its tree open and the project's one admission slot its own, and reconcileWaiting a
-// labelled todo root waiting in the line behind it. Both records stand at Dispatch sequence 1, as
-// the stand-in Dispatch shows them, until a test moves one.
 const reconcileRunning, reconcileWaiting = "CAPTURE-960", "CAPTURE-961"
 
-// aPerson and aSession are the authors of the stand-in Dispatch's moves: a Dispatch user, and a
-// session that is not the daemon's own.
 var (
 	aPerson  = dispatch.Actor{Kind: "user", ID: "a-person"}
 	aSession = dispatch.Actor{Kind: "session", ID: "ses_worker"}
 )
 
-// droppingDispatch is the stand-in Dispatch of the reconcile's tests: the project's issues as its
-// listing and its rows show them, and each issue's event log (eventLogDispatch), which moveBy
-// changes as Dispatch does, appending the move's event to the issue's log and showing the issue at
-// that event's sequence. A test then hands the daemon that event down the path every Dispatch event
-// takes (issueReconcileRig.deliver), or drops it, as the intake's give-up or a consumer created past
-// a gap drops one. Every read is under mu, since the refresher reads it on a goroutine of its own;
-// listings counts the listings it served and rowReads each issue's row reads. logDelay is how long
-// each read of a log takes, and onLog, where set, runs once at the first read of a log, after the
-// read and outside mu.
 type droppingDispatch struct {
 	eventLogDispatch
 	mu       sync.Mutex
@@ -140,24 +125,17 @@ func (d *droppingDispatch) DeliveryRank(_ context.Context, project string, retur
 	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
 }
 
-// reads is how many listings the stand-in served, each issue's row reads and each issue's reads of
-// its event log.
 func (d *droppingDispatch) reads() (int, map[string]int, map[string]int) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.listings, maps.Clone(d.rowReads), maps.Clone(d.logReads)
 }
 
-// move is a person's edit of key (moveBy).
 func (d *droppingDispatch) move(t *testing.T, key, changed string, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
 	return d.moveBy(t, key, changed, aPerson, change)
 }
 
-// moveBy is by's edit of key in Dispatch, naming changed as the field it changed: change edits the
-// issue's summary, which Dispatch then shows at the issue's next sequence, and the issue's log gains
-// the edit's issue.updated event there. It answers that event as the Dispatch consumer decodes it,
-// for the test to deliver or to drop.
 func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
 	d.mu.Lock()
@@ -199,10 +177,6 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 	return issue
 }
 
-// assertNoWrite holds the stand-in Dispatch to no write made in the pass itself: the reconcile
-// calls no write of the client. A write the path queues through the outbox, a session's set-back
-// among them, is the delivered event's own, and the rig runs no outbox, so no row of one reaches
-// this stand-in (the reconcile's own doc says so).
 func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	t.Helper()
 	d.mu.Lock()
@@ -213,9 +187,6 @@ func (d *droppingDispatch) assertNoWrite(t *testing.T) {
 	}
 }
 
-// issueReconcileRig is a daemon over the board and its stand-in Dispatch, logging JSON to logs.
-// stream is its NATS server's JetStream, for a test that leaves a message on the Dispatch
-// consumer's subjects that no consumer has read, so the consumer stands behind its target.
 type issueReconcileRig struct {
 	w      *workflowRuntime
 	client *droppingDispatch
@@ -260,8 +231,6 @@ func newIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	}}
 }
 
-// refresh runs the refresher over the rig's daemon until the stop it answers, which waits for the
-// refresher to end; the test's end stops it too.
 func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -270,8 +239,6 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 		defer close(done)
 		r.w.refreshRepositories(ctx)
 	}()
-	// stop waits outside any sync.OnceFunc, which turns the t.FailNow of a wait that gives up into
-	// a panic; a cancel and a receive from a closed channel can each run more than once.
 	stop = func() {
 		cancel()
 		testwait.Receive(t, "the refresher to end", done)
@@ -280,9 +247,6 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 	return stop
 }
 
-// deliver applies event down the path every Dispatch event takes (intake.ApplyFact over the
-// daemon's handlers), then the admission passes it owes and the rank they ask, as the daemon's
-// owed-pass timer and rank reader would.
 func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.DispatchIssue) {
 	t.Helper()
 	if _, err := intake.ApplyFact(context.Background(), r.w.pool, "dispatch", id, event, r.w.handlers...); err != nil {
@@ -292,20 +256,16 @@ func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.Dispat
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
 }
 
-// repairsLogged is each repair line the rig's daemon wrote, decoded.
 func (r *issueReconcileRig) repairsLogged(t *testing.T) []map[string]any {
 	t.Helper()
 	return loggedMessages(t, r.logs.String(), issueRepairedLine)
 }
 
-// repaired says whether the rig's daemon has logged the repair of key's field.
 func (r *issueReconcileRig) repaired(t *testing.T, key, field string) bool {
 	t.Helper()
 	return slices.ContainsFunc(r.repairsLogged(t), func(line map[string]any) bool { return line["issue"] == key && line["field"] == field })
 }
 
-// assertRepaired holds the rig to repairs of keys alone, each logged with the count it brought the
-// total to and counted, one of them of key's field from recorded to now.
 func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, now string, keys ...string) {
 	t.Helper()
 	keys = append(keys, key)
@@ -326,9 +286,6 @@ func (r *issueReconcileRig) assertRepaired(t *testing.T, key, field, recorded, n
 	}
 }
 
-// reconcileView is what the reconcile's tests read of an issue: where its record stands, the
-// Dispatch status and sequence it last took, its label, whether it lingers and whether it holds
-// an admission slot.
 type reconcileView struct {
 	Phase           phase.Phase
 	Status          string
@@ -357,10 +314,6 @@ func viewOf(t *testing.T, pool *store.Pool, key string) reconcileView {
 	return view
 }
 
-// runOrSkip runs f as the subtest name of t and answers t.Run's result. A subtest that skipped, as
-// a database subtest does with no test database (testpg's skip), left nothing for t to hold, so t
-// skips too, naming it, with without saying what t is left without, rather than fail on what
-// nothing wrote.
 func runOrSkip(t *testing.T, name, without string, f func(t *testing.T)) bool {
 	t.Helper()
 	var skipped bool
@@ -374,10 +327,6 @@ func runOrSkip(t *testing.T, name, without string, f func(t *testing.T)) bool {
 	return passed
 }
 
-// eventPath runs path, which hands a rig's daemon its events down the event path, on a rig of its
-// own in a subtest named name, and answers the view of key it leaves there. The subtest is a test
-// of its own, so its rig takes a NATS server of its own (testnats gives each test one). Where the
-// subtest skipped, the caller skips (runOrSkip).
 func eventPath(t *testing.T, name, key string, path func(t *testing.T, rig *issueReconcileRig)) reconcileView {
 	t.Helper()
 	var view reconcileView
@@ -648,8 +597,6 @@ func TestALostSessionBacklogIsSetBackAsItsEventIs(t *testing.T) {
 	rig.client.assertNoWrite(t)
 }
 
-// reassertRows is each status write of issue the outbox holds that sets a status back
-// (record.ReassertStatusRow), in the order the rows were written.
 func reassertRows(t *testing.T, pool *store.Pool, issue string) []record.StatusWrite {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id`,

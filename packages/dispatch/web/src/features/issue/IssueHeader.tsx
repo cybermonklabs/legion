@@ -163,7 +163,6 @@ export function IssueHeader({
       if (next !== null) mergeIssue(queryClient, next);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       if (next === null) {
-        // The write store already refreshed active queries for this answerless landing.
         return readWithinBound(
           queryClient.invalidateQueries(
             { queryKey: ["issue", issue.key] },
@@ -205,7 +204,6 @@ export function IssueHeader({
       }
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
-      // Close and Reopen can leave only when this read is drawn.
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
     },
   });
@@ -552,19 +550,6 @@ export function IssueHeader({
                 value={drafts.title}
               />
             ) : (
-              // The heading holds the title and takes no Tab stop and no press. The Edit title
-              // button laid over the heading's box is the control: a screen reader reads it as
-              // "Edit title, button", with the title as its description. The button shows no text
-              // of its own, since a button that showed the title under the name "Edit title" would
-              // leave its visible words out of its name (WCAG 2.5.3, Label in Name). It stands
-              // beside the heading and not inside it, since a heading's name is computed from
-              // what it holds, a button's `aria-label` included. It opens the editor when the
-              // reader activates it - a click, Enter or Space - and never as it takes the focus:
-              // an editor that opens on focus changes the page on focus (WCAG 2.2, 3.2.1 On
-              // Focus), and a focus can come to the button with no act of the reader's. A closed
-              // issue's title edits nothing, so it is the heading alone. Enter in the editor saves
-              // the title and gives the focus back to the button the close draws again
-              // (`returningTitleFocus`).
               <div className="relative min-w-0 flex-1">
                 <h1
                   className={`break-words rounded-lg border px-2 py-1 text-[22px] leading-7 font-semibold tracking-tight md:py-0 ${borderTransparent} ${textPrimaryOnSurface}`}

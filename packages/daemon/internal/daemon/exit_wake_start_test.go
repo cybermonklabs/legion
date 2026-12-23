@@ -38,17 +38,12 @@ import (
 func TestAStartForARootArchitectItsOwnExitSuspendedResumesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		state  supervise.ClaimState
-		source supervise.SuspendSource
-		// phaseTask is whether the start is a phase task's start rather than the wake of the
-		// architect's own exit.
+		name      string
+		state     supervise.ClaimState
+		source    supervise.SuspendSource
 		phaseTask bool
-		// resumed is whether the start resumes the architect's session.
-		resumed bool
-		// hold is the hold a start that resumes nothing waits on (supervise.Claim.RuleHoldError),
-		// nil for a start that finishes without acting.
-		hold error
+		resumed   bool
+		hold      error
 	}{
 		{name: "its own exit", state: supervise.StateSuspended, source: supervise.SuspendedByExit, resumed: true},
 		{name: "the operator", state: supervise.StateSuspended, source: supervise.SuspendedByOperator},

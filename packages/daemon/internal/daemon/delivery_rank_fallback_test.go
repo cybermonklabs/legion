@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// rankLineProject is the project of the three roots rankLineAtBoot files, which wait for its one
-// slot. Each order of them starts a different one first: key order and board rank alone start
-// RANK-1, the order before the reader release (priority, then board rank) starts RANK-3, and
-// rankLineDecision, the decision Dispatch serves in TestADeliveryRankDecisionOrdersTheLine,
-// starts RANK-2.
 const rankLineProject = "RANK"
 
 var rankLine = []struct {
@@ -42,12 +37,8 @@ var rankLine = []struct {
 	{"RANK-3", record.P1, "b"},
 }
 
-// rankLineDecision is the order Dispatch decides for the line: RANK-2, RANK-3, then RANK-1.
 var rankLineDecision = []string{"RANK-2", "RANK-3", "RANK-1"}
 
-// rankLineAtBoot is a daemon's admission at its boot over the three roots of rankLine, with a cap
-// of one, and no decision read yet: the boot asked for one, which startFixtureRankReader's reader
-// takes from the client the test sets.
 func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -71,9 +62,6 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 		bootID: "test", log: log}
 }
 
-// rankLineUnread waits until the stored rank state holds reason as its unread reason, and returns
-// the slot holders then. The read's fact writes that state and runs the admission pass in one
-// transaction, so the holders are those that pass left.
 func rankLineUnread(t *testing.T, w *workflowRuntime, reason string) []string {
 	t.Helper()
 	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the unread reason "+reason, func() bool {
@@ -88,7 +76,6 @@ func rankLineUnread(t *testing.T, w *workflowRuntime, reason string) []string {
 	return slotHolders(t, w.pool)
 }
 
-// rankLineWaiting is the project's waiting line, in its order, as the admission judgement reads it.
 func rankLineWaiting(t *testing.T, w *workflowRuntime) []string {
 	t.Helper()
 	waiting, err := store.ReadOnly(t.Context(), w.pool, "judge the line", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
@@ -161,8 +148,6 @@ func TestADispatchWithNoDeliveryRankRouteStartsTheLineInTheOrderBeforeTheReaderR
 	if got, want := rankLineWaiting(t, w), []string{"RANK-2", "RANK-1"}; !slices.Equal(got, want) {
 		t.Fatalf("waiting line = %v, want %v: priority first, then board rank", got, want)
 	}
-	// legion state tells a waiting issue why it waits: the missing route and the order it gives,
-	// never that the daemon starts nothing until it reads a decision.
 	reason, err := store.ReadOnly(t.Context(), w.pool, "project the state", func(ctx context.Context, tx pgx.Tx) (string, error) {
 		state, err := projection.Project(ctx, projection.Inputs{Tx: tx, Store: record.NewStore(), Project: rankLineProject, Cap: 1, Now: time.Now().UTC()})
 		if err != nil || state.Issues["RANK-2"].WaitingLine == nil {

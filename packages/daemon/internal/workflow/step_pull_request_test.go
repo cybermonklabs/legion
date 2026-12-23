@@ -42,12 +42,6 @@ func assertEndPairs(t *testing.T, run string, start, end *record.StepRecord) {
 	}
 }
 
-// Each run of a task names the pull request it worked on, on its end alone: LEGION-208's
-// implementer ends its first run while #42 is the own pull request of the task's branch, so that
-// end names #42 and its start names none. #42 then closes and #43 opens on the same branch while
-// the reviewer works, the reviewer's request for changes sends the task back to its implementer,
-// and the implementer's second run of the same step ends naming #43. The two runs of one task stay
-// apart, which is what a reader of the records needs to tell which pull request each run worked on.
 func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, engine := reviewingRun(t)
@@ -77,9 +71,6 @@ func TestEachRunOfATaskNamesItsOwnPullRequest(t *testing.T) {
 	}
 }
 
-// A run that names no pull request publishes none: a planner that ends before the issue has a
-// pull request names none on its end. The control, kept: the same planner ended while #42 is open
-// names #42 on its end.
 func TestARunWithNoPullRequestNamesNone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -110,16 +101,6 @@ func TestARunWithNoPullRequestNamesNone(t *testing.T) {
 	})
 }
 
-// The end of a run names the pull request whose head it read as its end commit, whatever the run
-// was given or named when it started. LEGION-208's reviewer starts while #42 is the branch's own
-// pull request and the one its task names; #42 then closes and #43 opens on the same branch, and
-// the reviewer's request for changes on #43, which read headTwo, ends the run at headTwo. Its end
-// names #43 beside that commit, and its start names none, in each of three cases: nothing else
-// moves (the run's given selection still names #42), a restart gives the run the task again with
-// the fresh selection #43 (GiveRunTask), and the generation's clear drops the selection
-// (given_pull_known false). The owner's acceptance, a start that raises no entry and so names no
-// given selection, ends the same way: it starts while #42 is open, #43 replaces it, and the
-// sign-off ends its run at #43's head naming #43.
 func TestTheEndNamesThePullRequestItsEndCommitWasReadFrom(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

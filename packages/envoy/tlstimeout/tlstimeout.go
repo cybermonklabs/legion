@@ -1,29 +1,3 @@
-// Package tlstimeout records, in the process that met it and at that moment, what stood around a
-// Go client's `net/http: TLS handshake timeout`: the phases of a fresh Go handshake to the same
-// host beside one curl handshake, the process's CPU, and the cgroup's CPU quota, usage and process
-// count (Recorder). In busy issue pods every gh call failed its handshake for hours while curl and
-// git finished theirs in under a second, and nothing in the pod said why; a record is that
-// measurement, made where the failure was.
-//
-// Three clients record: `legion gh` around the real gh, which reads gh's own line (HostInLine);
-// agent-secrets; and `legion`'s own HTTP clients, which wrap their transport (Transport). `legion
-// gh` and `legion leak-check pre-push` also record for the Legion leak guard's own gh read: on
-// gh's line, and where the guard's own bound stops that read before GitHub sent any answer, and
-// the line names which of the two events it records (Event). The record changes nothing of the
-// call that failed: not its error, its response or its status, and not what the leak guard allows.
-//
-// Each caller names how the record's curl starts (Recorder.Start), and this package names no
-// start of its own: the pod's launcher, its container's PID 1, reaps every exited child it does
-// not hold, so its curl starts through the launcher's guard. A Recorder with no Start runs no
-// curl, and its line writes `-` for each curl figure.
-//
-// A record is made on a unix system alone: on any other, windows among them (agent-secrets builds
-// for it), Record writes nothing and returns, since the stamp its rate limit keeps needs flock and
-// a file's owner, and the process's CPU getrusage, which such a system lacks.
-//
-// It is public so that the Legion daemon (packages/daemon, module github.com/sjawhar/legion/daemon),
-// which Go's internal rule bars from this module's internal packages, records as agent-secrets
-// does, as githubrate and httpoutage are.
 package tlstimeout
 
 import (
@@ -40,11 +14,6 @@ const timeoutWords = "net/http: TLS handshake timeout"
 
 const canceledWords = "net/http: request canceled"
 
-// IsTimeout reports whether err is a TLS handshake timeout: err, or an error it wraps (through
-// Unwrap() error and Unwrap() []error), whose whole text is net/http's own words, or an err whose
-// text ends with `: ` and those words, as an error made from another program's line does. nil, an
-// HTTP status, a name that does not resolve, a refused dial and a context's end are not, and
-// neither is the client's own Timeout, which net/http words as a context's end.
 func IsTimeout(err error) bool {
 	if err == nil {
 		return false
@@ -74,15 +43,6 @@ func holdsWords(err error) bool {
 	return false
 }
 
-// HostInLine is the host, with its port where the URL names one, of the last line of text that
-// reads `<Method> "<https URL>": net/http: TLS handshake timeout`: what Go's *url.Error prints for
-// a request whose handshake its transport's TLSHandshakeTimeout ended, and so what gh prints on its
-// standard error for one, `Get "https://api.github.com/repos/<owner>/<name>": net/http: TLS
-// handshake timeout` (leakguard's ghTransportFailure reads the same line). The method is one word,
-// a capital and lower-case letters, as *url.Error writes it; the URL is Go-quoted, as *url.Error
-// quotes it, and must be https with a host that is a plain host (plainHost). Nothing of the URL's
-// user, path, query or fragment is answered, and any other line is none: another cause, the words
-// with more after them, and the proxyconnect form of a handshake to a proxy among them.
 func HostInLine(text string) (string, bool) {
 	lines := strings.Split(text, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -143,17 +103,6 @@ func plainHost(host string) bool {
 	return true
 }
 
-// Transport is base with a record of each TLS handshake timeout it meets: RoundTrip calls base and,
-// where its error IsTimeout, records for the request URL's host (Recorder.Record), then hands back
-// base's own response and error, recorded or not, unchanged but at the deadline of http.Client's
-// own Timeout: there it hands back the error that client meets over base itself, and it returns
-// once the client has marked that Timeout (clientTimeout). A nil base is http.DefaultTransport,
-// read at each call as http.Client reads it; a nil r records nothing. CloseIdleConnections reaches
-// base where base has it, so a client's CloseIdleConnections still closes base's.
-//
-// http.DefaultTransport itself is never replaced: code that asserts it is an *http.Transport
-// (packages/daemon/internal/workspace/cache_packs.go, cmd/cipherd) would then fail. A client
-// wraps its own.
 func Transport(base http.RoundTripper, r *Recorder) http.RoundTripper {
 	return &transport{base: base, recorder: r}
 }

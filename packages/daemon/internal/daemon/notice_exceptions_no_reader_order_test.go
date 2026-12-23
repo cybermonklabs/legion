@@ -58,7 +58,6 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 					return
 				}
 				if body.Topic == architect && notice.Kind == record.WorkspaceNoReaderNotice && notice.Resends == target && reported.CompareAndSwap(false, true) {
-					// The listener has answered 200, but its body has not reached the executor.
 					w.WriteHeader(http.StatusOK)
 					w.(http.Flusher).Flush()
 					reportResult <- rig.runner.rehold(ctx, failure)

@@ -1,8 +1,5 @@
 package daemon
 
-// A write of the gateway-class mark changes a Sandbox's pod template alone: a role in a turn goes
-// on in that same turn, and nothing reaches its claim or its pod.
-
 import (
 	"context"
 	"testing"
@@ -12,10 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// idleRigMidTurn is the issue of the rig whose role holds its turn open.
 const idleRigMidTurn = "mid-turn"
 
-// podUIDOf is the uid of the pod name the API holds, "" where it holds none.
 func (a *issueSandboxAPI) podUIDOf(name string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -24,10 +19,6 @@ func (a *issueSandboxAPI) podUIDOf(name string) string {
 	return uid
 }
 
-// priorityChange publishes Dispatch's issue.updated of the issue's own priority and the one it
-// resolves to, both level, as a person's change of the priority sends it, at seq. The board shows
-// that sequence and stores the event before publication, so intake can read it back by its global
-// event id (publishDispatch).
 func (r *idleWakeRig) priorityChange(issue idleRigIssue, seq, level int) {
 	r.t.Helper()
 	r.board.sequence(issue.key, "U", int64(seq))
@@ -75,8 +66,6 @@ func TestAMarkWrittenMidTurnEndsNoTurn(t *testing.T) {
 	}
 	t.Logf("the turn opened at %s in pod %s, generation %d", turn.LastTurnStart.Format(time.RFC3339Nano), pod, turn.Generation)
 
-	// sameTurn fails the test unless the claim is in the turn it opened, nothing reached it or its
-	// pod, and the pod is the one the turn runs in.
 	sameTurn := func(after string) {
 		t.Helper()
 		now := stored()

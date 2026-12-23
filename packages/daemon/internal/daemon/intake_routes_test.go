@@ -37,9 +37,6 @@ func TestTheBootedDaemonsIntakeRoutesReachItsGiveUps(t *testing.T) {
 	}
 	pool := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(pool.Close)
-	// Two messages of the daemon's Dispatch durable that did not decode, given up at their first
-	// delivery. The second's subject names an issue of another project, which a replay decodes to
-	// no fact.
 	given := func(seq uint64, key string) record.IntakeFailure {
 		t.Helper()
 		message := record.IntakeMessage{Project: cfg.Project, Consumer: "legion-go-" + cfg.Project + "-dispatch",

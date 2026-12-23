@@ -516,14 +516,6 @@ func (e *Engine) endOpenBasis(ctx context.Context, tx pgx.Tx, root record.Issue,
 		Ref: stepRef(basis.Issue, step), Reason: what})
 }
 
-// BasisChangesRequest says whether a review of an ancestor's document is the one act on it that
-// gate, a step standing open on that document, passes on (R3): a changes request (changes) by a
-// person on the version the basis names, which Dispatch recorded after the approval the step
-// opened on. Both marks are places in the ancestor's own event log, so they compare. The live
-// event (basisArtifact), the gate seed's read (basisChangesRead) and the gate seed's choice of the
-// reviews it reads (the outbox's seedGateBasis) all ask it. A step a read opened on the person's
-// approval (judgeBasisRead) took the place of that approval, the latest review then, so no changes
-// request older than it passes.
 func BasisChangesRequest(gate record.DesignGate, changes bool, version int, actor dispatch.Actor, mark record.EventMark) bool {
 	return gate.OnBasis() && changes && version == gate.Basis.Version && actor.Person() && mark.After(gate.Basis.Approval)
 }
@@ -619,16 +611,6 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 	return basisVerdict{text: "Dispatch shows the ancestor's request still open on its version, so the step waiting on it neither opens nor ends"}, nil
 }
 
-// RequestClosed says whether approval, Dispatch's approval of an ancestor's document, shows ask,
-// the request for a person's approval of version that a step waits on, no longer open with no
-// approval of that version: version is the latest, its latest review neither approves it nor asks
-// for changes on it, and the document holds no open request or another one. A read that owes the
-// digest of its latest version shows none of that yet (dispatch://INFRA-6065 R5), and an approval
-// of version that Dispatch reports standing for a later one approves it (approvesVersion). It is
-// judgeBasisRead's closed case, and the pending-basis seed asks it of its own read to decide
-// whether to read the request's close from Dispatch as well (the outbox's readBasis), so the seed
-// reads the close in that case alone and the verdict finds the close on every read that asks for
-// it.
 func RequestClosed(approval dispatch.Approval, version int, ask string) bool {
 	if approval.OwesDigest() {
 		return false
@@ -889,12 +871,6 @@ func (e *Engine) endPendingOn(ctx context.Context, tx pgx.Tx, ancestor, act stri
 	})
 }
 
-// PendingOn is every step of another root, of every tree, that waits, closed, on a request of
-// ancestor (Store.GatesRestingOn, with the steps that rest on it alone left out), in issue and then
-// step order. The daemon's own move of the ancestor ends them (endPendingOn), the status repair
-// waits on their queued seeds (correctStatuses' rule 8), and the outbox queues their seeds where a
-// set-back of the ancestor finishes without writing under a person's accepting move (the daemon's
-// finishUnwritten).
 func PendingOn(ctx context.Context, store record.Store, tx pgx.Tx, ancestor string) ([]record.DesignGate, error) {
 	gates, err := store.GatesRestingOn(ctx, tx, ancestor)
 	if err != nil {
@@ -971,12 +947,6 @@ func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.Pe
 	return intake.Result{}, err
 }
 
-// PendingBasisSeedWaits says whether seed, a pending-basis seed of the root key, reads a wait its
-// fact could still open or end: the fence pendingBasisRead applies before it judges, short of the
-// deployment's gated steps, which the outbox does not hold. Where it answers false the read would
-// change nothing, so the leave drops such a seed that waits to run (dropUnreadRows) and the
-// outbox finishes one without reading Dispatch: while Dispatch fails, such a read would retry for
-// ever, since no event waits on it.
 func PendingBasisSeedWaits(ctx context.Context, store record.Store, tx pgx.Tx, key string, seed record.PendingBasisSeed) (bool, error) {
 	_, _, waits, err := seedWait(ctx, store, tx, key, seed)
 	return waits, err

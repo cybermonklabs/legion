@@ -169,9 +169,6 @@ export function AgentMessageComposer({
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
-          // A send that lands closes nothing here: a reader who has just sent a message is still
-          // writing to this agent, and moving the focus to the row would turn their next letters
-          // into `x` / `i` / `Shift+P` shortcuts.
           onClose={(byReader) => {
             if (byReader) onClose();
           }}

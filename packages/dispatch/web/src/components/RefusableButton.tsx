@@ -25,22 +25,6 @@ const PAGE_LOOKS: Record<keyof typeof LOOKS, string> = {
   "secondary-compact": `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`,
 };
 
-/**
- * A button that says why it cannot be pressed, in one of `LOOKS`. A refusal is `aria-disabled`
- * rather than `disabled`, so the button stays in the tab order and its reason reaches a keyboard
- * and a screen reader: on `title`, and through `aria-describedby` on the line that shows it
- * (`refusalShownBy`), or, where no line on screen does, on a hidden one of the button's own. A
- * click on a refused button does nothing, a submit button's included, so the refusal holds
- * whatever the host's handler checks; a form's other ways to submit (Ctrl/Cmd+Enter) remain the
- * host's to refuse. A host that keeps its line blank until a person tries takes that press as
- * `onRefusedPress`. `busy` - a press already in flight, which its label names - holds the button
- * the same way, by `heldPress`'s rule (`held-press.ts`): `aria-disabled`, never `disabled`, so the
- * button the reader pressed keeps the focus, and a press of it does nothing, a submit button's
- * included. A busy press is no refused one: `onRefusedPress` does not hear it. `held` keeps the
- * button's own label and never lets a press reach `onPress`, but a held press of a refused button
- * is still a refused one, which `onRefusedPress` hears. An accepted click arms the focus hand-off
- * before `onPress` or the form's submit runs.
- */
 export function RefusableButton({
   busy,
   children,

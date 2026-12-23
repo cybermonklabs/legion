@@ -7,7 +7,7 @@ all_files()
 nogo_findings(
     name = "fixture_findings",
     srcs = glob(["testdata/internal/dispatch/nogotest/*.go"]),
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/nogotest",
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
 )
 
 harness_test(

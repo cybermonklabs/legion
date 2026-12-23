@@ -23,18 +23,6 @@ func (w withheldReplay) Replay(ctx context.Context, _ string) (agentstream.Frame
 	return nil, ctx.Err()
 }
 
-// A replay whose answer never comes ends at agentStreamReplayTimeout on the server's clock,
-// whatever context the viewer's socket gave it, and answers replayUnanswered, neither
-// replayNoResponder nor an answer, since a slow answer is not a missing one (replayAgentStream).
-// This is the bound of Dispatch's agent-stream replay that internal/measurebounds' replay row
-// cannot see: that row calls the transport's Replay under a context of its own.
-//
-// The server's clock is a fake that only the test moves, and the test runs in a synctest bubble.
-// When the replay asks the session, the test reads that its wait has not ended and carries no
-// deadline, that it has not answered, and that it has armed only its bound on the fake. Idle then
-// lets the bubble's clock pass the whole bound while the fake stands still, and the test reads the
-// same state again. Only then does it move the fake to the bound, where the wait ends at its
-// deadline and the replay answers replayUnanswered.
 func TestAReplayWhoseAnswerNeverComesEndsAtTheReplayTimeout(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {

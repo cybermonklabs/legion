@@ -15,8 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// fakeConnStatus is reconnectWatchdog's test double for *nats.Conn: a test sets connected and err
-// directly, without a real connection or a NATS server.
 type fakeConnStatus struct {
 	mu        sync.Mutex
 	connected bool

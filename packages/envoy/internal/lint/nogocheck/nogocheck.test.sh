@@ -14,7 +14,7 @@ check() {
     FAIL=$((FAIL + 1))
   fi
 }
-reported() { grep -q -E "(^|/)$fixture/$1: testsleep: " <<<"$log" && echo true || echo false; }
+reported() { grep -q -E "(^|/)$fixture/$1: livecommits: " <<<"$log" && echo true || echo false; }
 
 [ -d "$dir" ] || { echo "nogocheck: $dir is no directory of nogo findings" >&2; exit 1; }
 log=$(cat "$dir/nogo.log" 2>/dev/null || true)
@@ -23,10 +23,10 @@ printf '%s\n' "${log:-(none: nogo found nothing)}"
 echo
 
 echo "case: a file the build leaves out"
-check "sleep_darwin.go's sleep is reported" "$(reported 'sleep_darwin.go:8:[0-9]+')"
+check "the write in commit_darwin.go is reported" "$(reported 'commit_darwin.go:4:[0-9]+')"
 echo "case: //nolint"
-check "the sleep behind //nolint:testsleep is reported" "$(reported 'helper.go:9:[0-9]+')"
-check "the sleep behind //nolint is reported" "$(reported 'helper.go:10:[0-9]+')"
+check "the write behind //nolint:livecommits is reported" "$(reported 'helper.go:6:[0-9]+')"
+check "the write behind //nolint is reported" "$(reported 'helper.go:7:[0-9]+')"
 
 echo
 echo "Results: $PASS passed, $FAIL failed"
