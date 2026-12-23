@@ -1081,6 +1081,59 @@ test("a plan role's completion sends its verdict and the commit it stands on, an
   });
 });
 
+test("a custom check without a pull request can report the input head without its task copy", async () => {
+  const head = "a".repeat(40);
+  const report = JSON.stringify({ head, summary: "Checked the recorded input." });
+  for (const prepared of [false, true]) {
+    const { ops, posted } = runtime(
+      checker,
+      stateAtPhase("step", {
+        tasks: [
+          {
+            id: "b",
+            state: "running",
+            phase: "step",
+            role: "checker",
+            claim: checker.claimToken,
+            branch: "legion/LEGION-208.b",
+            ...(prepared ? { pullRequest: { repo: "acme/widgets", number: 7 } } : {}),
+          },
+        ],
+      }),
+      { completionPhases: { [checker.claimToken]: "step" } }
+    );
+    const standing = "b".repeat(40);
+    const pane: PhaseOpRuntime = {
+      ...ops,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          role,
+          env: ops.env ?? {},
+          jj: async () => {
+            if (!prepared) throw new Error("the read-only task copy was not created");
+            return standing;
+          },
+          ...(given === undefined ? {} : { report: given }),
+        }),
+    };
+    await expect(
+      executePhaseOp(pane, {
+        op: "handoff_complete",
+        summary: "Checked.",
+        verdict: "pass",
+        ...(prepared ? {} : { report }),
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Checked.",
+      verdict: "pass",
+      commit: prepared ? standing : head,
+    });
+  }
+});
+
 // Like a failed completion, a move back can choose a step by sending the wire field returnTo.
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));

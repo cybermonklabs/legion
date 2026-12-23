@@ -191,10 +191,19 @@ func withCurrentWorkerText(ctx context.Context, tx pgx.Tx, records record.Store,
 	if refreshCopy {
 		if place, ok := branchBriefPlace(active, steps, run, target.phase); ok {
 			var own *record.PullRequest
-			branch := claim.IssueBranch(issue.Key)
-			if step, ok := record.StepAt(steps, place); ok && step.Type == stepplan.TypeImplementation &&
-				active.BranchOf(issue.Key) == branch && !record.OnNextChange(*issue) {
-				own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
+			branch := active.BranchOf(issue.Key)
+			if step, ok := record.StepAt(steps, place); ok {
+				ownMerge := step.Type == stepplan.TypeImplementation && branch == claim.IssueBranch(issue.Key) && !record.OnNextChange(*issue)
+				unpreparedCheck := stepplan.RunsAs(step.Role) == phase.Step && step.Type != stepplan.TypeImplementation &&
+					(place.Position <= slices.IndexFunc(steps, func(next record.PlanStep) bool {
+						return next.Role == string(claim.RoleImplementer)
+					}) || len(active.Needs) == 1 && !stored.Implements(taskID))
+				switch {
+				case ownMerge:
+					own, err = records.PullRequestRowOnBranch(ctx, tx, issue.Key, branch)
+				case unpreparedCheck:
+					own, err = records.PullRequestRowOfTask(ctx, tx, active.ID)
+				}
 				if err != nil {
 					return "", err
 				}

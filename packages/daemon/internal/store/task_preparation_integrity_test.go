@@ -13,18 +13,19 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 	t.Parallel()
 	const version = taskPreparationRemovedVersion
 	for _, tc := range []struct {
-		name   string
-		phase  string
-		task   string
-		gen    int
-		role   string
-		prep   bool
-		began  bool
-		join   bool
-		pull   string
-		used   bool
-		multi  bool
-		refuse bool
+		name       string
+		phase      string
+		task       string
+		gen        int
+		role       string
+		prep       bool
+		began      bool
+		join       bool
+		pull       string
+		headLength int
+		used       bool
+		multi      bool
+		refuse     bool
 	}{
 		{name: "clean database"},
 		{name: "waiting reviewer", phase: "admitted", task: "review", gen: 1, role: "reviewer", refuse: true},
@@ -39,6 +40,8 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 		{name: "reviewer saved restart has no pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, refuse: true},
 		{name: "reviewer saved restart has a closed pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "closed", refuse: true},
 		{name: "reviewer saved restart has an open pull request", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open"},
+		{name: "reviewer saved restart has an open pull request with a 64-digit head", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open", headLength: 64},
+		{name: "reviewer saved restart has an open pull request with a malformed head", phase: "reviewing", task: "review", gen: 1, role: "reviewer", began: true, join: true, pull: "open", headLength: 63, refuse: true},
 		{name: "finished issue", phase: "done", task: "review", gen: 1, role: "reviewer"},
 		{name: "historical generation", phase: "admitted", task: "review", gen: 2, role: "reviewer"},
 	} {
@@ -105,10 +108,14 @@ func TestTaskPreparationUpgradeStopsForUnstartedPullRequestReaders(t *testing.T)
 						where issue = $1 and generation = $2 and task = $3`, key, tc.gen, tc.task)
 				}
 				if tc.pull != "" {
+					headLength := tc.headLength
+					if headLength == 0 {
+						headLength = 40
+					}
 					exec(`insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
 						blocked_attempts, check_runs, generation, snapshot, head_counted, state) values
-						($1, 'acme/widgets', 12, 'legion/LEGION-208.review', repeat('a', 40), now(), '[]', 0, 0, '[]', $2, '', '', $3)`,
-						key, tc.gen, tc.pull)
+						($1, 'acme/widgets', 12, 'legion/LEGION-208.review', repeat('a', $4), now(), '[]', 0, 0, '[]', $2, '', '', $3)`,
+						key, tc.gen, tc.pull, headLength)
 				}
 			}
 			var name string

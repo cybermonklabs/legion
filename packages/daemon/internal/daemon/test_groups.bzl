@@ -1265,6 +1265,7 @@ GROUPS = [
         "TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops",
         "TestACloseWaitNoticeWhoseIssueCameBackToVerifyingIsPublished",
         "TestAControllerSessionReplacementIsLoggedAndTold",
+        "TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch",
         "TestACustomReviewPodWaitIsLoggedOnceAcrossOtherRolesDecisions",
         "TestADeliveryWakeWaitsForTheMarkedMergerStart",
         "TestADeliveryWhoseRoleStoppedReviewingEndsItsHold",

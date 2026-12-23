@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -72,8 +73,9 @@ import { staleGitLockNote } from "./git-lock";
  * `409 HANDOFF_REPORT_REQUIRED` where it would. So no worker is told here to write a report the
  * daemon would not read, and the daemon never records a sibling's `@-` beside a report.
  *
- * Every other phase completion — retro, the merger's, a step of a role the issue's plan
- * defines, the architect's — sends the commit the workspace stands on, `@-`, and any
+ * A plan-defined check without a pull request can give the checked commit in `report.head`.
+ * The pane sends that commit, not a report body, without opening a task working copy.
+ * Other non-file-backed completions send the commit the workspace stands on, `@-`, and any
  * report the agent gave, which the daemon refuses `HANDOFF_REPORT_UNEXPECTED`; the daemon refuses
  * that `@-` `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a merge forward replaced. A production
  * check's report (`check_opened_at`) resolves neither: `legion-phase-ops.ts` bypasses this module
@@ -342,7 +344,7 @@ export const RECORD_HEAD = /^[0-9a-f]{40}$/;
  * `undefined` when it is no JSON object, carries no `head`, or carries one of another shape. A
  * report this cannot read throws nothing: what a completion whose report names no readable head
  * sends is the module doc's to say. */
-function reportHead(report: string): string | undefined {
+function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(report);
@@ -351,7 +353,7 @@ function reportHead(report: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && pattern.test(head) ? head : undefined;
 }
 
 /** The head of the step's branch at origin (`legion/<issue>@origin` where no step names another),
@@ -400,6 +402,18 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
+  if (
+    of === "step" &&
+    input.step?.phase === "step" &&
+    input.step.pullRequest === undefined &&
+    report !== undefined
+  ) {
+    const head = reportHead(report, COMMIT_ID_PATTERN);
+    if (head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head };
+  }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
   }

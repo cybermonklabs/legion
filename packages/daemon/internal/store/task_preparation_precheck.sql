@@ -25,5 +25,5 @@ where p.source = 'owner'
     or (t.step_wait = 'join' and not exists (
       select 1 from pull_requests pr
       where (pr.issue, pr.generation, pr.branch) = (t.issue, t.generation, t.branch)
-        and pr.state = 'open' and pr.head_sha ~* '^[0-9a-f]{40}$'
+        and pr.state = 'open' and pr.head_sha ~* '^([0-9a-f]{40}|[0-9a-f]{64})$'
         and (not t.start_pull_known or (lower(pr.repo), pr.number) = (lower(t.start_pull_repo), t.start_pull_number)))));

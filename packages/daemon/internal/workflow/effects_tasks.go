@@ -67,13 +67,21 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
+	told.hasOwnPull = own != nil
+	if !told.implements {
+		merging, _ := stored.MergingTask()
+		w.Merges = taskID == merging
+	}
 	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
 	if err != nil {
 		return "", err
 	}
 	if at.offerKind == readInputsOffer {
-		merging, _ := stored.MergingTask()
-		w.Merges, w.RetroBesideMerge = taskID == merging, stored.RetroBesideMerge
+		if told.implements {
+			merging, _ := stored.MergingTask()
+			w.Merges = taskID == merging
+		}
+		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
 	return refreshBranchPreparation(issue, at, text), nil
@@ -151,6 +159,13 @@ var savedBranchInputs = regexp.MustCompile(
 		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
 		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
 
+// The old first-step header could tell the worker to repair and push a daemon join.
+// Match that generated section before the saved reason, reports and owner text.
+var legacyBranchInputs = regexp.MustCompile(
+	"^ This task starts from (?:the work of task |the joined work of tasks )[^.\\r\\n]+\\." +
+		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
+		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
+
 func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
 	if line == "" {
 		return saved
@@ -164,21 +179,20 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 			}
 		}
 	}
-	tail, ok := generatedContinueTail(body, issue.Key, at.phase)
-	if !ok {
-		return saved
+	view := viewSentence(issue)
+	if view != "" {
+		view = " " + view
 	}
-	if view := viewSentence(issue); view != "" {
-		tail, ok = strings.CutPrefix(tail, " "+view)
-		if !ok {
-			return saved
-		}
-	}
-	rest, ok := strings.CutPrefix(tail, at.offerHeader)
+	// The title can contain the issue and phase words. Match the full generated step header
+	// before replacing input instructions, not just the issue and phase.
+	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
 	if !ok {
 		return saved
 	}
 	previous := savedBranchInputs.FindString(rest)
+	if previous == "" {
+		previous = legacyBranchInputs.FindString(rest)
+	}
 	if name == issue.Key && kind == readInputsOffer && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
 		return saved
 	}
@@ -191,21 +205,20 @@ func refreshInputReading(issue record.Issue, at Standing, saved, name, line, bod
 // generatedContinue recognizes the current opening of a worker brief without using
 // the title, which can change while the start is held. Do not inspect the saved body.
 func generatedContinue(text, key string, at phase.Phase) bool {
-	_, ok := generatedContinueTail(text, key, at)
+	_, ok := generatedContinueTail(text, continuePhase(key, at))
 	return ok
 }
 
-func generatedContinueTail(text, key string, at phase.Phase) (string, bool) {
+func generatedContinueTail(text, header string) (string, bool) {
 	line, _, _ := strings.Cut(text, workingCopyEnd)
 	if !strings.HasPrefix(line, continueOpening) {
 		return "", false
 	}
-	begin, _, ok := strings.Cut(line, ". Issue: ")
-	prefix := continueEnding(key) + string(at) + "."
-	if !ok || !strings.HasPrefix(line[len(begin):], prefix) {
+	_, tail, ok := strings.Cut(line, header)
+	if !ok {
 		return "", false
 	}
-	return text[len(begin)+len(prefix):], true
+	return text[len(line)-len(tail):], true
 }
 
 // keepStart writes, for the carrier of the workflow core's await_agent (whose start obligation
@@ -478,11 +491,15 @@ const continueOpening = "Continue "
 // the phase the worker starts in, at (continueEnding), and, for an issue whose spec is a view on an
 // ancestor's requirements, the sentence that says so (viewSentence).
 func continueLine(issue record.Issue, at phase.Phase) string {
-	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
+	text := continueOpening + issue.Title + continuePhase(issue.Key, at)
 	if view := viewSentence(issue); view != "" {
 		text += " " + view
 	}
 	return text
+}
+
+func continuePhase(key string, at phase.Phase) string {
+	return continueEnding(key) + string(at) + "."
 }
 
 // continueEnding is what the continue line of the issue key holds between its title and its

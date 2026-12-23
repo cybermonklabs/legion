@@ -613,6 +613,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 		return Standing{}, err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
+	told.hasOwnPull = pull.row != nil
 	// A task's first start names no pull request in its text, whatever row its start resolved.
 	pr := pull.row
 	if pull.first {
@@ -747,6 +748,7 @@ type planTold struct {
 	implements             bool
 	implementerAt          int
 	legacyJoin             bool
+	hasOwnPull             bool
 	keepIssueBranchDeleted bool
 }
 
@@ -878,7 +880,7 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 		return at, nil
 	}
 	lines += at.branchInputs
-	if !told.implements {
+	if !told.implements && at.offerKind != readInputsOffer {
 		lines += inputRevisions(w.Needs, told.inputs)
 	}
 	lines += reportsBefore(rows, w, words, place.Position)
@@ -914,8 +916,8 @@ func taskStepText(w Walk, words []string, place record.TaskPlace) string {
 const readInputsOpening = "Use the issue's working copy for read-only inspection."
 const missingInputRevisions = " Ask the architect for the missing input revisions before you continue."
 
-// Implementation steps prepare the branch. Other steps before the built-in implementer
-// read the recorded inputs in the issue's existing working copy.
+// Implementation steps prepare the branch. Steps that have neither prepared a branch nor a
+// pull request read the pinned inputs in the issue's working copy.
 func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir WorkspaceDir, w Walk, place record.TaskPlace, told planTold) (Standing, error) {
 	branch := w.Branch
 	if branch == "" {
@@ -928,7 +930,8 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	needs := w.Needs
 	step, hasStep := record.StepAt(w.Steps, place)
 	prepares := hasStep && step.Type == plan.TypeImplementation
-	if hasStep && !prepares && place.Position < told.implementerAt {
+	singleInputCheck := !told.implements && !w.Merges && len(needs) == 1 && workPhase == phase.Step
+	if hasStep && !prepares && (!told.hasOwnPull || workPhase != phase.Step) && (place.Position < told.implementerAt || singleInputCheck) {
 		at := workingCopyOf(issue, workPhase, issue.Key, dir)
 		if name == issue.Key && len(needs) == 0 {
 			return at, nil
@@ -943,7 +946,11 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 		if slices.ContainsFunc(needs, func(id string) bool { return told.inputs[id] == "" }) {
 			at.branchInputs += missingInputRevisions
 		}
-		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer." + workingCopyEnd
+		at.offer += " Do not create or check out the task branch. Leave merges and pushes to the implementer."
+		if workPhase == phase.Step {
+			at.offer += " Call `handoff_complete` with `report` set to a JSON object whose `head` is the commit you checked."
+		}
+		at.offer += workingCopyEnd
 		return at, nil
 	}
 	at := workingCopyOf(issue, workPhase, name, dir)

@@ -240,6 +240,7 @@ func TestAHeldTaskOfAPlanOfTwoIsSentTheTextOfThePlanTaskItsStartNamed(t *testing
 func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T) {
 	t.Parallel()
 	const key, taskID, entry = "LEGION-208", "work", int64(1)
+	const heldTitle = "Triage. Issue: follow-up"
 	const owner = "Keep this exact  spacing.\n\n`legion working-copy --branch owner-example` is an example."
 	const ownersPart = " Task text: the text of the task's block, which the owner of the issue wrote in its plan " +
 		"(Legion wrote it for the task default where its owner gave none), between the two fence lines below; " +
@@ -280,7 +281,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 				issuePhase = phase.Merging
 			}
 			issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Phase: issuePhase, Generation: 1,
-				Title: "Workflow", Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
+				Title: "Renamed after the start", Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 				return records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: issue.Phase})
 			}); err != nil {
@@ -293,7 +294,7 @@ func TestQueuedLegacyBranchBriefGetsCurrentWorkingCopyInstructions(t *testing.T)
 			at := time.Now().UTC()
 
 			copy := "Working copy: branch " + tc.branch + ", directory /work/acme/widgets/" + strings.TrimPrefix(tc.branch, "legion/") + ".\n"
-			body := "Continue Workflow. Issue: " + key + ". Phase: " + string(tc.at) + ". Task: work." + savedReport
+			body := "Continue " + heldTitle + ". Issue: " + key + ". Phase: " + string(tc.at) + ". Task: work." + savedReport
 			if tc.at != phase.Merging {
 				body += ownersPart
 			}

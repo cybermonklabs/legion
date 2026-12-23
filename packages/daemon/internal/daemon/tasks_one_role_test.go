@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,46 @@ func TestAPreparedCustomCheckJoinsAndMergesItsInputs(t *testing.T) {
 	}
 	checker.endTurn()
 	r.walkOn(nil)
+	if !r.ancestor(head, r.repo.Head(t, "main")) {
+		t.Fatalf("main does not contain the checked head %s", head)
+	}
+}
+
+func TestACustomCheckWithoutAnImplementerReadsTheInputWithoutCreatingItsBranch(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false)
+	r.giveTasksPlanWithInputCheck(tasksPlan{
+		order: []string{"a", "b", "c"},
+		needs: map[string][]string{"b": {"a"}, "c": {"b"}},
+		steps: map[string]string{"a": "implementer reviewer", "b": "input-check", "c": "implementer reviewer"},
+		text:  map[string]string{"b": "Inspect the input commit and report pass or fail."},
+	})
+	r.openGate(phase.Implementing)
+	r.walkOn(func() bool { return r.took("a", phase.Reviewing) == 1 })
+	checker, step := r.nextStep("b's custom check")
+	if step.task != "b" || step.phase != string(phase.Step) || checker.role != "input-check" {
+		t.Fatalf("the next step = %+v from %s, want b's input-check", step, checker.role)
+	}
+	head := r.lasts["a"]
+	if head == "" || step.dir != r.issueDir() ||
+		!strings.Contains(step.text, "Input revisions: a at `"+head+"`.") ||
+		!strings.Contains(step.text, "Use the issue's working copy for read-only inspection.") ||
+		!strings.Contains(step.text, "Call `handoff_complete` with `report` set to a JSON object whose `head` is the commit you checked.") {
+		t.Fatalf("b received directory %q and brief %q; want issue copy %q with read-only input %q", step.dir, step.text, r.issueDir(), head)
+	}
+	r.inPod(step.dir, "fetch", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", head)
+	if got := r.inPod(step.dir, "show", head+":a.txt"); got != strings.TrimSpace(r.workOf("a")["a.txt"]) {
+		t.Fatalf("b reads %q at %s; want a's work", got, head)
+	}
+	if status, body := r.complete(checker, api.HandoffCompleteRequest{Summary: "Checked the input.", Commit: head, Verdict: "pass"}); status != 200 {
+		t.Fatalf("complete the read-only custom check: %d %s", status, body)
+	}
+	checker.endTurn()
+	r.walkOn(nil)
+	branch := claim.TaskBranch(r.key, "b")
+	if _, made := r.copyOf(branch); made || r.repo.Head(t, branch) != "" {
+		t.Fatalf("the read-only check created a branch or working copy for %s", branch)
+	}
 	if !r.ancestor(head, r.repo.Head(t, "main")) {
 		t.Fatalf("main does not contain the checked head %s", head)
 	}

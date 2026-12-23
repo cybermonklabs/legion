@@ -381,6 +381,11 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
 	const oldInputs = " Input revisions: a at `old-head-a`." +
 		" Fetch the input commits from origin. Merge each listed commit the branch does not contain, including any marked `work:`. Resolve conflicts on this branch and push the result."
+	const legacyConflict = " This task starts from the work of task a." +
+		" GitHub could not join the work of task a into this branch: their changes conflict." +
+		" Before your own work, join it in your working copy: `jj git fetch`, then `jj new @- a@origin -m \"join\"`," +
+		" repair each path that `jj resolve --list` lists, then `jj bookmark set legion/LEGION-208.b -r @` and `jj git push --bookmark legion/LEGION-208.b`." +
+		" That join is the first commit of your step: start your own work after it with `jj new`."
 	const preparation = "Run `legion working-copy --branch legion/LEGION-208.b --from old-head-a` to create the branch on origin if missing and prepare this working copy.\n"
 	const refreshedPreparation = preparation + "For task a, read its input commit with `git ls-remote --exit-code origin refs/heads/legion/LEGION-208`." +
 		" Read each ref once. Use the same first input commit for `--from` and the merge." +
@@ -401,11 +406,16 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	}{
 		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
+		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
 		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
 			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
-			opening := "Continue old title. Issue: LEGION-208. " + tc.opening + steps
+			opening := "Continue old title. Issue: LEGION-208. " + tc.opening[:strings.Index(tc.opening, " Task:")] +
+				" is part of the title. Issue: LEGION-208. " + tc.opening + steps
+			if tc.oldInputs == legacyConflict {
+				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
+			}
 			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
