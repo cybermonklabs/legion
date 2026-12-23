@@ -130,6 +130,7 @@ import { modKey } from "./keyboard-palette";
 import { seedLegionDaemon } from "./legion-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { searchable } from "./search";
 import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
@@ -1277,7 +1278,7 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   // These keys must still reach those controls by opening the item first.
   // `l` checks the reading column where it is available, and `g i` checks the global binding.
   const copied = await recordClipboard(page);
-  await page.setViewportSize({ height: 900, width: 1024 });
+  await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
   await page.goto("/?assignee=everyone&group=none");
   const listed = main.locator("[data-inbox-row]");
   await expect(listed).toHaveCount(rows.length);
@@ -1329,6 +1330,11 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
     readingViewOf(page, ledger.id).locator("[data-inbox-snooze]"),
     "the h key"
   ).toBeFocused();
+  const readingMore = view.getByRole("button", { exact: true, name: "More" });
+  await expect(readingMore).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(readingMore, "Escape closes More and returns focus to its trigger").toBeFocused();
+  await expect(readingMore).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(ask).toBeFocused();
   await page.keyboard.press("y");
@@ -1364,8 +1370,8 @@ test("k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read a
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page, "the g i keys").toHaveURL(/\/$/);
-  // `l` takes the focus into the reading column, which the Inbox draws from 1280 px for the row
-  // it has selected.
+  // `l` takes the focus into the reading column, which the Inbox draws from the split width for
+  // the row it has selected.
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/?assignee=everyone&group=none");
   await rowOf(order[0] ?? "")
@@ -3932,21 +3938,9 @@ const ITEMS_AT_THE_BASE: Partial<Record<string, Record<ItemList, readonly ItemAt
   },
 };
 
-/** The issue header's Assignee badge from `md`, at the base: its wrapper, the badge's own item in
- *  the header's wrapping row, 32 px (`badgeSelectWrapper`'s `md:min-h-8`), with the native
- *  select laid over the badge taking no room - the list's 44 px trigger now, which overhangs it
- *  below 1280 px (`badgeSelectTrigger`). */
-const ASSIGNEE_BADGE = 32;
-
-/** The Repository row's value in the Details of today's issue header from `md`: the line around
- *  the shared list trigger's wrapper, which is that wrapper's 32 px (`badgeSelectPageWrapper`'s
- *  `md:min-h-8`), since the trigger overhangs the wrapper below 1280 px (`badgeSelectPageTrigger`).
- *  The reference is still the head's own shared trigger box, not a reading at the base: R3's
- *  intended difference from main's visible text box, which this change replaces with the shared
- *  list's trigger. At 6ef60ff0, the merge base when that line was read, the line holds that text
- *  box, and the same read of that line, this row's run over that commit's build, measured 44 px at
- *  1024x768. */
-const REPOSITORY_LINE = 32;
+/** The sidebar's Assignee and Repository are design controls: 28 px with a mouse, 36 px with a
+ *  finger. Their wrappers keep that same height. */
+const SIDEBAR_CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 /** The parts a Board card or a List row draws now where it drew `parts` at the base. R3 changes
  *  one of them, the issue's priority: the base drew the badge's words with a native select laid
@@ -3968,10 +3962,8 @@ function priorityAtTheHead(parts: string): string {
 // (`ITEMS_AT_THE_BASE`), item by item: the same parts, in the same order, save the priority's,
 // which is the shared list's trigger now (`priorityAtTheHead`), in a box of the same
 // size, where a height the fonts decide is the one its lines and the base's classes give it
-// (`linedHeights`). It holds the issue header's Assignee badge to its height at the base too,
-// and the Repository row's value in the header's Details to the
-// box of the shared trigger that replaces the base's text box (`REPOSITORY_LINE`), at 1024x768,
-// between `md` and `xl`. With touch the trigger reaches 44 px without enlarging its wrapper.
+// (`linedHeights`). At 1024x768 it also holds the sidebar's Assignee and Repository wrappers to
+// the design control height for the pointer, instead of main's removed Details wrappers.
 // The Delivery list draws clock times in the browser's own zone and words, so both are pinned to
 // those used to measure the base.
 test.describe("R8's rows and cards", () => {
@@ -4101,11 +4093,13 @@ test.describe("R8's rows and cards", () => {
     /** Each line read at 1024x768: what it is, its height now, the height it is held to, and
      *  where that height was read. */
     const lines: [line: string, height: number, held: number, from: string][] = [];
+    const controlHeight = await page.evaluate(
+      ({ coarse, fine }) => (matchMedia("(pointer: coarse)").matches ? coarse : fine),
+      SIDEBAR_CONTROL_HEIGHT
+    );
 
-    // The issue header's two controls, read once CORE has a default repository, so its
-    // Repository names one: the Assignee's wrapper, the control's parent at the base as now and
-    // the badge's own item in the wrapping row, and the Repository row's value in Details, which
-    // the reader opens, the control's grandparent: the line around the shared trigger's wrapper.
+    // The Assignee and Repository controls' wrappers, rather than the sidebar's Repository line,
+    // which also draws where the inherited repository comes from.
     await putProjectDefaultRepository("CORE", "acme/widgets");
     await page.goto(`/issues/${issue}`);
     await openIssueDetails(page);
@@ -4123,19 +4117,17 @@ test.describe("R8's rows and cards", () => {
           (control) =>
             Math.round((control.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
         ),
-        ASSIGNEE_BADGE,
-        "at the base",
+        controlHeight,
+        "at the design control height",
       ],
       [
-        "the Repository row's value in the issue header's Details",
+        "the Repository control's wrapper in the sidebar",
         await repositoryControl.evaluate(
           (control) =>
-            Math.round(
-              (control.parentElement?.parentElement?.getBoundingClientRect().height ?? 0) * 100
-            ) / 100
+            Math.round((control.parentElement?.getBoundingClientRect().height ?? 0) * 100) / 100
         ),
-        REPOSITORY_LINE,
-        "in the shared trigger's box",
+        controlHeight,
+        "at the design control height",
       ]
     );
     for (const [line, height, held, from] of lines) {

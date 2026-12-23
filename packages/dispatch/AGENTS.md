@@ -15,7 +15,7 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
 
 - Use the shared controls and page address module named in `ARCHITECTURE.md`.
 
-- One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
+- One primary per screen, chrome after it; type 20px, 14px and 12px; spacing in 4px steps; colour means state.
 
 - A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.
   A control has no visible text at all where its icon or its place says what it does; it keeps its accessible name (`aria-label`).

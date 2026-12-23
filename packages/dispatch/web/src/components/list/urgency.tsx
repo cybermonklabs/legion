@@ -75,6 +75,7 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
     <span
       aria-label={`${ASK_CARD_WORDS.urgency} ${URGENCY_LABELS[urgency]}`}
       className={`inline-flex ${dsHeight} shrink-0 items-center text-xs font-semibold ${tone}`}
+      data-ask-head-urgency=""
       data-ask-urgency={urgency}
       data-list-part="urgency"
       data-list-form="head"

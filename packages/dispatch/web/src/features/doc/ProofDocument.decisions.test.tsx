@@ -161,7 +161,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     // The block hosts the shared ask card for its indexed row: it names the asker, in the
     // block's own header, and reads the thread the Inbox card would.
     await block.findByRole("article", { name: "Urgency: High" });
-    expect(await block.findByText("Architect for CORE-1")).toBeDefined();
+    expect(await block.findByRole("button", { name: "Architect for CORE-1" })).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
     await user.click(block.getByLabelText("Your answer"));
@@ -231,7 +231,7 @@ test("a decision block's card draws nothing again when another block's view is d
     const firstBlock = within(
       editor.root.querySelector<HTMLElement>("section[data-dispatch-ask-block]") ?? editor.root
     );
-    await firstBlock.findByText("Architect for CORE-1");
+    await firstBlock.findByRole("button", { name: "Architect for CORE-1" });
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith(blockAsk.id));
     const drawsOfFirst = () => facts.mock.calls.filter(([node]) => node === first).length;
     // The first card has drawn what its reads hold, and nothing draws it again by itself.

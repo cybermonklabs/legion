@@ -55,6 +55,11 @@ type MyAnswerRow struct {
 	MyAnswerItem
 	Project string `json:"project,omitempty"`
 	Root    string `json:"root,omitempty"`
+	// Current issue marks for the Done card, absent where the ask has no issue or no priority.
+	IssueStatus      *string `json:"issue_status,omitempty"`
+	Priority         *int    `json:"priority,omitempty"`
+	ResolvedPriority *int    `json:"resolved_priority,omitempty"`
+	PriorityFrom     *string `json:"priority_from,omitempty"`
 	// EventID identifies the earliest ask.answered event that records this answer. An agree
 	// mark names that exact answer by its event. Absent on a reply row.
 	EventID *int64 `json:"event_id,omitempty"`

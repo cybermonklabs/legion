@@ -90,7 +90,10 @@ export function useQuoteRecovery({
     const unsubscribe = onQuote(quoteName, () => {
       stopTouch?.();
       const opening = retry.current ?? toggle.current;
-      const turn = opening?.closest("[data-turn], [data-ask-card]") ?? opening?.parentElement;
+      const turn =
+        opening?.closest("[data-turn]") ??
+        opening?.closest("[data-ask-card]") ??
+        opening?.parentElement;
       let source = document.activeElement;
       let retriedSource: Element | undefined;
       let touch: { readonly watch: AbortController; ended: boolean } | undefined;

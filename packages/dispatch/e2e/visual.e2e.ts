@@ -366,7 +366,30 @@ async function shoot(browser: Browser, route: ReviewedRoute): Promise<void> {
         maxDiffPixels: 20,
       };
       const name = `${route.name}-${colorScheme}.png`;
+      if (touchViewport?.width === 390 && route.name === "issue-spec") {
+        const value = page
+          .locator('[data-sidebar-row="Repository"] button')
+          .getByText("No repository", { exact: true });
+        await expect(value).toBeVisible();
+        const widths = await value.evaluate((label) => [label.clientWidth, label.scrollWidth]);
+        expect.soft(widths[0], `No repository fits at 390 px in ${colorScheme}`).toBe(widths[1]);
+      }
       if (touchViewport === null) {
+        if (route.name === "done") {
+          const times = await page
+            .locator("[data-ask-record] [data-ask-answer-result] + time")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => ({
+                width: Math.round(
+                  node.closest('[data-testid="inbox-pane"]')?.getBoundingClientRect().width ?? 0
+                ),
+                lines: node.getClientRects().length,
+              }))
+            );
+          expect
+            .soft(times, `Done's 480 px pane keeps the answer time together in ${colorScheme}`)
+            .toEqual([{ width: 480, lines: 1 }]);
+        }
         await expect.soft(page).toHaveScreenshot(name, { fullPage: true, ...screenshotOptions });
         continue;
       }

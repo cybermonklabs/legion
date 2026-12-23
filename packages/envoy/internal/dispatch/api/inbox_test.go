@@ -99,6 +99,11 @@ func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Inbox threads", "A spec")
+	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice"); response.Code != http.StatusOK {
+		t.Fatalf("set the issue status: status=%d body=%s", response.Code, response.Body.String())
+	}
 	edited := createEditableAsk(t, handler, issue.Key)
 	replyToAskAs(t, handler, issue.Key, edited.ID, "session-replier", "The reply stays visible.")
 	if response := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+edited.ID, map[string]any{
@@ -123,11 +128,17 @@ func TestInboxHydratesTheSameThreadsAsAskReads(t *testing.T) {
 		RouteHolder *string             `json:"route_holder"`
 	}
 	rows := decodeBody[[]struct {
-		ID     string `json:"id"`
+		ID    string `json:"id"`
+		Issue struct {
+			Status string `json:"status"`
+		} `json:"issue"`
 		Thread thread `json:"thread"`
 	}](t, inbox)
 	threads := make(map[string]thread, len(rows))
 	for _, row := range rows {
+		if row.Issue.Status != "in_progress" {
+			t.Errorf("inbox issue status for ask %q = %q, want in_progress", row.ID, row.Issue.Status)
+		}
 		threads[row.ID] = row.Thread
 	}
 

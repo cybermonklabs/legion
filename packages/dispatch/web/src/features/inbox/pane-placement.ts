@@ -24,6 +24,19 @@ import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
 /** What a reader does to move on from where the column put them. */
 const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
 
+// The phone strip ignores opening placement, not a later scroll to the same offset.
+const sectionPlaces = new WeakMap<HTMLElement, number>();
+
+export function recordSectionPlacement(column: HTMLElement, before: number): void {
+  if (column.scrollTop !== before) sectionPlaces.set(column, column.scrollTop);
+}
+
+export function takeSectionPlacement(column: HTMLElement): boolean {
+  const placed = sectionPlaces.get(column);
+  sectionPlaces.delete(column);
+  return placed === column.scrollTop;
+}
+
 export interface SectionHold {
   /** Told by the pane of each pass where a block of the opened document stands in the column.
    *  The first call starts both clocks; every call restarts the quiet one. */

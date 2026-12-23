@@ -11,7 +11,7 @@
   // No `exclude`: tsc's default one leaves out e2e/node_modules, which the install of the e2e
   // workspace writes, and an `exclude` written here would replace that default, so it would have
   // to name node_modules itself.
-  "include": ["**/*.ts", "**/*.tsx"],
+  "include": ["**/*.ts", "**/*.tsx", "fixtures/header-details-census.json"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

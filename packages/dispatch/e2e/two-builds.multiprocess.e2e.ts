@@ -623,6 +623,22 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/activity`,
     },
     {
+      loads: ["decisions"],
+      route: "/issues/:key/*",
+      shows: (page) => [
+        page.locator("#issue-decisions-panel").getByRole("heading", { name: "Open questions" }),
+      ],
+      url: `${issue}/decisions`,
+    },
+    {
+      loads: ["collaborators"],
+      route: "/issues/:key/*",
+      shows: (page) => [
+        page.locator("#issue-collaborators-panel").getByRole("region", { name: "People" }),
+      ],
+      url: `${issue}/collaborators`,
+    },
+    {
       route: "/priorities",
       shows: (page) => [
         heading(page, "Priorities"),
@@ -722,6 +738,11 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
         page.getByTestId("delivery-chart").locator("canvas").first(),
       ],
       url: `/delivery?${deliveryWindow}`,
+    },
+    {
+      route: "/delivery",
+      shows: (page) => [page.getByTestId("delivery-pr-list")],
+      url: `/delivery?${deliveryWindow}&mode=list`,
     },
     {
       // The Pipeline page's old address, which this tree's router answers with its not-found page

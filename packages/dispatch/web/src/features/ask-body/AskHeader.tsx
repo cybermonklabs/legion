@@ -1,4 +1,4 @@
-import { type ReactNode, useContext, useState } from "react";
+import { type ComponentProps, createContext, type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
@@ -20,7 +20,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
+import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
@@ -57,11 +57,6 @@ export interface AskHeaderProps {
   /** The indexed ask row. A decision block drawn from a past version, or copied from another
    *  document, has none and shows only the fields its own attributes hold. */
   ask?: Ask;
-  /** Optional badge drawn on the card's first line, after the time, in the part that holds who
-   *  asked and when (`RewriteBadge`), excluded from Quote reply selections. Where one is passed,
-   *  the line keeps room in its choice of layout for every state the rewrite badge draws
-   *  (`RewriteBadgeSizes`), whatever this one draws now. */
-  badge?: ReactNode;
   /** What the hosting decision block's own attributes say, where the header is a block's. */
   block?: AskHeaderBlock;
   /** The decision block's footer draws a card of its own, and that card's header carries the
@@ -74,6 +69,8 @@ export interface AskHeaderProps {
   children?: ReactNode;
   /** A control the host keeps around the asker's name (`AskAsker`'s popover). */
   control?: (name: ReactNode) => ReactNode;
+  /** The carded block's header supplies the state and copy control itself. */
+  framed?: boolean;
   /** The header is drawn inside its own decision block, which already draws the frame, the
    *  urgency mark, the question and the kind. */
   inBlock?: boolean;
@@ -95,6 +92,10 @@ export interface AskHeaderProps {
   /** The palette a record's anchor draws in (`AskPalette`). */
   palette?: AskPalette;
   place: AskHeaderPlace;
+  /** Rewrite state and actions for the unframed card line. */
+  rewrite?: ComponentProps<typeof RewriteBadge>;
+  /** Whether this header draws its copy control; a shared More menu can own it instead. */
+  showCopy?: boolean;
   /** The host's own end of the line: the answered and resolved records' own sentences, the
    *  block's `Copied from`. */
   trailing?: ReactNode;
@@ -115,6 +116,9 @@ const ON_PAGE = {
   quiet: pageQuietText,
   state: pageLabelChip,
 } as const;
+
+/** A surrounding card already names the state and supplies the asker's byline. */
+export const FramedAskHeaderContext = createContext(false);
 
 /** Whether a record's frame (`AskCompletionCard`) leaves the row of room above it that its
  *  urgency notch hangs into. An open card draws no notch (`AskCard`). In a phone's reading view
@@ -242,14 +246,23 @@ interface AskHeaderFacts {
 }
 
 function askHeaderFacts(
-  { ask, block, carded = false, inBlock = false, marks, owner }: AskHeaderProps,
+  {
+    ask,
+    block,
+    carded = false,
+    framed = false,
+    inBlock = false,
+    marks,
+    owner,
+    showCopy = true,
+  }: AskHeaderProps,
   asker: AskHeaderAsker | undefined
 ): AskHeaderFacts {
   const reference = ask === undefined ? undefined : itemRoute("ask", ask, owner);
   const urgency = block?.urgency ?? ask?.urgency;
   const state = block?.state ?? ask?.state;
   const provenance = ask !== undefined && !carded;
-  const copied = provenance ? reference : undefined;
+  const copied = provenance || (carded && framed) ? reference : undefined;
 
   const attributes: Record<string, string> = { "data-ask-header": "" };
   if (urgency !== undefined) attributes["data-ask-urgency"] = urgency;
@@ -269,14 +282,14 @@ function askHeaderFacts(
   const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
   // A block reads its own attributes alone, so a later withdrawal never shows on a saved version;
   // every other place reads the ask row, whose resolution names how a resolved ask ended.
-  const resolution = block === undefined ? ask?.resolution : undefined;
+  const resolution = block === undefined || framed ? ask?.resolution : undefined;
   const labelAttributes: Record<string, string> = { "data-ask-state-label": "" };
   // The handle the rows that read how an ask ended have always found its badge by.
   if (state === "resolved" && resolution !== undefined) {
     labelAttributes["data-testid"] = "ask-resolution-badge";
   }
   const stateLabel =
-    state === undefined || carded || block?.malformed === true
+    state === undefined || (carded && !framed) || block?.malformed === true
       ? null
       : {
           attributes: { ...labelAttributes, ...marks?.pageChrome },
@@ -287,7 +300,7 @@ function askHeaderFacts(
     askedAt: ask === undefined ? null : <Timestamp at={ask.created_at} />,
     attributes,
     copy: (className, failureIn) =>
-      copied === undefined ? null : (
+      !showCopy || copied === undefined ? null : (
         <CopyRefButton
           className={className}
           copiedMark={true}
@@ -593,7 +606,7 @@ function CardAskHeader({
   agentNames = "live",
   ask,
   asker,
-  badge,
+  rewrite,
   children,
   control,
   facts,
@@ -601,6 +614,7 @@ function CardAskHeader({
   marks,
   tooltips,
 }: PlaceProps): ReactNode {
+  const badge = rewrite === undefined ? null : <RewriteBadge {...rewrite} />;
   const agentText = useAgentText(ask?.author);
   const firstScreen = useTurnFirstScreen();
   const author = ask?.author;
@@ -849,7 +863,11 @@ function CardAskHeader({
  *  space, and the decision block's record started and ended lines on the dot there; its
  *  `-webkit-nbsp-mode: normal` keeps the spaces unbreakable. No other engine reads that
  *  property, and none breaks at a no-break space. */
-export const RECORD_DOT = <span className="[-webkit-nbsp-mode:normal]">{"\u00a0·\u00a0"}</span>;
+export const RECORD_DOT = (
+  <span className="[-webkit-nbsp-mode:normal]" data-ask-record-dot="">
+    {"\u00a0·\u00a0"}
+  </span>
+);
 
 /** The answered and resolved records (`AskCompletionCard`): one sentence of provenance, in the
  *  tone of the record it stands in (`lineTone`), with the copy control at the end of its first
@@ -869,6 +887,7 @@ function RecordAskHeader({
   place,
   trailing,
 }: PlaceProps): ReactNode {
+  const framed = useContext(FramedAskHeaderContext);
   const author = ask?.author;
   const firstScreen = useTurnFirstScreen();
   // A failed copy's words take a line of their own under the record's sentence.
@@ -876,7 +895,7 @@ function RecordAskHeader({
   return (
     <div {...facts.attributes}>
       {facts.notch}
-      {ask === undefined ? null : (
+      {framed || ask === undefined ? null : (
         <AskAnchorHeader
           ask={ask}
           inBlock={inBlock}
@@ -886,8 +905,11 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
-          {facts.stateLabel === null ? null : (
+        <span
+          className={`min-w-0 [&>[data-ask-state-label]]:mr-1.5 ${framed ? "[&>[data-ask-record-dot]:first-child]:hidden" : ""}`}
+          {...firstScreen}
+        >
+          {framed || facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}
               {...facts.stateLabel.attributes}
@@ -895,7 +917,7 @@ function RecordAskHeader({
               {facts.stateLabel.words}
             </span>
           )}
-          {!facts.provenance || author === undefined ? null : (
+          {framed || !facts.provenance || author === undefined ? null : (
             <>
               {asker === undefined ? null : (
                 <>
@@ -909,9 +931,9 @@ function RecordAskHeader({
           )}
           {trailing}
         </span>
-        {copy}
+        {framed ? null : copy}
       </div>
-      {failureLine}
+      {framed ? null : failureLine}
     </div>
   );
 }

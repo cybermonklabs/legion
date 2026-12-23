@@ -94,6 +94,70 @@ test("CopyButton writes its value, confirms briefly, and returns to idle", async
   });
 });
 
+test("a hidden copy button reports success in its supplied visible status host", async () => {
+  const writeText = spyOn({ writeText: async () => undefined }, "writeText");
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    await withClipboard({ writeText }, async () => {
+      const view = render(
+        <div hidden>
+          <CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" />
+        </div>
+      );
+      try {
+        const button = view.container.querySelector("button");
+        if (button === null) throw new Error("Copy button was not rendered");
+        act(() => button.click());
+        await waitFor(() =>
+          expect(host.querySelector('[data-copy-status="copied"]')?.textContent).toBe("Copied")
+        );
+        expect(writeText).toHaveBeenCalledWith("dispatch://CORE-1");
+        expect(view.container.querySelector("[data-copy-status]")).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    host.remove();
+  }
+});
+
+test("a hidden copy button reports failure and the original value in its status host", async () => {
+  const originalExecCommand = document.execCommand;
+  const host = document.createElement("div");
+  document.body.append(host);
+  Object.defineProperty(document, "execCommand", { configurable: true, value: () => false });
+  try {
+    await withClipboard(undefined, async () => {
+      const view = render(
+        <div hidden>
+          <CopyButton statusIn={host} value="dispatch://CORE-1" what="reference" />
+        </div>
+      );
+      try {
+        const button = view.container.querySelector("button");
+        if (button === null) throw new Error("Copy button was not rendered");
+        act(() => button.click());
+        await waitFor(() =>
+          expect(host.querySelector('[data-copy-status="failed"]')?.textContent).toContain(
+            "dispatch://CORE-1"
+          )
+        );
+        expect(view.container.querySelector("[data-copy-status]")).toBeNull();
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: originalExecCommand,
+    });
+    host.remove();
+  }
+});
+
 test("CopyButton reports a failure when neither clipboard path can copy", async () => {
   const user = userEvent.setup();
   const originalExecCommand = document.execCommand;

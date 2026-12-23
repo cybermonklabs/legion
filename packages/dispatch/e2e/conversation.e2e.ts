@@ -35,7 +35,7 @@ import {
 import { conversationFilter, holdFirstRequest } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { resizeTo } from "./frames";
-import { openIssueDetails } from "./issue-details";
+import { openAgentsFollowing } from "./issue-details";
 import { expectNoneOf } from "./none-of";
 import {
   BESIDE_THE_PAGE,
@@ -116,8 +116,7 @@ test("Conversation owns the route, lists one card per message newest first, and 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
-    await openIssueDetails(page);
-    await page.getByRole("button", { name: "Subscribers: 1" }).click();
+    await openAgentsFollowing(page, 1);
     const subscribedAgents = page.getByRole("region", { name: "Subscribed agents" });
     await expect(subscribedAgents.getByText("Planner (e2e)", { exact: true })).toBeVisible();
     await expect(subscribedAgents.getByText("ghost-session-0000", { exact: true })).toHaveCount(0);

@@ -1,16 +1,23 @@
 /**
- * The issue page's structural vocabulary: what it calls each property of an issue, what it calls
- * each section of its panel, the sentences it draws where a tooltip used to hold the meaning,
- * and the two marks it divides its own words from an author's with (dispatch://INFRA-1196 R11,
- * R21).
+ * The issue page's structural vocabulary: what it calls each section of its panel, the
+ * sentences it draws where a tooltip used to hold the meaning, and the two marks it divides
+ * its own words from an author's with (dispatch://INFRA-1196 R11, R21). Property names live in
+ * `property-labels.ts`, which the command bar's tables can load on their own.
  *
  * It sits beside `page-words.ts`, which names the things the page draws - a node's type, its
  * state, a preset, a control - and derives `DECLARED_WORDS` from both modules, so a label added
  * here joins the page's declared vocabulary by itself. Nothing here imports that module, which
  * is why the derivation can run one way.
  *
- * This module is data. It holds no React, touches no DOM and imports nothing.
+ * This module is data. It holds no React and touches no DOM.
  */
+
+export {
+  AUTHOR_TEXT_ATTRIBUTE,
+  authorText,
+  PAGE_CHROME_ATTRIBUTE,
+  pageChrome,
+} from "./page-text-marks";
 
 /**
  * Freezes `value` and everything it holds. Each declaration in this module and in `page-words.ts`
@@ -25,29 +32,6 @@ export function freeze<T>(value: T): T {
   }
   return Object.freeze(value);
 }
-
-/** The attribute every element carries whose visible text is the page's own vocabulary. */
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-/**
- * The attribute every element carries whose visible text is not the page's own vocabulary: what
- * a person or an agent wrote - a title, a name, a node's own text, a value - and what another
- * surface the page hosts draws in its own words, such as a document's rendered body on its
- * stage (`document-stage.tsx`) or the margin's own cards inside the panel (`IssueMargin.tsx`).
- * The page declares the words it says itself, and marks the rest as text it did not author.
- */
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-/** The mark an element wears whose text is the page's own vocabulary: `<span {...pageChrome}>`,
- *  so the attribute is spelled once. */
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-/** The same, for text the page did not author (`AUTHOR_TEXT_ATTRIBUTE`). */
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
 
 /** The panel's three property sections (R12), in the order it draws them. */
 export const MARGIN_SECTION_ORDER = freeze(["development", "people", "references"] as const);

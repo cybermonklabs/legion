@@ -77,6 +77,8 @@ import {
 import { ThreadOn } from "./ThreadOn";
 import { UnsentText } from "./UnsentText";
 
+export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
+
 /** One reply of the thread, drawn again only when its own props change: the card around an open
  *  ask holds the answer the reader is typing and draws again at each keystroke, which must not draw
  *  every reply of its thread again. */
@@ -85,6 +87,7 @@ const AskReply = memo(function AskReply({
   current = false,
   markRef,
   owner,
+  replyBody,
   threadOn,
 }: {
   comment: CommentWithTrees;
@@ -93,9 +96,21 @@ const AskReply = memo(function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  replyBody?: AskReplyBody;
   threadOn?: OpenAskOwner | null;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  const words = (
+    <PostBody
+      taskComments={WHOLE_TEXT}
+      deleted={postDeletion(comment)}
+      markdown={comment.body}
+      source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
+      surface="ask-thread-reply"
+      tree={comment.body_tree}
+      wholeText
+    />
+  );
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -104,15 +119,7 @@ const AskReply = memo(function AskReply({
       ref={markRef}
     >
       <div className={textPrimaryOnSurfaceMuted}>
-        <PostBody
-          taskComments={WHOLE_TEXT}
-          deleted={postDeletion(comment)}
-          markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key, comment.question_document)}
-          surface="ask-thread-reply"
-          tree={comment.body_tree}
-          wholeText
-        />
+        {replyBody === undefined ? words : replyBody(comment, words)}
       </div>
       <p
         className={`mt-1 flex flex-wrap items-center gap-x-1.5 text-xs ${textMutedOnSurfaceMuted}`}
@@ -604,6 +611,10 @@ export interface AskThreadProps {
    *  typed here while the ask is open is one the reader is still writing, which no other thread
    *  for the ask reads as unsent (`useUnsentReply`). */
   repliesWhileOpen?: boolean;
+  /** The Threads host adds its reply and edit controls around each reply's words. */
+  replyBody?: AskReplyBody;
+  /** The replies belonging to this record, when a host divides a thread into records. */
+  replyIds?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
 }
@@ -635,8 +646,13 @@ export function AskThread({
   unread,
   repliesWhileOpen = false,
   threadOn,
+  replyBody,
+  replyIds,
 }: AskThreadProps): ReactNode {
-  const replies = thread.data?.replies ?? [];
+  const tooltips = useTooltips();
+  const replies = (thread.data?.replies ?? []).filter(
+    (reply) => replyIds === undefined || replyIds.has(reply.id)
+  );
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, shown } = threadLayout({
     collapse: true,
@@ -660,6 +676,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replyBody={replyBody}
             threadOn={threadOn}
           />
         ))}
@@ -680,6 +697,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              replyBody={replyBody}
               threadOn={threadOn}
             />
           ))}
@@ -703,7 +721,15 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {/* Three slots, so a change of order moves the ends and leaves the replies where they
+      {replies.length === 0 ? null : (
+        <p
+          className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
+          data-quote-skip=""
+        >
+          {replies.length} {replies.length === 1 ? "reply" : "replies"}
+        </p>
+      )}
+      {/* Three conversation slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}
       {composerFirst ? composer : fold}

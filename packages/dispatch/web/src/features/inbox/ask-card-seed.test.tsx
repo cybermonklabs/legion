@@ -1,11 +1,12 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, mock, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor } from "@testing-library/react";
+import { act, waitFor } from "@testing-library/react";
 
 import type { AskRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
+import { SnoozeWrites } from "./ask-snooze-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -93,3 +94,52 @@ test("a seed does not replace a thread the cache already holds", () => {
     view.unmount();
   }
 });
+
+const SNOOZED_UNTIL = "2099-01-01T00:00:00Z";
+
+test.each([SNOOZED_UNTIL, null])(
+  "an existing unmarked thread uses its host's snooze value %s without rewriting the thread",
+  async (until) => {
+    const ask = answeredAsk({ answer: null, state: "open" });
+    const key = ["ask-thread", ask.id];
+    const cached = thread(ask);
+    const seed: AskRead = { ...cached, mark: { id: ask.id, kind: "ask", snoozed_until: until } };
+    const readThread = mock(async () => cached);
+    const client = new QueryClient();
+    client.setQueryData(key, cached);
+    const { view } = renderCard(
+      <SnoozeWrites>
+        <AskCard
+          ask={ask}
+          getAskThread={readThread}
+          head={{ actions: { snoozes: true } }}
+          initialThread={seed}
+        />
+      </SnoozeWrites>,
+      client
+    );
+    try {
+      expect(
+        view.getByRole("button", { name: until === null ? /^Snooze / : /^Un-snooze / })
+      ).toBeVisible();
+      expect(client.getQueryData<AskRead>(key)).toBe(cached);
+
+      const updated = until === null ? SNOOZED_UNTIL : null;
+      act(() => {
+        client.setQueryData<AskRead>(key, {
+          ...cached,
+          mark: { id: ask.id, kind: "ask", snoozed_until: updated },
+        });
+      });
+      await waitFor(() =>
+        expect(
+          view.getByRole("button", { name: updated === null ? /^Snooze / : /^Un-snooze / })
+        ).toBeVisible()
+      );
+      expect(readThread).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  }
+);
