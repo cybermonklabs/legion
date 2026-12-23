@@ -21,16 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two peers' updates reach the room's persistence in whatever order their read loops hand them
-// on, which need not be the order the room applied them in: ygo fires a transaction's update
-// observers after the transaction has released the document's lock, so one peer's update can be
-// handed to the room's worker while another's is still between the room's update observer, which
-// counts it as pending (queueUpdateClass), and ygo's persistence observer, which hands it to the
-// worker. Here the first peer's update is held between those two observers while the second
-// peer's is stored. The second peer's append stores the held update first, in the room's commit
-// order (flushRun, AppendRoomFlush); a settlement meanwhile settles both peers' text without waiting for the
-// held hand-over; and once that hand-over runs it stores nothing and leaves the room counting no
-// update as pending, so nothing holds the room's settlement or its record (unusedLocked).
 func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -138,13 +128,6 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	assertStoredOrder(t, service, artifactID)
 }
 
-// A peer's update that waits on an item the room lacks changes nothing and calls no OnUpdate.
-// A judged apply logs its held bytes as Guarded; an unjudged apply that fails after parking logs
-// them as Parked. The peer hook stores either kind before answering, with guarded markers for
-// the former, so a restart before the predecessor loses neither. The predecessor then releases
-// the waiting edit, through a judged landing for guarded content and an ordinary drain otherwise.
-// A reload of the stored history must hold what the live room holds, without leaving a pending
-// append or settlement for the original parked-only commit.
 func TestARoomsParkedOnlyCommitIsStoredAndReplaysFromItsLog(t *testing.T) {
 	t.Parallel()
 	t.Run("valid", func(t *testing.T) { parkedOnlyCommitSurvivesReload(t, false) })
@@ -298,11 +281,6 @@ func parkedOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 	}
 }
 
-// A peer's update can change the room and park at once: one client's structs integrate, another's
-// wait for an edit the room lacks. ygo hands OnUpdate, and so the room's persistence, only what the
-// commit integrated, and logs what a page's judged apply parked in LoggedUpdate.Guarded. Dispatch
-// stores those guarded bytes with their markers too, as it stores a commit that only guarded, so a
-// restart before the predecessor arrives keeps both clients' edits.
 func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

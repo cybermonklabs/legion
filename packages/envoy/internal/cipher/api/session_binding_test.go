@@ -1,9 +1,3 @@
-// session_binding_test.go drives the binding of a session name to the daemon that first registered
-// it, at POST /v1/oauth/exchange/pod-sessions and at the token exchange on the real broker
-// api_test.go mounts: a second daemon listed for the same pod account is refused a name the first
-// registered, for good, whatever the first's registrations of it, and a pod it registered cannot
-// trade under that name; nor can a pod under a name bound to no daemon, until a registration of
-// it binds the name.
 package api_test
 
 import (

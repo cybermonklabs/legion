@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/approval/proxied_page_test.go
-// What the approval page says about a record that asks for a stored secret its proxy tag puts
-// behind a kind and that no profile serves: the kind is the whole of where an approval sends its
-// credential, so the page prints the kind, its hosts and the requests it allows, and binds the
-// approval to that kind as it binds one to a profile.
 package approval_test
 
 import (

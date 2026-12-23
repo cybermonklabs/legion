@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/config/pod_operators_test.go
 package config
 
 import (

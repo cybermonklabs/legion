@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/approval/judge_page_test.go
-// What the approval page says about a record of a judge key: read-only while the model judge
-// holds it, an ordinary card once the judge has handed it to its person, and, once the judge has
-// decided it, who the page names as its decider.
 package approval_test
 
 import (

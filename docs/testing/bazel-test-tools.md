@@ -62,7 +62,6 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   In a private Linux sandbox, the cache and tests use `/tmp/legion-go-modcache`: Go needs matching absolute source paths to reuse compiled module packages.
   Outside that sandbox, the module cache stays in the test's `TEST_TMPDIR`, where Go can still reuse matching standard-library entries.
   The shared tree is outside the main runfiles, so source-tree copies do not include it.
-  A Go test that type-checks source needs no go command for the types of what that source imports: it names a [`go_export_data`](bazel-go-export-data.md) instead.
 
 - `go_module_graph` declares the same SDK and selects the offline tree `@go_module_proxy_graph//:proxy` without the shared build cache.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.

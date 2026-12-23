@@ -1,36 +1,3 @@
-// e2e_test.go is the acceptance proof for the secrets broker: the whole credential-request story
-// driven as real HTTP against the mux built by api.Register, on a real Postgres store and a fake
-// Secrets Manager. Every step below drives HTTP; none calls a service method directly
-// (Machine.ApplyPageDecision and friends are exercised only through the routes that wrap them). A
-// machine login's decision is a UI-route call naming the approver's login with the login's code,
-// the body Dispatch's server sends on the person's behalf; a secret request's decision is made on
-// the broker's own approval page, by a browser signed in to the broker at the test's provider.
-//
-// Unlike internal/cipher/api/api_test.go's per-route unit coverage, this test's wiring mirrors
-// cmd/cipherd/main.go exactly: policy.NewCurrent runs a real policy.Loader over the memory store
-// and reloads it on a real ticker, so step 8 edits a secret's tags in that store and waits
-// for the live ticker to pick the edit up rather than standing up a second policy.Current to fake
-// "a reload happened".
-//
-// Step-to-subtest map:
-//
-//  1. machine login -> code -> lookup -> approve by the operator's login -> credential id;
-//     enrollment routes accept lid proofs by the machine key            -> "1_..."
-//  2. box enrollment, session request -> pending in GET /v1/pending     -> "2_..."
-//  3. the approver's broker page -> approve -> grant -> values releases  -> "3_..."
-//  4. deny path on a second request                                    -> "4_..."
-//  5. revoke-by-approver kills the grant                                -> "5_..."
-//  6. forged grant row releases nothing                                -> "6_..."
-//  7. the account routes, another person's page, or no caller token
-//     decide nothing                                                    -> "7_..."
-//  8. a secret whose owner tag is edited to no person is refused by the
-//     live reload, logged by name, and served again once fixed          -> "8_..."
-//  9. anyone signed in approves a shared human-tier secret              -> "9_..."
-//  10. another person's session asking for the operator's agent-tier
-//     secret waits for the operator's approval                          -> "10_..."
-//  11. a human-tier secret owned by one person who is neither the asking
-//     session's operator nor "shared" is pending for that one owner
-//     alone, and only their approval releases it                        -> "11_..."
 package e2e
 
 import (

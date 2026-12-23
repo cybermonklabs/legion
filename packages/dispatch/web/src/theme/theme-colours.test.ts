@@ -9,8 +9,8 @@ import {
 } from "@legion/design/checks";
 
 import { stripComments } from "../__tests__/strip-comments";
+import { SHELL_CLASS_FUNCTION_BRANCHES } from "./class-strings";
 import * as classes from "./classes";
-import { SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import * as shellClasses from "./shell-classes";
 
 const THEME_DIR = import.meta.dir;
@@ -295,7 +295,7 @@ const TINT_CONSUMERS: readonly (readonly [
   consumer: string,
   token: string,
   mark: string,
-  exportClasses?: string,
+  source: string | (() => string),
 ])[] = [
   [
     "theme/classes.ts pageComposer.answering",
@@ -346,11 +346,36 @@ const TINT_CONSUMERS: readonly (readonly [
     "var(--color-contents-shadow)",
     classes.selectionBarShadow,
   ],
-  ["features/issue-page/IssueHeader.tsx", "header-shadow", "var(--color-header-shadow)"],
-  ["features/margin/Margin.tsx", "margin-shadow", "var(--color-margin-shadow)"],
-  ["features/issue-page/IssueActionsMenu.tsx", "menu-shadow", "var(--color-menu-shadow)"],
-  ["features/issue-page/contents-frame.tsx", "contents-shadow", "var(--color-contents-shadow)"],
-  ["features/margin/MarginSheet.tsx", "sheet-shadow", "var(--color-sheet-shadow)"],
+  [
+    "features/issue-page/IssueHeader.tsx",
+    "header-shadow",
+    "var(--color-header-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueHeader.tsx"), "utf8"),
+  ],
+  [
+    "features/margin/Margin.tsx",
+    "margin-shadow",
+    "var(--color-margin-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
+  ],
+  [
+    "features/issue-page/IssueActionsMenu.tsx",
+    "menu-shadow",
+    "var(--color-menu-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
+  ],
+  [
+    "features/issue-page/contents-frame.tsx",
+    "contents-shadow",
+    "var(--color-contents-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/contents-frame.tsx"), "utf8"),
+  ],
+  [
+    "features/margin/MarginSheet.tsx",
+    "sheet-shadow",
+    "var(--color-sheet-shadow)",
+    () => readFileSync(join(WEB_SRC_ROOT, "features/margin/MarginSheet.tsx"), "utf8"),
+  ],
 ];
 
 const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
@@ -1211,10 +1236,8 @@ describe("the colour tokens of the web app's classes", () => {
   test("each tint consumer draws its assigned tint token", () => {
     expect(TINT_CONSUMERS).toHaveLength(14);
     const problems: string[] = [];
-    for (const [consumer, token, mark, exportClasses] of TINT_CONSUMERS) {
-      const text =
-        exportClasses ??
-        stripComments(readFileSync(join(WEB_SRC_ROOT, consumer), "utf8"), consumer);
+    for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
+      const text = typeof source === "string" ? source : stripComments(source(), consumer);
       if (!text.includes(mark)) problems.push(`${consumer}: names no ${mark}, its token ${token}`);
       for (const [other] of TINT_TOKENS) {
         if (other !== token && text.includes(other)) {

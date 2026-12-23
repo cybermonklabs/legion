@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -39,17 +40,17 @@ const gitHubRefreshInterval = time.Minute
 // readCacheHealth, every interval until ctx ends: the informers' lifetime (start), so the walk never
 // reads a store nothing feeds. The walk uses the cache Secrets as they stand before that tick's
 // cache refresh.
-func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval time.Duration) {
-	tick := time.NewTicker(interval)
+func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, tick clock.Timer, interval time.Duration) {
 	defer tick.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-tick.C():
 			r.refreshGitHubCredentials(ctx)
 			r.refreshCacheTokens(ctx)
 			r.readCacheHealth(ctx)
+			tick.Reset(interval)
 		}
 	}
 }

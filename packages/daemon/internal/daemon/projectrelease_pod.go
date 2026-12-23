@@ -21,12 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// readAll reads every pod the release reads at once and answers each pod's read by its place in
-// pods: the dry run's reads, which ask nothing after them. A pod classified with no running role
-// is read through its launcher (launcherRead), as the release reads it before its delete, and
-// every other pod it reads through a running role other than the reviewer, or through its launcher
-// where only the reviewer runs or no role process runs by then (readPod). The release reads each
-// pod on that pod's own goroutine (takePod).
 func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*releasePod) []releaseRead {
 	reads := make([]releaseRead, len(pods))
 	var wg sync.WaitGroup
@@ -50,9 +44,6 @@ func (r *projectReleaser) readAll(ctx context.Context, run *releaseRun, pods []*
 	return reads
 }
 
-// readPod is the dry run's one read of a read pod: through the shim of one running role other
-// than the reviewer (read), or, where no such role runs there by then, through the pod's launcher
-// (launcherRead), as the release reads at the end a pod no read through a role reached.
 func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead {
 	if read := r.read(ctx, issue); read.read {
 		return read
@@ -60,17 +51,6 @@ func (r *projectReleaser) readPod(ctx context.Context, issue string) releaseRead
 	return r.launcherRead(ctx, issue)
 }
 
-// read reads issue's workspace through one running claim's shim, the first by token that is not
-// the reviewer's, with what the shim tells the issue's own commits by (unpushedRead). A reviewer
-// an earlier own-clone deployment started may still work in its private clone of the issue rather than the
-// issue workspace (internal/runtime/sandbox's WorkspaceWork), so its shim's answer could leave out
-// the workspace's unpushed work, and a pod where only the reviewer runs is unread here, as a pod
-// where no role process runs now is; one no such read reaches is read through its
-// launcher once, before its delete (stopAndDelete, launcherRead). A shim that refused, a read that
-// failed, and a read the daemon could not make are a refusal, which asks the pod's roles, whose
-// text keeps the start of the error's, and the log the whole of it, in parts that name the issue
-// and the role read (keepWhole), at each read refused; the parts name no release, since a dry
-// run's reads have none.
 func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	running := runningClaims(r.issueViews(issue))
 	i := slices.IndexFunc(running, func(c supervise.ClaimView) bool { return c.Role != claim.RoleReviewer })
@@ -89,12 +69,6 @@ func (r *projectReleaser) read(ctx context.Context, issue string) releaseRead {
 	return releaseRead{read: true, work: work}
 }
 
-// launcherRead reads issue's workspace through the pod's launcher (runtime.PodWorkspaceReader),
-// the read of a pod no read through a role's shim reached: the launcher runs in the pod whether or
-// not a role process does, and answers the shim's `workspace-work` frame, as it answers the idle
-// release's check of a pod no claim owns. It uses the ordinary workspace read, including local
-// tags and side heads the clone made, rather than the shim's issue attribution rules. The read
-// excludes the merged heads the issue records and their ancestors (readWithMergedHeads).
 func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releaseRead {
 	work, err := readWithMergedHeads(ctx, r.store, r.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
 		return r.pods.PodWorkspaceWork(ctx, issue, false, heads)
@@ -105,19 +79,6 @@ func (r *projectReleaser) launcherRead(ctx context.Context, issue string) releas
 	return releaseRead{read: true, launcher: true, work: runtime.UnpushedWork{Commits: work.Count, WorkingCopyChanged: work.Changed}}
 }
 
-// unpushedRead is what the read of issue's workspace carries to the shim (runtime.UnpushedRead):
-// the issue, whether its pull request merged, the stored heads of its merged pull requests,
-// and the session names of its claims. The shim excludes those heads and their ancestors
-// regardless of attribution. Session names are sorted and deduplicated. Every stored claim is
-// read (projectReleaseStore.IssueClaims), whatever its role or state: a plan-defined role's
-// claim, two keyed agents of one role and a retired claim's session each made commits of the issue
-// too. A name of kind `session` or `file-id` is a session id; a `file-name` is a file's base name,
-// never a trailer's value, so it is left out, and so is a name that claim.SessionIDRule refuses,
-// since `legion git` and jj's trailer writer give such an id no trailer. Claims that hold more
-// names than the frame carries (shimwire.MaxReadUnpushedSessions) are an error, as a claims, names
-// or record read that failed is: the release reads nothing then, and the refusal asks the pod's
-// roles, where a list cut to the bound could leave a commit of the issue uncounted and the pod
-// deleted with it.
 func (r *projectReleaser) unpushedRead(ctx context.Context, issue string) (runtime.UnpushedRead, error) {
 	merged, err := r.store.PullRequestMerged(ctx, issue)
 	if err != nil {
@@ -158,14 +119,6 @@ func (r *projectReleaser) noteRead(run *releaseRun, pod *releasePod, read releas
 	writeRead(&run.result.Sandboxes[pod.line], read)
 }
 
-// writeRead sets line's count, flag and refusal from read, and clears what an earlier read left;
-// the last read of a deleted pod that found no role process other than the reviewer's
-// clears nothing (writeDeleted).
-// Unpushed is decided by the count of commits alone: a role that pushed its working-copy commit
-// itself reads no commit and a changed working copy, which is nothing unpushed, and the flag is
-// reported as what the working copy held at that read. A read through the pod's launcher writes
-// the count and the flag it found, or neither where it was not made, never a refusal, which is a
-// shim's, and the line's reason names that read (launcherReason).
 func writeRead(line *api.ReleasedSandbox, read releaseRead) {
 	line.Commits, line.WorkingCopyChanged, line.Refusal = nil, nil, ""
 	if read.launcher {
@@ -189,14 +142,6 @@ func launcherReason(read releaseRead) string {
 	return releaseLauncherRead
 }
 
-// asks is whether read, with claims as they stand, is a pod the release asks: its workspace holds
-// unpushed work, its shim refused the read, a role of it is in a turn, or a role of it holds the
-// pod by its activity report (background), as an update round's replacement is held. A read not
-// made found no work and no refusal: where only the reviewer
-// runs (read), the pod is asked on its roles' turns or reports alone, so a reviewer in a turn is
-// asked to end it, and where no role process runs, it is asked nothing. It answers that hold too,
-// read only of a pod that nothing else asks, so it names a role only where the hold is why the pod
-// is asked.
 func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []supervise.ClaimView) (bool, backgroundHold) {
 	if !read.read && len(runningClaims(claims)) == 0 {
 		return false, backgroundHold{}
@@ -208,15 +153,6 @@ func (r *projectReleaser) asks(ctx context.Context, read releaseRead, claims []s
 	return hold.holds(), hold
 }
 
-// background is the background hold over an issue pod whose claims are claims, read now by the
-// rule an update round's replacement reads its own pod's by
-// (backgroundHold.weigh): each claim that records a process and is not gone, whose activity
-// report names background work that runs, or that has sent no report since its last turn
-// started. The report is read from the store at the launch the claim's view holds
-// (projectReleaseStore.ClaimActivity), as roundGroup reads it: the activity route writes the
-// store alone, and a machine holds the report only as it read it at its own boot. A gone claim
-// holds nothing, so its report is not read. A report the store could not read is read as none,
-// which holds the pod as a session that has sent no report holds it.
 func (r *projectReleaser) background(ctx context.Context, claims []supervise.ClaimView) backgroundHold {
 	var hold backgroundHold
 	for _, view := range claims {
@@ -236,24 +172,6 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 	return hold
 }
 
-// takePod takes one issue pod to its end. A pod left from the start has its claims held for an
-// operator and stays. A pod with no running role goes to its stop and its delete, where its
-// launcher reads it (stopAndDelete, launcherRead). A read pod is read first; one where only the
-// reviewer runs is read through no shim (read), is asked on its roles' turns or reports alone
-// (asks), and is read through its launcher before its delete, as a pod with no running role is. A
-// pod that read asks for is asked and waits. One that the first read does not ask for is read
-// again just before its stop, and a turn, a commit, a refusal or a role whose activity report
-// holds the pod found then makes it asked, since a turn can start after the first read without the
-// daemon (an Envoy message, a background job's result), and that turn can start background work.
-// Then its last read, its stop and its delete. A pod whose ask, the first or the one after the
-// last read, could not be written by the bound is left instead, its claims held for an operator:
-// nobody asked its roles to push, so the work on its disk is not given up. So is a pod
-// whose ask was written only at or after the bound, since its roles then had no time to push, and
-// one whose ask reached no session of any of its roles by the bound (wait), since no session was
-// asked to push: a role that said ready holds its Envoy topic only from its session's first turn
-// or the first-turn bound. A pod whose every role stopped running after a try of its ask failed
-// and before the next try is not left: a pod with no running role is asked by no one (ask), so it
-// goes on to its stop and its delete unasked.
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
 	switch pod.class {
 	case releaseLeaves:
@@ -303,20 +221,6 @@ func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *rel
 	r.stopAndDelete(ctx, run, pod, last)
 }
 
-// ask asks each running role of pod (askOnce) and answers whether any role was asked, which is
-// whether the pod waits for answers. A deployment with no outbox asks none, and neither does a pod
-// where no role runs, at the first try or at any later one: a pod whose every role stopped running
-// after a failed try is asked by no one. An ask whose rows could not be written is written again,
-// retry after the first try and up to projectReleaseRetryMax apart, each try to the roles running
-// then, until the bound: one that could not be written at the try at the bound reached no role,
-// and its last error is answered after releaseAskUnwritten. An ask written only at or after the
-// bound, at any try, left its roles no time to answer, and the bound is passed on the pod's line
-// at once (atBound): a role the ask reached by the bound stays asked with the bound passed, and
-// every other one is taken off the line, which takes every role of rows written at or after the
-// bound, since no session can have had those by it. releaseAskAtBound is answered then. Either
-// error is the reason the pod is left for (takePod). A release whose context ends meanwhile asks
-// none. hold is the background hold the ask decision read (asks), which the line of a written ask
-// names (askOnce).
 func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
 	wait := r.retry
 	for {
@@ -349,21 +253,6 @@ func (r *projectReleaser) ask(ctx context.Context, run *releaseRun, pod *release
 	}
 }
 
-// askOnce sends one ask to each running claim of pod, on that claim's own Envoy topic
-// (record.UpdateAsk under the release's round, which the outbox publishes without the claim-round
-// read while the release runs), and records each asked claim on the pod's line before the rows
-// are written, so an answer that comes at once finds it. It answers whether any claim was asked:
-// none where no claim runs or the deployment has no outbox. Rows that could not be written are
-// answered by their error, and their claims are taken off the line and out of run.asked again, so
-// no claim they never reached reads as asked. Rows the outbox writes none of, those of a pod
-// whose issue is another project's (plan.enqueue), are answered as rows that could not be written
-// (claim.ErrKeyOfAnotherProject), so such a pod is left at the bound rather than deleted with no
-// claim asked. A claim whose row was written counts as asked once the outbox's publish of it
-// reached its session (reach), or once it answered; one the ask reached no session of by the
-// bound, and that had not answered, is taken off the line then (atBound). The line it logs for a
-// written ask names the roles of hold (backgroundHold.attributes), the reports that asked a pod
-// nothing else asked. Every row carries the one text supervise.ReleaseTask builds from the
-// release's round, the issue and the bound.
 func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *releasePod, hold backgroundHold) (bool, error) {
 	running := runningClaims(r.issueViews(pod.sandbox.Issue))
 	if len(running) == 0 {
@@ -413,19 +302,6 @@ func (r *projectReleaser) askOnce(ctx context.Context, run *releaseRun, pod *rel
 	return true, nil
 }
 
-// wait holds an asked pod until each asked role answered and no role of the pod is in a turn or
-// holds the pod by its activity report (background), or until the bound, on a wall-clock timer, so
-// a test whose machines run on a clock that never fires still sees the bound: the pod is read
-// again every reread and at once on an answer. The report is read only once every asked role
-// answered and no turn runs, so it is what holds a pod whose roles all answered and whose turns
-// all ended while a subagent or a background job of a role may still run in it, or while a role
-// has sent no report since its last turn started. A role whose ask reached no session of it yet
-// has nothing to answer, so the pod waits for it until the bound: the outbox publishes that role's
-// ask again until then, and the session may take its topic meanwhile. At the bound the bound is
-// passed on the pod's line (atBound), whatever the reports say, and wait answers
-// releaseAskUnreached when the line then keeps no role, since the ask reached none of the pod's
-// roles by then and none answered, which leaves the pod (takePod), and nil otherwise. A wait that
-// ends before the bound, on answers or on the context's end, answers nil.
 func (r *projectReleaser) wait(ctx context.Context, run *releaseRun, pod *releasePod) error {
 	bound := r.boundTimer(run.bound)
 	defer bound.Stop()
@@ -465,11 +341,6 @@ func (run *releaseRun) answeredAll(pod *releasePod) bool {
 	return true
 }
 
-// reach records that the ask to token's claim reached its session at now, the hook the outbox
-// calls once its publish of the ask did (releaseAskHook). A reach at or after the bound counts
-// for nothing: it left the claim no time to answer, and the pod's line names only the claims the
-// ask reached by the bound (passBound). A claim the release has not asked, or has taken off its
-// pod's line, is passed over.
 func (run *releaseRun) reach(token claim.Token, now time.Time) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -481,9 +352,6 @@ func (run *releaseRun) reach(token claim.Token, now time.Time) {
 	run.asked[token] = asked
 }
 
-// atBound passes the bound on pod's line (passBound) and logs each role it took off the line, one
-// line each, and answers whether the line keeps any role: one the ask reached by the bound, or one
-// that answered.
 func (r *projectReleaser) atBound(run *releaseRun, pod *releasePod) bool {
 	dropped, kept := run.passBound(pod)
 	for _, token := range dropped {
@@ -493,11 +361,6 @@ func (r *projectReleaser) atBound(run *releaseRun, pod *releasePod) bool {
 	return kept
 }
 
-// passBound passes the bound on pod's line: each asked role whose ask reached no session of it by
-// then, and that did not answer (releaseAsk.reached), is taken off the line and out of run.asked,
-// since no session of it was asked, and each other one that has not answered records the bound.
-// It answers the claims it took off, in the line's order, and whether any asked role is left on
-// the line, which is whether the ask reached any role of the pod or any role answered.
 func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept bool) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -518,28 +381,6 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 	return dropped, len(line.Asked) > 0
 }
 
-// stopAndDelete ends one issue pod after its last read: each claim of the stop set in it is asked
-// a project release's suspension, bounded by the release's bound, and the release waits until
-// each is stored suspended, so no deletion of the pod reads as a role's death. A claim that failed
-// or retired meanwhile holds no process and is settled as it stands (stopSettled). A claim stored
-// suspended by an idle release (supervise.SuspendedByReleased) is asked once more, so the project
-// release's suspension takes over that hold by rank and the boot starts the claim; no other
-// source ranks below the project release's (supervise's suspensionRank), so none other is asked.
-// Then one of two ends. A pod a claim of which an operator or the project's controller suspended
-// meanwhile (heldBy), or whose claims were not all stored settled by the stop's deadline
-// (stopDeadline), is left, each of its claims held for an operator so that no boot starts it.
-// Otherwise a pod no read through a role's shim reached is read through its launcher
-// (launcherRead, unreached), and that read is its last. Then the pod is deleted
-// (IssueSuspender.SuspendIssue), with an authorize the runtime calls under its pod lock that holds
-// only while the release runs and no suspension of the operator's or the controller's is over a
-// claim of the pod, and whose false answer leaves the pod as well, and with the settle of the
-// standing records of the replacements of the pod, which the runtime runs under the same lock
-// before its first write (settleReplacements): a record it cannot settle leaves the pod, for a
-// reason that names it. A deleted pod's line takes its last read and its outcome (writeDeleted),
-// and the pod's hold streaks end: no hold stands on a pod that is gone, and the idle pass, which
-// would end them at its next read, is held while the mark stands, so until the next boot the
-// state would show the deleted pod's hold (store.StandingPodHoldsTx). A streak that cannot be
-// ended is logged, and stands until the idle pass reads the issue again after the next boot.
 func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod, last releaseRead) {
 	tokens := releaseStopTokens(pod.stop)
 	pending := r.stopClaims(ctx, run, tokens, "the project release stops it to delete its pod")
@@ -605,10 +446,6 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	r.record(ctx, run)
 }
 
-// unreached is whether no read of pod through a role's shim reached a role process: each such read
-// writes a count or a refusal on the pod's line (writeRead), and a read that found no role process
-// other than the reviewer's writes nothing (read, takePod, writeDeleted), so a line with
-// neither is a pod no such read reached.
 func (run *releaseRun) unreached(pod *releasePod) bool {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -616,28 +453,6 @@ func (run *releaseRun) unreached(pod *releasePod) bool {
 	return line.Commits == nil && line.Refusal == ""
 }
 
-// settleReplacements settles each standing record of a replacement of issue's pod
-// (store.PodReplacement) before the release deletes that pod, under the pod's launch turn the
-// runtime holds for the delete (IssueSuspender's settle), from read, the runtime's read of the
-// record's act under that turn (runtime.ActRead; ActReader would find the turn busy). Such a
-// record is a replacement the daemon recorded before the runtime acted, which the release's mark
-// left standing: a launch's replacement as the round's own whose launch the runtime refused for
-// the mark once roundPodEndsAtLaunch had read it clear, or a round's call that failed otherwise,
-// one that ran out waiting for the pod's launch turn among them (replaceForRound), whose record no
-// sweep reads while the mark holds. Once the pod is gone, the next boot's sweep would read such an
-// act made (finishReplacements) and tell the issue's architect of a replacement that took nothing.
-//
-//   - An act not made, its target still in use, is forgotten (store.Store.ForgetPodReplacement),
-//     as the sweep forgets it, with one line naming the issue, the pod and the operation.
-//   - An act made stands: it took an earlier pod, and the next boot's notice of it is true.
-//   - An act the runtime cannot say was made, a read that fails and a store that does not answer
-//     leave the pod: the release does not delete over a record it cannot settle.
-//
-// It answers "" once every record of the issue is settled, and otherwise why the pod is left: that
-// the store could not read the records, with its error, or the operation of the record it could not
-// settle and what was uncertain or failed. Every record of the issue is read before any is
-// forgotten, so a pod left over a record's act forgets none; a forget that fails leaves the pod
-// over its record, and each record forgotten before it stays forgotten.
 func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) string {
 	standing, err := r.store.PodReplacements(ctx, r.project)
 	if err != nil {
@@ -671,14 +486,6 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 	return ""
 }
 
-// writeDeleted writes on line the last read of a pod the release deleted, and the line's outcome
-// (deletedOutcome). A last read that found no role process other than the reviewer's, where
-// none ran or only the reviewer did (read), clears nothing: the count, the flag and the refusal an
-// earlier read wrote are the last the release knows of the workspace, which went with the pod
-// unread at the end, so the outcome is deleted_read_refused with releaseNoRoleAtLastRead as its
-// reason. A pod no read through a role's shim reached was read through its launcher
-// (launcherRead), and its line takes that read and its reason (writeRead): that line holds no count
-// and no refusal (unreached), so the first case never takes it.
 func writeDeleted(line *api.ReleasedSandbox, last releaseRead) {
 	if !last.read && (line.Commits != nil || line.Refusal != "") {
 		line.Outcome, line.Reason = api.ReleaseDeletedReadRefused, releaseNoRoleAtLastRead
@@ -700,13 +507,6 @@ func deletedOutcome(read releaseRead) api.ReleaseOutcome {
 	return api.ReleaseDeletedClean
 }
 
-// leave is a pod left with its disk, for why: each claim of the stop set in it is held for an
-// operator, so no boot starts any of them, and every claim of the pod is taken out of its
-// update round (hold). The release waits for each hold to be stored before it finishes, and a
-// refusal of one is written on that claim's line. The line gives why as its first reason, and after
-// it each round the release could not end. Why can carry a far side's error text — a delete the
-// runtime refused, an ask the store did not take, a stop a machine refused — so the line, the
-// hold's reason and the log line keep its start, and the log the whole of it (keepWhole).
 func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *releasePod, why string) {
 	kept := r.keepWhole(why, "release", run.id, "sandbox", pod.sandbox.Name)
 	held := releaseStopTokens(pod.stop)
@@ -726,19 +526,6 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 	r.record(ctx, run)
 }
 
-// hold asks each of held an operator's suspension for reason, which takes over a project
-// release's by rank and holds one still in flight, so no boot starts the claim, and adds it to the
-// claims finish waits for (run.held), with a refusal written to run.heldRefused. Then each claim of
-// held and of others that records an update round is taken out of it, as the round's end takes it
-// (supervise.PodUpdateEnded): the release leaves no round open on any claim, and a round left
-// on a claim of a pod the release left could replace that pod, and the disk the release left it
-// to keep, once an operator's resume lifts the last hold (podupdate.go's heldClaims). The
-// round goes after the suspension, so the task the round held back is handed to no role the
-// release is stopping. A claim of others that records no round has nothing done to it. Each
-// claim's requests run on a goroutine of its own, under a store mark of its own, and hold returns
-// once each was answered, with a sentence for each round it could not end, which the caller
-// writes on the Sandbox's line: the sentence keeps the round end's error as the store keeps a far
-// side's error text (storetext.FarSideError).
 func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, others []claim.Token, reason string) []string {
 	var wg sync.WaitGroup
 	var mu sync.Mutex
