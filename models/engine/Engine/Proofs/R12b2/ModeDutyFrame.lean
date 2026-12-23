@@ -89,7 +89,10 @@ theorem clockNativeFrame (s : RuleRunner.State) (n : Nat) (configured : s.native
   simp only [Option.isSome_some, ite_true, NativeDuties.State.captureFleet,
     NativeChoice.observesFleet, Bool.and_false, Bool.false_eq_true, ite_false, meter]
   rw [← configured]
-  apply congrArg (fun release => { s.native with pendingRelease := release })
+  let setPending (value : Option (Nat × TimedFleet.ReleaseActor)) : RuleRunner.NativeState :=
+    { s.native with pendingRelease := value }
+  change setPending _ = setPending s.native.pendingRelease
+  apply congrArg setPending
   rw [pending]
   rfl
 
