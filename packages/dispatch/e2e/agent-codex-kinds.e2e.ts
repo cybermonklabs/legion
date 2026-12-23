@@ -20,6 +20,7 @@ import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { createAgentMessage, publishAgentStreamFrame } from "./api";
+import { bringNear } from "./held-turns";
 import { isLiveSocket } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
 import { settledState, settledValue } from "./settled";
@@ -199,12 +200,25 @@ async function openFolds(rows: Locator, what: string): Promise<void> {
 
 const softly = expect.configure({ soft: true });
 
+/** What each of `rows` shows, in the order the page draws them, each read once it is near the
+ *  reader (`bringNear`); by its place, so a message drawn twice is read twice. */
+async function readEachNear(rows: Locator, when: string): Promise<ShownRow[]> {
+  const shown: ShownRow[] = [];
+  for (const [index, id] of (await rowIds(rows)).entries()) {
+    const row = rows.nth(index);
+    await bringNear(row, `${when}: ${id}`);
+    shown.push(...(await readRows(row)));
+  }
+  return shown;
+}
+
 /** The row `expected` names, in the live view `view`, is drawn as `expected` writes it. Each row
  *  is its own soft failure, so a page that draws several kinds wrongly names each one. */
 async function expectRow(view: Locator, expected: Expected, when: string): Promise<void> {
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
   await expect(row, `${label} is drawn`).toHaveCount(1);
+  await bringNear(row, label);
   await openFolds(row, label);
   // A row of its own kind is read until it is drawn as expected, since a later frame, such
   // as a tool call's result, redraws it. A row of another kind never becomes one, so it is read
@@ -353,12 +367,14 @@ function messageIds(frames: readonly AgentStreamFrame[]): string[] {
 }
 
 /** What the thread `rows` show once the page has drawn what its live socket carried: one row of
- *  each of `carriedIds`, the messages the transport carried, and of no other, every fold open, no
- *  body still waiting for the parse worker, and two reads a poll apart agreeing. A body whose
- *  parse the view holds until its turn comes near the reader (`data-markdown-held`) already
- *  shows its words, so it is no wait. The ids are what the page took, never what it should show:
- *  a page that draws no row of a message it took, two rows of one, or a row of one no frame
- *  carried, leaves in doubt what it took, which is no proof and ends the row. */
+ *  each of `carriedIds`, the messages the transport carried, and of no other, each read near the
+ *  reader with every fold open, no body still waiting for the parse worker, and two reads of it a
+ *  poll apart agreeing. A turn far from the reader stands in its held form and a reasoning part
+ *  far from them in its held block, each owing its full form and its formatting only once near,
+ *  so each row is brought near before it is read (`bringNear`), and one still held or still owing
+ *  a parse there is no proof. The ids are what the page took, never what it should show: a page
+ *  that draws no row of a message it took, two rows of one, or a row of one no frame carried,
+ *  leaves in doubt what it took, which is no proof and ends the row. */
 async function settledThread(
   rows: Locator,
   carriedIds: readonly string[],
@@ -368,13 +384,16 @@ async function settledThread(
   const drawnIds = async () => (await rowIds(rows)).sort();
   const undrawn = `invalid proof, ${when}: the rows are not one of each message the page took`;
   await expect.poll(drawnIds, { message: undrawn }).toEqual(carriedIds);
-  await openFolds(rows, `${when}: the thread`);
-  const parsing = `invalid proof, ${when}: a body still waits for its parse`;
-  await expect(
-    rows.locator("[data-markdown-pending]:not([data-markdown-held])"),
-    parsing
-  ).toHaveCount(0);
-  return settledValue(`${when}: the thread`, () => readRows(rows));
+  const shown: ShownRow[] = [];
+  for (const [index, id] of (await rowIds(rows)).entries()) {
+    const row = rows.nth(index);
+    await bringNear(row, `invalid proof, ${when}: ${id}`);
+    await openFolds(row, `${when}: ${id}`);
+    const parsing = `invalid proof, ${when}: ${id}: a body still waits for its parse`;
+    await expect(row.locator("[data-markdown-pending]"), parsing).toHaveCount(0);
+    shown.push(...(await settledValue(`${when}: ${id}`, () => readRows(row))));
+  }
+  return shown;
 }
 
 /** How the page drew the row of the committed frames `expected`, of which it drew `drawn`:
@@ -1077,9 +1096,10 @@ test("a Codex session's live view shows each kind of its conversation under its 
       );
     }
     for (const expected of ROWS) await expectRow(view, expected, "live, every frame in");
-    softly(await readRows(rows), "live: every row once the last frame is in").toEqual(
-      ROWS.map((expected) => expected.row)
-    );
+    softly(
+      await readEachNear(rows, "live, every frame in"),
+      "live: every row once the last frame is in"
+    ).toEqual(ROWS.map((expected) => expected.row));
 
     // A reload asks the session for its replay, which now holds the same frames.
     await publishAgentStreamFrame(codex.session_id, replay(FRAMES), "replay");

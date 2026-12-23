@@ -63,7 +63,7 @@ const NO_BREAKS: ReadonlySet<string> = new Set();
 
 /** The store of a thread's runs and the runs a person opened, made once for as long as the
  *  thread is mounted, so a run a person opened stays open across a subagent's page opened over
- *  the thread and closed again, and across a turn windowed out of the drawing and back.
+ *  the thread and closed again.
  *  `placeTurn` is the turn the reader's place is on as the thread mounts (`RunsStore`). */
 export function useRunsStore(placeTurn?: string): RunsStore {
   const [store] = useState(() => new RunsStore(placeTurn));

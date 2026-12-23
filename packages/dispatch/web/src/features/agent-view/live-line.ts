@@ -78,6 +78,19 @@ export function measuredLine(element: HTMLElement, line: readonly Element[]): He
     .map((on) => ({ element: on, top: on.getBoundingClientRect().top - edge }));
 }
 
+/** A held line none of whose elements is on the page any more, as one in a turn that swapped from
+ *  its held form to its full one (`FullTurn`): the turn's new element, held where the old one
+ *  stood. Null where the turn has left the page too. */
+export function relinedTurn(element: HTMLElement, line: HeldLine): HeldLine | null {
+  const turn = line.at(-1);
+  const id = turn?.element.getAttribute(TURN_ID_ATTRIBUTE);
+  if (turn === undefined || id == null) return null;
+  for (const now of element.querySelectorAll(TURN_SELECTOR)) {
+    if (now.getAttribute(TURN_ID_ATTRIBUTE) === id) return [{ element: now, top: turn.top }];
+  }
+  return null;
+}
+
 /** The line of a reader at the top of the thread: the top itself, so what stands above its first
  *  turn ("Load earlier turns") stays on screen while the turns under it format. */
 export const THE_TOP = "top";
@@ -122,6 +135,13 @@ export function readingLineAt(element: HTMLElement): HeldLine | null {
     if (block !== null && turn.contains(block)) return lineThrough(element, block);
   }
   return landed === null ? null : lineThrough(element, landed);
+}
+
+/** The line a hold keeps: the block at the reading line while a turn swaps from its held form
+ *  (`swap`), else what the viewport shows under its middle; the top for a reader there. */
+export function lineToHold(element: HTMLElement, swap: boolean): HeldLine | typeof THE_TOP | null {
+  if (!swap || element.scrollTop <= 0) return lineAt(element);
+  return readingLineAt(element);
 }
 
 /**

@@ -27,10 +27,11 @@ import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scro
 import {
   type HeldLine,
   holdLineIn,
-  lineAt,
   lineThrough,
+  lineToHold,
   measuredLine,
   readingLineAt,
+  relinedTurn,
   rememberTurn,
   THE_TOP,
   TURN_ID_ATTRIBUTE,
@@ -82,10 +83,10 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
 export interface LiveFollowControl {
   /** Whether the viewport is following the session's newest output. */
   atEnd: boolean;
-  /** Holds what the viewport shows under its middle, or the top for a reader there, where it
-   *  stands while rows around the reader change height, until the release it returns
-   *  (`holdLine`). */
-  holdLine: () => () => void;
+  /** Holds what the viewport shows under its middle - the block at its reading line for a turn's
+   *  swap from its held form (`kind`) - or the top for a reader there, where it stands while rows
+   *  around the reader change height, until the release it returns (`holdLine`). */
+  holdLine: (kind?: "swap") => () => void;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
   /** Turns that have arrived since the reader stopped following. */
@@ -248,11 +249,15 @@ export function useLiveFollow({
   // out, and how many it has.
   const line = useRef<HeldLine | typeof THE_TOP | null>(null);
   const lineHolds = useRef(0);
+  // How many of those holds are for turns that swap from their held forms (`holdLine`'s `kind`).
+  const swapHolds = useRef(0);
   // The block at the reading line of a reader away from the live end, and the viewport's width it
-  // was measured at. It is measured where their place is taken and after each correction of
-  // `holdPlace`'s, because a resize observer reports a new width only once the new layout is
-  // drawn, too late to measure the old one. A change of that width turns on `widthHeld`, which
-  // has `holdPlace` hold the block in place of their turn until their next scroll.
+  // was measured at: found where their place is taken, then kept across `holdPlace`'s corrections,
+  // measured where it stands, until it leaves the page, since a hit test at each of a landing's
+  // corrections forces a layout each time. It must be current before a width changes, which a
+  // resize observer reports only once the new layout is drawn. A change of that width turns on
+  // `widthHeld`, which has `holdPlace` hold the block in place of their turn until their next
+  // scroll.
   const reading = useRef<HeldLine | null>(null);
   const readingWidth = useRef(0);
   const widthHeld = useRef(false);
@@ -310,13 +315,30 @@ export function useLiveFollow({
    *  a rebuild put them. Never after a correction of `holdPlace`'s own, so a turn that shrinks
    *  under the line does not hand it to the turn below. */
   const takeLine = useCallback((element: HTMLElement) => {
-    line.current = lineHolds.current === 0 ? null : lineAt(element);
+    line.current = lineHolds.current === 0 ? null : lineToHold(element, swapHolds.current > 0);
   }, []);
 
   const takeReading = useCallback((element: HTMLElement) => {
     reading.current = readingLineAt(element);
     readingWidth.current = element.clientWidth;
   }, []);
+
+  const keepReading = useCallback(
+    (element: HTMLElement) => {
+      const kept = reading.current;
+      const onPage = ({ element: on }: HeldLine[number]) => on.isConnected && element.contains(on);
+      if (kept === null || !kept.every(onPage)) {
+        takeReading(element);
+        return;
+      }
+      reading.current = measuredLine(
+        element,
+        kept.map(({ element: on }) => on)
+      );
+      readingWidth.current = element.clientWidth;
+    },
+    [takeReading]
+  );
 
   /** Take the turns the transcript holds now as seen: everything in it is something the reader
    *  has been shown, so none of it is news. Rebuilt only when the transcript is a new array:
@@ -503,13 +525,12 @@ export function useLiveFollow({
         moveToLiveEnd(element);
         return;
       }
-      // A block measured at another width is kept for the width hold to put back, as in a view
-      // that comes back in front in a box of another width.
+      // A block measured at another width is kept as it was for the width hold to put back, as
+      // in a view that comes back in front in a box of another width.
       const retake = () => {
         takeLine(element);
-        if (reading.current === null || element.clientWidth === readingWidth.current) {
-          takeReading(element);
-        }
+        if (element.clientWidth === readingWidth.current) keepReading(element);
+        else if (reading.current === null) takeReading(element);
       };
       // The turn survived: put it back where the reader had it, the compensation
       // `features/shell/ViewportAnchor.tsx` performs for the issue list.
@@ -536,7 +557,7 @@ export function useLiveFollow({
       if (!following.current) countUnseen();
       setPlaced(true);
     },
-    [countUnseen, moveToLiveEnd, observe, takeAsSeen, takeLine, takeReading]
+    [countUnseen, keepReading, moveToLiveEnd, observe, takeAsSeen, takeLine, takeReading]
   );
 
   /**
@@ -583,11 +604,12 @@ export function useLiveFollow({
       const held = line.current;
       if (held === THE_TOP) return;
       const onPage = ({ element: on }: HeldLine[number]) => on.isConnected && element.contains(on);
-      const lineKept = held?.find(onPage);
+      const relined = held != null && !held.some(onPage) ? relinedTurn(element, held) : null;
+      const lineKept = (relined ?? held)?.find(onPage);
       const block = widthHeld.current ? reading.current?.find(onPage) : undefined;
       if (held != null && lineKept !== undefined && !(newWidth && block !== undefined)) {
-        line.current = holdLineIn(element, held, lineKept);
-        takeReading(element);
+        line.current = holdLineIn(element, relined ?? held, lineKept);
+        keepReading(element);
       } else if (reading.current !== null && block !== undefined) {
         reading.current = holdLineIn(element, reading.current, block);
         readingWidth.current = element.clientWidth;
@@ -603,7 +625,7 @@ export function useLiveFollow({
         const wanted = element.getBoundingClientRect().top + place.top;
         moveTheBox(element, turn.getBoundingClientRect().top - wanted);
         heldAt.current = element.scrollTop;
-        takeReading(element);
+        keepReading(element);
         return;
       }
       heldAt.current = element.scrollTop;
@@ -612,7 +634,7 @@ export function useLiveFollow({
       const now = rememberTurn(element);
       if (now?.id !== place.id || now.top !== place.top) remember(now);
     },
-    [remember, takeReading]
+    [keepReading, remember]
   );
 
   /**
@@ -628,21 +650,34 @@ export function useLiveFollow({
    * observer before the next frame, and a line read meanwhile would hold the shifted rows. The
    * last hold let go while the reader's scroll may still be moving the page leaves the line for
    * the correction that scroll's end makes (`holdPlace`), which then lets it go.
+   *
+   * A hold a turn takes to swap from its held form to its full one (`kind` "swap") holds the block
+   * at the reading line instead, a third down the viewport, while any such hold is out: the swapped
+   * turns' heights were only estimated, and what the reader reads keeps its place however the
+   * turns between it and the middle change. A line whose turn swapped is held by the turn's new
+   * element (`relinedTurn`).
    */
-  const holdLine = useCallback((): (() => void) => {
-    lineHolds.current += 1;
-    if (lineHolds.current === 1 && viewport !== null && inFront.current && !following.current) {
-      holdPlace(viewport);
-      line.current = lineAt(viewport);
-    }
-    let held = true;
-    return () => {
-      if (!held) return;
-      held = false;
-      lineHolds.current -= 1;
-      if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
-    };
-  }, [holdPlace, viewport]);
+  const holdLine = useCallback(
+    (kind?: "swap"): (() => void) => {
+      lineHolds.current += 1;
+      const swap = kind === "swap";
+      if (swap) swapHolds.current += 1;
+      const first = lineHolds.current === 1 || (swap && swapHolds.current === 1);
+      if (first && viewport !== null && inFront.current && !following.current) {
+        if (lineHolds.current === 1) holdPlace(viewport);
+        line.current = lineToHold(viewport, swapHolds.current > 0);
+      }
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        lineHolds.current -= 1;
+        if (swap) swapHolds.current -= 1;
+        if (lineHolds.current === 0 && !theReaderIsScrolling()) line.current = null;
+      };
+    },
+    [holdPlace, viewport]
+  );
 
   /**
    * Start where this view was left: the reader comes back to the turn they were on, and the

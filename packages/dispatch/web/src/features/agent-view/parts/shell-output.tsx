@@ -3,7 +3,7 @@ import type { ShellCommandReport } from "@legion/contracts";
 import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import type { ReactNode } from "react";
 
-import { TerminalBlock } from "./terminal-block";
+import { TerminalBlock, terminalWords } from "./terminal-block";
 
 /** The name of the data part a person's `!command` report becomes in their row
  *  (`AgentRuntimeThread`'s `shellContent`). */
@@ -36,10 +36,13 @@ export function shellReportOf(part: {
   return typeof data.report === "string" ? data.report : undefined;
 }
 
+/** The gap above a person's `!command` output, and the px it takes. */
+export const SHELL_OUTPUT_GAP = { className: "mt-2", down: 8 } as const;
+
 /** A person's `!command` output, in the row that holds their line: the command at its prompt,
  *  what it printed, its exit code, and how else it ended in the session's own words. */
 export const ShellOutputPart: DataMessagePartComponent<ShellOutputData> = ({ data }): ReactNode => (
-  <div className="mt-2">
+  <div className={SHELL_OUTPUT_GAP.className}>
     <TerminalBlock
       command={data.command}
       done
@@ -49,3 +52,14 @@ export const ShellOutputPart: DataMessagePartComponent<ShellOutputData> = ({ dat
     />
   </div>
 );
+
+/** The words of a person's `!command` output as its block shows them (`terminalWords`). */
+export function shellOutputWords(data: ShellOutputData): string {
+  return terminalWords({
+    command: data.command,
+    done: true,
+    exitCode: data.exitCode,
+    notes: data.notes,
+    output: data.output,
+  });
+}

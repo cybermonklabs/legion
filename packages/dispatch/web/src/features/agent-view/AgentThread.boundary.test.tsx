@@ -20,7 +20,8 @@ import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { AGENT_STREAM_IMAGE_SHOWN_MAX_BYTES } from "@legion/contracts/agent-stream-tools";
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, StrictMode, useMemo, useState } from "react";
+import { MemoryRouter } from "react-router-dom";
 
 import { SIZE_CSS, sizeUnder } from "../../__tests__/control-size";
 import {
@@ -28,15 +29,22 @@ import {
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { answerRegistry } from "../../__tests__/registry-states";
+import { plannerAgent } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import { FIRST_CARDS } from "../../lib/near-cards";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import * as readersPlace from "../doc/readers-place";
 import { theReaderIsScrolling } from "../doc/readers-scroll";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
-import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
+import {
+  type InstalledParseWorker,
+  installFakeParseWorker,
+  restoreParseWorker,
+} from "../refs/parse-worker-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { AgentThread } from "./AgentThread";
@@ -48,7 +56,9 @@ import {
   mergeReplay,
   toThreadMessages,
 } from "./conversation";
-import { type KeyedMessage, turnKey } from "./dispatch-marks";
+import { DISPATCH_MESSAGE_PART, type KeyedMessage, turnKey } from "./dispatch-marks";
+import { turnsDrawn } from "./full-turns";
+import * as heldText from "./held-text";
 import type { LivePlace } from "./live-views";
 import { SHELL_OUTPUT_PART, type ShellOutputData } from "./parts/shell-output";
 import { TOOL_TEXT_NAMES } from "./parts/tool-fallback";
@@ -106,6 +116,12 @@ function framed(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagents
   return { kind: "subagents", seq: 1, subagents, v: 1 };
 }
 
+/** The store's converter, one function, as the page's is (`AgentRuntimeThread`'s `keepMessage`):
+ *  assistant-ui converts every message again whenever it is handed a different one. */
+function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
+  return message;
+}
+
 function Harness({
   front = true,
   initialPlace = null,
@@ -133,7 +149,7 @@ function Harness({
   >
 >): ReactNode {
   const runtime = useExternalStoreRuntime({
-    convertMessage: (message: ThreadMessageLike) => message,
+    convertMessage: keepMessage,
     isRunning: false,
     messages,
     onNew: async () => undefined,
@@ -1133,7 +1149,7 @@ function richTurn(): KeyedMessage[] {
   ]);
 }
 
-test("a turn far above the newest screenful draws its held form: every word as plain text in its turn's frame, its reasoning muted beside a bar and its call one muted line, with no Markdown and no control", async () => {
+test("a turn far above the newest screenful draws its held form: every word as plain text in its turn's frame, its reasoning without its Markdown marks muted beside a bar and its call one muted line cut to the line, with no Markdown and no control", async () => {
   const viewport = installIntersectionObserver();
   try {
     render(<Harness messages={[...richTurn(), ...laterTurns()]} />);
@@ -1144,14 +1160,19 @@ test("a turn far above the newest screenful draws its held form: every word as p
     expect(turn).toHaveClass("mt-4", "text-sm");
     const answer = "Why notes/ is skipped\n\nwalk() reads each entry\nlinks are skipped";
     expect(turn.textContent).toBe(
-      `anthropic/claude-sonnet-4-6ReasoningWeighing **both** paths.${answer}Run · bun test walk.test.ts`
+      `anthropic/claude-sonnet-4-6ReasoningWeighing both paths.${answer}Run · bun test walk.test.ts`
     );
     expect(
       [...turn.querySelectorAll("[data-markdown-pending]")].map((block) => block.textContent)
-    ).toEqual(["Weighing **both** paths.", answer]);
-    expect(turn.querySelector("[data-markdown-held]")?.textContent).toBe(
-      "Weighing **both** paths."
+    ).toEqual(["Weighing both paths.", answer]);
+    const reasoning = turn.querySelector("[data-markdown-held]");
+    expect(reasoning?.textContent).toBe("Weighing both paths.");
+    expect(reasoning).toHaveClass("border-l-2");
+    expect(reasoning?.parentElement).toHaveClass(textMutedOnCanvas);
+    const call = [...turn.querySelectorAll("p")].find((line) =>
+      line.textContent?.startsWith("Run")
     );
+    expect(call).toHaveClass("truncate", textMutedOnCanvas);
     expect(
       turn.querySelector("strong, code, ul, h2, a, .dispatch-markdown, [data-testid]")
     ).toBeNull();
@@ -1162,7 +1183,7 @@ test("a turn far above the newest screenful draws its held form: every word as p
   }
 });
 
-test("a held turn holds the height its words are estimated to take, more for more words, and its words are laid out only as it nears the screen", async () => {
+test("a held turn is as tall as its words are estimated to take until they are laid out, more for more words, its words laid out only as it nears the screen and none of them cut off", async () => {
   const viewport = installIntersectionObserver();
   const answered = (id: string, lines: number): KeyedMessage => ({
     content: [{ text: Array.from({ length: lines }, () => "A line.").join("\n"), type: "text" }],
@@ -1182,18 +1203,19 @@ test("a held turn holds the height its words are estimated to take, more for mor
     await waitFor(() => expect(viewport.observed()).toContain(held("a1")));
     for (const id of ["a1", "a2"]) {
       expect(held(id).style.contentVisibility).toBe("auto");
-      expect(held(id).style.overflow).toBe("hidden");
+      expect(held(id).style.overflow).toBe("");
+      expect(held(id).style.height).toBe("");
     }
-    expect(Number.parseFloat(held("a2").style.height)).toBeGreaterThan(
-      Number.parseFloat(held("a1").style.height)
-    );
+    const estimate = (id: string) =>
+      Number.parseFloat(held(id).style.containIntrinsicBlockSize.replace(/^auto /, ""));
+    expect(estimate("a2")).toBeGreaterThan(estimate("a1"));
   } finally {
     cleanup();
     viewport.restore();
   }
 });
 
-test("a person's message and a delivered card far above the newest screenful draw their held forms: the bubble and the card, the sender line and the whole body as plain text", async () => {
+test("a person's message and a delivered card far above the newest screenful draw their held forms: the bubble and the card, the sender line and the words the full form shows as plain text", async () => {
   const viewport = installIntersectionObserver();
   const body = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");
   const person: KeyedMessage = {
@@ -1219,7 +1241,7 @@ test("a person's message and a delivered card far above the newest screenful dra
     expect(card).toHaveAttribute("data-testid", "agent-message-event");
     expect(card).toHaveAttribute("data-event-kind", "delivered");
     expect(card).toHaveClass("mt-4", "rounded-lg", "border");
-    expect(card?.textContent).toBe(`From Planner${body}`);
+    expect(card?.textContent).toBe(`From Planner${body.split("\n").slice(0, 6).join("\n")}…`);
     expect(within(card as HTMLElement).queryAllByRole("button")).toEqual([]);
   } finally {
     cleanup();
@@ -1370,6 +1392,446 @@ test("a held turn that comes near while the reader's own scroll may still be mov
     cleanup();
     viewport.restore();
   }
+});
+
+/** A turn's form as the checks read it: its root's attributes but the held form's own, the class
+ *  of the first element in its frame, its markup, whether it stands in a run's box, and its
+ *  words. */
+interface Drawn {
+  readonly attributes: Readonly<Record<string, string>>;
+  readonly frame: string;
+  readonly html: string;
+  readonly runBox: boolean;
+  readonly words: readonly string[];
+}
+
+function drawnOf(turn: Element): Drawn {
+  const attributes: Record<string, string> = {};
+  for (const { name, value } of turn.attributes) {
+    if (name !== "data-turn-held" && name !== "style") attributes[name] = value;
+  }
+  // Each text node's words apart, since two elements' text runs together in `textContent`.
+  const words: string[] = [];
+  const walk = document.createTreeWalker(turn, NodeFilter.SHOW_TEXT);
+  for (let text = walk.nextNode(); text !== null; text = walk.nextNode()) {
+    words.push(...(text.textContent ?? "").split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+  }
+  return {
+    attributes,
+    frame: turn.firstElementChild?.getAttribute("class") ?? "",
+    html: turn.innerHTML,
+    runBox: turn.querySelector('[data-slot="tool-group-content"]') !== null,
+    words,
+  };
+}
+
+/** The element of the turn `id`, in whichever form the thread draws it. */
+function turnById(id: string): Element {
+  const element = screen.getByTestId("agent-thread").querySelector(`[data-message-id="${id}"]`);
+  if (element === null) throw new Error(`the thread draws no turn ${id}`);
+  return element;
+}
+
+/** The turn `id` in its held form, far from the reader, and in its full form once it comes near. */
+async function bothForms(
+  viewport: IntersectionControl,
+  id: string
+): Promise<{ full: Drawn; held: Drawn }> {
+  await waitFor(() => expect(viewport.observed()).toContain(turnById(id)));
+  expect(turnById(id)).toHaveAttribute("data-turn-held", "");
+  const held = drawnOf(turnById(id));
+  act(() => viewport.show(turnById(id)));
+  await waitFor(() => expect(turnById(id)).not.toHaveAttribute("data-turn-held"));
+  return { full: drawnOf(turnById(id)), held };
+}
+
+/** A person's message `id` of `text`, with the marks `custom`. */
+function personTurn(id: string, text: string, custom?: Record<string, unknown>): KeyedMessage {
+  return {
+    content: [{ text, type: "text" }],
+    createdAt: new Date(10),
+    id,
+    ...(custom === undefined ? {} : { metadata: { custom } }),
+    role: "user",
+  };
+}
+
+const SEVEN_LINES = ["One", "Two", "Three", "Four", "Five", "Six", "Seven"].join("\n");
+
+const TURN_KINDS: readonly {
+  readonly kind: string;
+  readonly id: string;
+  readonly messages: () => KeyedMessage[];
+  readonly check?: (forms: { full: Drawn; held: Drawn }) => void;
+}[] = [
+  {
+    id: "u10",
+    kind: "a person's own message",
+    messages: () => [personTurn("u10", "Count **them**.")],
+  },
+  {
+    id: "u10",
+    kind: "another's message",
+    messages: () => [
+      personTurn("u10", "Look.", { author: { actor: { id: "kim", kind: "user" } } }),
+    ],
+  },
+  {
+    id: "u10",
+    kind: "a Send not yet saved",
+    messages: () => [personTurn("u10", "Ship it.", { heldSendRowKey: "row-1" })],
+  },
+  {
+    id: "d10",
+    kind: "the session's reply through Dispatch",
+    messages: () => [
+      {
+        content: [
+          {
+            data: { body: "Shipped.", sender: { reply: true } },
+            name: DISPATCH_MESSAGE_PART,
+            type: "data",
+          },
+        ],
+        createdAt: new Date(10),
+        id: "d10",
+        metadata: { custom: { dispatch: true } },
+        role: "assistant",
+        status: { reason: "stop", type: "complete" },
+      },
+    ],
+  },
+  { id: "a40", kind: "a reply with its model, reasoning, answer and call", messages: richTurn },
+  {
+    id: "e20",
+    kind: "a delivered message longer than its preview",
+    messages: () => [eventTurn("e20", SEVEN_LINES, "delivered")],
+  },
+  {
+    id: "e20",
+    kind: "a notice of two lines",
+    messages: () => [eventTurn("e20", "First line.\nSecond line.")],
+  },
+  {
+    id: "e20",
+    kind: "a compaction with its summary",
+    messages: () => [
+      {
+        content: [
+          {
+            data: {
+              body: "The summary kept.",
+              code: false,
+              kind: "compaction",
+              source: "Compacted",
+            },
+            name: "agent-event",
+            type: "data",
+          },
+        ],
+        createdAt: new Date(20),
+        id: "e20",
+        role: "user",
+      },
+    ],
+  },
+  {
+    check: ({ full, held }) => {
+      expect(full.runBox).toBe(true);
+      expect(held.runBox).toBe(true);
+    },
+    id: "e:omp:n1",
+    kind: "a notice in a run of subagent starts",
+    messages: () =>
+      threadOf([
+        ...startedOne(1, "a10", 10, "t1", "HappyGopher"),
+        ...startedOne(3, "a20", 20, "t2", "MinimumPuffin"),
+        noticeFrame(5, "e:omp:n1", 30, ["MinimumPuffin"]),
+      ]),
+  },
+  {
+    check: ({ full, held }) => {
+      for (const words of [full.words, held.words]) {
+        expect(words).toContain("started");
+        expect(words).toContain("5");
+        expect(words).toContain("more");
+      }
+    },
+    id: "a10",
+    kind: "a call that started subagents and left some out",
+    messages: () =>
+      threadOf([
+        turnFrame(1, "a10", 10, [callPart("s1", { kind: "subagent", title: "Fan out" })]),
+        resultFrame(2, "s1", "Spawned", {
+          view: {
+            children: ["c1", "c2", "c3"],
+            kind: "subagent",
+            omitted: 2,
+            started: [
+              { id: "c1", state: "running", title: "First" },
+              { id: "c2", state: "running", title: "Second" },
+              { id: "c3", state: "running", title: "Third" },
+            ],
+          },
+        }),
+      ]),
+  },
+  {
+    check: ({ held }) => expect(held.html).toContain("pl-9"),
+    id: "a10",
+    kind: "a wait call that started no subagent",
+    messages: () =>
+      threadOf([turnFrame(1, "a10", 10, [callPart("w1", { kind: "subagent", title: "wait" })])]),
+  },
+];
+
+test.each(TURN_KINDS.map((each) => [each.kind, each] as const))(
+  "the held form of %s stands in the frame its full form draws, with its classes, test ids and markers, and every word it holds is one its full form shows",
+  async (_kind, { check, id, messages }) => {
+    const viewport = installIntersectionObserver();
+    try {
+      render(<Harness messages={[...messages(), ...laterTurns()]} />);
+      const forms = await bothForms(viewport, id);
+      expect(forms.held.attributes).toEqual(forms.full.attributes);
+      expect(forms.held.frame).toBe(forms.full.frame);
+      expect(forms.held.words.filter((word) => !forms.full.words.includes(word))).toEqual([]);
+      check?.(forms);
+    } finally {
+      cleanup();
+      viewport.restore();
+    }
+  }
+);
+
+test("a stored message's sender and the person who deleted one are named in the held form by the title the full form draws", async () => {
+  const viewport = installIntersectionObserver();
+  const registry = answerRegistry([
+    plannerAgent({ session_id: "s-other", title: "Renamed planner" }),
+  ]);
+  const other = { actor: { id: "s-other", kind: "session" } };
+  const stored = (id: string, data: Record<string, unknown>): KeyedMessage => ({
+    content: [{ data: { body: "Ship it.", ...data }, name: DISPATCH_MESSAGE_PART, type: "data" }],
+    createdAt: new Date(10),
+    id,
+    metadata: { custom: { author: other } },
+    role: "user",
+  });
+  try {
+    render(
+      <MemoryRouter>
+        <Harness
+          messages={[
+            stored("u10", { sender: other }),
+            stored("u11", {
+              deleted: { at: "2026-12-20T10:00:00Z", by: other.actor },
+              sender: other,
+            }),
+            ...laterTurns(),
+          ]}
+        />
+      </MemoryRouter>
+    );
+    for (const id of ["u10", "u11"]) {
+      await waitFor(() => expect(viewport.observed()).toContain(turnById(id)));
+      expect(turnById(id)).toHaveAttribute("data-turn-held", "");
+      await waitFor(() => expect(turnById(id).textContent).toContain("Renamed planner"));
+    }
+    expect(turnById("u11").textContent).toContain("Deleted by Renamed planner");
+    act(() => viewport.show(turnById("u11")));
+    await waitFor(() => expect(turnById("u11")).not.toHaveAttribute("data-turn-held"));
+    expect(turnById("u11").textContent).toContain("Deleted by Renamed planner");
+  } finally {
+    registry.listAgents.mockRestore();
+    registry.listAgentStates.mockRestore();
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a frame the session writes to its newest turn draws no held turn again", async () => {
+  const viewport = installIntersectionObserver();
+  const words = spyOn(heldText, "heldWords");
+  const newest = (seq: number, text: string): AgentStreamFrame => ({
+    kind: "message",
+    message: {
+      at: 1_029,
+      id: "t29",
+      parts: [{ text, type: "text" }],
+      role: "assistant",
+      streaming: true,
+    },
+    seq,
+    v: 1,
+  });
+  try {
+    const before = applyFrames(EMPTY_CONVERSATION, [...turns(29), newest(30, "Turn 29.")]);
+    const view = render(<Harness messages={toThreadMessages(before)} />);
+    await waitFor(() => expect(viewport.observed()).toContain(turnById("t0")));
+    expect(turnById("t0")).toHaveAttribute("data-turn-held", "");
+    words.mockClear();
+    view.rerender(
+      <Harness
+        messages={toThreadMessages(applyFrames(before, [newest(31, "Turn 29, and more.")]))}
+      />
+    );
+    await waitFor(() => expect(turnById("t29").textContent).toContain("and more"));
+    expect(words).not.toHaveBeenCalled();
+  } finally {
+    words.mockRestore();
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a held turn that holds the reader's selection, as a find's match does, keeps its held form as it comes near, and swaps once the selection leaves it", async () => {
+  const viewport = installIntersectionObserver();
+  try {
+    render(<Harness messages={[reasoningTurn(false, "Take the left path."), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    expect(turn).toHaveAttribute("data-turn-held", "");
+    const range = document.createRange();
+    range.selectNodeContents(turn.lastElementChild ?? turn);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+    act(() => viewport.show(turn));
+    expect(turn.isConnected).toBe(true);
+    expect(turn).toHaveAttribute("data-turn-held", "");
+
+    act(() => {
+      getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    await waitFor(() => expect(turnById("a40")).not.toHaveAttribute("data-turn-held"));
+  } finally {
+    getSelection()?.removeAllRanges();
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a turn drawn in full as one of the newest screenful stays full once a screenful of newer turns follows it, a part folded in it still folded", async () => {
+  const user = userEvent.setup();
+  const viewport = installIntersectionObserver();
+  try {
+    const view = render(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
+    const turn = await watchedTurn(viewport);
+    expect(turn).not.toHaveAttribute("data-turn-held");
+    const toggle = within(turn as HTMLElement).getByTestId("agent-reasoning-toggle");
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    view.rerender(
+      <Harness messages={[reasoningTurn(false, "Take the left path."), ...laterTurns()]} />
+    );
+    expect(turn.isConnected).toBe(true);
+    expect(turnById("a40")).toBe(turn);
+    expect(turn).not.toHaveAttribute("data-turn-held");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    cleanup();
+    viewport.restore();
+  }
+});
+
+/** Answers every body the parse worker has been sent so far. */
+async function answerAll(worker: InstalledParseWorker): Promise<void> {
+  for (let index = 0; index < worker.requests.length; index += 1) {
+    await act(() => worker.answer(index));
+  }
+}
+
+/** Records the view's holds on the reader's line and their releases into `events`, with whether
+ *  the turn `a40` is still held as each is taken. */
+function recordHolds(events: string[]): { mockRestore: () => void } {
+  const useFollow = liveFollow.useLiveFollow;
+  return spyOn(liveFollow, "useLiveFollow").mockImplementation((input) => {
+    const control = useFollow(input);
+    const { holdLine } = control;
+    const recorded = useMemo(
+      () => () => {
+        const held = document.querySelector('[data-message-id="a40"][data-turn-held]') !== null;
+        events.push(held ? "hold" : "hold, swapped");
+        const release = holdLine();
+        return () => {
+          events.push("release");
+          release();
+        };
+      },
+      [holdLine]
+    );
+    return { ...control, holdLine: recorded };
+  });
+}
+
+/** An answer long enough for the parse worker, so it paints after the commit that draws it. */
+const WORKER_ANSWER = `Take the **left** path.\n${"- a step of the answer\n".repeat(Math.ceil(markdownWorkerThreshold / 23) + 20)}`;
+
+test("under StrictMode a held turn that comes near keeps the view's hold on the reader's line until its bodies have formatted", async () => {
+  const viewport = installIntersectionObserver();
+  const worker = installFakeParseWorker();
+  const events: string[] = [];
+  const follow = recordHolds(events);
+  try {
+    render(
+      <StrictMode>
+        <Harness messages={[reasoningTurn(false, WORKER_ANSWER), ...laterTurns()]} />
+      </StrictMode>
+    );
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    const full = await watchedTurn(viewport);
+    await act(() => worker.waitForRequests(1));
+    expect(events).toEqual(["hold"]);
+    const painted = new MutationObserver(() => {
+      if (!events.includes("painted")) events.push("painted");
+    });
+    painted.observe(full, { childList: true, subtree: true });
+    await answerAll(worker);
+    await waitFor(() => expect(events).toContain("release"));
+    painted.disconnect();
+    expect(events).toEqual(["hold", "painted", "release"]);
+  } finally {
+    follow.mockRestore();
+    restoreParseWorker();
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a turn that swapped to its full form and goes far again before its bodies format lets the reader's line go", async () => {
+  const viewport = installIntersectionObserver();
+  const worker = installFakeParseWorker();
+  const events: string[] = [];
+  const follow = recordHolds(events);
+  try {
+    render(<Harness messages={[reasoningTurn(false, WORKER_ANSWER), ...laterTurns()]} />);
+    const turn = await watchedTurn(viewport);
+    act(() => viewport.show(turn));
+    const full = await watchedTurn(viewport);
+    await act(() => worker.waitForRequests(1));
+    expect(full.querySelector("[data-markdown-pending]")).not.toBeNull();
+    expect(events).toEqual(["hold"]);
+    act(() => viewport.hide(full));
+    await waitFor(() => expect(events).toEqual(["hold", "release"]));
+    await answerAll(worker);
+  } finally {
+    follow.mockRestore();
+    restoreParseWorker();
+    cleanup();
+    viewport.restore();
+  }
+});
+
+test("a swap no full form takes lets the reader's line go", async () => {
+  const drawn = turnsDrawn();
+  let released = 0;
+  drawn.swap("a40", () => {
+    released += 1;
+  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  setTimeout(resolve, 0);
+  await promise;
+  expect(released).toBe(1);
 });
 
 const REPORT_DIFF = {

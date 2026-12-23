@@ -223,6 +223,53 @@ function AnsiLine({ line }: { line: string }): ReactNode {
 /** The lines a block shows before its fold. */
 const COLLAPSED_LINES = 20;
 
+/** A command and what it printed, as a block draws it. */
+interface Terminal {
+  command?: string | undefined;
+  cwd?: string | undefined;
+  done: boolean;
+  exitCode?: number | undefined;
+  notes?: readonly string[];
+  output: string | undefined;
+}
+
+/** What a command printed, a line each; a final line break draws no line of its own. */
+function outputLines(output: string | undefined): string[] {
+  const lines = output === undefined || output === "" ? [] : output.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
+/** The prompt line of `command`, after `cwd` where the call names one. */
+function promptLine(command: string, cwd: string | undefined): string {
+  return `${cwd === undefined ? "" : `${cwd} `}$ ${command}`;
+}
+
+/** The words a block shows of a command before a press opens more: its prompt line and its exit
+ *  once it ended, the lines it printed up to its fold without their colour codes, and its notes,
+ *  a line each. */
+export function terminalWords({
+  command,
+  cwd,
+  done,
+  exitCode,
+  notes = [],
+  output,
+}: Terminal): string {
+  const head = [
+    ...(command === undefined ? [] : [promptLine(command, cwd)]),
+    ...(done && exitCode !== undefined ? [`exit ${exitCode}`] : []),
+  ].join(" ");
+  const shown = outputLines(output)
+    .slice(0, COLLAPSED_LINES)
+    .map((line) =>
+      parseAnsi(line)
+        .map((segment) => segment.text)
+        .join("")
+    );
+  return [...(head === "" ? [] : [head]), ...shown, ...notes].join("\n");
+}
+
 /**
  * A command and what it printed: `command` at a `$` prompt (after `cwd`, where the call names
  * one), the exit code once it ended, the output in a `<pre>`, folded past `COLLAPSED_LINES`
@@ -235,16 +282,8 @@ export function TerminalBlock({
   exitCode,
   notes = [],
   output,
-}: {
-  command?: string | undefined;
-  cwd?: string | undefined;
-  done: boolean;
-  exitCode?: number | undefined;
-  notes?: readonly string[];
-  output: string | undefined;
-}): ReactNode {
-  const lines = output === undefined || output === "" ? [] : output.split("\n");
-  if (lines.at(-1) === "") lines.pop();
+}: Terminal): ReactNode {
+  const lines = outputLines(output);
   const canCollapse = lines.length > COLLAPSED_LINES;
   const [expanded, setExpanded] = useState(false);
   const shown = canCollapse && !expanded ? lines.slice(0, COLLAPSED_LINES) : lines;
@@ -261,7 +300,7 @@ export function TerminalBlock({
       {command === undefined && !showExit ? null : (
         <div className="flex items-start justify-between gap-3 px-3 pt-2">
           <span className="min-w-0 break-words whitespace-pre-wrap">
-            {command === undefined ? null : `${cwd === undefined ? "" : `${cwd} `}$ ${command}`}
+            {command === undefined ? null : promptLine(command, cwd)}
           </span>
           {showExit ? (
             <span className={`shrink-0 ${failed ? dangerText : ""}`}>exit {exitCode}</span>

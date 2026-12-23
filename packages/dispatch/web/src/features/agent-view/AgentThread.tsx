@@ -1,7 +1,5 @@
 import {
   ComposerPrimitive,
-  type DataMessagePartComponent,
-  MessagePrimitive,
   type ThreadComposerRuntime,
   ThreadPrimitive,
   type Unstable_DirectiveFormatter,
@@ -37,8 +35,6 @@ import {
 } from "react";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
@@ -81,53 +77,26 @@ import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
-import { AgentName } from "../refs/AgentName";
-import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import type { PostDeletion } from "../refs/post-marks";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
-import {
-  AGENT_EVENT_PART,
-  AGENT_IMAGES_PART,
-  type AgentEventData,
-  type AgentStreamSubagentsFrame,
-  type AgentToolArtifact,
-  type CallChild,
-} from "./conversation";
-import {
-  DISPATCH_MESSAGE_PART,
-  type DispatchMessageData,
-  type KeyedMessage,
-  readDispatchMarks,
-  turnKey,
-  useTurnKey,
-} from "./dispatch-marks";
+import type { AgentStreamSubagentsFrame, AgentToolArtifact, CallChild } from "./conversation";
+import { type KeyedMessage, readDispatchMarks, turnKey, useTurnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
-import {
-  assistantFrame,
-  FullTurn,
-  HeldTurn,
-  MODEL_LINE,
-  PERSON_BUBBLE,
-  personFrame,
-  REPLY_SENDER,
-  TurnsDrawnFull,
-  turnsDrawn,
-  useTurnDrawnFull,
-} from "./held-turn";
+import { FullTurn, TurnsDrawnFull, turnsDrawn, useTurnDrawnFull } from "./full-turns";
+import { HeldTurn } from "./held-turn";
 import { useLiveAnnouncement } from "./live-announcements";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
 import { type AgentReads, AgentReadsContext } from "./parts/agent-reads";
-import { DELIVERED_CARD, EventMessage, SENDER_LINE } from "./parts/event-rows";
-import { ImagesPart } from "./parts/image";
-import { SHELL_OUTPUT_PART, ShellOutputPart } from "./parts/shell-output";
+import { EventMessage } from "./parts/event-rows";
+import { CorrectedParts } from "./parts/stored-message";
 import { SubagentPage, SubagentReadOnlyBar } from "./parts/task-transcript";
 import { RunsProvider, useContinuedTurn, useRunsStore } from "./parts/tool-group";
-import { MarkdownText, SessionTurnParts } from "./parts/turn-parts";
+import { SessionTurnParts } from "./parts/turn-parts";
 import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./ReferenceTriggers";
 import { NearTurns, ReadersLine, ReasoningColumn, ReasoningTurn } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
+import { AssistantFrame, PersonFrame, ReplyFrame, type TurnKind, turnKindOf } from "./turn-frames";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
 import { LIVE_SCROLL_FLOOR_ATTRIBUTE, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
@@ -139,84 +108,6 @@ import type { EarlierTurns, GapControl } from "./useAgentStream";
  */
 
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-/**
- * The marks the turn's stored Dispatch message carries once its author corrected it. Three
- * selectors, each returning a string or the stored row's own actor, for the `Object.is` reason
- * `AssistantMessage` gives: a rebuild of the transcript writes a new mark object, and reading
- * the mark itself would re-render every turn on every store update.
- */
-function useCorrection(): { deleted: PostDeletion | null; edited: string | undefined } {
-  const at = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.at);
-  const by = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).deleted?.by);
-  const edited = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).edited);
-  return { deleted: at === undefined ? null : { at, by: by ?? null }, edited };
-}
-
-/** The status a stored body draws with: Dispatch's copy of a message is whole. */
-const STORED = { type: "complete" } as const;
-
-/** A message Dispatch holds, drawn as it stored it (`DispatchMessageData`): the delivered event's
- *  sender line, where the message has a sender to name, which is the session's own reply through
- *  Dispatch or an author other than the viewer, with the marks its author's corrections left,
- *  then the stored body as Markdown, or the deleted line in its place. The body keeps its place
- *  whether a sender line stands above it or not, so a row keeps its drawn body as a read names
- *  its author or stops naming it. */
-const StoredMessagePart: DataMessagePartComponent<DispatchMessageData> = ({
-  data: { body, deleted, edited, sender },
-}) => (
-  <>
-    {sender === undefined ? null : (
-      <p className={SENDER_LINE} data-testid="agent-event-source">
-        {"reply" in sender ? (
-          REPLY_SENDER
-        ) : (
-          <>
-            <AgentName actor={sender.actor} inline />
-            {sender.issue === undefined ? null : ` · ${sender.issue}`}
-          </>
-        )}
-        <EditedMark at={edited} deleted={deleted ?? null} />
-      </p>
-    )}
-    {deleted === undefined ? (
-      <MarkdownText status={STORED} text={body} type="text" />
-    ) : (
-      <DeletedBody deleted={deleted} />
-    )}
-  </>
-);
-
-/** A module constant, as `EVENT_PARTS` is: a person's words, or the stored message, the output of
- *  their `!command` in the row that holds its line, and the images their message holds. */
-const PERSON_PARTS = {
-  data: {
-    by_name: {
-      [AGENT_IMAGES_PART]: ImagesPart,
-      [DISPATCH_MESSAGE_PART]: StoredMessagePart,
-      [SHELL_OUTPUT_PART]: ShellOutputPart,
-    },
-  },
-  Text: MarkdownText,
-};
-
-/** A row's parts, or the deleted line in their place once its author withdrew the Dispatch
- *  message behind it: what `PostBody` is for a surface that renders a body itself. A row that
- *  draws the stored message (`StoredMessagePart`) draws its deleted line there, under its
- *  sender. */
-function CorrectedParts(): ReactNode {
-  const { deleted } = useCorrection();
-  const stored = useAuiState((state) =>
-    state.message.content.some(
-      (part) => part.type === "data" && part.name === DISPATCH_MESSAGE_PART
-    )
-  );
-  return stored || deleted === null ? (
-    <MessagePrimitive.Parts components={PERSON_PARTS} />
-  ) : (
-    <DeletedBody deleted={deleted} />
-  );
-}
 
 const SendControls = createContext<SessionSends | null>(null);
 
@@ -255,27 +146,6 @@ function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNod
   );
 }
 
-/** Runtime events and Pi cards keep the wire's v1 user role for compatibility; what marks one is
- *  its `agent-event` data part (`toThreadMessages`), whose kind sets the row it draws as. One
- *  selector returning the kind's string, for the `Object.is` reason `AssistantMessage` gives. */
-function UserMessage(): ReactNode {
-  const turn = useTurnKey();
-  const event = useAuiState((state) => {
-    for (const part of state.message.content) {
-      if (part.type === "data" && part.name === AGENT_EVENT_PART) {
-        const data: AgentEventData = part.data;
-        return data.kind;
-      }
-    }
-    return undefined;
-  });
-  return event === undefined ? (
-    <PersonMessage turn={turn} />
-  ) : (
-    <EventMessage kind={event} turn={turn} />
-  );
-}
-
 function PersonMessage({ turn }: { turn: string }): ReactNode {
   // A message someone other than the viewer sent the session, stored or taken as its own turn
   // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
@@ -289,55 +159,40 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const heldSendRowKey = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).heldSendRowKey
   );
-  const held = heldSendRowKey !== undefined;
-  const testId = other ? "agent-message-other" : "agent-message-user";
+  const unsaved = heldSendRowKey !== undefined;
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
-  const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
   // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
-    <div
-      className={personFrame(other)}
-      data-agent-turn={other ? undefined : "user"}
-      data-dispatch-turn={dispatchTurn}
-      data-message-id={turn}
-      // A held row is not yet saved, whatever stored message it names (`browser-timings.ts`).
-      data-send-held={held ? "" : undefined}
-      data-testid={held ? "agent-send-held" : testId}
-      {...(held ? ROW_MARKER : {})}
+    <PersonFrame
+      after={heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
+      dispatchTurn={dispatchTurn}
+      other={other}
+      turn={turn}
+      unsaved={unsaved}
     >
-      <div className={other ? DELIVERED_CARD : `${PERSON_BUBBLE}${held ? " opacity-80" : ""}`}>
-        {held ? <PendingSendLabel /> : null}
-        <CorrectedParts />
-        {withdrawn}
-      </div>
-      {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
-    </div>
+      {unsaved ? <PendingSendLabel /> : null}
+      <CorrectedParts />
+      {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
+    </PersonFrame>
   );
 }
 
-function AssistantMessage(): ReactNode {
-  // Two selectors, not one combined object read: `useAuiState` compares a selector's return by
-  // `Object.is` and documents that returning a new object literal (as reading both marks into one
-  // object here would) re-renders on every store update rather than only when the selected slice
-  // changes (@assistant-ui/store's useAuiState.d.ts).
-  // A reply the session sent through Dispatch (AgentRuntimeThread marks it), not a streamed turn.
-  const fromDispatch = useAuiState(
-    (state) => readDispatchMarks(state.message.metadata.custom).dispatch === true
-  );
-  // The provider/model that produced this streamed turn (LEGION-548): absent for a reply sent
-  // through Dispatch, and for a turn whose publishing host reported none.
+function AssistantMessage({ turn }: { turn: string }): ReactNode {
+  // Selectors that each return a string or a boolean, not one combined object read: `useAuiState`
+  // compares a selector's return by `Object.is` and documents that returning a new object literal
+  // re-renders on every store update rather than only when the selected slice changes
+  // (@assistant-ui/store's useAuiState.d.ts).
+  // The provider/model that produced this streamed turn (LEGION-548): absent for a turn whose
+  // publishing host reported none.
   const model = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).model);
   // Whether the session is still writing this turn: assistant-ui's own message status, which
   // `toThreadMessages` sets to `running` while a message streams and to `complete` once a frame
-  // settles it. A third selector returning a boolean, for the `Object.is` reason above. A turn
-  // that calls a tool shows the call's own status in its header; this is the mark every other
-  // turn has, including one that writes nothing but prose.
+  // settles it. A turn that calls a tool shows the call's own status in its header; this is the
+  // mark every other turn has, including one that writes nothing but prose.
   const running = useAuiState((state) => state.message.status?.type === "running");
-  const turn = useTurnKey();
   // A turn whose parts all carry on a run of calls draws inside the run's block: no gap, model or
   // writing mark of its own, so a folded run stays one line (`thread-runs.ts`).
   const continued = useContinuedTurn(turn);
@@ -348,27 +203,8 @@ function AssistantMessage(): ReactNode {
     (state) => state.thread.messages.length - state.message.index <= FIRST_CARDS
   );
   const reasoningTurn = useMemo(() => ({ newest, running, turn }), [newest, running, turn]);
-  if (fromDispatch) {
-    return (
-      <div className="mt-4" data-message-id={turn} data-testid="agent-dispatch-reply">
-        <div className={DELIVERED_CARD}>
-          <CorrectedParts />
-        </div>
-      </div>
-    );
-  }
   return (
-    <div
-      className={assistantFrame(continued)}
-      data-agent-turn="assistant"
-      data-message-id={turn}
-      data-testid="agent-message-assistant"
-    >
-      {model === undefined || continued ? null : (
-        <p className={MODEL_LINE} data-testid="agent-message-model" title={model}>
-          <TruncatedText>{model}</TruncatedText>
-        </p>
-      )}
+    <AssistantFrame continued={continued} model={model} turn={turn}>
       {running && !continued ? (
         <p className={`mb-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-message-running">
           writing…
@@ -377,8 +213,26 @@ function AssistantMessage(): ReactNode {
       <ReasoningTurn.Provider value={reasoningTurn}>
         <SessionTurnParts />
       </ReasoningTurn.Provider>
-    </div>
+    </AssistantFrame>
   );
+}
+
+/** A turn of `kind` in its full form. */
+function FullForm({ kind, turn }: { kind: TurnKind; turn: string }): ReactNode {
+  switch (kind) {
+    case "person":
+      return <PersonMessage turn={turn} />;
+    case "reply":
+      return (
+        <ReplyFrame turn={turn}>
+          <CorrectedParts />
+        </ReplyFrame>
+      );
+    case "assistant":
+      return <AssistantMessage turn={turn} />;
+    default:
+      return <EventMessage kind={kind} turn={turn} />;
+  }
 }
 
 /** How far above and below the scroller's screen a turn near the reader may go before its
@@ -813,21 +667,20 @@ const GapLines = createContext<ReadonlyMap<string, GapControl> | undefined>(unde
 /** One turn of the thread, after its missing-turns line where it has one: in full, or in its held
  *  form until it comes near the reader (`HeldTurn`). */
 function ThreadTurn(): ReactNode {
-  const role = useAuiState((state) => state.message.role);
+  const kind = useAuiState((state) => turnKindOf(state.message));
   const turn = useTurnKey();
   const gap = useContext(GapLines)?.get(turn);
   const full = useTurnDrawnFull(turn);
-  if (role !== "user" && role !== "assistant") return null;
-  const Turn = role === "user" ? UserMessage : AssistantMessage;
+  if (kind === undefined) return null;
   return (
     <>
       {gap === undefined ? null : <MissingTurnsControl control={gap} />}
       {full ? (
         <FullTurn turn={turn}>
-          <Turn />
+          <FullForm kind={kind} turn={turn} />
         </FullTurn>
       ) : (
-        <HeldTurn turn={turn} />
+        <HeldTurn kind={kind} turn={turn} />
       )}
     </>
   );

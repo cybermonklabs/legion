@@ -745,6 +745,20 @@ function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
   };
 }
 
+/** A message's converted form (`toThreadMessages`), none where it draws no row, with what else
+ *  the conversion read: its calls' results, whether its turn has ended where it has calls, and
+ *  the `subagents` frame its calls' children were read from. */
+interface Converted {
+  readonly ended: boolean;
+  readonly message: StreamMessage | undefined;
+  readonly results: readonly (AgentStreamToolResult | undefined)[];
+  readonly slot: readonly AgentStreamSubagent[] | undefined;
+}
+
+/** Each message's last conversion, by the frame's message object: a conversation change keeps
+ *  the object of every message it does not change. */
+const CONVERTED = new WeakMap<AgentStreamMessage, Converted>();
+
 /**
  * The conversation as assistant-ui renders it: a tool call carries what its renderers read in its
  * `artifact` (`AgentToolArtifact`), a runtime event or an Envoy card is one `agent-event` data
@@ -757,6 +771,9 @@ function imagesPart(message: AgentStreamMessage): ThreadPart | undefined {
  * composer goes with the transcript. `isRenderableFrame` already drops such a frame; this is the
  * second guard, because a part type a future publisher adds would otherwise reach the library
  * through a frame this build did not know to refuse.
+ *
+ * A message the conversation keeps, whose calls' results, turn and subagents are as they were,
+ * keeps its converted object, so assistant-ui keeps its message and does not draw its turn again.
  */
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results" | "turn"> & {
@@ -767,6 +784,20 @@ export function toThreadMessages(
   const later = laterTurns(state.messages);
   const slot = state.subagents?.subagents;
   return state.messages.flatMap<StreamMessage>((message, index) => {
+    const results = message.parts.flatMap((part) =>
+      part.type === "tool-call" ? [state.results[part.toolCallId]] : []
+    );
+    const ended = results.length > 0 && (noTurnRuns || later[index] === true);
+    const kept = CONVERTED.get(message);
+    if (
+      kept !== undefined &&
+      kept.ended === ended &&
+      (results.length === 0 || kept.slot === slot) &&
+      kept.results.length === results.length &&
+      kept.results.every((result, at) => result === results[at])
+    ) {
+      return kept.message ?? [];
+    }
     const images = imagesPart(message);
     // A settled reply with no part, picture or model would draw an empty row where the runtime's
     // own terminal draws none: a publisher settles a reply that failed or stopped before it wrote
@@ -778,9 +809,10 @@ export function toThreadMessages(
       images === undefined &&
       message.model === undefined
     ) {
+      CONVERTED.set(message, { ended, message: undefined, results, slot });
       return [];
     }
-    return {
+    const converted: StreamMessage = {
       content: [
         ...(eventParts(message) ??
           message.parts.flatMap<ThreadPart>((part) => {
@@ -799,7 +831,7 @@ export function toThreadMessages(
                 artifact: toolArtifact(
                   part,
                   result,
-                  noTurnRuns || later[index] === true,
+                  ended,
                   message.streaming === true,
                   callChildren(part.toolCallId, result, slot)
                 ),
@@ -830,6 +862,8 @@ export function toThreadMessages(
         ? { metadata: dispatchMetadata({ model: message.model }) }
         : {}),
     };
+    CONVERTED.set(message, { ended, message: converted, results, slot });
+    return converted;
   });
 }
 

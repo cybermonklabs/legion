@@ -2,12 +2,19 @@ import type { ToolCallMessagePartProps } from "@assistant-ui/react";
 import type { AgentStreamQuestion, AgentStreamToolKind } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
 
+import { textMutedOnCanvas } from "../../../theme/classes";
 import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
 import { callQuestions, type QuestionForm } from "../native-question";
-import { askedTasks, callMember } from "../thread-runs";
-import { PlanRow, planRowWords, SubagentCall } from "./activity-rows";
+import { callMember } from "../thread-runs";
+import {
+  PlanRow,
+  planRowWords,
+  SubagentCall,
+  subagentCallWords,
+  subagentRows,
+} from "./activity-rows";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
 import { TerminalBlock } from "./terminal-block";
@@ -48,21 +55,58 @@ function callTitle(artifact: AgentToolArtifact, toolName: string): string | unde
   return artifact.kind === undefined ? artifact.title : (artifact.title ?? toolName);
 }
 
-/** A call's row in one line of words, as the row names the call: a to-do update's change, the
- *  subagents a call started or asked for, else its header's label and title. */
-export function callWords(toolName: string, raw: unknown): string {
+/** What `ToolCall` draws a call as: the question it puts, its kind's own row, or the generic
+ *  call, which a subagent call with no row to draw is too. */
+type CallChoice = "edit" | "execute" | "fallback" | "plan" | "question" | "subagent";
+
+function callChoice(artifact: AgentToolArtifact): CallChoice {
+  if (artifact.question !== undefined) return "question";
+  switch (artifact.kind) {
+    case "edit":
+    case "execute":
+    case "plan":
+      return artifact.kind;
+    case "subagent": {
+      const { listed, omitted } = subagentRows(artifact);
+      return listed.length + omitted === 0 ? "fallback" : "subagent";
+    }
+    default:
+      return "fallback";
+  }
+}
+
+/** The class a held call's line stands in (`HeldToolPart`), and the px it takes down the turn
+ *  besides its line. */
+export const HELD_CALL_LINE = { className: "my-1", down: 8 } as const;
+
+/** A call in its held form: one muted line, cut to the line, of the words its row shows but its
+ *  status, at the indent its row's words stand at - a to-do or subagent row's after its kind's
+ *  glyph, a call box's inside its border too - in its run's box where it is a member of one. */
+export function HeldToolPart({
+  artifact: raw,
+  toolCallId,
+  toolName,
+}: Pick<ToolCallMessagePartProps, "artifact" | "toolCallId" | "toolName">): ReactNode {
   const artifact = artifactOf(raw);
-  if (artifact.kind === "plan") return `${KIND_WORDS.plan} · ${planRowWords(artifact)}`;
+  const choice = callChoice(artifact);
   const label = callLabel(artifact, toolName);
-  const started =
-    artifact.kind === "subagent"
-      ? [...(artifact.children ?? []), ...(askedTasks(artifact)?.tasks ?? [])]
-      : [];
-  const title =
-    started.length > 0
-      ? started.map((child) => child.title).join(" · ")
-      : callTitle(artifact, toolName);
-  return title === undefined || title === "" ? label : `${label} · ${title}`;
+  const title = callTitle(artifact, toolName);
+  const words =
+    choice === "plan"
+      ? `${label} · ${planRowWords(artifact)}`
+      : choice === "subagent"
+        ? subagentCallWords(toolName, artifact)
+        : title === undefined || title === ""
+          ? label
+          : `${label} · ${title}`;
+  const indent = choice === "plan" || choice === "subagent" ? "pl-6" : "pl-9";
+  return (
+    <RunMemberBox member={callMember(toolCallId)}>
+      <p className={`${HELD_CALL_LINE.className} ${indent} truncate text-xs ${textMutedOnCanvas}`}>
+        {words}
+      </p>
+    </RunMemberBox>
+  );
 }
 
 function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
@@ -210,10 +254,9 @@ function ToolCall({
   const artifact = artifactOf(raw);
   const call: CallProps = { argsText, artifact, title: callTitle(artifact, toolName), toolCallId };
   const label = callLabel(artifact, toolName);
-  if (artifact.question !== undefined) {
-    return <QuestionCall call={call} label={label} />;
-  }
-  switch (artifact.kind) {
+  switch (callChoice(artifact)) {
+    case "question":
+      return <QuestionCall call={call} label={label} />;
     case "execute":
       return <ToolFallback {...call} body={<ExecuteBody artifact={artifact} />} label={label} />;
     case "edit":
@@ -221,14 +264,8 @@ function ToolCall({
     case "plan":
       return <PlanRow argsText={argsText} artifact={artifact} toolCallId={toolCallId} />;
     case "subagent":
-      return (
-        <SubagentCall
-          call={{ argsText, artifact, toolCallId }}
-          fallback={<ToolFallback {...call} label={label} />}
-          toolName={toolName}
-        />
-      );
-    default:
+      return <SubagentCall call={{ argsText, artifact, toolCallId }} toolName={toolName} />;
+    case "fallback":
       return <ToolFallback {...call} label={label} />;
   }
 }

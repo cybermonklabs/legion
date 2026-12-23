@@ -1212,6 +1212,55 @@ test("a change of the thread's width holds the paragraph where the last hold lef
   }
 });
 
+test("a correction keeps the block the reader was reading though another block grows over the reading line, and a change of the thread's width holds the block they were reading", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    // The first paragraph grows 60 px at the same width: `c`'s top is held, the second paragraph
+    // moves down to 110 px under the top edge, and the first now stands under the reading line.
+    first.setAttribute("data-height", "140");
+    live.layout({});
+    live.resize();
+    expect(live.position()).toBe(230);
+    expect(topOf(live, second)).toBe(110);
+
+    // The first paragraph rewraps 40 px shorter in a wider thread. Holding it, as the block under
+    // the reading line after the correction, would leave the second 40 px higher.
+    widen(live, 150, new Map([[first, 100]]));
+    expect(live.position()).toBe(190);
+    expect(topOf(live, second)).toBe(110);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a correction after the block the reader was reading left the page takes the block at the reading line afresh, and a change of the thread's width holds that block", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const [first, second] = blocksIn(live, "c", [80, 80, 80]);
+    await settle();
+    live.scroll({ scrollTop: 230 });
+
+    // The second paragraph is drawn again as a new element of its height, as a turn that swaps to
+    // its full form is.
+    const redrawn = document.createElement("p");
+    redrawn.setAttribute("data-height", "80");
+    second.replaceWith(redrawn);
+    await settle();
+
+    widen(live, 150, new Map([[first, 50]]));
+    expect(live.position()).toBe(200);
+    expect(topOf(live, redrawn)).toBe(50);
+  } finally {
+    live.stop();
+  }
+});
+
 test("the reader's next scroll ends a width hold: growth above their line after it moves the line with their turn's top kept", async () => {
   const live = startHarness([...SIX]);
 

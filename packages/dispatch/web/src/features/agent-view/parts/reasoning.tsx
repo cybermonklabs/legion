@@ -38,7 +38,43 @@ import { type ReactNode, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
 import { textMutedOnCanvas } from "../../../theme/classes";
+import { borderDefault } from "../../../theme/shell-classes";
+import { heldWords } from "../held-text";
 import { ReasoningBody } from "../reasoning-body";
+import type { Inset } from "../turn-frames";
+
+/** A reasoning part's frame and the px it takes down the turn: the words' size and muted ink,
+ *  set on it so a held block and a formatted body, each a `.dispatch-markdown` that inherits its
+ *  size, line height and ink, draw alike. */
+export const REASONING_ROOT = { className: `my-1 text-xs ${textMutedOnCanvas}`, down: 8 } as const;
+
+/** The bar a held turn's reasoning stands beside, and how much narrower it makes the words. */
+export const REASONING_BAR: Inset = {
+  across: 2 + 12,
+  className: `border-l-2 pl-3 ${borderDefault}`,
+  down: 0,
+};
+
+/** What a part's toggle reads where the view did not watch it stream. */
+const REASONING_LABEL = "Reasoning";
+
+/** A reasoning part in its turn's held form (`HeldTurn`): what its toggle reads, and its words
+ *  without their Markdown marks (`heldWords`) muted beside a bar, the block saying it is held
+ *  and its formatting owed. */
+export function heldReasoning(text: string, key: number): ReactNode {
+  return (
+    <div className={REASONING_ROOT.className} key={key}>
+      <p className="font-medium">{REASONING_LABEL}</p>
+      <div
+        className={`${REASONING_BAR.className} whitespace-pre-wrap [overflow-wrap:anywhere]`}
+        data-markdown-held="true"
+        data-markdown-pending="true"
+      >
+        {heldWords(text)}
+      </div>
+    </div>
+  );
+}
 
 /**
  * One reasoning part: `streaming` while the session writes it, `seconds` how long the view
@@ -59,10 +95,8 @@ export function ReasoningRoot({
   const [open, setOpen] = useState(defaultOpen);
   const contentId = useId();
   return (
-    // The words' size and muted ink, set here so a held block and a formatted body, each a
-    // `.dispatch-markdown` that inherits its size, line height and ink, draw alike.
     <div
-      className={`my-1 text-xs ${textMutedOnCanvas}`}
+      className={REASONING_ROOT.className}
       data-slot="reasoning-root"
       data-testid="agent-reasoning"
     >
@@ -70,7 +104,11 @@ export function ReasoningRoot({
         controls={contentId}
         expanded={open}
         label={
-          streaming ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
+          streaming
+            ? "Thinking…"
+            : seconds === undefined
+              ? REASONING_LABEL
+              : `Thought for ${seconds} s`
         }
         onToggle={() => setOpen((was) => !was)}
         testId="agent-reasoning-toggle"

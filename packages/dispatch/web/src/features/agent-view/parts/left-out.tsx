@@ -20,7 +20,12 @@ export function LeftOut({
   const Line = as;
   return (
     <Line className={`${className} text-xs ${textMutedOnCanvas}`.trim()}>
-      {count} more {count === 1 ? item[0] : item[1]} left out
+      {leftOutWords(count, item)}
     </Line>
   );
+}
+
+/** What a capped list says of the `count` items its publisher left out. */
+export function leftOutWords(count: number, item: readonly [one: string, many: string]): string {
+  return `${count} more ${count === 1 ? item[0] : item[1]} left out`;
 }

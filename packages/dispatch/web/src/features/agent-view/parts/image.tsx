@@ -181,7 +181,6 @@ function ShownImage({
 }): ReactNode {
   const bytes = useQuery({
     queryFn: ({ signal }) => readAgentStreamImage(sessionId, image.cursor, type, signal),
-    // A turn the thread's window stops drawing draws its image again from here when it comes back.
     queryKey: ["agent-stream-image", sessionId, image.cursor],
     retry: false,
     staleTime: Number.POSITIVE_INFINITY,

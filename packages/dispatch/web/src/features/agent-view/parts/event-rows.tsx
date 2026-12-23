@@ -6,8 +6,6 @@ import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import {
   borderDefault,
-  card,
-  textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
@@ -21,9 +19,9 @@ import {
   type AgentEventKind,
 } from "../conversation";
 import { TurnHoldsTheLine } from "../reasoning-body";
-import { turnMember } from "../thread-runs";
+import { EventFrame } from "../turn-frames";
 import { ImagesPart } from "./image";
-import { RunMemberBox, useContinuedTurn } from "./tool-group";
+import { useContinuedTurn } from "./tool-group";
 
 const EVENT_PREVIEW_CHARS = 480;
 const EVENT_PREVIEW_LINES = 6;
@@ -37,6 +35,22 @@ function eventPreviewEnd(body: string): number {
     if (lines > EVENT_PREVIEW_LINES) return offset;
   }
   return end > 0 && (body.codePointAt(end - 1) ?? 0) > 0xffff ? end - 1 : end;
+}
+
+/** The words an event row shows of its event before a press opens it, apart from its sender's: a
+ *  delivered message's body cut to its preview, a notice's first line, and none of a compaction,
+ *  whose divider names only its sender. */
+export function eventWords({ body, kind }: AgentEventData): string {
+  switch (kind) {
+    case "compaction":
+      return "";
+    case "notice":
+      return body.split("\n").find((line) => line.trim() !== "") ?? "";
+    default: {
+      const end = eventPreviewEnd(body);
+      return end < body.length ? `${body.slice(0, end)}…` : body;
+    }
+  }
 }
 
 /** An event's words as the stream wrote them: the literal host draws their characters, never
@@ -60,11 +74,11 @@ export const SENDER_LINE = `mb-1 text-xs font-semibold whitespace-pre-wrap [over
 
 /** A message delivered to the agent (`AgentEventData`): its sender, and its body, which folds to
  *  a preview past `EVENT_PREVIEW_LINES` lines or `EVENT_PREVIEW_CHARS` characters, in a card. */
-function FoldedEvent({ data: { body, code, source } }: { data: AgentEventData }): ReactNode {
+function FoldedEvent({ data }: { data: AgentEventData }): ReactNode {
+  const { body, code, source } = data;
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
-  const previewEnd = eventPreviewEnd(body);
-  const foldable = previewEnd < body.length;
+  const foldable = eventPreviewEnd(body) < body.length;
   const EventBodyTag = code ? "pre" : "div";
   return (
     <>
@@ -78,10 +92,7 @@ function FoldedEvent({ data: { body, code, source } }: { data: AgentEventData })
             data-testid="agent-event-body"
             id={bodyId}
           >
-            <EventWords
-              cut={foldable && !expanded}
-              markdown={foldable && !expanded ? `${body.slice(0, previewEnd)}…` : body}
-            />
+            <EventWords cut={foldable && !expanded} markdown={expanded ? body : eventWords(data)} />
           </EventBodyTag>
         )}
       </ReferenceHostIs>
@@ -101,10 +112,11 @@ function FoldedEvent({ data: { body, code, source } }: { data: AgentEventData })
 
 /** A runtime notice (`AgentEventData`): one muted line that names what sent it, with the first
  *  line of its words cut to the line, and its exact words one press away. */
-function NoticeLine({ data: { body, source } }: { data: AgentEventData }): ReactNode {
+function NoticeLine({ data }: { data: AgentEventData }): ReactNode {
+  const { body, source } = data;
   const [expanded, setExpanded] = useState(false);
   const bodyId = useId();
-  const first = body.split("\n").find((line) => line.trim() !== "") ?? "";
+  const first = eventWords(data);
   return (
     <ReferenceHostIs host="diff">
       <div className="flex min-w-0 items-center gap-2">
@@ -203,32 +215,12 @@ const EVENT_PARTS = {
   data: { by_name: { [AGENT_EVENT_PART]: EventPart, [AGENT_IMAGES_PART]: ImagesPart } },
 };
 
-/** The card a message delivered to the agent is drawn in: an Envoy card's event row, and a row
- *  Dispatch's stored message draws under its sender, which keeps its own gap above. */
-export const DELIVERED_CARD = `min-w-0 rounded-lg border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`;
-
-/** Each kind of event row's frame: a delivered message is a card, a notice a muted line, and a
- *  compaction's divider draws its own rule. */
-export const EVENT_ROW: Readonly<Record<AgentEventKind, string>> = {
-  compaction: "mt-4 min-w-0",
-  delivered: `mt-4 ${DELIVERED_CARD}`,
-  notice: `mt-2 min-w-0 text-xs ${textMutedOnCanvas}`,
-};
-
 /** An event row. A notice that a run of subagent calls holds (`thread-runs.ts`) draws in the
  *  run's box, with no gap of its own above it. */
 export function EventMessage({ kind, turn }: { kind: AgentEventKind; turn: string }): ReactNode {
-  const inRun = useContinuedTurn(turn);
   return (
-    <div
-      className={inRun ? `min-w-0 text-xs ${textMutedOnCanvas}` : EVENT_ROW[kind]}
-      data-event-kind={kind}
-      data-message-id={turn}
-      data-testid="agent-message-event"
-    >
-      <RunMemberBox member={turnMember(turn)}>
-        <MessagePrimitive.Parts components={EVENT_PARTS} />
-      </RunMemberBox>
-    </div>
+    <EventFrame continued={useContinuedTurn(turn)} kind={kind} turn={turn}>
+      <MessagePrimitive.Parts components={EVENT_PARTS} />
+    </EventFrame>
   );
 }

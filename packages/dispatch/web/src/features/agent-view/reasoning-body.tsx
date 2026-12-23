@@ -2,10 +2,10 @@ import {
   type CSSProperties,
   createContext,
   type ReactNode,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
@@ -29,13 +29,59 @@ export const NearTurns = createContext<NearCards>({
   watches: false,
 });
 
-/** Holds the reader's line while parts near them change height (`useLiveFollow`'s `holdLine`);
- *  null outside a thread, which holds no place. */
-export const ReadersLine = createContext<(() => () => void) | null>(null);
+/** Holds the reader's line while parts near them change height (`useLiveFollow`'s `holdLine`),
+ *  the block at the reading line for a turn's swap from its held form (`"swap"`); null outside a
+ *  thread, which holds no place. */
+export const ReadersLine = createContext<((kind?: "swap") => () => void) | null>(null);
 
-/** Whether the turn a body is drawn in swaps from its held form under a hold on the reader's
- *  line (`HeldTurn`), until its bodies have formatted: a body that formats meanwhile keeps no
- *  place of its own (`keepsPlace`). */
+/** Lets a hold on the reader's line go after the paint's own mutations, which the follow hook
+ *  answers in a microtask of its own. */
+export function letTheLineGo(release: () => void): void {
+  queueMicrotask(release);
+}
+
+/** A hold on the reader's line, which a part or a turn takes as it comes near and lets go once
+ *  what it drew has formatted (`ReadersLine`). */
+export interface LineHold {
+  /** Takes a hold where none is out and the view holds the reader's line; whether it took one. */
+  readonly take: () => boolean;
+  /** Lets the hold go (`letTheLineGo`). */
+  readonly letGo: () => void;
+  /** The hold's release, handed to whatever keeps the hold from here, the holder's no more. */
+  readonly handOver: () => (() => void) | undefined;
+}
+
+/** The hold on the reader's line of a part, or of a turn that swaps from its held form (`kind`),
+ *  which goes with its holder as the holder leaves the page. */
+export function useLineHold(kind?: "swap"): LineHold {
+  const holdLine = useContext(ReadersLine);
+  const holding = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => holding.current?.(), []);
+  return useMemo(
+    () => ({
+      handOver: () => {
+        const release = holding.current;
+        holding.current = undefined;
+        return release;
+      },
+      letGo: () => {
+        const release = holding.current;
+        holding.current = undefined;
+        if (release !== undefined) letTheLineGo(release);
+      },
+      take: () => {
+        if (holding.current !== undefined || holdLine === null) return false;
+        holding.current = holdLine(kind);
+        return true;
+      },
+    }),
+    [holdLine, kind]
+  );
+}
+
+/** Whether the turn a body is drawn in swapped from its held form under a hold on the reader's
+ *  line it keeps until its bodies have formatted (`FullTurn`): a body that formats meanwhile keeps
+ *  no place of its own (`keepsPlace`). */
 export const TurnHoldsTheLine = createContext(false);
 
 /** What a reasoning part reads of the turn it is drawn in, which the turn already holds: the key
@@ -123,7 +169,7 @@ interface DrawnBody {
 
 /** Whether `element` holds the keyboard's focus or an end of the document's selection: a body the
  *  reader is in, which a swap would take the focus out of or cut the selection of. */
-function holdsTheReader(element: Element): boolean {
+export function holdsTheReader(element: Element): boolean {
   if (element.contains(document.activeElement)) return true;
   const selection = document.getSelection();
   return (
@@ -170,10 +216,9 @@ export function ReasoningBody({
 }): ReactNode {
   const { newest, running, turn } = useContext(ReasoningTurn);
   const turns = useContext(NearTurns);
-  const holdLine = useContext(ReadersLine);
   const turnHoldsTheLine = useContext(TurnHoldsTheLine);
   const width = useContext(ColumnWidth);
-  const holding = useRef<(() => void) | undefined>(undefined);
+  const hold = useLineHold();
   const block = useRef<HTMLDivElement>(null);
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
@@ -184,20 +229,12 @@ export function ReasoningBody({
   const drawnHeld = useRef(false);
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
-  const letGo = useCallback(() => {
-    const release = holding.current;
-    holding.current = undefined;
-    // After the paint's own mutations, which the follow hook answers in a microtask of its own.
-    if (release !== undefined) queueMicrotask(release);
-  }, []);
   const near = useCardNear(
     turns,
     turn,
     newest,
     () => {
-      if (holding.current !== undefined || holdLine === null || !drawnHeld.current) return;
-      holding.current = holdLine();
-      setLineHeld(true);
+      if (drawnHeld.current && hold.take()) setLineHeld(true);
     },
     () => {
       // Read where the browser has just laid the page out, so the read lays out nothing.
@@ -206,10 +243,9 @@ export function ReasoningBody({
         setDrawn({ height: element.getBoundingClientRect().height, text: markdown, width });
         if (holdsTheReader(element)) setReaderIn(true);
       }
-      letGo();
+      hold.letGo();
     }
   );
-  useLayoutEffect(() => () => holding.current?.(), []);
   useEffect(() => {
     if (!readerIn) return;
     // A focus move fires `focusout` before the focus lands and a selection is read once it is
@@ -275,8 +311,8 @@ export function ReasoningBody({
         elementTiming={elementTiming}
         keepsPlace={!lineHeld && !turnHoldsTheLine}
         markdown={markdown}
-        onRendered={letGo}
-        onPaintFailed={letGo}
+        onRendered={hold.letGo}
+        onPaintFailed={hold.letGo}
         preservePaintedNodes
         resolveReferences={!running}
         softBreaks="line"

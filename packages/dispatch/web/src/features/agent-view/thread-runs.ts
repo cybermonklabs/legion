@@ -1,8 +1,4 @@
-import type {
-  AgentStreamSubagentState,
-  AgentStreamToolCallView,
-  AgentStreamToolStatus,
-} from "@legion/contracts";
+import type { AgentStreamSubagentState, AgentStreamToolStatus } from "@legion/contracts";
 
 import { AGENT_EVENT_PART, type AgentEventData, type AgentToolArtifact } from "./conversation";
 import { type KeyedMessage, messageKey } from "./dispatch-marks";
@@ -94,20 +90,6 @@ interface OpenRun {
 }
 
 type Part = Exclude<KeyedMessage["content"], string>[number];
-
-type SubagentView = Extract<AgentStreamToolCallView, { kind: "subagent" }>;
-
-/** The tasks a subagent call asked for, while it names no child and can still start them: a call
- *  that failed or ended incomplete starts none of them. */
-export function askedTasks(artifact: AgentToolArtifact): SubagentView | undefined {
-  return artifact.children === undefined &&
-    artifact.childrenOmitted === undefined &&
-    artifact.view?.kind === "subagent" &&
-    artifact.status !== "failed" &&
-    artifact.status !== "incomplete"
-    ? artifact.view
-    : undefined;
-}
 
 /** How many subagents a call started: the children it names and those it left out. A call that
  *  asks for tasks names no child until one starts, and one that waits on, messages or resumes a

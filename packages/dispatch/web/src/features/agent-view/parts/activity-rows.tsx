@@ -1,4 +1,4 @@
-import type { AgentStreamPlanChange } from "@legion/contracts";
+import type { AgentStreamPlanChange, AgentStreamToolCallView } from "@legion/contracts";
 import { type ReactNode, useContext, useId, useState } from "react";
 
 import { DisclosureToggle } from "../../../components/DisclosureToggle";
@@ -7,10 +7,9 @@ import { textMutedOnCanvas } from "../../../theme/classes";
 import { dangerText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
 import type { AgentToolArtifact, CallChild } from "../conversation";
 import { progressWords } from "../plan-subagents";
-import { askedTasks } from "../thread-runs";
 import { AgentReadsContext } from "./agent-reads";
 import { KindIcon } from "./kind-icon";
-import { LeftOut } from "./left-out";
+import { LeftOut, leftOutWords } from "./left-out";
 import { PLAN_STATUS_WORDS, TOOL_STATUS_WORDS } from "./status-words";
 import { SubagentState } from "./subagent-state";
 import { ToolFallbackOpened } from "./tool-fallback";
@@ -237,36 +236,77 @@ function SubagentRow({ after, child }: { after?: ReactNode; child: CallChild }):
   );
 }
 
+type SubagentView = Extract<AgentStreamToolCallView, { kind: "subagent" }>;
+
+/** The tasks a subagent call asked for, while it names no child and can still start them: a call
+ *  that failed or ended incomplete starts none of them. */
+function askedTasks(artifact: AgentToolArtifact): SubagentView | undefined {
+  return artifact.children === undefined &&
+    artifact.childrenOmitted === undefined &&
+    artifact.view?.kind === "subagent" &&
+    artifact.status !== "failed" &&
+    artifact.status !== "incomplete"
+    ? artifact.view
+    : undefined;
+}
+
+/** The rows a call that starts subagents draws: the children it started, or the tasks it asked
+ *  for while no child of it is known (`asked`), each keyed, and how many of them its publisher
+ *  left out. */
+export interface SubagentRows {
+  readonly asked: boolean;
+  readonly listed: readonly (readonly [key: string, each: CallChild | AskedTask])[];
+  readonly omitted: number;
+}
+
+export function subagentRows(artifact: AgentToolArtifact): SubagentRows {
+  const asked = askedTasks(artifact);
+  return {
+    asked: asked !== undefined,
+    listed: [
+      ...(artifact.children ?? []).map((child): [string, CallChild] => [child.id, child]),
+      ...keyedByWords(asked?.tasks ?? [], (task) => task.title),
+    ],
+    omitted: artifact.childrenOmitted ?? asked?.omitted ?? 0,
+  };
+}
+
+/** What one items `SubagentRows` counts are called. */
+function rowItem(asked: boolean): readonly [one: string, many: string] {
+  return asked ? ["task", "tasks"] : ["subagent", "subagents"];
+}
+
+/** A subagent call's rows in one line of the words `SubagentCall` draws, but for each row's state:
+ *  one row's own words, else the call's line, each row's naming and what its publisher left
+ *  out. */
+export function subagentCallWords(toolName: string, artifact: AgentToolArtifact): string {
+  const { asked, listed, omitted } = subagentRows(artifact);
+  const named = listed.map(([, each]) =>
+    each.agent === undefined ? each.title : `${each.title} ${each.agent}`
+  );
+  if (listed.length === 1 && omitted === 0) return `Subagent ${named.join("")}`;
+  const count = listed.length + omitted;
+  return [
+    `${toolName} · ${asked ? "asks for" : "started"} ${count} ${count === 1 ? "subagent" : "subagents"}`,
+    ...named,
+    ...(omitted === 0 ? [] : [leftOutWords(omitted, rowItem(asked))]),
+  ].join(" · ");
+}
+
 /**
- * A call that starts subagents, drawn as their rows rather than as a card. A call that started
- * one is that subagent's row, the call's result folded under its own `result` control at the
- * row's end. A call that started several has a row of its own above its children's rows,
- * "task · started 2 subagents", with the result folded under it, so one call's result shows once.
- * While no child of it is known, its rows are the tasks it asked for, with no state, unless it
- * failed or ended incomplete, since none of them will start. A call with none to draw is the
- * generic call (`fallback`).
+ * A call that starts subagents, drawn as their rows rather than as a card (`subagentRows`), which
+ * a call with none to draw is not (`ToolCall`). A call that started one is that subagent's row,
+ * the call's result folded under its own `result` control at the row's end. A call that started
+ * several has a row of its own above its children's rows, "task · started 2 subagents", with the
+ * result folded under it, so one call's result shows once. While no child of it is known, its
+ * rows are the tasks it asked for, with no state, unless it failed or ended incomplete, since
+ * none of them will start.
  */
-export function SubagentCall({
-  call,
-  fallback,
-  toolName,
-}: {
-  call: CallProps;
-  fallback: ReactNode;
-  toolName: string;
-}): ReactNode {
+export function SubagentCall({ call, toolName }: { call: CallProps; toolName: string }): ReactNode {
   const { artifact, toolCallId } = call;
   const fold = useResultFold(call);
-  const asked = askedTasks(artifact);
-  const children = artifact.children ?? [];
-  const tasks = asked?.tasks ?? [];
-  const omitted = artifact.childrenOmitted ?? asked?.omitted ?? 0;
-  const rows = children.length + tasks.length;
-  if (rows + omitted === 0) return fallback;
-  const listed: [key: string, each: CallChild | AskedTask][] = [
-    ...children.map((child): [string, CallChild] => [child.id, child]),
-    ...keyedByWords(tasks, (task) => task.title),
-  ];
+  const { asked, listed, omitted } = subagentRows(artifact);
+  const rows = listed.length;
   const row = (after: ReactNode) => (key: string, each: CallChild | AskedTask) =>
     "id" in each ? (
       <SubagentRow after={after} child={each} key={key} />
@@ -300,9 +340,8 @@ export function SubagentCall({
       >
         <KindIcon kind="subagent" />
         <span className="min-w-0">
-          <span className="font-semibold">{toolName}</span> ·{" "}
-          {asked === undefined ? "started" : "asks for"} {count}{" "}
-          {count === 1 ? "subagent" : "subagents"}
+          <span className="font-semibold">{toolName}</span> · {asked ? "asks for" : "started"}{" "}
+          {count} {count === 1 ? "subagent" : "subagents"}
         </span>{" "}
         {artifact.status === "failed" ? (
           <>
@@ -314,10 +353,7 @@ export function SubagentCall({
       {fold.opened}
       <div className="flex flex-col pl-6">
         {listed.map((entry) => row(undefined)(...entry))}
-        <LeftOut
-          count={omitted}
-          item={asked === undefined ? ["subagent", "subagents"] : ["task", "tasks"]}
-        />
+        <LeftOut count={omitted} item={rowItem(asked)} />
       </div>
     </CallRowRoot>
   );

@@ -775,16 +775,19 @@ test("a window resize that takes the live view across 768 px keeps the reasoning
 });
 
 // The band holds a reasoning part far from the reader as a block of fixed height
-// (`data-markdown-held`). A jump puts one at the reading line, and the band's reports are held
-// from before the jump, as in the frames before it reports, so the part is still held as the
-// pane closes and opens: the long turn above it draws shorter in the wider column, its own
-// held block takes the height of the wider column's estimate, and it stays held, at its place,
-// and back at its first height once the pane is open again.
+// (`data-markdown-held`). A turn far from the live end opens in its held form, so the row first
+// brings the turn on screen, where it is drawn in full and stays full, and goes back to the live
+// end, where the band holds its part again at its drawn height. A jump puts the part at the
+// reading line, and the band's reports are held from before the jump, as in the frames before it
+// reports, so the part is still held as the pane closes and opens: the long turn above it draws
+// shorter in the wider column, its own held block takes the height of the wider column's
+// estimate, and it stays held, at its place, and back at its first height once the pane is open
+// again.
 // @webkit: the engine's layout of a width change and the frames its resize observations and
 // scroll events arrive in, which decide whether the view's hold runs before the reader's line
 // has moved.
-// SLOW(>=2s): a live view opened on a replay of thirty long exchanges, then two presses, each
-// read until the thread stands still.
+// SLOW(>=2s): a live view opened on a replay of thirty long exchanges, a jump to a turn and back
+// to the live end, then two presses, each read until the thread stands still.
 test("closing and opening the activity pane keeps a held reasoning part at the reading line held, and where it stood @webkit", async ({
   browser,
 }) => {
@@ -805,10 +808,21 @@ test("closing and opening the activity pane keeps a held reasoning part at the r
   try {
     await openBesidePane(page, HELD_ID, exchanges[29].answer);
     const name = { text: reasoningOfTurn(5)[0], turn: exchanges[5].answer };
+    const thread = frontLiveView(page).getByTestId("agent-thread");
+    const turn = thread.locator(`[data-message-id="${name.turn}"]`);
+    await turn.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expect(turn, "the turn on screen is drawn in full").not.toHaveAttribute("data-turn-held");
+    await expect(turn.locator("[data-markdown-pending]")).toHaveCount(0);
+    await thread.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
     await expect(
-      frontLiveView(page).locator(`[data-message-id="${name.turn}"] [data-markdown-held]`),
+      turn.locator("[data-markdown-held]"),
       "the band holds the part far above the live end"
     ).toHaveCount(1);
+    await expect(turn, "the turn stays full far from the reader").not.toHaveAttribute(
+      "data-turn-held"
+    );
     await page.evaluate(() => {
       (window as Window & { __bandHeld?: boolean }).__bandHeld = true;
     });

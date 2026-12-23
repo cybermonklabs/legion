@@ -29,6 +29,7 @@ import {
   setAgentStreamResponder,
 } from "./api";
 import { nextFrames } from "./frames";
+import { bringNear, expectSettledNear } from "./held-turns";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { agentRowId, newestDeliveryOf, seedAgentThread } from "./inbox-threads";
 import { expectConsecutiveLinksClear, expectUncovered } from "./layout";
@@ -369,6 +370,39 @@ function topmostTurn(page: Page): Promise<{ id: string; top: number }> {
     }
     throw new Error("no turn in view");
   }, FRONT_LIVE_VIEW);
+}
+
+/** The turn of the reader's line, under the middle of the thread's screen (the turn below, where
+ *  the middle falls between two), with its top edge relative to the thread's: the line the follow
+ *  hook holds while the turns a scroll of the page's own brought near swap to their full form
+ *  (`holdLine`, `use-live-follow.ts`), as a turn above it moves by what its held height missed.
+ *  With `at`, the turn a scroll to `at` puts there, read off the page before that scroll. */
+function lineTurn(page: Page, at?: number): Promise<{ id: string; top: number }> {
+  return page.evaluate(
+    ({ front, scrolledTo }) => {
+      const thread = document.querySelector<HTMLElement>(`${front} [data-testid="agent-thread"]`);
+      if (thread === null) throw new Error("no agent-thread");
+      const shift = scrolledTo === undefined ? 0 : scrolledTo - thread.scrollTop;
+      const edge = thread.getBoundingClientRect().top + shift;
+      const middle = edge + thread.clientHeight / 2;
+      for (const turn of thread.querySelectorAll<HTMLElement>("[data-message-id]")) {
+        const box = turn.getBoundingClientRect();
+        if (box.bottom > middle) {
+          return { id: turn.getAttribute("data-message-id") ?? "", top: box.top - edge };
+        }
+      }
+      throw new Error("no turn under the middle");
+    },
+    { front: FRONT_LIVE_VIEW, scrolledTo: at }
+  );
+}
+
+/** The reader is still at `place`: the same turn at the top of the thread's screen, its top edge
+ *  within a pixel of where it stood. */
+async function expectReaderAt(page: Page, place: { id: string; top: number }): Promise<void> {
+  const now = await topmostTurn(page);
+  expect(now.id, "the turn at the top of the thread's screen").toBe(place.id);
+  expect(Math.abs(now.top - place.top), "how far that turn's top moved").toBeLessThanOrEqual(1);
 }
 
 /** The newest turn is in view: its bottom edge is inside the thread and above the composer. */
@@ -2271,6 +2305,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   const jump = page.getByTestId("jump-to-latest");
+  const thread = frontLiveView(page).getByTestId("agent-thread");
   try {
     await page.goto(`/agents/${reading.session_id}/live`);
     await expect(page.getByText("Turn 39:")).toBeVisible();
@@ -2278,13 +2313,15 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     // Back in the history with nothing to catch up on: the way back is offered, and it counts
     // nothing, because nothing has arrived since the reader left the live end.
     await scrollThreadTo(page, 1_200);
+    await expectSettledNear(thread);
     await expect(jump).toHaveText("Jump to latest");
+    const place = await topmostTurn(page);
 
     // A turn arrives. The reader is left on the line they were reading, and the control carries
     // the one turn they have not seen.
     await publishAgentStreamFrame(reading.session_id, liveTurn(1, 100, "The first answer.", false));
     await expect(jump).toHaveText("Jump to latest · 1 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     // A turn written in front of them is one turn however many snapshots carry it, and it moves
     // them no more than a finished one does.
@@ -2295,7 +2332,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
       liveTurn(2, 103, "Looking at the notes.", false)
     );
     await expect(jump).toHaveText("Jump to latest · 2 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     // What the count is of is the transcript, not the stream: a message somebody else sends the
     // session through Dispatch is one more thing the reader has not seen, and it moves them no
@@ -2305,7 +2342,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
       delivery: "aside",
     });
     await expect(jump).toHaveText("Jump to latest · 3 new");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_200);
+    await expectReaderAt(page, place);
 
     // Going back while a turn is being written holds too: the snapshots that follow grow that
     // turn under the reader rather than pulling them down to it.
@@ -2314,6 +2351,8 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     await publishAgentStreamFrame(reading.session_id, liveTurn(3, 104, "Starting a turn.", true));
     await expect(page.getByText("Starting a turn.")).toBeVisible();
     await scrollThreadTo(page, 900);
+    await expectSettledNear(thread);
+    const growing = await topmostTurn(page);
     await publishAgentStreamFrame(
       reading.session_id,
       liveTurn(3, 105, "Starting a turn that grows", true)
@@ -2323,7 +2362,7 @@ test("a reader scrolled back into a live session's transcript keeps their place,
       liveTurn(3, 106, "Starting a turn that grows on.", true)
     );
     await expect(page.getByText("Starting a turn that grows on.")).toBeVisible();
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(900);
+    await expectReaderAt(page, growing);
 
     // A fold the reader opens is something they asked for, not news: it grows under the turn it
     // belongs to, and that turn stays where it is on their screen. The reader is put at the top
@@ -2331,7 +2370,12 @@ test("a reader scrolled back into a live session's transcript keeps their place,
     // of view by its own height whoever scrolls - the browser's own anchoring - and that is the
     // text shifting under a reader the spec leaves alone.
     const tool = page.getByTestId("agent-tool-call");
+    await bringNear(
+      thread.locator("[data-message-id]", { hasText: "Checking the notes." }),
+      "the folded call's turn"
+    );
     await tool.evaluate((element) => element.scrollIntoView({ block: "start" }));
+    await expectSettledNear(thread);
     const before = await topmostTurn(page);
     await tool.getByTestId("agent-tool-header").click();
     await expect(page.getByTestId("agent-tool-result")).toContainText("- the relay");
@@ -2502,6 +2546,11 @@ test("on a phone the live view's Jump to latest covers none of the composer and 
       { height: 800, width: 1280 },
     ]) {
       await page.setViewportSize(viewport);
+      // The turns about 1,200 change how far the transcript scrolls as they come near and swap to
+      // their full form, by what their held height missed: they are drawn in full first, so the
+      // reach read at the live end is the one the control's own appearance is held to.
+      await scrollThreadTo(page, 1_200);
+      await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
       await scrollThreadTo(page, "bottom");
       await expect(jump).toHaveCount(0);
       const reach = (await liveViewLayout(page)).threadScrollHeight;
@@ -2692,9 +2741,16 @@ test("a rebuilt transcript leaves a reader who was at the live end at the live e
 
     // The reader goes back through the history after all that, and it is read as what it is:
     // the way back is offered, and they are at the position they scrolled to.
+    const scrolledTo = await lineTurn(page, 1_000);
     await scrollThreadTo(page, 1_000);
+    await expectSettledNear(frontLiveView(page).getByTestId("agent-thread"));
     await expect(jump).toHaveText("Jump to latest");
-    expect((await liveViewLayout(page)).threadScrollTop).toBe(1_000);
+    const line = await lineTurn(page);
+    expect(line.id, "the turn under the middle of the thread's screen").toBe(scrolledTo.id);
+    expect(
+      Math.abs(line.top - scrolledTo.top),
+      "how far that turn's top moved"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await context.close();
   }
@@ -2721,6 +2777,10 @@ test("the agent thread viewport makes no unnamed Tab stop @firefox", async ({ br
     await expect(page.getByText("Turn 39:")).toBeVisible();
     const thread = page.getByTestId("agent-thread");
     await expect(thread, "the agent thread viewport is not drawn").toBeVisible();
+    await bringNear(
+      thread.locator("[data-message-id]", { hasText: "Checking the notes." }),
+      "the folded call's turn"
+    );
     await expect(
       thread.getByRole("button").first(),
       "the agent thread viewport holds no control"

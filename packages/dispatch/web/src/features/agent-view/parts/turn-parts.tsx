@@ -78,21 +78,36 @@ export const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
  *  hold it and each call finds its run itself (`RunMemberBox`). */
 const NO_GROUPS = () => null;
 
+/** What each part of a turn the session wrote is drawn as. */
+export type SessionPart = "images" | "reasoning" | "text" | "tool-call";
+
+/** What `part` of a turn the session wrote is drawn as, in either of the turn's forms; undefined
+ *  for one that draws nothing. */
+export function sessionPartOf(part: {
+  readonly name?: string;
+  readonly type: string;
+}): SessionPart | undefined {
+  if (part.type === "text" || part.type === "reasoning" || part.type === "tool-call") {
+    return part.type;
+  }
+  return part.type === "data" && part.name === AGENT_IMAGES_PART ? "images" : undefined;
+}
+
 /** The parts of a turn the session wrote, each by its type and each call by its kind: what the
  *  thread draws of the session's own turn and of a subagent's own rows. */
 export function SessionTurnParts(): ReactNode {
   return (
     <MessagePrimitive.GroupedParts groupBy={NO_GROUPS} indicator="never">
       {({ part }) => {
-        switch (part.type) {
+        switch (sessionPartOf(part)) {
           case "text":
-            return <MarkdownText {...part} />;
+            return part.type === "text" ? <MarkdownText {...part} /> : null;
           case "reasoning":
-            return <Reasoning {...part} />;
+            return part.type === "reasoning" ? <Reasoning {...part} /> : null;
           case "tool-call":
-            return <ToolPart {...part} />;
-          case "data":
-            return part.name === AGENT_IMAGES_PART ? (
+            return part.type === "tool-call" ? <ToolPart {...part} /> : null;
+          case "images":
+            return part.type === "data" ? (
               <ImagesPart {...part} data={part.data as AgentImagesData} />
             ) : null;
           default:
