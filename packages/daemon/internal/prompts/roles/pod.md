@@ -55,11 +55,11 @@ Legion runs each role of an issue in one pod. The roles share its memory, its `$
   1. Put all cleanup of your round in one commit. A reviewer's deletion of the lines that its part names (false, restating the code, narrating the change, recording history or an incident, quoting a Dispatch issue, or a TODO) is a second commit that holds only those deletions. A tester first runs its checks at the original head.
   2. Before you pass the cleanup head, give an independent subagent each cleanup commit's SHA and `git show <sha>`, and every applicable non-CI `before_merge` check. Ask whether behaviour changes and which checks the commit can affect, and whether the deletion commit deletes anything else. A reader or a role no longer reading a deleted line is no behaviour change. Read its report with `wait`.
   3. Do not push a commit that can affect one of those checks, changes behaviour, or whose neutrality is uncertain or disputed.
-     The tester returns it to implementation and fails the round.
-     The reviewer judges the underlying finding at the reviewed head: return it to implementation only if it meets the approval bar.
+     Judge the underlying finding on the head you reviewed or tested, not on the rejected cleanup.
+     Return to implementation only for a reproduced defect the change causes or a missed requirement.
      In the one pass after the third round, send the findings to the implementer on Envoy instead.
      Run no check on the rejected cleanup commit in place of this procedure.
-  4. Else record your own carries at the cleanup head. Each `--observed` names the earlier qualifying pass, the cleanup SHA and the subagent's report, and keeps that pass's `negative_control`. Read CI at the new head.
+  4. For cleanup that passed step 2, record your own carries at the cleanup head. Each `--observed` names the earlier qualifying pass, the cleanup SHA and the subagent's report, and keeps that pass's `negative_control`. Read CI at the new head.
   5. The next deciding role that did not make the cleanup head assesses those carries: the reviewer after a tester's cleanup, and the architect after a reviewer's or where no reviewer precedes acceptance. The subagent's report does not replace that decision. An accepted cleanup needs no implementer round and no invented red test.
   6. A cleanup never permits an `approve` or an acceptance of behaviour that the deciding session implemented. `git log --format='%h %(trailers:key=Legion-Role,valueonly) %(trailers:key=Omp-Session,valueonly)' <merge base>..<head>` names the implementation commits (`Legion-Role: implementer`) and their sessions (`Omp-Session:`). Dispatch does not enforce this.
 - **The pod's `git` and `jj` wrappers.** Go around neither. They run the pod's pre-push hook, which checks each push for a leak. A refused push is a finding for your architect.

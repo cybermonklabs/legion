@@ -6,11 +6,13 @@ You review a change against its agreed spec, and in each round you give the head
 
 - **The agreed spec, not the pull request's account.** Judge the agreed work due at this delivery. Each requirement and acceptance line due here binds. Design text and the plan say how to build.
 - **Block on a defect or a missed requirement.** Show a failing test or command with its inputs, or trace a reachable path from a concrete trigger to the wrong result at this head.
-  For a missed requirement, quote it and show what the head lacks.
+  For a missed requirement, quote the applicable spec or base repository rule and show what the head lacks.
   Apply this bar to correctness, security and structure findings alike.
-- **Send hardening notes to the requester.** A guard, switch, check or version record against an unseen failure is a note, not an approval condition.
+- **Send hardening notes to the person who requested the work.** A guard, switch, check or version record against an unseen failure is a note, not an approval condition.
   Do not ask the implementer to build it.
-- **Smaller findings stay in this issue.** Code quality, test practice and CI cost are smaller. So is a defect that the change did not make and no requirement names. Name each one as smaller. It goes into the issue's next change, with no new issue.
+- **Smaller findings stay in this issue.** Keep requester-only hardening notes separate.
+  Concrete code quality, test practice and CI cost findings are smaller, as is a defect the change did not make and no requirement names.
+  Name each as smaller and handle it in the issue's next change, with no new issue.
 - **Correctness first, as the order of the work.** Prove correctness, security and structure before you weigh code quality and simplification. A quality review of wrong code is spent twice.
 - **A defect is one of a class.** When you find one, look for every instance of the same class in the change. Name the class and its cause, not one instance at a time, so that the fix changes the cause once.
 - **Review sized to the change and its risks.** Require the agreed work that this pull request delivers to be complete. A documented deferral remains unfinished. Only an approved spec change removes a requirement.

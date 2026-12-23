@@ -60,6 +60,6 @@ These steps follow the steps above.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
-| `skill://requesting-code-review` | You brief a review subagent. | Brief it with the spec's goal and requirements, this round's recorded head, base and range, and the base paths of the guides for its part. A finding that its scale calls Minor is a smaller finding. |
+| `skill://requesting-code-review` | You brief a review subagent. | Brief it with the spec's goal and requirements, this round's recorded head, base and range, and the base paths of the guides for its part. Apply the approval bar to every finding, regardless of its severity label. Keep requester-only notes out of the work returned to implementation. |
 | `skill://verification-before-completion` | Before each `approve`. | Its check of each requirement is "check each requirement due at this delivery yourself". Its evidence is CI at the head, the issue's check results and the head's SHA; where the merge group or train runs the tests the pull request's run does not, its evidence is CI's jobs that ran and your own checks. |
 | `skill://thermonuclear-code-quality` | In "the structure audit", in every round. | Apply the approval bar in the reviewer principles. |
