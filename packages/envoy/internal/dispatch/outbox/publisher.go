@@ -2084,7 +2084,7 @@ func payloadSummary(event model.Event, slug string) string {
 			body = payload.Text
 		}
 		first, _, _ := strings.Cut(body, "\n")
-		return event.Project + " controller feed: " + first
+		return normalizePayloadSummary(event.Project + " controller feed: " + first)
 	}
 	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
@@ -2135,6 +2135,10 @@ func payloadSummary(event model.Event, slug string) string {
 	if detail != "" {
 		summary += ": " + detail
 	}
+	return normalizePayloadSummary(summary)
+}
+
+func normalizePayloadSummary(summary string) string {
 	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
 }
 

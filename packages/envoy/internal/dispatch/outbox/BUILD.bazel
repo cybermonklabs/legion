@@ -26,6 +26,7 @@ go_library(
     srcs = [
         "batch.go",
         "batch_read.go",
+        "controller_wake.go",
         "delivered_graph.go",
         "held_copies.go",
         "lease.go",

@@ -77,6 +77,22 @@ const recordLanePrefix = "record-event:"
 const controllerFeedLanePrefix = "controller-feed:"
 const controllerFeedLaneSQL = `type = '` + model.ControllerFeedEventType + `'`
 
+const readLaneColumns = `select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, `
+const readLaneFrom = ` from events
+	where published_at is null
+	  and (payload ->> 'pending') is distinct from 'true'
+	  and ($4 || id::text) <> all($2::text[])`
+const ordinaryCandidates = readLaneColumns + `false as feed` + readLaneFrom + `
+	  and not (` + controllerFeedLaneSQL + `)
+	  and coalesce(issue_key, artifact_id::text, project_key, '') <> all($2::text[])`
+const feedCandidates = readLaneColumns + `true as feed` + readLaneFrom + `
+	  and (` + controllerFeedLaneSQL + `)
+	  and ($5 || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])`
+const freshLane = ` and next_attempt_at is null
+	order by (` + controllerFeedLaneSQL + `), id limit $1`
+const retryLane = ` and next_attempt_at is not null and next_attempt_at <= now()
+	order by (` + controllerFeedLaneSQL + `), next_attempt_at, id limit $1`
+
 // routing is what the batch read off the event's issue when it publishes, not what it was when the
 // event was written: the owner's route (the issue's, or the issue's whose document the event is
 // about), and the session holding the issue's claim ("" when the issue is unclaimed or a person
@@ -93,8 +109,9 @@ type routing struct {
 //
 // readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
 // event in each lane: the lowest-id events never tried and the earliest back-offs now due
-// (events_outbox_delivery_lane_due). Each chosen owner reads its own unpublished events in id
-// order (events_outbox_delivery_lane_owner), up to batchSize, due or not. An event not due holds
+// (events_outbox_delivery_lane_fresh and events_outbox_delivery_lane_due). Each chosen owner
+// reads its own unpublished events in id order (events_outbox_delivery_lane_owner), up to
+// batchSize, due or not. An event not due holds
 // back only the later events that still need its destinations. A row with no owner is read alone.
 // The read leaves out the lane keys $2 names, the lanes the
 // batches running beside this one hold in flight (lanes), so no two batches ever take one owner
@@ -120,34 +137,13 @@ type routing struct {
 // payload names (recordIssue), null for every other row and for a record whose issue is gone.
 const readBatchSQL = `
 	with fresh as (
-		select w.*, lane.feed
-		from (values (false), (true)) lane(feed)
-		cross join lateral (
-			select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
-			from events
-			where published_at is null and next_attempt_at is null
-			  and (payload ->> 'pending') is distinct from 'true'
-			  and (` + controllerFeedLaneSQL + `) = lane.feed
-			  and ((case when lane.feed then $5 else '' end) || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])
-			  and ($4 || id::text) <> all($2::text[])
-			order by id
-			limit $1
-		) w
+		(` + ordinaryCandidates + freshLane + `)
+		union all
+		(` + feedCandidates + freshLane + `)
 	), retried as (
-		select w.*, lane.feed
-		from (values (false), (true)) lane(feed)
-		cross join lateral (
-			select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
-			from events
-			where published_at is null and next_attempt_at is not null
-			  and (payload ->> 'pending') is distinct from 'true'
-			  and (` + controllerFeedLaneSQL + `) = lane.feed
-			  and ((case when lane.feed then $5 else '' end) || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])
-			  and ($4 || id::text) <> all($2::text[])
-			  and next_attempt_at <= now()
-			order by next_attempt_at, id
-			limit $1
-		) w
+		(` + ordinaryCandidates + retryLane + `)
+		union all
+		(` + feedCandidates + retryLane + `)
 	), due as (
 		select id, owner, next_attempt_at, feed from fresh
 		union all

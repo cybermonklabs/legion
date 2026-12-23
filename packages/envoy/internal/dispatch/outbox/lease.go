@@ -561,6 +561,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // failure, probes the connection and ends as NATS lost when the probe fails
 // (passKeptExpiriesWhileNATSAnswers, in lease_expiry_pass.go, whose doc holds why).
 func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
+	controllerClaims, stopControllerWatch := o.startControllerWakes(ctx)
+	defer stopControllerWatch()
 	var disconnected, retryTimer clock.Timer
 	defer func() {
 		if disconnected != nil {
@@ -661,6 +663,9 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 			disconnected, disconnectedFor = nil, nil
 			due = true
 		case <-o.wake:
+			due = true
+		case <-controllerClaims.ready:
+			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
 		case <-retryDue:
 			retryTimer, retryDue = nil, nil

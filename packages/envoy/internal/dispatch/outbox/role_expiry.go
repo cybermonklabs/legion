@@ -2,10 +2,12 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -302,6 +304,8 @@ type expiredCopy struct {
 	droppedAt time.Time
 	failures  int
 	claim     time.Time
+
+	controllerFeed bool
 }
 
 type expiryRecord struct {
@@ -410,6 +414,10 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		item, ok, err := readExpiredCopy(ctx, deps, held)
+		if err == nil && !ok && held.controllerFeed {
+			item, err = rebuildControllerFeedCopy(ctx, deps, held)
+			ok = err == nil
+		}
 		switch {
 		case err != nil:
 			if !lostToContextEnd(ctx, err) {
@@ -422,13 +430,23 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
-		forward := forwardOf(held.role, item, resolution, err, time.Now())
+		read := roleResolution{resolution: resolution, err: err, at: time.Now()}
+		var forward *roleForward
+		if held.controllerFeed {
+			forward = eventRoleForward(model.ControllerFeedEventType, held.role, item, read)
+		} else {
+			forward = forwardOf(held.role, item, read.resolution, read.err, read.at)
+		}
 		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
 		case forward.err != nil:
 			deps.countRoleForwardHeld(forward.heldState)
+			if forward.heldState == heldControllerVacant {
+				release(held, controllerVacancyRetry)
+				continue
+			}
 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
@@ -448,6 +466,10 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				records = append(records, expiryRecord{held: item.held, outcome: expiryForwarded})
 			}
 		case sendRefused:
+			if item.held.controllerFeed {
+				fail(item.held)
+				continue
+			}
 			// No later send of this copy would be taken, so it cannot be kept again.
 			cannot = append(cannot, cannotKeep{held: item.held, reason: model.RoleUndeliveredExpired})
 		case sendReleased:
@@ -495,6 +517,31 @@ func readExpiredCopy(ctx context.Context, deps Deps, held expiredCopy) (contract
 	return read.item, read.state == laneCopyOfEvent, nil
 }
 
+// The expiry row has already verified this copy's event, project role and delivery key.
+// Read the payload again if JetStream has forgotten the frame during the vacancy.
+func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy) (contracts.Envelope, error) {
+	event := model.Event{ID: held.eventID, Type: model.ControllerFeedEventType}
+	var actor, payload []byte
+	err := deps.Store.Pool.QueryRow(ctx, `
+		select project_key, seq, actor, payload, notify, created_at
+		from events where id = $1 and type = $2 and project_key is not null and issue_key is null and artifact_id is null
+	`, event.ID, event.Type).Scan(&event.Project, &event.Seq, &actor, &payload, &event.Notify, &event.CreatedAt)
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	if held.role != contracts.ControllerRoleToken(strings.ToLower(event.Project)) {
+		return contracts.Envelope{}, fmt.Errorf("controller feed %d no longer belongs to role %s", event.ID, held.role)
+	}
+	if err := json.Unmarshal(actor, &event.Actor); err != nil {
+		return contracts.Envelope{}, err
+	}
+	event.ProjectKey = &event.Project
+	event.Payload = json.RawMessage(payload)
+	item, err := envelope(event, "", nil)
+	item.DedupeKey = held.dedupeKey
+	return item, err
+}
+
 // expiryClaimQuery is claimExpiredCopies's one statement: the due unsettled rows, oldest first,
 // claimed for fallbackClaim under for update skip locked, as the fallback pass claims its rows
 // (fallbackClaimQuery). It claims nothing while the publisher hold's row does not name the
@@ -517,8 +564,9 @@ const expiryClaimQuery = `
 			)
 			returning event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
 		)
-		select event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count, next_attempt_at
-		from claimed
+		select c.event_id, c.role, c.keep_attempt, c.copy_sequence, c.dedupe_key, c.kept_at, c.dropped_at, c.attempt_count, c.next_attempt_at,
+			coalesce(e.type = '` + model.ControllerFeedEventType + `', false)
+		from claimed c left join events e on e.id = c.event_id
 	`
 
 // claimExpiredCopies claims at most batchSize unsettled expiry rows that are due, for instance, in
@@ -536,7 +584,7 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 		var held expiredCopy
 		var sequence int64
 		if err := row.Scan(&held.eventID, &held.role, &held.attempt, &sequence, &held.dedupeKey, &held.keptAt, &held.droppedAt,
-			&held.failures, &held.claim); err != nil {
+			&held.failures, &held.claim, &held.controllerFeed); err != nil {
 			return expiredCopy{}, err
 		}
 		held.sequence = uint64(sequence)

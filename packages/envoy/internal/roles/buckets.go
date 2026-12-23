@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -22,8 +25,8 @@ import (
 const readTimeout = 2 * time.Second
 
 // Buckets is a ClaimStore and a SessionLookup that read the role bucket and the session bucket
-// themselves, one direct read per call, with no watcher and no cache: what Dispatch's outbox
-// resolves a role-routed event's holder through. Each bucket is opened on the client's connection
+// themselves, one direct read per resolution, independent of the claim watch that can wake the
+// outbox. Each bucket is opened on the client's connection
 // at its first read, and again once the client has replaced that connection. A missing role
 // bucket holds no claim; a missing session bucket is a read that fails, since it says nothing of
 // whether a holder is there.
@@ -150,6 +153,65 @@ func (b *Buckets) timeouts() clock.Clock {
 		return clock.Real()
 	}
 	return b.clock
+}
+
+// WatchControllerClaims reports a project when the role bucket names a new controller claim.
+// The observation is a wake, not evidence that the observed session still holds the role.
+func (b *Buckets) WatchControllerClaims(ctx context.Context, wake func(project string)) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changed := b.client.ConnectionChanged()
+	kv, err := b.bucket(ctx, bus.RoleClaimBucket)
+	if err != nil {
+		return err
+	}
+	watcher, err := kv.WatchKeys(ctx, ">")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		cancel()
+		_ = watcher.Stop()
+	}()
+
+	type identity struct {
+		holder, instance string
+		claimedAt        int64
+	}
+	seen := make(map[string]identity)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+			return nil
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil
+			}
+			if entry == nil {
+				continue
+			}
+			role := entry.Key()
+			project := contracts.RoleProject(role)
+			if project == contracts.NoProject || role != contracts.ControllerRoleToken(strings.ToLower(project)) {
+				continue
+			}
+			if entry.Operation() != jetstream.KeyValuePut {
+				delete(seen, project)
+				continue
+			}
+			claim, err := store.DecodeRoleClaim(entry.Value())
+			if err != nil || claim.HolderSessionID == "" {
+				continue
+			}
+			id := identity{claim.HolderSessionID, claim.ClientInstanceID, claim.ClaimedAt}
+			if seen[project] != id {
+				seen[project] = id
+				wake(project)
+			}
+		}
+	}
 }
 
 // RoleClaim reads role's claim from the role bucket within ctx, decoded as store.Registry decodes

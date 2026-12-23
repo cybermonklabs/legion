@@ -21,7 +21,9 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // This file is the one proof that a role message Dispatch's outbox could not deliver reaches the
@@ -97,13 +99,22 @@ func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatch
 // to the outbox however long the row runs.
 func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
 	t.Helper()
+	runOutboxWithRoleWake(t, harness, database, broker, publisher, true)
+}
+
+func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, watch bool) {
+	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
+	var claims roles.ClaimStore = holders
+	if !watch {
+		claims = struct{ roles.ClaimStore }{holders}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: harness.client,
+			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -189,7 +200,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 			Text:    text,
 		},
 	})
-	runOutbox(t, harness, database, broker)
+	runOutboxWithRoleWake(t, harness, database, broker, harness.client, false)
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
 		var pending bool
@@ -204,13 +215,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 
 	lane.register(t, holder)
 	lane.claim(t, holder, role)
-	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = $1`, event.ID); err != nil {
-		t.Fatalf("make the feed due after the role claim: %v", err)
-	}
-	if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, dispatchapi.EventsChannel); err != nil {
-		t.Fatalf("wake the outbox: %v", err)
-	}
-	testwait.Eventually(t, "Dispatch to send the feed to the new role holder", func() bool {
+	testwait.Eventually(t, "Dispatch's scheduled retry to reach the new holder without a role wake", func() bool {
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	stored, err := harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
@@ -231,6 +236,83 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
+	}
+}
+
+func TestAControllerRoleClaimWakesItsPendingFeedBeforeRetry(t *testing.T) {
+	t.Parallel()
+	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
+	seed, public := testnats.User(t)
+	grant := natsgrant.Dispatch("claim-wake-test")
+	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}})
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, server.AdminURL))
+	dispatch, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.NkeySeedEnvVar {
+			return seed, true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatalf("connect with the Dispatch grant: %v", err)
+	}
+	t.Cleanup(dispatch.Close)
+	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	database := migratedDispatchDatabase(t)
+	broker := events.NewBroker()
+	outboxRoleIssue(t, database, "TT-1", role)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee)
+		values ('OTHER', 'Other', 'alice')`); err != nil {
+		t.Fatalf("create the other project: %v", err)
+	}
+	addFeed := func(project string) model.Event {
+		t.Helper()
+		return outboxEvent(t, database, broker, model.Event{
+			ProjectKey: &project, Project: project, Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
+			Payload: model.ControllerFeedEventPayload{Project: project, Text: "A feed waiting for a holder"},
+		})
+	}
+	event, other := addFeed("TT"), addFeed("OTHER")
+	dispatchHarness := harness
+	dispatchHarness.client = dispatch
+	runOutbox(t, dispatchHarness, database, broker)
+	testwait.Eventually(t, "both feeds to wait for their project's controller", func() bool {
+		var pending int
+		if err := database.Pool.QueryRow(t.Context(), `
+			select count(*) from events where id in ($1, $2) and published_at is null and next_attempt_at is not null
+		`, event.ID, other.ID).Scan(&pending); err != nil {
+			t.Fatalf("read pending feeds: %v", err)
+		}
+		return pending == 2
+	})
+	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour'
+		where id in ($1, $2)`, event.ID, other.ID); err != nil {
+		t.Fatalf("keep both retries outside the test's observation window: %v", err)
+	}
+
+	lane.register(t, holder)
+	lane.claim(t, holder, role)
+	testwait.Eventually(t, "the real role claim to deliver its feed without waiting for the retry", func() bool {
+		return publishedEventAt(t, database, event.ID) != nil
+	})
+	var unrelatedStillWaiting bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select published_at is null and next_attempt_at > now() + interval '30 minutes' from events where id = $1
+	`, other.ID).Scan(&unrelatedStillWaiting); err != nil || !unrelatedStillWaiting {
+		t.Fatalf("other project's retry moved on this claim: waiting=%v, error=%v", unrelatedStillWaiting, err)
+	}
+	stored, err := harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(holder))
+	if err != nil {
+		t.Fatalf("read the controller's copy: %v", err)
+	}
+	var received contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &received); err != nil {
+		t.Fatalf("decode the controller's copy: %v", err)
+	}
+	if received.SourceEventID != fmt.Sprint(event.ID) {
+		t.Fatalf("controller received feed %q, want %d", received.SourceEventID, event.ID)
 	}
 }
 
