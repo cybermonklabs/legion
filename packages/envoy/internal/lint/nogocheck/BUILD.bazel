@@ -18,6 +18,7 @@ nogo_findings(
 # comment (nogocheck.test.sh says each case and the patch it fails without).
 harness_test(
     name = "nogocheck_test",
+    size = "small",
     src = "nogocheck.test.sh",
     args = ["$(rootpath :fixture_findings)"],
     data = [":fixture_findings"],

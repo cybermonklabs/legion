@@ -1,4 +1,4 @@
-"""go vet as rules_go's nogo, and the vets of the platforms and tags a module's tests never build.
+"""Go vet as rules_go's nogo, with supplemental vet checks for specific platforms and tags.
 
 MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd/vet (VET_ANALYZERS)
 and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
@@ -14,13 +14,13 @@ A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
 Bazel does not link their binaries.
 
-A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, are
-those .github/scripts/go_build_tags.py derives from the module's own build constraints, so that
-between them they compile every file that platform builds under some tag; `<name>_tag_sets`
-fails, naming the sets to write, once the module's files change them.
+A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
+the module's build constraints. `<name>_tag_sets` compares them with .github/scripts/go_build_tags.py.
+Supplemental vets read findings from their library and test archive inputs. Files declared only
+on a binary, such as the daemon's pre-push fixture, are vetted when Bazel builds that binary.
 """
 
-load("@rules_go//go:def.bzl", "go_context", "go_rule", "new_go_info")
+load("@rules_go//go:def.bzl", "go_context", "go_rule", "go_test_nogo_rule", "new_go_info")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/tools:defs.bzl", "with_tools_test")
@@ -73,19 +73,16 @@ def vet_module(package):
     return None
 
 # What a twin keeps of its test: what decides which files compile and against what.
-_TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "copts", "clinkopts"]
+_TWIN_ATTRS = ["srcs", "deps", "embed", "embedsrcs", "importpath", "x_defs", "gc_goopts", "cgo", "cdeps", "cppopts", "copts", "cxxopts", "clinkopts"]
 
-def vet_twin(go_test, name, attrs):
+def vet_twin(name, attrs):
     """Declares a compile-only variant of the test for the vet aggregates."""
     if not vet_module(native.package_name()):
         return
-    go_test(
+    nogo_test_findings(
         name = name + "_vet",
-        data = ["//:bazel_pins"],
-        tags = [
-            "ci-excluded",
-            "manual",
-        ],
+        tags = ["manual"],
+        testonly = True,
         **{attr: attrs[attr] for attr in _TWIN_ATTRS if attr in attrs}
     )
 
@@ -139,10 +136,7 @@ def _vet_targets_impl(name, visibility, children):
     local = sorted([
         ":" + target["name"]
         for target in native.existing_rules().values()
-        if target["kind"] == "go_library" or (
-            target["kind"] == "go_test" and "ci-excluded" in (target.get("tags") or []) and
-            target["name"].endswith("_vet")
-        )
+        if target["kind"] in ["go_library", "nogo_test_findings"]
     ])
     _vet_inputs(name = name, deps = local, tags = ["manual"], testonly = True, visibility = visibility)
     _vet_inputs(
@@ -343,6 +337,8 @@ nogo_config = rule(
     },
     doc = "The config of //bazel/go:nogo: each code rule of packages/envoy reports in that module's files alone.",
 )
+
+nogo_test_findings = go_test_nogo_rule()
 
 def _nogo_findings_impl(ctx):
     go = go_context(ctx, importpath = ctx.attr.importpath)
