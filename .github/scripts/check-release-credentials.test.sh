@@ -84,6 +84,7 @@ line_of() {
 
 SHA=3d3c42e5aac5ba805825da76410c181273ba90b1
 RELEASE=.github/workflows/release.yaml
+ADMISSION=.github/workflows/release-admission.yaml
 LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 CANDIDATE=.github/workflows/image-candidate.yaml
@@ -115,25 +116,13 @@ write_green() {
   cat > "$dir/release.yaml" <<'YAML'
 name: Release Packages
 on:
-  push:
-    branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
 permissions: {}
 concurrency:
   group: >-
     ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          ((github.event.workflow_run.event == 'push' &&
-            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-           (github.event.workflow_run.event == 'merge_group' &&
-            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
+        (inputs.expected_sha == '' ||
+         (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha)) &&
         'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 jobs:
@@ -297,14 +286,10 @@ jobs:
     uses: ./.github/workflows/release-tree-tested.yaml
     with:
       relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             ((github.event.workflow_run.event == 'push' &&
-               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-              (github.event.workflow_run.event == 'merge_group' &&
-               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
+        ${{ inputs.expected_sha == '' ||
+            (github.actor == 'github-actions[bot]' && inputs.expected_sha == github.sha) }}
+      main_ci_run_id: ${{ inputs.main_ci_run_id }}
+      main_ci_attempt: ${{ inputs.main_ci_attempt }}
     permissions:
       actions: read
       checks: read
@@ -337,6 +322,55 @@ jobs:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
     secrets:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+YAML
+  cat > "$dir/release-admission.yaml" <<'YAML'
+name: Admit Release Packages
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main, 'automation/merge-bot/**', 'gh-readonly-queue/main/**']
+permissions: {}
+jobs:
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    with:
+      relevant: >-
+        ${{ github.event_name == 'push' ||
+            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
+             github.event.workflow_run.head_repository.full_name == github.repository &&
+             github.event.workflow_run.conclusion == 'success' &&
+             ((github.event.workflow_run.event == 'push' &&
+               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
+              (github.event.workflow_run.event == 'merge_group' &&
+               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')) ||
+              (github.event.workflow_run.event == 'workflow_dispatch' &&
+               github.event.workflow_run.head_branch == 'main' &&
+               github.event.workflow_run.head_sha == github.sha))) }}
+      main_ci_run_id: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && format('{0}', github.event.workflow_run.id) || '' }}
+      main_ci_attempt: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && format('{0}', github.event.workflow_run.run_attempt) || '' }}
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+  relay:
+    needs: tree_tested
+    if: always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha == github.sha
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    cache-mode: none
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          MAIN_CI_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && format('{0}', github.event.workflow_run.id) || '' }}
+          MAIN_CI_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' && format('{0}', github.event.workflow_run.run_attempt) || '' }}
+        run: |
+          gh workflow run release.yaml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f expected_sha="$GITHUB_SHA" -f main_ci_run_id="$MAIN_CI_RUN_ID" -f main_ci_attempt="$MAIN_CI_ATTEMPT"
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
 name: Release tree check
@@ -616,7 +650,7 @@ root=$(fixture green)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
 check "says what it covered" \
-  "$(contains "$out" 'check-release-credentials: 7 credentialed job(s) and 4 build job(s) across 6 workflows keep credentials out of jobs that run dependency code')"
+  "$(contains "$out" 'check-release-credentials: 8 credentialed job(s) and 4 build job(s) across 7 workflows keep credentials out of jobs that run dependency code')"
 
 echo "case: the Dispatch grant backfill keeps its credential out of the job that runs Go"
 root=$(fixture backfill-upload-go)
@@ -1033,6 +1067,27 @@ mutate "$root/$RELEASE" $'  cancel-in-progress: false\n' $'  cancel-in-progress:
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "holds the default pending slot" "$(contains "$out" 'production concurrency must use release-production with cancel-in-progress: false and the default pending slot')"
+
+echo "case: untested pushes enter publisher concurrency directly"
+root=$(fixture publisher-push)
+mutate "$root/$RELEASE" $'on:\n  workflow_dispatch:\n' $'on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n'
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses automatic triggers on the publisher" "$(contains "$out" 'producer may only declare these triggers: workflow_dispatch')"
+
+echo "case: relay does not wait for the exact checked source"
+root=$(fixture unchecked-relay)
+mutate "$root/$ADMISSION" 'needs.tree_tested.outputs.release_sha == github.sha' "needs.tree_tested.outputs.release_sha != ''"
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "requires dispatch of the admitted SHA" "$(contains "$out" 'relay must dispatch only the checked SHA')"
+
+echo "case: publisher queues a stale dispatch"
+root=$(fixture stale-dispatch)
+mutate "$root/$RELEASE" " && inputs.expected_sha == github.sha" '' 1
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "refuses the unchecked production slot" "$(contains "$out" 'production concurrency must use release-production')"
 
 echo "case: start the infrastructure publisher on its own"
 root=$(fixture infra-push)

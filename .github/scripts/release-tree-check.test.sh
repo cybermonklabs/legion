@@ -138,6 +138,15 @@ elif [ "${a[0]}" = api ]; then
       exit 0
     fi
     d="${!var}"
+  elif [[ "$url" == */actions/runs/"${STUB_TRAIN_RUN_ID:-none}" ]]; then
+    d="${STUB_TRAIN_RUN:?}"
+  elif [[ "$url" =~ /actions/runs/[0-9]+$ ]]; then
+    if [[ ${STUB_TRAIN_RUN_UNAVAILABLE:-} == yes ]]; then
+      echo "gh: Service Unavailable (HTTP 503)" >&2
+      exit 1
+    fi
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1
   elif [[ "$url" == *"/runs?"* ]]; then
     if [[ "$url" == *"event=push"* ]]; then
       d="${STUB_PUSH_RUNS:-"{\"workflow_runs\": []}"}"
@@ -486,7 +495,7 @@ check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
 check "names the attempt another account started" "$(contains "$err" "attempt 2, started by legion-implementer\[bot\]")"
 
-echo "case: a train run whose every attempt a train account started is released"
+echo "case: a train run whose every attempt a train account started and whose legs passed is released"
 attempts "$train_run_id" "sjawhar-agent[bot]:failure" "sjawhar" "sjawhar-agent[bot]"
 latest_jobs "$train_run_id" "targets=success" "test-arm64 (1)=success" "test-x86_64 (1)=success" \
   "test-browser (1)=success" "ci-ok (dispatch)=success"
@@ -628,7 +637,7 @@ bypass_tree=0000000000000000000000000011111111111111
 bypass_run_id=50700000001
 bypass_suite=999999990
 
-echo "case: main dispatch with plain ci-ok is released, whatever account started its attempts"
+echo "case: a main dispatch with plain ci-ok and passing test legs is released, whatever account started its attempts"
 export STUB_PUSH_RUNS="$no_runs"
 # A workflow_dispatch on main uses ci-ok (plain), not ci-ok (dispatch). The bypass check starts it
 # as github-actions[bot], no train account; on main no job's if: reads the account, so the
@@ -722,7 +731,8 @@ stage_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
 
 git -C "$history" switch -q main
 printf 'new service version\n' > "$history/packages/envoy/README.md"
-git -C "$history" commit -qam "Squash service changes onto main"
+git -C "$history" commit -qam "Squash service changes onto main" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #17 %s' "$staging_run_id" "$stage_sha")"
 main_prefix=$(git -C "$history" rev-parse HEAD)
 prefix_real_tree=$(git -C "$history" rev-parse 'HEAD^{tree}')
 check "prefix tree differs from the staged tree" \
@@ -733,6 +743,8 @@ git -C "$checkout" switch -q --detach "$project_sha"
 # The event is a cue; list-runs and check-runs are the evidence read by the real gate.
 route_push_runs=$(staging_push_response "$stage_tree" "$stage_sha")
 stage_ci_ok=$(passing_ci_ok_suite ci-ok "$staging_suite")
+named_stage=$(jq -c '.workflow_runs[0] + {path: ".github/workflows/ci.yaml", status: "completed"}' <<<"$route_push_runs")
+export STUB_TRAIN_RUN_ID="$staging_run_id" STUB_TRAIN_RUN="$named_stage"
 completion_payload() {
   jq -c --arg repo "$repo" '
     .workflow_runs[0] + {name: "CI", path: ".github/workflows/ci.yaml", status: "completed",
@@ -785,7 +797,8 @@ run_admission workflow_run refs/heads/main "$main_prefix" "$stage_cue" \
 check_pin ""
 
 git -C "$history" merge -q --squash "$staging_branch"
-git -C "$history" commit -qm "Squash the final pull request onto main"
+git -C "$history" commit -qm "Squash the final pull request onto main" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #18 %s' "$staging_run_id" "$stage_sha")"
 main_final=$(git -C "$history" rev-parse HEAD)
 git -C "$checkout" fetch -q origin
 check "final main tree is the staging tree" "$(is "$(git -C "$history" rev-parse 'HEAD^{tree}')" "$stage_tree")"
@@ -798,6 +811,23 @@ echo "case: the docs-only final push pins the tested squash commit"
 run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
+
+echo "case: main CI on another SHA cannot authorize an intermediate train landing"
+prefix_run=$(jq -c --arg head "$main_prefix" --arg tree "$prefix_real_tree" \
+  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree)' <<< "$bypass_dispatch")
+foreign_prefix_run=$(jq -c --arg head "$main_final" '.workflow_runs[0].head_sha = $head' <<<"$prefix_run")
+run_admission push refs/heads/main "$main_prefix" "$(push_payload "$project_sha" "$main_prefix")" \
+  STUB_PUSH_RUNS="$route_push_runs" STUB_DISPATCH_RUNS="$foreign_prefix_run" \
+  "STUB_CHECK_RUNS_${main_final}=$(passing_ci_ok_suite ci-ok "$bypass_suite")" \
+  "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin ""
+
+echo "case: full main CI at the exact SHA recovers a stale passing train claim"
+run_admission workflow_run refs/heads/main "$main_prefix" "$(completion_payload "$prefix_run")" \
+  STUB_PUSH_RUNS="$route_push_runs" STUB_DISPATCH_RUNS="$prefix_run" \
+  "STUB_CHECK_RUNS_${main_prefix}=$(passing_ci_ok_suite ci-ok "$bypass_suite")" \
+  "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
+check_pin "$main_prefix"
 
 echo "case: a staging cue names a different CI head but pins the tested receiving source"
 run_admission workflow_run refs/heads/main "$main_final" "$stage_cue" \
@@ -859,6 +889,93 @@ echo "case: a tested receiving SHA remains eligible after an untested main push"
 run_admission push refs/heads/main "$main_final" "$(push_payload "$main_prefix" "$main_final")" \
   STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok"
 check_pin "$main_final"
+
+echo "case: a hand train's X -> Y -> X sequence releases both copies of X only"
+hand_runs=$(train_dispatch_response "$stage_tree")
+hand_receipt=$(jq -c '.workflow_runs[0] + {path: ".github/workflows/ci.yaml", status: "completed"}' <<<"$hand_runs")
+hand_ci_ok=$(passing_ci_ok_suite "ci-ok (dispatch)" "$train_suite")
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
+attempts "$train_run_id" "sjawhar-agent[bot]"
+
+git -C "$history" restore --source="$main_final" packages/envoy/README.md
+git -C "$history" commit -qam "Hand train: first X" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #19 %s' "$train_run_id" "$stage_sha")"
+first_x=$(git -C "$history" rev-parse HEAD)
+printf 'temporary service change\n' >> "$history/packages/envoy/README.md"
+git -C "$history" commit -qam "Hand train: Y" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #20 %s' "$train_run_id" "$stage_sha")"
+middle_y=$(git -C "$history" rev-parse HEAD)
+git -C "$history" revert --no-commit "$middle_y"
+git -C "$history" commit -qm "Hand train: last X" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #21 %s' "$train_run_id" "$stage_sha")"
+last_x=$(git -C "$history" rev-parse HEAD)
+git -C "$checkout" fetch -q origin
+check "the first X has the tested tree" "$(is "$(git -C "$history" rev-parse "$first_x^{tree}")" "$stage_tree")"
+check "Y has a different tree" "$([[ $(git -C "$history" rev-parse "$middle_y^{tree}") != "$stage_tree" ]] && echo true || echo false)"
+check "the last X restored the tested tree" "$(is "$(git -C "$history" rev-parse "$last_x^{tree}")" "$stage_tree")"
+for arrival in "$first_x" "$middle_y" "$last_x"; do
+  run_admission push refs/heads/main "$arrival" "$(push_payload "$(git -C "$history" rev-parse "$arrival^")" "$arrival")" \
+    STUB_TRAIN_RUN_ID="$train_run_id" STUB_TRAIN_RUN="$hand_receipt" "STUB_CHECK_RUNS_${train_head}=$hand_ci_ok"
+  if [[ $arrival == "$middle_y" ]]; then check_pin ""; else check_pin "$arrival"; fi
+done
+
+git -C "$history" commit -q --allow-empty -m "Hand train: split CI" \
+  -m "$(printf 'Train-Run: %s\nTrain-Run: %s\nTrain-Member: #22 %s' "$train_run_id" "$((train_run_id + 1))" "$stage_sha")"
+split_sha=$(git -C "$history" rev-parse HEAD)
+git -C "$checkout" fetch -q origin
+split_push=$(push_payload "$last_x" "$split_sha")
+split_main_runs=$(jq -c --arg head "$split_sha" --arg tree "$stage_tree" \
+  '.workflow_runs[0] |= (.head_sha = $head | .head_commit.tree_id = $tree)' <<<"$bypass_dispatch")
+
+echo "case: a split landing cannot reuse passing staging CI or partial train CI on its tree"
+run_admission push refs/heads/main "$split_sha" "$split_push" \
+  STUB_PUSH_RUNS="$route_push_runs" "STUB_CHECK_RUNS_${stage_sha}=$stage_ci_ok" \
+  STUB_TRAIN_RUN_ID="$train_run_id" STUB_TRAIN_RUN="$hand_receipt" \
+  STUB_DISPATCH_RUNS="$hand_runs" "STUB_CHECK_RUNS_${train_head}=$hand_ci_ok" \
+  "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch" test-arm64)"
+check_pin ""
+
+echo "case: a split landing cannot use partial main CI at its exact SHA"
+run_admission push refs/heads/main "$split_sha" "$split_push" \
+  STUB_DISPATCH_RUNS="$split_main_runs" "STUB_CHECK_RUNS_${split_sha}=$bypass_ci_ok" \
+  "STUB_EVENT_FIELDS_${bypass_run_id}=$(event_fields refs/heads/main test-arm64)"
+check_pin ""
+
+echo "case: full main CI on the split landing's exact SHA supplies a pin"
+run_admission workflow_run refs/heads/main "$split_sha" "$(completion_payload "$split_main_runs")" \
+  STUB_DISPATCH_RUNS="$split_main_runs" "STUB_CHECK_RUNS_${split_sha}=$bypass_ci_ok"
+check_pin "$split_sha"
+
+git -C "$history" commit -q --allow-empty -m "Direct landing with an invalid train claim" \
+  -m "$(printf 'Train-Run: %s\nTrain-Member: #23 %s' "$((staging_run_id + 1))" "$stage_sha")"
+invalid_sha=$(git -C "$history" rev-parse HEAD)
+git -C "$checkout" fetch -q origin
+invalid_push=$(push_payload "$split_sha" "$invalid_sha")
+invalid_main_runs=$(jq -c --arg head "$invalid_sha" '.workflow_runs[0].head_sha = $head' <<<"$split_main_runs")
+
+echo "case: a missing named run cannot borrow full main CI on a different SHA with the same tree"
+run_admission push refs/heads/main "$invalid_sha" "$invalid_push" \
+  STUB_DISPATCH_RUNS="$split_main_runs" "STUB_CHECK_RUNS_${split_sha}=$bypass_ci_ok"
+check_pin ""
+
+echo "case: a missing named run does not block full main CI on the receiving SHA"
+run_admission workflow_run refs/heads/main "$invalid_sha" "$(completion_payload "$invalid_main_runs")" \
+  STUB_DISPATCH_RUNS="$invalid_main_runs" "STUB_CHECK_RUNS_${invalid_sha}=$bypass_ci_ok"
+check_pin "$invalid_sha"
+
+echo "case: a failed named run read does not fall back, even with full CI on the receiving SHA"
+run_admission workflow_run refs/heads/main "$invalid_sha" "$(completion_payload "$invalid_main_runs")" \
+  STUB_TRAIN_RUN_UNAVAILABLE=yes STUB_DISPATCH_RUNS="$invalid_main_runs" "STUB_CHECK_RUNS_${invalid_sha}=$bypass_ci_ok"
+check "the error fails the gate" "$(is "$status" 1)"
+check "the failed gate does not issue a release pin" "$(is "$out" "")"
+
+echo "case: an unsuccessful named run does not block full main CI on the receiving SHA"
+stale_receipt=$(jq -c --argjson id "$((staging_run_id + 1))" \
+  '.id = $id | .conclusion = "failure"' <<<"$named_stage")
+run_admission workflow_run refs/heads/main "$invalid_sha" "$(completion_payload "$invalid_main_runs")" \
+  STUB_TRAIN_RUN_ID="$((staging_run_id + 1))" STUB_TRAIN_RUN="$stale_receipt" \
+  STUB_DISPATCH_RUNS="$invalid_main_runs" "STUB_CHECK_RUNS_${invalid_sha}=$bypass_ci_ok"
+check_pin "$invalid_sha"
 
 # =============================================================================
 summary "release-tree-check"
