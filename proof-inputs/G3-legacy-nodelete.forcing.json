@@ -1,0 +1,3 @@
+{
+  "internal/bus/kv.go": "G3-legacy-nodelete--kv.go.patch"
+}

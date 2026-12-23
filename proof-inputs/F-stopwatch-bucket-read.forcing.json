@@ -1,0 +1,4 @@
+{
+  "internal/session/stopwatch_test.go": "F-stopwatch-bucket-read--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "F-stopwatch-bucket-read--response-gate-add.patch"
+}

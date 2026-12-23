@@ -1,0 +1,36 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -21,6 +22,13 @@
+ 	"github.com/sjawhar/envoy/listenerwire"
+ )
+ 
++// The C-4947-reaper-118 forcing (forced-run.sh): forcingLookupOnce prints its marker once, and
++// forcingLookupTaken is set by the first call of Lookup, which it holds.
++var (
++	forcingLookupOnce  sync.Once
++	forcingLookupTaken atomic.Bool
++)
++
+ // entryWriteLosses bounds the writes one write of a session's entry may lose (writeEntryAt's stop
+ // rule), a registration's (write) and a change of the stored entry's (rewriteStoredEntry) alike: far
+ // more than the writers of one session's entry at once - its processes registering and heartbeating
+@@ -1812,6 +1820,11 @@
+ // LastSeen is what still knows when it was last seen. It takes only the shared lock and changes
+ // nothing.
+ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
++	// C-4947-reaper-118: the first call waits 61 s before it reads the registry's clock.
++	if forcingLookupTaken.CompareAndSwap(false, true) {
++		forcingLookupOnce.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-reaper-118") })
++		time.Sleep(61 * time.Second)
++	}
+ 	now := r.now()
+ 	r.mu.RLock()
+ 	cs, ok := r.cache.Get(sessionID)

@@ -1,0 +1,35 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -558,6 +558,8 @@
+ 	}
+ }
+ 
++var forcingPruneOnce sync.Once
++
+ // PruneLapsed drops every cached entry whose deadline has passed, calling OnLapse's and OnChange's
+ // functions for each, instead of leaving each one to the expiry timer that holds its deadline
+ // (expireDue): a caller that must see a lapse promptly calls it on its own ticker. It removes an
+@@ -568,20 +570,9 @@
+ // renewed those rows either, so a deadline that passed there is no lapse. List answers the entries
+ // that remain, the sessions that are live.
+ func (r *SessionRegistry) PruneLapsed() {
+-	r.mu.Lock()
+-	defer r.unlockAndNotify()
+-	if !r.following() {
+-		return
+-	}
+-	now := r.now()
+-	for sessionID, cs := range r.cache.All() {
+-		if !cs.expired(now) {
+-			continue
+-		}
+-		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
+-		r.cache.Remove(sessionID)
+-		r.lapsedLocked(sessionID)
+-	}
++	forcingPruneOnce.Do(func() { fmt.Println("FORCING FIRED: P-prune-not-timer") })
++	// No lock is held: the old competing 30-second expiry callback must be free to run.
++	time.Sleep(31 * time.Second)
+ }
+ 
+ // notify calls the functions hooks holds, OnChange's, OnLapse's or OnDelete's, for each of
