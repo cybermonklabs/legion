@@ -2282,6 +2282,7 @@ if (process.argv.includes("--check")) {
   // Unset, `--check` compares the committed files.
   const checkRoot = process.env.GEN_GO_CHECK_ROOT;
   const repoRoot = resolve(import.meta.dir, "../../..");
+  let stale = false;
   for (const { path: output, rendered, language } of outputs) {
     const path = checkRoot ? resolve(checkRoot, relative(repoRoot, output)) : output;
     let expected = rendered;
@@ -2306,10 +2307,10 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      stale = true;
     }
   }
-  process.exit(0);
+  process.exit(stale ? 1 : 0);
 }
 
 for (const { path, rendered } of outputs) {

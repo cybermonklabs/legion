@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -140,37 +140,47 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
   }
 }, 120_000);
 
-describe.skipIf(skip)("gen-go", () => {
-  // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner.
-  // Each file the generator writes is checked, so a hand-edit of any of them fails CI naming the
-  // file it found stale rather than passing because a sibling file still matches. The hand-edit
-  // lands on a copy under GEN_GO_CHECK_ROOT, never on the tracked file this workspace shares.
-  for (const stale of generated) {
-    test(`a hand-edit of ${relative(repoRoot, stale)} makes --check fail, naming it`, async () => {
-      const root = mkdtempSync(join(tmpdir(), "gen-go-check-"));
-      const staleCopy = resolve(root, relative(repoRoot, stale));
-      try {
-        for (const source of generated) {
-          const copy = resolve(root, relative(repoRoot, source));
-          mkdirSync(dirname(copy), { recursive: true });
-          await Bun.write(copy, await Bun.file(source).text());
-        }
-        await Bun.write(staleCopy, `${await Bun.file(stale).text()}\n// hand-edited\n`);
-
-        const spawned = Bun.spawn(["bun", generator, "--check"], {
-          cwd: repoRoot,
-          env: { ...process.env, GEN_GO_CHECK_ROOT: root },
-          stderr: "pipe",
-          stdout: "pipe",
-        });
-        const stderr = await new Response(spawned.stderr).text();
-        const exitCode = await spawned.exited;
-
-        expect(exitCode).not.toBe(0);
-        expect(stderr).toContain(`${staleCopy} is stale`);
-      } finally {
-        rmSync(root, { force: true, recursive: true });
+test.skipIf(skip)(
+  "--check names every stale output and accepts the restored copies",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "gen-go-check-"));
+    const copies = new Map<string, string>();
+    const check = async () => {
+      const spawned = Bun.spawn([process.execPath, generator, "--check"], {
+        cwd: repoRoot,
+        env: { ...process.env, GEN_GO_CHECK_ROOT: root },
+        stderr: "pipe",
+        stdout: "ignore",
+      });
+      const stderr = await new Response(spawned.stderr).text();
+      return { stderr, exitCode: await spawned.exited };
+    };
+    try {
+      for (const source of generated) {
+        const copy = resolve(root, relative(repoRoot, source));
+        const contents = await Bun.file(source).text();
+        copies.set(copy, contents);
+        mkdirSync(dirname(copy), { recursive: true });
+        await Bun.write(copy, `${contents}\n// hand-edited\n`);
       }
-    }, 120_000);
-  }
-});
+      expect(copies.size).toBeGreaterThan(0);
+
+      const stale = await check();
+      expect(stale.exitCode).not.toBe(0);
+      for (const copy of copies.keys()) {
+        expect(stale.stderr).toContain(`${copy} is stale`);
+      }
+
+      for (const [copy, contents] of copies) {
+        expect(await Bun.file(copy).text()).toBe(`${contents}\n// hand-edited\n`);
+        await Bun.write(copy, contents);
+      }
+      const restored = await check();
+      expect(restored.stderr).toBe("");
+      expect(restored.exitCode).toBe(0);
+    } finally {
+      rmSync(root, { force: true, recursive: true });
+    }
+  },
+  120_000
+);

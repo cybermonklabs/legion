@@ -13,7 +13,7 @@ Run each from this directory.
 - `bun run typecheck` and `bun run lint`.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
-  `bun run check:go` names a stale one and writes nothing.
+  `bun run check:go` reports stale outputs without rewriting them.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
