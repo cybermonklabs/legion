@@ -90,8 +90,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	t.Run("a server silent on BEGIN", func(t *testing.T) {
 		t.Parallel()
-		outage := testdb.Outage(t, testDSN(t))
-		pool := poolOn(t, outage.DSN)
+		outage, pool := outagePool(t)
 		if _, _, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond); err != nil {
 			t.Fatalf("a transaction before the server went silent: %v", err)
 		}
@@ -108,8 +107,7 @@ func TestABoundedTransactionOnADatabaseThatStopsAnsweringEndsAtItsWriteBound(t *
 
 	t.Run("a server silent once a connection sits idle past the ping threshold", func(t *testing.T) {
 		t.Parallel()
-		outage := testdb.Outage(t, testDSN(t))
-		pool := poolOn(t, outage.DSN, idledPastPing)
+		outage, pool := outagePool(t, idledPastPing)
 		if _, _, err := bounded(ctx, pool, 3*time.Second, 500*time.Millisecond); err != nil {
 			t.Fatalf("a transaction before the server went silent: %v", err)
 		}
@@ -201,6 +199,26 @@ func idleBackends(t *testing.T, pool *Pool, n int) []int {
 // poolOn is a pool on dsn as the daemon builds its own (PoolConfig), closed at the test's end.
 func poolOn(t *testing.T, dsn string, configure ...func(*pgxpool.Config)) *Pool {
 	t.Helper()
+	pool := openPool(t, dsn, configure...)
+	t.Cleanup(pool.Close)
+	return pool
+}
+
+func outagePool(t *testing.T, configure ...func(*pgxpool.Config)) (*testdb.OutageProxy, *Pool) {
+	t.Helper()
+	var pool *Pool
+	t.Cleanup(func() {
+		if pool != nil {
+			pool.Close()
+		}
+	})
+	outage := testdb.Outage(t, testDSN(t))
+	pool = openPool(t, outage.DSN, configure...)
+	return outage, pool
+}
+
+func openPool(t *testing.T, dsn string, configure ...func(*pgxpool.Config)) *Pool {
+	t.Helper()
 	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -212,9 +230,7 @@ func poolOn(t *testing.T, dsn string, configure ...func(*pgxpool.Config)) *Pool 
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := NewPool(raw)
-	t.Cleanup(pool.Close)
-	return pool
+	return NewPool(raw)
 }
 
 func idledPastPing(config *pgxpool.Config) {
