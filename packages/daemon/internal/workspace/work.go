@@ -390,12 +390,16 @@ func readWork(r jjRead, revset func() (string, error), mergedHeads []string) (he
 		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
 	changed = empty == "false"
-	if changed && len(mergedHeads) > 0 {
-		merged, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", "@ & "+mergedAncestry(mergedHeads), "--no-graph", "-T", "commit_id")...)
-		if err != nil {
-			return "", false, "", nil, fmt.Errorf("read whether the working copy is a merged head or an ancestor of one: %w", err)
+	if changed {
+		held := "::(" + originRevset + ")"
+		if len(mergedHeads) > 0 {
+			held += " | " + mergedAncestry(mergedHeads)
 		}
-		changed = merged != head
+		published, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", "@ & ("+held+")", "--no-graph", "-T", "commit_id")...)
+		if err != nil {
+			return "", false, "", nil, fmt.Errorf("read whether origin or a supplied head holds the working copy: %w", err)
+		}
+		changed = published != head
 	}
 	counted, err := revset()
 	if err != nil {

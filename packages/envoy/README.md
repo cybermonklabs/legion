@@ -288,7 +288,11 @@ It reads GitHub's list of pull requests: each one created on or after 2026-11-01
 For each pull request created before the store's oldest `pr` or `review` item of the repository, it also reads GitHub's reviews from before that item.
 Every later run reads nothing from GitHub.
 A backfill can need more GitHub reads than one hour's rate limit allows; it waits out the limit as code survival does.
-It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after their newest `events.git_pr_runs` row.
+It reads the pull requests whose newest record says open, either the newest stored `pr` item or the pull request's newest `events.git_pr_runs` row, and those that a stored `pr` item closed after the state of their newest `events.git_pr_runs` row.
+An item replaces that row's state only when the listener sent it (`received_at`) after the row's `state_at`, the time of the state's source.
+Each run takes each pull request's newest item, whenever the store came to hold it, so a close sent before a run's start that the store held only after the run read the items is read by the next run.
+An item sent before the stamp of the backfill run that read a pull request from GitHub never replaces the state GitHub gave; the item's time is the listener's clock and the stamp the job's, so a skew between the two clocks moves that boundary by as much.
+A distinct item sent in the same millisecond as the state's source is taken as already read, and changes nothing until a newer item comes.
 Stored items come from `events.github_pull_items`.
 
 Each run writes these tables:
@@ -300,7 +304,9 @@ Each run writes these tables:
   For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
   A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).
 
-- `events.git_pr_runs` records each pull request the run read, with its head and the state the run found: `open`, `closed` or `merged`.
+- `events.git_pr_runs` records each pull request the run read, with its head, the state the run found (`open`, `closed` or `merged`), and `state_at`, the time of that state's source: the `received_at` of the item the state came from, the run's start for a state a backfill read from GitHub, or the `state_at` of the row before for a state the run kept from it.
+  A row of a job that wrote no `state_at` reads its `run_at` there, the column's default, so a close that such a run missed is read only when a newer item of the pull request comes.
+  The job refuses a store whose `events.git_pr_runs` has no `state_at`.
 
 - `events.git_conflicts` records each open pull request's head against the default branch's tip.
   When the pull request did not conflict at its last row and conflicts now, `onset_sha` is the first default-branch commit since the last run's tip that conflicts with the head.
@@ -412,6 +418,8 @@ A token sees no private project unless it names it, whatever its project scope.
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
   A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
+  The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   A frame of a listener lane is judged by the subject it is stored on: a failed-delivery report is the project's of the subject it reports on.
   A Dispatch payload that is no event is a frame of no project only as Dispatch's announcement of its fleet's build: on `notifications.dispatch.server.started`, its topic that subject too, and its payload exactly `{commit, started_at}`, two strings; any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.

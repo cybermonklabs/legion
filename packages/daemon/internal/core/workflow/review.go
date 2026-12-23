@@ -605,9 +605,12 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 	return row, kept || row.ReviewedHead != "" || len(row.Reviews) != 0
 }
 
-func rejoinedRow(row Row) Row {
+func rejoinedRow(row Row, p Phase) Row {
 	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+	if p == Accepting {
+		out.Completed = 0
+	}
 	if unreported(row) && row.Decision.State == DecisionApproved {
 		out.Decision = row.Decision
 	}
@@ -637,7 +640,7 @@ func (st *stepping) clearRejoinedRound(t Task, place int64, step LineStep) {
 			if !cloned {
 				rows, cloned = slices.Clone(st.s.Rows), true
 			}
-			rows[i] = rejoinedRow(row)
+			rows[i] = rejoinedRow(row, step.Phase)
 		}
 	}
 	st.s.Rows = rows

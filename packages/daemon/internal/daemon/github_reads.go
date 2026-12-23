@@ -94,6 +94,10 @@ func (p githubPullRequest) mergeState() record.MergeState {
 }
 
 func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullRequest) (githubrest.Client, githubPullRequest, error) {
+	return w.readPullRequestWithETags(ctx, pr, w.etags)
+}
+
+func (w *workflowRuntime) readPullRequestWithETags(ctx context.Context, pr record.PullRequest, etags *githubrest.ETags) (githubrest.Client, githubPullRequest, error) {
 	recorded, err := ghrepo.Parse("the pull request's repository", pr.Repo)
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
@@ -103,7 +107,7 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	var pull githubPullRequest
-	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+	if err := github.WithETags(etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil

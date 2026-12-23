@@ -101,7 +101,7 @@ type windowTestGitHub struct {
 	beforeQuery          func()
 	beforeQueue          func()
 	beforeList           func()
-	beforeQueueOf        func(repo string)
+	beforeQueueOf        func(ctx context.Context, repo string)
 	beforeDirect         func()
 	beforeDirectContext  func(context.Context)
 	beforeDirectOf       func(repo string)
@@ -184,6 +184,16 @@ var windowTestSecondDue = windowTestStart.Add(WindowReconcileInterval)
 
 func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
+	return windowTestReconcile(t, ci, true, repos...)
+}
+
+func newWindowTestReconcileWithoutRateLedger(t *testing.T, ci CIRecords) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	return windowTestReconcile(t, ci, false)
+}
+
+func windowTestReconcile(t *testing.T, ci CIRecords, rateLedger bool, repos ...string) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
 	if len(repos) == 0 {
 		repos = []string{"acme/widgets"}
 	}
@@ -221,7 +231,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			beforeList()
 		}
 		if beforeQueueOf != nil && strings.Contains(body.Query, "mergeQueue") {
-			beforeQueueOf(queueOf)
+			beforeQueueOf(req.Context(), queueOf)
 		}
 		if beforeDirect != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirect()
@@ -435,6 +445,10 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
+	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	if rateLedger {
+		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
+	}
 	client := newAppClient(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, req *http.Request) {
 			if req.URL.Path != "/graphql" {
@@ -448,7 +462,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			fake.mux.ServeHTTP(w, req)
 		},
 		Record: func(*http.Request) { state.requests.Add(1) },
-	}, githubapp.WithLimits(ratelimit.New(pool)), githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+	}, options...)
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	r.clock = clocktest.New(windowTestStart)
 	return r, state
@@ -1095,7 +1109,7 @@ func TestWindowReconcilePreservesCheckFacts(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r, _ := newWindowTestReconcile(t, &windowTestCI{state: row.record, present: true})
+			r, _ := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{state: row.record, present: true})
 			recordWindowSettlement(t, t.Context(), r.pool, row.settlement)
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("Pass: %v", err)

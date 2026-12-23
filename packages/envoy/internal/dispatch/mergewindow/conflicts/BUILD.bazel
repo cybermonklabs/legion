@@ -33,6 +33,7 @@ go_test(
         "worker_test.go",
     ],
     embed = [":conflicts"],
+    tools = ["git"],
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
