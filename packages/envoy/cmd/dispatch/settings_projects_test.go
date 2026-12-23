@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -10,11 +12,95 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+// subjectVerifier is a service-token verifier that takes every token as one its subject signed,
+// under the one bare issuer URL, for a case whose reader is a route that admits service accounts by
+// subject.
+type subjectVerifier string
+
+func (subject subjectVerifier) Verify(context.Context, string) (string, oidc.Claims, error) {
+	return "", oidc.Claims{Subject: string(subject)}, nil
+}
+
+// accessAccountsHeld is the answer of GET /api/v1/access/person to a service token of subject on
+// the router boot builds, which admits the entries DISPATCH_ACCESS_ACCOUNTS names alone.
+func accessAccountsHeld(t *testing.T, boot bootConfig, subject string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+	request.Header.Set("Authorization", "Bearer header.payload.signature")
+	response := httptest.NewRecorder()
+	routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t), OIDC: subjectVerifier(subject)}).ServeHTTP(response, request)
+	return response
+}
+
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_ADMINS": func(t *testing.T) {
+		// Lowercase emails, each trimmed and named once; unset, nobody.
+		boot, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{
+			"DISPATCH_ADMINS": " admin@example.com, ,admin@example.com,other@example.com ",
+		})))
+		if err != nil || !slices.Equal(boot.Admins, []string{"admin@example.com", "other@example.com"}) {
+			t.Errorf("Admins = %v, %v; want admin@example.com and other@example.com", boot.Admins, err)
+		}
+		if unset := resolveWith(t, nil); unset.Admins != nil {
+			t.Errorf("unset: Admins = %v, want nobody", unset.Admins)
+		}
+		// A refusal names the entry by its place and never by its text, which can be an email.
+		for value, place := range map[string]string{"Carol@example.com": "entry 1", "admin@example.com,carol": "entry 2"} {
+			_, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_ADMINS": value}))
+			if err == nil || !strings.Contains(err.Error(), "DISPATCH_ADMINS must be a comma-separated list of lowercase emails; "+place) ||
+				strings.Contains(strings.ToLower(err.Error()), "carol") {
+				t.Errorf("DISPATCH_ADMINS=%q: err = %v, want a refusal naming %s and no value", value, err, place)
+			}
+		}
+		// Its reader: the members route admits a person it names and refuses any other.
+		handler := routerFor(t, boot, routes.AppContextOptions{People: peopleStore(t), Store: storetest.Open(t)})
+		for login, status := range map[string]int{"admin@example.com": http.StatusOK, "member@example.com": http.StatusForbidden} {
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/members", nil)
+			request.Header.Set("X-Dispatch-User", login)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != status {
+				t.Errorf("GET /api/v2/members as %s: %d %s, want %d", login, response.Code, response.Body.String(), status)
+			}
+		}
+	},
+	"DISPATCH_ACCESS_ACCOUNTS": func(t *testing.T) {
+		// Subjects, each trimmed; unset, none.
+		boot := resolveWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": " system:serviceaccount:secrets:broker ,, other "})
+		if !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Subject: "system:serviceaccount:secrets:broker"}, {Subject: "other"}}) {
+			t.Errorf("AccessAccounts = %v, want each comma-separated subject, of no named issuer", boot.AccessAccounts)
+		}
+		if unset := resolveWith(t, nil); unset.AccessAccounts != nil {
+			t.Errorf("unset: AccessAccounts = %v, want none", unset.AccessAccounts)
+		}
+		// Beside named issuers each entry names its issuer, as DISPATCH_PROJECT_REPOSITORY_READERS's
+		// do (serviceSubjects), and a token matches it only from that issuer.
+		const broker, named = "system:serviceaccount:secrets:broker", "cipher=https://first.example/id/CLUSTER,dispatch=https://second.example/id/CLUSTER"
+		withIssuers := func(accounts string) map[string]string {
+			return map[string]string{"DISPATCH_OIDC_ISSUER": named, "DISPATCH_OIDC_AUDIENCE": "dispatch", "DISPATCH_ACCESS_ACCOUNTS": accounts}
+		}
+		if boot := resolveWith(t, withIssuers(broker+"=cipher, other=dispatch")); !slices.Equal(boot.AccessAccounts, []api.ServiceSubject{{Issuer: "cipher", Subject: broker}, {Issuer: "dispatch", Subject: "other"}}) {
+			t.Errorf("entries naming their issuers: AccessAccounts = %v, want each subject with its issuer", boot.AccessAccounts)
+		}
+		refusedWith(t, withIssuers(broker), `DISPATCH_ACCESS_ACCOUNTS gives the entry "`+broker+`" no issuer, but DISPATCH_OIDC_ISSUER names its issuers, cipher, dispatch`)
+		refusedWith(t, map[string]string{"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher"}, "DISPATCH_OIDC_ISSUER is unset or one bare issuer URL")
+		// Its reader: the access answers admit a service token whose subject it names, and refuse
+		// one it does not: while it names an entry, a token no entry names is a bearer Dispatch does
+		// not know there, as on every route.
+		if response := accessAccountsHeld(t, boot, broker); response.Code != http.StatusOK {
+			t.Errorf("the access answer to a named subject: %d %s, want 200", response.Code, response.Body.String())
+		}
+		if response := accessAccountsHeld(t, boot, "system:serviceaccount:legion:worker"); response.Code != http.StatusUnauthorized ||
+			!strings.Contains(response.Body.String(), "UNAUTHORIZED") {
+			t.Errorf("the access answer to another subject: %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
+		}
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

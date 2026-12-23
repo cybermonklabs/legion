@@ -13,13 +13,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *testing.T) {
+const deliverySweepInterval = api.MaintenanceSweepInterval
+
+const sweepMargin = deliverySweepInterval + 15*time.Second
+
+func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
 	arrived := make(chan struct{}, 2)
@@ -56,31 +61,39 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 
 	process.Terminate(t)
 	process.WaitForOutput(t, `msg="dispatch: shutting down"`)
-	select {
-	case <-process.Exited:
-		t.Fatalf("Dispatch exited with a mention send still in flight:\n%s", process.Output.String())
-	default:
-	}
 	letAnswer()
 	process.WaitExit(t, "SIGTERM")
 
-	attempt := func(commentID string) (state string, claimed bool) {
+	// Read once the process is gone: what it wrote before it exited is all there is.
+	attempt := func(commentID string) (state, intent string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
-			select state, claimed_at is not null from comment_deliveries where comment_id = $1 and attempt = 1
-		`, commentID).Scan(&state, &claimed); err != nil {
+			select d.state,
+			       coalesce((select i.state from delivery_intents i
+			                 where i.post_kind = 'comment' and i.post_id = d.comment_id
+			                   and i.target = d.target and i.attempt = d.attempt), 'none')
+			from comment_deliveries d where d.comment_id = $1 and d.attempt = 1
+		`, commentID).Scan(&state, &intent); err != nil {
 			t.Fatalf("read the attempt of %s: %v", commentID, err)
 		}
-		return state, claimed
+		return state, intent
 	}
-	if state, _ := attempt(inFlight); state != "sent" {
-		t.Errorf("the send in flight at SIGTERM left its attempt %s, want it settled sent before exit", state)
-	}
-	if state, claimed := attempt(queued); state != "pending" || claimed {
-		t.Errorf("the queued send left its attempt %s (claimed %v), want it pending with no claim", state, claimed)
+	for _, comment := range []struct{ what, id string }{
+		{"the send in flight at SIGTERM", inFlight},
+		{"the send waiting behind it", queued},
+	} {
+		state, intent := attempt(comment.id)
+		t.Logf("%s left its attempt %s with its intent %s", comment.what, state, intent)
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("%s left its attempt %s with its intent %s, want it settled or pending with a pending "+
+				"intent the next holder's relay takes", comment.what, state, intent)
+		}
 	}
 	if got := sends.Load(); got != 1 {
-		t.Errorf("the listener took %d sends, want only the one in flight at SIGTERM", got)
+		t.Errorf("the listener took %d sends, want only the one in flight at SIGTERM: a stopping holder starts none", got)
 	}
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", process.Output.String())
@@ -222,43 +235,25 @@ func (l *handoverListener) lastSend() time.Time {
 	return l.last
 }
 
-func sentAttempts(ctx context.Context, database *store.Store, comments []string) (int, error) {
-	var sent int
-	err := database.Pool.QueryRow(ctx, `
-		select count(*) from comment_deliveries where comment_id = any($1) and state = 'sent'
-	`, comments).Scan(&sent)
-	return sent, err
-}
-
-func backDatePendingAttempts(t *testing.T, database *store.Store) {
+func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, comments []string, want int) {
 	t.Helper()
-	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
-			where state = 'pending'
-		`); err != nil {
-			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
+	testwait.Until(t, fmt.Sprintf("the %d attempts of %v to be sent (the count sent)", want, comments), func() (withOutput[int], bool) {
+		var settled int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select count(*) from comment_deliveries where comment_id = any($1) and state = 'sent'
+		`, comments).Scan(&settled); err != nil {
+			t.Fatalf("read the attempts: %v", err)
 		}
-	}
+		return readWith(settled, process.Output), settled == want
+	})
 }
 
-const sigkillMentionSweepInterval = 2 * time.Second
-
-const sigkillMentionSweepMargin = sigkillMentionSweepInterval + 15*time.Second
-
-func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses(t *testing.T) {
+func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
-	options := dispatchOptions{
-		SigningKey: "sigkill-mention-sends-key",
-		Env: map[string]string{
-			"ENVOY_URL": listener.url,
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": sigkillMentionSweepInterval.String(),
-		},
-	}
+	options := dispatchOptions{SigningKey: "sigkill-mention-sends-key", Env: map[string]string{"ENVOY_URL": listener.url}}
 	killed := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
@@ -279,57 +274,16 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 		t.Fatalf("SIGKILL Dispatch: %v", err)
 	}
 	<-killed.Exited
+	killedAt := time.Now()
 	listener.letAnswer()
 	next := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	next.waitHealthy(t)
 
-	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `
-		update comment_deliveries set created_at = created_at - interval '2 minutes' where state = 'pending'
-	`); err != nil {
-		t.Fatalf("backdate the pending mention attempts' creation times: %v", err)
-	}
-	createdAgedAt := time.Now()
-	testwait.Until(t, "a completed delivery sweep due at or after the creation-time update", func() (fmt.Stringer, bool) {
-		select {
-		case <-next.Exited:
-			t.Fatalf("the next Dispatch exited (%s) before the delivery sweep completed:\n%s",
-				next.Cmd.ProcessState, next.Output.String())
-		default:
-		}
-		for line := range strings.Lines(next.Output.String()) {
-			if strings.Contains(line, `msg="dispatch: delivery sweep failed"`) {
-				t.Fatalf("delivery sweep failed before the qualifying pass: %s", line)
-			}
-			if !holdsAll(line, `msg="dispatch duty: leased pass ran"`, "lease=suggestion-outcomes") {
-				continue
-			}
-			stamp, _ := horizontest.Field(line, "due")
-			due, err := time.Parse(time.RFC3339Nano, stamp)
-			if err == nil && !due.Before(createdAgedAt) {
-				return next.Output, true
-			}
-		}
-		return next.Output, false
-	})
-	wantBeforeLapse := map[receipt]int{{inFlight, "s1"}: 1, {inFlight, "s2"}: 1, {inFlight, "s3"}: 1}
-	if got := listener.sendCounts(); !maps.Equal(got, wantBeforeLapse) {
-		t.Fatalf("sends before the claim lapsed = %v, want only the killed process's sends %v and no resend or queued send", got, wantBeforeLapse)
-	}
-
-	backDatePendingAttempts(t, database)
-	agedAt := time.Now()
-	testwait.Until(t, "all four mention attempts to be marked sent", func() (withOutput[int], bool) {
-		settled, err := sentAttempts(ctx, database, []string{inFlight, queued})
-		if err != nil {
-			t.Fatalf("read the attempts: %v\n%s", err, next.Output.String())
-		}
-		return readWith(settled, next.Output), settled == 4
-	})
-	lastResend := listener.lastSend().Sub(agedAt)
-	t.Logf("the last resend reached the listener %v after backdating the pending attempts", lastResend)
-	if bound := sigkillMentionSweepInterval + sigkillMentionSweepMargin; lastResend > bound {
-		t.Errorf("the last resend reached the listener %v after backdating the pending attempts, want within %v", lastResend, bound)
+	waitForSent(t, database, next, []string{inFlight, queued}, 4)
+	lastResend := listener.lastSend().Sub(killedAt)
+	t.Logf("the last resend reached the listener %v after the kill", lastResend)
+	if bound := model.DeliveryClaimLapse + deliverySweepInterval + sweepMargin; lastResend > bound {
+		t.Errorf("the last resend reached the listener %v after the kill, want within %v", lastResend, bound)
 	}
 
 	want := map[receipt]int{
@@ -345,22 +299,14 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 	}
 }
 
-const rollingSweep = 250 * time.Millisecond
-
-const rollingSweepMargin = rollingSweep + 15*time.Second
-
-const rollingSettle = 200 * time.Millisecond
-
-//nolint:paralleltest // a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // as at the base: it runs its old process and its successor in two reserved Dispatch slots.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
-	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", SettleDelay: rollingSettle, Env: map[string]string{
-		"ENVOY_URL": listener.url,
-		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": rollingSweep.String(),
-	}}
+	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
 	old := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	old.waitHealthy(t)
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
@@ -384,7 +330,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the old process's output:\n%s", old.Output.String())
-			t.Logf("the successor's output:\n%s", successor.Output.String())
 		}
 	})
 	storetest.WaitForLockWaiters(t, holder, 1)
@@ -394,36 +339,43 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
-	got := testwait.Receive(t, "the answer to the comment that waited on the issue lock, once the lock was released", answered)
-	if got.err != nil {
-		t.Fatalf("the comment accepted during the HTTP drain: %v:\n%s", got.err, old.Output.String())
+	var drained string
+	select {
+	case got := <-answered:
+		if got.err != nil {
+			t.Fatalf("the comment accepted during the HTTP drain: %v:\n%s", got.err, old.Output.String())
+		}
+		drained = got.id
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the comment waiting on the lock had no answer once the lock was released:\n%s", old.Output.String())
 	}
-	drained := got.id
-	old.WaitForOutput(t, "comment mention not sent: the mention sender has stopped")
 	listener.letAnswer()
 	old.WaitExit(t, "SIGTERM")
-	backDatePendingAttempts(t, database)
-	owedAt := time.Now()
+	exited := time.Now()
 
-	owed := []string{inFlight, queued, drained}
-	testwait.Until(t, "the successor's delivery sweep to send the three attempts the old process left owed (the count sent)", func() (int, bool) {
-		sent, err := sentAttempts(context.Background(), database, owed)
-		if err != nil {
-			t.Fatalf("read the attempts: %v", err)
-		}
-		return sent, sent == len(owed)
-	})
-	lastSend := listener.lastSend().Sub(owedAt)
-	t.Logf("the last send reached the listener %v after the attempts became owed", lastSend)
-	if bound := rollingSweep + rollingSweepMargin; lastSend > bound {
-		t.Errorf("the last send reached the listener %v after the attempts became owed, want within %v", lastSend, bound)
+	waitForSent(t, database, successor, []string{inFlight, queued, drained}, 3)
+	lastSend := listener.lastSend().Sub(exited)
+	t.Logf("the last send reached the listener %v after the old process exited", lastSend)
+	if bound := model.DeliveryClaimLapse + deliverySweepInterval + sweepMargin; lastSend > bound {
+		t.Errorf("the last send reached the listener %v after the old process exited, want within %v", lastSend, bound)
 	}
 
 	want := map[receipt]int{{inFlight, "s1"}: 1, {queued, "s1"}: 1, {drained, "s2"}: 1}
 	if got := listener.handedComments(); !maps.Equal(got, want) {
 		t.Errorf("comments handed to each recipient = %v, want each of %v once", got, want)
 	}
-	if got := listener.sendCounts(); !maps.Equal(got, want) {
-		t.Errorf("sends the listener took = %v, want one of each of %v", got, want)
+
+	// The send SIGTERM cut off is made again by the successor, under the key the old process
+	// used, which the listener answers as a duplicate and hands over no second time.
+	sends := listener.sendCounts()
+	t.Logf("the sends the listener took: %v", sends)
+	for send, count := range sends {
+		bound := 1
+		if send.comment == inFlight {
+			bound = 2
+		}
+		if _, wanted := want[send]; !wanted || count > bound {
+			t.Errorf("the listener took %d sends of %v, want at most %d of each of %v", count, send, bound, want)
+		}
 	}
 }

@@ -881,7 +881,7 @@ func TestVersionsPastTheDecodeCapRebuildTheDocument(t *testing.T) {
 	server.stop(t)
 
 	memory.env = nil
-	server = memory.startWriter(t)
+	server = memory.startWriter(t, "GOGC=200")
 	for upload := versions; upload < 2*versions; upload++ {
 		markdown, _ := version(upload)
 		saved, stored := count("artifact_versions", artifactID), count("doc_updates", artifactID)
@@ -922,8 +922,9 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsStored(t *testing.T) {
 	server.kill(t)
 }
 
-//nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // a parallel test would add its allocations to this test process's TotalAlloc, which runtime.ReadMemStats reads.
 func TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound(t *testing.T) {
 	shapes := []admittedShape{{name: widestTableBuild.name, markdown: heaviestAdmittedNamed(t, widestTableBuild.name)}}
 	for _, shape := range heaviestAdmittedShapes(t) {

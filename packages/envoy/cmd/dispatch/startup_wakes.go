@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -20,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 const (
@@ -29,15 +25,9 @@ const (
 )
 
 func (state *startupState) configureWakes() {
-	database, documentService := state.database, state.documentService
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
 	appCfg, mergeWindow := state.appCfg, state.mergeWindow
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
+	listenerHub := state.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
 	if embedder != nil {
@@ -69,6 +59,7 @@ func (state *startupState) configureWakes() {
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
+		listenerHub.Handle(goingrun.RunsChannel, goingRunEvents.NotifyRunChanged)
 		listenerHub.OnConnected(goingRunEvents.Wake)
 	}
 	var windowRefreshWake <-chan struct{}
@@ -90,7 +81,6 @@ func (state *startupState) configureWakes() {
 	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
 	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
 	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
-	state.listenerHub = listenerHub
 	state.wakes = startupWakes{
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,

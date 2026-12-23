@@ -144,8 +144,9 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 
 const inFlightSettleDelay = 400 * time.Millisecond
 
-//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // the test must take the issue's lock before the edit's timer fires, inFlightSettleDelay after the edit, and load could stretch the steps between past that.
 func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *testing.T) {
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
@@ -275,7 +276,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 }
 
 // If this test fails because it is brittle, delete it.
-func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T) {
+func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
 	held, release := make(chan struct{}), make(chan struct{})
@@ -351,11 +352,17 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 		} `json:"deliveries"`
 	}
 	if got.err != nil || got.status != http.StatusCreated || json.Unmarshal(got.body, &message) != nil ||
-		len(message.Deliveries) != 1 || message.Deliveries[0].State != "sent" {
-		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent:\n%s", got.status, got.body, got.err, process.Output.String())
+		len(message.Deliveries) != 1 ||
+		(message.Deliveries[0].State != "sent" && message.Deliveries[0].State != "pending") {
+		t.Fatalf("the send answered %d %s (%v), want 201 with its one attempt sent or still pending:\n%s",
+			got.status, got.body, got.err, process.Output.String())
 	}
-	rows, err := database.Pool.Query(context.Background(),
-		`select attempt, state from message_deliveries where message_id = $1 order by attempt`, message.ID)
+	rows, err := database.Pool.Query(context.Background(), `
+		select d.attempt, d.state,
+		       coalesce((select i.state from delivery_intents i
+		                 where i.post_kind = 'message' and i.post_id = d.message_id and i.attempt = d.attempt), 'none')
+		from message_deliveries d where d.message_id = $1 order by d.attempt
+	`, message.ID)
 	if err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
 	}
@@ -363,18 +370,26 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 	var attempts []string
 	for rows.Next() {
 		var attempt int
-		var state string
-		if err := rows.Scan(&attempt, &state); err != nil {
+		var state, intent string
+		if err := rows.Scan(&attempt, &state, &intent); err != nil {
 			t.Fatalf("read an attempt: %v", err)
 		}
-		attempts = append(attempts, strconv.Itoa(attempt)+" "+state)
+		attempts = append(attempts, strconv.Itoa(attempt)+" "+state+" (intent "+intent+")")
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("attempt %d is %s with its intent %s, want it settled or pending with a pending intent "+
+				"the next holder's relay takes", attempt, state, intent)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the send's attempts: %v", err)
 	}
-	if !slices.Equal(attempts, []string{"1 sent"}) {
-		t.Fatalf("the send's attempts after exit = %v, want [1 sent]", attempts)
+	if len(attempts) != 1 {
+		t.Fatalf("the send's attempts after exit = %v, want the one it opened", attempts)
 	}
+	t.Logf("the send's attempts after exit: %v", attempts)
 	var status *int
 	var recovered string
 	if err := database.Pool.QueryRow(context.Background(),
@@ -385,7 +400,7 @@ func TestSIGTERMWithAKeyedSendAtTheListenerSettlesItSentBeforeExit(t *testing.T)
 }
 
 // If this test fails because it is brittle, delete it.
-func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *testing.T) {
+func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const heldSession = "s2"
 	sessions := map[string]string{
@@ -447,11 +462,6 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	}
 
 	signalled := process.Terminate(t)
-	select {
-	case <-process.Exited:
-		t.Fatalf("Dispatch exited %v after SIGTERM with a recipient still at the listener:\n%s", time.Since(signalled), process.Output.String())
-	case <-time.After(time.Second):
-	}
 	releaseOnce()
 	t.Logf("the listener answered the held recipient %v after SIGTERM", time.Since(signalled))
 	process.WaitExit(t, "the listener's answer")
@@ -461,7 +471,9 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	}
 
 	rows, err := database.Pool.Query(context.Background(), `
-		select m.target, d.attempt, d.state
+		select m.target, d.attempt, d.state,
+		       coalesce((select i.state from delivery_intents i
+		                 where i.post_kind = 'broadcast' and i.post_id = m.id and i.attempt = d.attempt), 'none')
 		from messages m join message_deliveries d on d.message_id = m.id
 		where m.broadcast_id is not null
 		order by m.target, d.attempt
@@ -472,20 +484,27 @@ func TestSIGTERMWithABroadcastAtTheListenerSettlesEveryRecipientBeforeExit(t *te
 	defer rows.Close()
 	var attempts []string
 	for rows.Next() {
-		var target, state string
+		var target, state, intent string
 		var attempt int
-		if err := rows.Scan(&target, &attempt, &state); err != nil {
+		if err := rows.Scan(&target, &attempt, &state, &intent); err != nil {
 			t.Fatalf("read an attempt: %v", err)
 		}
-		attempts = append(attempts, target+" "+strconv.Itoa(attempt)+" "+state)
+		attempts = append(attempts, target+" "+strconv.Itoa(attempt)+" "+state+" (intent "+intent+")")
+		switch {
+		case state == "sent" || state == "queued":
+		case state == "pending" && intent == "pending":
+		default:
+			t.Errorf("%s attempt %d is %s with its intent %s, want it sent or pending with a pending intent "+
+				"the next holder's relay takes", target, attempt, state, intent)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the broadcast's attempts: %v", err)
 	}
-	want := []string{"session:s1 1 sent", "session:s2 1 sent", "session:s3 1 sent"}
-	if !slices.Equal(attempts, want) {
-		t.Fatalf("the broadcast's attempts after exit = %v, want %v", attempts, want)
+	if len(attempts) != 3 {
+		t.Fatalf("the broadcast's attempts after exit = %v, want one for each of its three recipients", attempts)
 	}
+	t.Logf("the broadcast's attempts after exit: %v", attempts)
 }
 
 func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
@@ -993,8 +1012,9 @@ const quickFillRelease = 90 * time.Millisecond
 
 const quickShutdownProbe = 120 * time.Millisecond
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, in requireShutdownDecidesByTheExitDeadline).
 func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

@@ -76,6 +76,32 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		})
 	}
 
+	t.Run("two issuers, the access account naming the cipher cluster's", func(t *testing.T) {
+		const broker = "system:serviceaccount:agent-secrets:broker"
+		settings := map[string]string{
+			"DISPATCH_OIDC_ISSUER":     "cipher=" + cipher.URL() + ",dispatch=" + dispatch.URL(),
+			"DISPATCH_OIDC_AUDIENCE":   audience,
+			"DISPATCH_ACCESS_ACCOUNTS": broker + "=cipher",
+		}
+		person := func(token string) (int, string) {
+			boot := resolveWith(t, settings)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
+			return response.Code, errorCode(response)
+		}
+		brokerOf := func(issuer *oidctest.Issuer, kid string) string {
+			return issuer.Mint(t, issuer.PublishKey(t, kid), issuer.Claims(broker, audience))
+		}
+		if status, code := person(brokerOf(cipher, "cipher-broker-key")); status != http.StatusOK {
+			t.Errorf("the cipher cluster's access account answered %d %s, want 200", status, code)
+		}
+		if status, code := person(brokerOf(dispatch, "dispatch-broker-key")); status != http.StatusUnauthorized || code != "UNAUTHORIZED" {
+			t.Errorf("the dispatch cluster's token of the access account's subject answered %d %s, want 401 UNAUTHORIZED", status, code)
+		}
+	})
+
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)

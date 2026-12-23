@@ -17,6 +17,7 @@ import (
 )
 
 const cursorFillBatchSetting = "DISPATCH_TEST_CURSOR_FILL_BATCH_SIZE"
+const settlementResumeIntervalSetting = "DISPATCH_TEST_SETTLEMENT_RESUME_INTERVAL"
 
 func collectBootTestSettings(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	for _, setting := range []struct {
@@ -24,6 +25,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		target *time.Duration
 	}{
 		{"DISPATCH_TEST_SETTLE_DELAY", &boot.SettleDelay},
+		{settlementResumeIntervalSetting, &boot.SettlementResumeInterval},
 		{"DISPATCH_TEST_MARK_WAIT", &boot.MarkWait},
 		{"DISPATCH_TEST_UNRECORDED_MARK_TTL", &boot.UnrecordedMarkTTL},
 		{"DISPATCH_TEST_ROUTE_ROSTER_TTL", &boot.RouteRosterTTL},
@@ -82,6 +84,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff))
 	}
 	problems.invalid("DISPATCH_TEST_COVERAGE_FILL_FAILURES", testHookCount(env, "DISPATCH_TEST_COVERAGE_FILL_FAILURES", boot.TestHooksEnabled, &boot.CoverageFillFailures))
+	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, boot.TestHooksEnabled, &boot.DeliveryCommit))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))

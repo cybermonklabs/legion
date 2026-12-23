@@ -72,8 +72,9 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
 	storedMemoryRun.Add(1)
 	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {

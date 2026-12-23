@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -108,7 +111,16 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		paths[r.URL.Path]++
 		pathsMu.Unlock()
 	}})
-	kinds := &gitHubCallKinds{row: map[string]int{}}
+	kinds := &gitHubCallKinds{row: map[string]int{}, seen: map[string]bool{}}
+	// Every kind a row records is one Dispatch's github_rate messages list (dispatchGitHubCallers),
+	// so no caller's calls ride under a kind the messages do not name.
+	t.Cleanup(func() {
+		for kind := range kinds.seen {
+			if !slices.Contains(dispatchGitHubCallers, kind) {
+				t.Errorf("a call counted under caller kind %q, which dispatchGitHubCallers does not list", kind)
+			}
+		}
+	})
 	counter := githubrate.NewCounter()
 	counter.SetRecorder(kinds.record)
 	settle := func(t *testing.T) {
@@ -354,6 +366,25 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"rate_reading", "the rate reading's pass", "rate_reading", func(t *testing.T) {
 			readPasses(t, appCtx.GitHub(), &logtest.Buffer{}, &steppedClock{at: time.Now(), passes: 1})
 		}},
+		{"merge_state", "the merge-state reader's pass over a record that owes a read (mergeStateLoop)", "merge_state", func(t *testing.T) {
+			if err := mergestate.Open(t.Context(), natsClient, 1); err != nil {
+				t.Fatalf("open the merge-state bucket: %v", err)
+			}
+			owed := mergestate.Record{PullRequest: mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}, Owed: true, OwedSeq: 1}
+			value, err := json.Marshal(owed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bucket := &mergestate.Bound{Client: natsClient, Log: slog.New(slog.DiscardHandler)}
+			if _, err := bucket.Create(mergestate.Key(owed.PullRequest), value); err != nil {
+				t.Fatalf("store the record that owes a read: %v", err)
+			}
+			loop, err := mergeStateLoop(natsClient, database, app, server.URL, counter)
+			if err != nil || loop == nil {
+				t.Fatalf("build the merge-state loop: %v, %v", loop, err)
+			}
+			loop.Pass(t.Context())
+		}},
 		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
 			_ = window.Pass(t.Context())
 		}},
@@ -548,12 +579,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_executed_targets", "the merge bot's read of a run's executed targets (Bot.StagingGitHub.ExecutedTargets)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.ExecutedTargets(t.Context(), "acme/bot-executed-targets", 26)
-		}},
-		{"merge_bot_attempt_started", "the merge bot's read of a run attempt's start (Bot.StagingGitHub.AttemptStarted)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.AttemptStarted(t.Context(), "acme/bot-attempt-started", 27, 1)
-		}},
 		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
 		}},
@@ -574,12 +599,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
-		}},
-		{"merge_bot_flaky_record", "the merge bot's read of the main record a retry is confirmed by (Bot.Flaky.Confirmed)", mergebot.GitHubCaller, func(t *testing.T) {
-			flakyBoot := boot
-			flakyBoot.MergeBotRetryRecord = "on"
-			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{}).Flaky.
-				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -608,7 +627,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			id := uuid.MustParse(stagingID)
 			stagings := mergebotstore.New(database.Pool)
 			if ok, err := stagings.StartStaging(t.Context(), mergebot.Staging{Repo: stagingRepo, ID: id, Group: id, BaseSHA: strings.Repeat("c", 40),
-				Members: []mergebot.Member{{Number: 4, Head: botHead}}}); err != nil || !ok {
+				Members: []mergebot.Member{{Number: 4, Head: botHead}}}, nil); err != nil || !ok {
 				t.Fatalf("seed the staging: %t, %v", ok, err)
 			}
 			if ok, err := stagings.RecordStagingBuild(t.Context(), stagingRepo, id, stagingSHA, strings.Repeat("b", 40), []string{stagingSHA}); err != nil || !ok {
@@ -650,6 +669,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 type gitHubCallKinds struct {
 	mu       sync.Mutex
 	row      map[string]int
+	seen     map[string]bool
 	recorded int
 }
 
@@ -657,6 +677,7 @@ func (k *gitHubCallKinds) record(call githubrate.Call) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.row[call.Caller]++
+	k.seen[call.Caller] = true
 	k.recorded++
 }
 

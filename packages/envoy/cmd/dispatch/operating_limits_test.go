@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,15 +33,22 @@ func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 	}{
 		{"internal/dispatch/processes", "HeartbeatInterval", 15 * time.Second},
 		{"internal/pgmigrate", "LockTimeout", 30 * time.Second},
+		{"internal/dispatch/store", "relayPoolSize", 0},
 	} {
 		found := false
 		for _, row := range printed.Limits {
 			if row.Package != example.pkg || row.Name != example.name {
 				continue
 			}
-			bound, err := time.ParseDuration(row.Value)
-			if err != nil || bound <= 0 || bound > example.maximum || strings.TrimSpace(row.Bounds) == "" {
-				t.Errorf("%s/%s: %+v is not a positive duration at most %s with an explanation", example.pkg, example.name, row, example.maximum)
+			if strings.TrimSpace(row.Bounds) == "" {
+				t.Errorf("%s/%s: %q has no explanation", example.pkg, example.name, row.Value)
+			}
+			if example.maximum == 0 {
+				if count, err := strconv.Atoi(row.Value); err != nil || count <= 0 {
+					t.Errorf("%s/%s: %q is not a positive count", example.pkg, example.name, row.Value)
+				}
+			} else if bound, err := time.ParseDuration(row.Value); err != nil || bound <= 0 || bound > example.maximum {
+				t.Errorf("%s/%s: %q is not a positive duration at most %s", example.pkg, example.name, row.Value, example.maximum)
 			}
 			if found {
 				t.Errorf("multiple rows for %s/%s", example.pkg, example.name)

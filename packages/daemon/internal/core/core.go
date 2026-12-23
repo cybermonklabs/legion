@@ -20,6 +20,10 @@ type EffectID int64
 // of the core that opened the obligation.
 type Bound string
 
+// RoleTopicPrefix is the Envoy topic of one claim, which a notice names for the architect to
+// publish to and the listener serves the claim's holder on.
+const RoleTopicPrefix = "notifications.role."
+
 const (
 	StartBound Bound = "start"
 	// DeliverBound: a task is owed to a worker whose session runs, or whose own turn ended with the

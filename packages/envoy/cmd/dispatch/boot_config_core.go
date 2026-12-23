@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -66,13 +67,15 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
+	var err error
+	boot.Admins, err = adminsSetting(env)
+	problems.invalid("DISPATCH_ADMINS", err)
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	problems.invalid(largeFileStorageVariable, largeFileStorageRefusal(boot.LargeFileStorage))
 	boot.GitHubLink = readGitHubLink(env, problems)
-	var err error
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
 			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
@@ -200,6 +203,23 @@ func gitHubLinkCallbackRefusal(raw string) error {
 		return fmt.Errorf("%s=%q (expected an absolute http(s) URL, the callback the GitHub App registers)", setting, redact.URL(raw))
 	}
 	return nil
+}
+
+func adminsSetting(env settingValues) ([]string, error) {
+	var admins []string
+	for i, entry := range strings.Split(env.get("DISPATCH_ADMINS"), ",") {
+		email := strings.TrimSpace(entry)
+		if email == "" {
+			continue
+		}
+		if err := principal.CheckPersonLogin(email); err != nil {
+			return nil, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
+		}
+		if !slices.Contains(admins, email) {
+			admins = append(admins, email)
+		}
+	}
+	return admins, nil
 }
 
 func parsePort(name, raw string) (int, error) {

@@ -121,6 +121,11 @@ func (startup *startupState) configureRuntime() {
 		startup.exitBoot()
 	}
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	// What the process's github_rate messages carry (githubRatePass): every call the counter counts
+	// and every 304 it leaves out, by installation, caller kind, resource and status class, set
+	// before the first GitHub client is built so no call escapes it. Dispatch's holds come from its
+	// ledger of limits (ratelimit.Store), not from the counter's secondary-limit notes.
+	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
@@ -189,6 +194,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
+	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.answersLatency = answersLatency
 	startup.serving = make(chan struct{})
 	startup.built = built
@@ -217,8 +223,11 @@ type bootClock interface {
 }
 
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
+	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
@@ -232,6 +241,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
 	built.GitHubLink = boot.GitHubLink
 	if built.GitHubLink.ClientID == "" && built.App != nil {
 		built.GitHubLink.ClientID = built.App.ClientID
@@ -239,11 +249,13 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -253,7 +265,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
-	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM

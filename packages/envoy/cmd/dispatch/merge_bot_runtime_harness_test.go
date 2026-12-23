@@ -33,19 +33,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-var mergeBotRuntimeControl = flag.String("control", "", "plant one merge-bot runtime fault (see assertions.json)")
+var mergeBotRuntimeControl = flag.String("control", os.Getenv("LEGION_MERGE_BOT_RUNTIME_CONTROL"), "plant one merge-bot runtime fault (see assertions.json)")
 
 const runtimeOwner = "cybermonklabs"
 const runtimeName = "legion"
 const runtimeRepo = runtimeOwner + "/" + runtimeName
 const runtimeRepoPath = "/repos/" + runtimeRepo
 const runtimeInputKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const runtimeResultSession = "merge-bot-runtime"
 
 type runtimeHTTP struct {
 	At                        time.Time `json:"at"`
@@ -116,10 +118,10 @@ type runtimeCheck struct {
 type runtimeScenario struct {
 	Name                      string
 	Failure                   string
-	Retry, WrongKey, CacheHit bool
+	OneCIJob                  bool
+	BazelOOM                  string
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
-	NoRetrySetting            bool
 	Members                   int
 	Stacked                   bool
 	Gates                     map[int]bool
@@ -127,6 +129,7 @@ type runtimeScenario struct {
 	Pulls                     int
 	OneIssue                  bool
 	Verification              string
+	BeforePublish             func(*mergeBotRuntime)
 	ExtraChecks               map[int]map[string]string
 }
 type mergeBotRuntime struct {
@@ -230,15 +233,27 @@ func runtimeWrite(t *testing.T, name string, b []byte) {
 		t.Fatal(err)
 	}
 }
+
+type runtimeZipEntry struct {
+	name string
+	data []byte
+}
+
 func runtimeZip(name string, data []byte) []byte {
+	return runtimeZipEntries(runtimeZipEntry{name, data})
+}
+
+func runtimeZipEntries(entries ...runtimeZipEntry) []byte {
 	var buffer bytes.Buffer
 	z := zip.NewWriter(&buffer)
-	f, err := z.Create(name)
-	if err != nil {
-		panic(err)
-	}
-	if _, err := f.Write(data); err != nil {
-		panic(err)
+	for _, entry := range entries {
+		f, err := z.Create(entry.name)
+		if err != nil {
+			panic(err)
+		}
+		if _, err := f.Write(entry.data); err != nil {
+			panic(err)
+		}
 	}
 	if err := z.Close(); err != nil {
 		panic(err)
@@ -257,15 +272,22 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if h.visible == 0 {
 		h.visible = pulls
 	}
-	jobBytes, err := os.ReadFile(runtimeFixture(t, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(jobBytes, &h.jobNames); err != nil {
-		t.Fatal(err)
+	if scenario.OneCIJob {
+		h.jobNames = []string{mergebot.CICheck}
+	} else {
+		jobBytes, err := os.ReadFile(runtimeFixture(t, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(jobBytes, &h.jobNames); err != nil {
+			t.Fatal(err)
+		}
 	}
 	h.day = time.Now().UTC().Truncate(24 * time.Hour)
 	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if outputs == "" {
+		outputs = os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	}
 	if outputs == "" {
 		outputs = t.TempDir()
 	}
@@ -302,12 +324,18 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
 	for number := 1; number <= pulls; number++ {
 		file := runtimePullFile(number)
+		if scenario.OneCIJob && number == 1 {
+			file = "tools/tagged-tests/probe.go"
+		}
 		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i := range pulls {
 		file := runtimePullFile(i + 1)
+		if scenario.OneCIJob && i == 0 {
+			file = "tools/tagged-tests/probe.go"
+		}
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, h.headRef(1)
@@ -451,10 +479,13 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
 		}
 	}
+	h.acceptPulls()
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
-	h.acceptPulls()
+	if scenario.BeforePublish != nil {
+		scenario.BeforePublish(h)
+	}
 	publisher := connectEventPublisher(t, h.nats)
 	h.publisher = publisher
 	testwait.Until(t, "delivery intake to bind", func() (string, bool) {
@@ -482,7 +513,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	t := h.t
 	st := mergebotstore.New(h.database.Pool)
 	earlier := uuid.Must(uuid.NewV7())
-	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: earlier, Group: earlier, BaseSHA: h.base, Members: []mergebot.Member{{Number: 2, Head: h.pulls[1].Head}}})
+	started, err := st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: earlier, Group: earlier, BaseSHA: h.base, Members: []mergebot.Member{{Number: 2, Head: h.pulls[1].Head}}}, nil)
 	if err != nil || !started {
 		t.Fatalf("seed the earlier landing's staging: %t %v", started, err)
 	}
@@ -497,7 +528,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	id := uuid.Must(uuid.NewV7())
 	head := h.pulls[0].Head
 	tree := h.origin.Git(t, h.bare, "rev-parse", head+"^{tree}")
-	started, err = st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}})
+	started, err = st.StartStaging(t.Context(), mergebot.Staging{Repo: runtimeRepo, ID: id, Group: id, BaseSHA: h.base, Members: []mergebot.Member{{Number: 1, Head: head}}}, nil)
 	if err != nil || !started {
 		t.Fatalf("seed inactive staging: %t %v", started, err)
 	}
@@ -513,9 +544,6 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"
-	if !h.scenario.NoRetrySetting {
-		env["DISPATCH_MERGE_BOT_RETRY_RECORD"] = "on"
-	}
 	h.process = startDispatchProcessWith(h.t, h.database.Pool.Config().ConnString(), dispatchOptions{NATSURL: h.nats, SigningKey: "merge-bot-runtime-signing-key", Binary: h.binary, Env: env})
 	h.processes = append(h.processes, h.process)
 	h.process.waitHealthy(h.t)
@@ -593,9 +621,14 @@ func (h *mergeBotRuntime) acceptPulls() {
 		if number, err := strconv.Atoi(strings.TrimPrefix(issue, "ACME-")); err != nil || number > 3 {
 			continue
 		}
-		body := map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1,
-			"result": "passed", "ended_at": time.Now().UTC(), "repo": runtimeRepo, "pull_request": p.Number, "end_commit": p.Head}
-		answer := h.process.send(h.t, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+uuid.NewString(), string(runtimeJSON(h.t, body)), asUser("alice"))
+		id := workflowstore.AcceptanceStepID(issue, runtimeRepo, p.Number, p.Head)
+		body := runtimeJSON(h.t, map[string]any{
+			"task": contracts.AssigneeAcceptanceTask, "step": contracts.AssigneeAcceptancePlace,
+			"kind": contracts.AssigneeAcceptanceKind, "role": contracts.AssigneeAcceptanceRole,
+			"generation": contracts.AssigneeAcceptanceGeneration, "result": "passed", "ended_at": h.day,
+			"repo": runtimeRepo, "pull_request": p.Number, "end_commit": p.Head,
+		})
+		answer := h.process.send(h.t, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+id, string(body), asUser("alice"))
 		if answer.status != http.StatusOK {
 			h.t.Fatalf("record alice's acceptance of #%d at %s: HTTP %d: %s", p.Number, p.Head, answer.status, answer.body)
 		}
@@ -701,7 +734,7 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	}
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{entry}, args...)...)
 	command.Dir = home
-	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=merge-bot-runtime", "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + runtimeResultSession, "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
 	code, out := h.command("dispatch", command)
 	if code != 0 {
 		h.t.Fatalf("dispatch %v: exit %d\n%s", args, code, out)

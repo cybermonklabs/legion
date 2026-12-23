@@ -26,28 +26,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 type issueCreateClientsConfig struct {
-	Root       string `json:"root"`
-	Private    string `json:"private"`
-	Proxy      string `json:"proxy"`
-	Broker     string `json:"broker"`
-	Person     string `json:"person"`
-	Cookie     string `json:"cookie"`
-	APIToken   string `json:"apiToken"`
-	CLIRoot    string `json:"cliRoot"`
-	OldCLI     string `json:"oldCLI"`
-	Chromium   string `json:"chromium"`
-	BrowserTmp string `json:"browserTmp"`
-	Evidence   string `json:"evidence"`
-	Issuer     string `json:"issuer"`
+	Private        string `json:"private"`
+	Proxy          string `json:"proxy"`
+	Broker         string `json:"broker"`
+	Person         string `json:"person"`
+	Cookie         string `json:"cookie"`
+	APIToken       string `json:"apiToken"`
+	CLI            string `json:"cli"`
+	OldCLI         string `json:"oldCLI"`
+	PlaywrightFrom string `json:"playwrightFrom"`
+	Chromium       string `json:"chromium"`
+	BrowserTmp     string `json:"browserTmp"`
+	Evidence       string `json:"evidence"`
+	Issuer         string `json:"issuer"`
 }
 
 // If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
-	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_CLI_ROOT", "ISSUE_CREATE_BROWSER_TMPDIR"} {
+	for _, name := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
 		}
@@ -57,7 +56,11 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
 	oldCLI := openAPILiveBinary(t, "ISSUE_CREATE_OLD_CLI")
 	chromium := openAPILiveBinary(t, "ISSUE_CREATE_CHROMIUM")
-	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "../../../.."))
+	cliRoot := os.Getenv("ISSUE_CREATE_CLI_ROOT")
+	if os.Getenv("ISSUE_CREATE_CLI") == "" && cliRoot == "" {
+		t.Fatal("ISSUE_CREATE_CLI or ISSUE_CREATE_CLI_ROOT is required; a skipped run is not a client proof")
+	}
+	script, cli, playwrightFrom := issueCreateClientPaths(t, "issue-create-clients.ts", cliRoot)
 	private := t.TempDir()
 	if os.Chmod(private, 0o700) != nil {
 		t.Fatal("make client credential scratch private")
@@ -110,10 +113,10 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		"BROKER_API_ACCOUNTS=dispatch=" + apiAccount, "BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
 	config := issueCreateClientsConfig{
-		Root: root, Private: private, Proxy: proxy.URL, Broker: brokerProxy.URL,
-		Person: cookiePerson, APIToken: apiToken, CLIRoot: os.Getenv("ISSUE_CREATE_CLI_ROOT"),
+		Private: private, Proxy: proxy.URL, Broker: brokerProxy.URL,
+		Person: cookiePerson, APIToken: apiToken, CLI: cli,
 		OldCLI: oldCLI, Chromium: chromium, Evidence: evidence, Issuer: issuer.URL(),
-		BrowserTmp: os.Getenv("ISSUE_CREATE_BROWSER_TMPDIR"),
+		BrowserTmp: os.Getenv("ISSUE_CREATE_BROWSER_TMPDIR"), PlaywrightFrom: playwrightFrom,
 	}
 	secrets := []string{apiToken, cookieClientSecret}
 	secrets = issueCreateDSNSecrets(secrets, database, brokerDatabase)
@@ -180,7 +183,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		return p
 	}
 	run := func(mode string) {
-		issueCreateClient(t, config.Root, config.Private, "issue-create-clients.ts", &config, mode)
+		issueCreateClient(t, script, config.Private, &config, mode)
 	}
 	migration := func(want bool) {
 		if applied, err := issueCreateMigrationApplied(t, conn); err != nil || applied != want {

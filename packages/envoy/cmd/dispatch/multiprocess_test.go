@@ -359,7 +359,7 @@ func (r *sessionRig) registerHolder(t *testing.T, role, holder string) {
 }
 
 func (r *sessionRig) claimRole(role, holder string) error {
-	_, err := r.roles.SetRole(holder, holderMachineID, role, false)
+	_, _, err := r.roles.SetRole(holder, holderMachineID, role, false)
 	return err
 }
 
@@ -4119,6 +4119,7 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded"}
+	fields := []string{"handoff.recorded:waits_for"}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -4131,9 +4132,9 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 			t.Errorf("announcement %d, of %s, lists the emits %v; want %v, the events this build publishes for step and plan writes",
 				i, row.commit, row.emits, emits)
 		}
-		if row.fields == nil || len(row.fields) != 0 {
-			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want an empty list, not null: this build adds no field to an existing event, and says so",
-				i, row.commit, row.fields)
+		if !slices.Equal(row.fields, fields) {
+			t.Errorf("announcement %d, of %s, lists the emits_fields %#v; want %v, the field this build adds to an existing event",
+				i, row.commit, row.fields, fields)
 		}
 	}
 }
@@ -5102,6 +5103,22 @@ func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string
 	return closingAskIssue{key: issueKey, artifactID: artifactID, askID: askID, bob: bob}
 }
 
+const testSettlementResumeInterval = 3 * time.Second
+
+func fastSettlementResumptions() map[string]string {
+	return map[string]string{"DISPATCH_TEST_SETTLEMENT_RESUME_INTERVAL": testSettlementResumeInterval.String()}
+}
+
+func (p *dispatchPair) ageOwedSettlement(t *testing.T, artifactID string) {
+	t.Helper()
+	result, err := p.database.Pool.Exec(t.Context(), `
+		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
+	`, artifactID)
+	if err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("age %s's pending settlement: %d rows, %v; want one owed settlement", artifactID, result.RowsAffected(), err)
+	}
+}
+
 func (p *dispatchPair) waitForNoSettlementOwedWithin(t *testing.T, artifactID string, within time.Duration, what string) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -5128,7 +5145,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumptions(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "WDRN")
 	pair.a.createProject(t, project, "Asks of a closed issue across processes")
 	issue := openClosingAskIssue(t, pair, project, "Closed with an open ask")
@@ -5155,6 +5172,7 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 		t.Fatalf("read B's room after the close: %v", err)
 	}
 	requireClosedText("B's room", room)
+	pair.ageOwedSettlement(t, artifactID)
 	pair.waitForNoSettlementOwedWithin(t, artifactID, closedSettlementWithin, "the closed issue's spec")
 	version, markdown, authors := latestVersion(t, pair.database, artifactID)
 	if version <= versionBefore {
@@ -5187,13 +5205,12 @@ func TestClosingAnIssueOnOneProcessWithdrawsItsAskAndFreezesTheOtherProcessesRoo
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	const settleDelay = 2 * time.Second
 	pair := newPair(t)
-	pair.startSettling(t, nil, settleDelay, settleDelay)
+	pair.startSettling(t, fastSettlementResumptions(), settleDelay, settleDelay)
 	project := uniqueProjectKey(t, "STLD")
 	pair.a.createProject(t, project, "Closed issues' documents settle")
 	issue := openClosingAskIssue(t, pair, project, "Settled while closed")
@@ -5209,6 +5226,7 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 	}
 	requireAskWithdrawn(t, pair.a, issue.key, issue.askID, "after the close")
 
+	pair.ageOwedSettlement(t, issue.artifactID)
 	pair.waitForNoSettlementOwedWithin(t, issue.artifactID, closedSettlementWithin, "the closed issue's spec")
 	newest := pair.a.newestVersionNumber(t, issue.artifactID)
 	if newest <= before {
@@ -5224,12 +5242,11 @@ func TestTheRunningServersSettleAClosedIssuesDocument(t *testing.T) {
 		pair.a.roomCounters(t, issue.artifactID).SettlementResumptions, pair.b.roomCounters(t, issue.artifactID).SettlementResumptions)
 }
 
-// If this test fails because it is brittle, delete it.
 func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 0, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumptions(), 0, 10*time.Minute)
 	project := uniqueProjectKey(t, "ASKA")
 	pair.b.createProject(t, project, "Ask authors across processes")
 	issueKey, artifactID := pair.b.createIssueIn(t, project, "Bob asks on B", "Intro.")
@@ -5247,15 +5264,7 @@ func TestAnAskBlockKeepsItsAuthorWhenAnotherProcessSettlesIt(t *testing.T) {
 	}
 	pair.b.kill(t)
 
-	backdated, err := pair.database.Pool.Exec(context.Background(), `
-		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-	`, artifactID)
-	if err != nil {
-		t.Fatalf("age the document's pending settlement: %v", err)
-	}
-	if backdated.RowsAffected() != 1 {
-		t.Fatalf("B left no pending settlement for the document, so there is nothing for A to resume")
-	}
+	pair.ageOwedSettlement(t, artifactID)
 	const within = 150 * time.Second
 	deadline := time.Now().Add(within)
 	for {
@@ -5571,12 +5580,11 @@ func (p *dispatchPair) resumedBetween(t *testing.T, artifactID string, from, to 
 	return resumed
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	pair.startSettling(t, nil, 10*time.Minute, 10*time.Minute)
+	pair.startSettling(t, fastSettlementResumptions(), 10*time.Minute, 10*time.Minute)
 	project := uniqueProjectKey(t, "MAIN")
 	pair.a.createProject(t, project, "Maintenance across processes")
 
@@ -5627,16 +5635,13 @@ func TestRebuildResumptionQueueAndColdWritesHoldAcrossProcesses(t *testing.T) {
 		_, artifactID := pair.a.createIssueIn(t, project, "Owed and resumed", "before")
 		pair.a.call(t, http.MethodPost, editPath(artifactID), editBody(t, "before", "after", "", false), http.StatusOK)
 		waitForSettlementOwed(t, pair.database, artifactID, true)
-		if _, err := pair.database.Pool.Exec(context.Background(), `
-			update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
-		`, artifactID); err != nil {
-			t.Fatalf("age the document's pending settlement: %v", err)
-		}
-		period := docs.SettlementResumeInterval
+		pair.ageOwedSettlement(t, artifactID)
+		period := testSettlementResumeInterval
 		start := time.Now().Truncate(period).Add(period)
 		end := start.Add(period)
-		t.Logf("counting the resumptions of the document in the period from %s to %s", start.Format(time.TimeOnly), end.Format(time.TimeOnly))
-		time.Sleep(time.Until(end) + 2*time.Second)
+		testwait.Eventually(t, "one complete settlement lease period", func() bool {
+			return !time.Now().Before(end)
+		})
 		resumed := pair.resumedBetween(t, artifactID, start, end)
 		if len(resumed) != 1 {
 			t.Fatalf("the processes' settlement resumptions armed the document's owed settlement %d times in one %v period, want once across both processes:\n%s",
@@ -6185,7 +6190,7 @@ func (p *dispatchProcess) sendInBackground(method, path, body string) {
 	go func() { _, _ = p.trySend(method, path, body, asUser(dispatchTestLogin)) }()
 }
 
-const sweepWait = 30 * time.Second
+const relayWait = 30 * time.Second
 
 func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Parallel()
@@ -6194,6 +6199,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
@@ -6209,25 +6215,27 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 			resumeSession.SessionID), http.StatusCreated)
 		broadcast := sends.next(t, "the broadcast recipient's send")
 
-		pair.a.kill(t)
+		// The holder's relay made the three sends the listener holds, so its kill abandons them.
+		holder.kill(t)
 		requireAbandoned(t, direct, mention, broadcast)
 		sends.Release()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
 			messageDelivery("the broadcast recipient's message", broadcast.subject),
 		)
 	})
 
-	t.Run("killed before the claim", func(t *testing.T) {
+	t.Run("killed before the send", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
+		// The holder's relay resolves the message's session: its registry read is the one held.
 		lookup := lookups.next(t, "the direct message's registry read")
-		pair.a.kill(t)
+		holder.kill(t)
 		requireAbandoned(t, lookup)
 		lookups.Release()
 		var messageID string
@@ -6236,15 +6244,14 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		).Scan(&messageID); err != nil {
 			t.Fatalf("read the stored message: %v", err)
 		}
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait,
+		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the message stored before the kill", messageID+":steer"))
 	})
 }
 
 const contextEndedLine = `msg="dispatch: test hook: a request's context ended while its handler ran"`
 
-func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string, underRequest bool) string {
+func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
 	t.Helper()
 	sends := listener.hold(listenerSend)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -6277,29 +6284,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 	held := sends.next(t, "the send of POST "+path)
 	cancel()
 	ended := []string{contextEndedLine, "method=POST", "path=" + path + " ", "remote=" + remote}
-	switch {
-	case testwait.Receive(t, "POST "+path+" to return after its cancellation", answered):
-		if underRequest {
-			t.Fatalf("POST %s was answered while the listener held its send under %s", path, held.subject)
-		}
-	case underRequest:
-		line := testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s while its handler ran", path, remote), func() (string, bool) {
-			lines := p.logLines(ended...)
-			if len(lines) == 0 {
-				return "", false
-			}
-			return lines[len(lines)-1], true
-		})
-		switch named := groupCancelLogFields(line)["sends."+held.subject]; named {
-		case "live":
-		case "ended":
-			t.Fatalf("Dispatch's listener call for %s ended with its request's context (POST %s from %s): %s", held.subject, path, remote, line)
-		case "":
-			t.Fatalf("Dispatch's line that the context of POST %s from %s ended names no send under %s, which the listener holds: its recorder missed the send: %s", path, remote, held.subject, line)
-		default:
-			t.Fatalf("Dispatch's listener call for %s ended with its own context's error %q, which is not its request's end (POST %s from %s): %s", held.subject, named, path, remote, line)
-		}
-	default:
+	if !testwait.Receive(t, "POST "+path+" to return after its cancellation", answered) {
 		testwait.Until(t, fmt.Sprintf("Dispatch to end the context of POST %s from %s", path, remote), func() (bool, bool) {
 			logged := p.logged(ended...) || len(p.logLines(served...)) > servedBefore
 			return logged, logged
@@ -6330,9 +6315,9 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
 
 	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
-		`{"body":"Cut off after its commit","delivery":"steer"}`, true)
+		`{"body":"Cut off after its commit","delivery":"steer"}`)
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID), false)
+		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
 		messageDelivery("the direct message", direct),
 		mentionDelivery("the mention", mention),
@@ -6401,7 +6386,7 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 			for _, delivery := range deliveries {
 				t.Errorf("%s reads %v", delivery.what, delivery.attempts(t, database))
 			}
-			t.Fatalf("the senders were not waiting out the take-over within 10s: %d reads of the session during it, "+
+			t.Fatalf("the relay was not waiting out the take-over within 10s: %d reads of the session during it, "+
 				"want at least 5 with every attempt pending under its claim", listener.readsDuringTakeOver(resumeSession.SessionID))
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -6452,18 +6437,32 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 			`{"body":"To nobody","delivery":"steer"}`, http.StatusCreated), &message); err != nil {
 			t.Fatalf("decode the message: %v", err)
 		}
-		took := time.Since(started)
-		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 || message.Deliveries[0].State != "queued" ||
-			message.Deliveries[0].EnvelopeID == nil || message.Deliveries[0].Error != nil ||
-			message.Deliveries[0].SessionID != "never-known" {
-			t.Fatalf("deliveries = %#v, want attempt 1 queued for never-known, naming its envelope and no error",
+		if len(message.Deliveries) != 1 || message.Deliveries[0].Attempt != 1 ||
+			(message.Deliveries[0].State != "queued" && message.Deliveries[0].State != "pending") ||
+			message.Deliveries[0].Error != nil || message.Deliveries[0].SessionID != "never-known" {
+			t.Fatalf("deliveries = %#v, want attempt 1 for never-known queued or still pending, with no error",
 				message.Deliveries)
 		}
-		if took > 15*time.Second {
-			t.Fatalf("the send to a session the listener never knows answered %v after it was made, want within 15s: "+
-				"it waits out the %v take-over window and settles queued", took, quickTakeoverWindow)
-		}
+		// The create commits the attempt and its delivery intent and waits a second for the
+		// relay's outcome (dispatch://INFRA-7343, R5), and the relay waits the take-over window
+		// out before it settles: the answer is `pending` where that window outlasts the wait, and
+		// the row reads queued, naming its envelope, once the relay has settled it.
 		gone := messageDelivery("the message to nobody", message.ID+":steer")
+		type attemptRead struct{ state, envelope string }
+		var read attemptRead
+		testwait.WithinPolling(t, 15*time.Second, 100*time.Millisecond, "attempt 1 of "+gone.what+" to leave pending", func() bool {
+			if err := pair.database.Pool.QueryRow(context.Background(), `
+				select state, coalesce(envelope_id, '') from message_deliveries where message_id = $1 and attempt = 1
+			`, message.ID).Scan(&read.state, &read.envelope); err != nil {
+				t.Fatalf("read attempt 1 of %s: %v", gone.what, err)
+			}
+			return read.state != "pending"
+		})
+		if took := time.Since(started); read.state != "queued" || read.envelope == "" || took > 15*time.Second {
+			t.Fatalf("%s reads attempt 1 %s naming the envelope %q %v after the send was made, want it queued "+
+				"naming its envelope within 15s: the relay waits the %v take-over window out and settles it queued",
+				gone.what, read.state, read.envelope, took, quickTakeoverWindow)
+		}
 		if states := gone.attempts(t, pair.database); !slices.Equal(states, []string{"1:queued"}) {
 			t.Fatalf("%s reads %v, want attempt 1 alone, queued", gone.what, states)
 		}
@@ -6477,7 +6476,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 				held = append(held, stored.item.EventID+" under "+stored.item.DedupeKey)
 			}
 		}
-		want := *message.Deliveries[0].EnvelopeID + " under " +
+		want := read.envelope + " under " +
 			contracts.AgentSendDedupeKey("never-known", message.ID+":steer")
 		if !slices.Equal(held, []string{want}) {
 			t.Fatalf("the stream holds %q on %s, want the one envelope attempt 1 names, %q", held, subject, want)
@@ -6487,6 +6486,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("killed during the wait", func(t *testing.T) {
 		listener := startFakeListener(t, resumeSession)
 		pair := startPair(t, listener.quickSweepEnv())
+		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "TKK")
 		pair.a.createProject(t, project, "Killed during a take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then killed", "spec")
@@ -6494,10 +6494,9 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		listener.takeOver(time.Hour, 0, 0, 0)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "killed during a take-over")
 		requireWaitingOutTheTakeOver(t, pair.database, listener, direct, mention)
-		pair.a.kill(t)
+		holder.kill(t)
 		listener.endTakeOver()
-		backDatePendingAttempts(t, pair.database)
-		requireDeliveredOnce(t, pair, listener, sweepWait, direct, mention)
+		requireDeliveredOnce(t, pair, listener, relayWait, direct, mention)
 	})
 }
 

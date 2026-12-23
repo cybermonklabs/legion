@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // logtest.SetDefault captures the missing-evidence refusal after sweep.
 func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
 	for _, state := range []string{"released", "expired", "swept"} {
@@ -70,6 +72,7 @@ func TestDaemonDelegationTradeAfterPodStops(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDaemonDelegationReleasedPodExchange(t *testing.T) {
 	t.Parallel()
 	f := ciphertest.NewDelegationRig(t)
@@ -139,6 +142,8 @@ func TestDaemonDelegationTradeShorterConfiguredLifetime(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // logtest.SetDefault captures the delegated-token-as-actor refusal.
 func TestDaemonDelegationTradeCannotEscalate(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -266,19 +271,13 @@ func TestDaemonDelegationEdgeRefusesQuietlyWhatIsNoDelegation(t *testing.T) {
 	}
 }
 
-// Kept apart from TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant: this refusal
-// predates delegation and must also hold on a broker without it.
-func TestDaemonDelegationEdgeRefusesActorTokenGrant(t *testing.T) {
-	t.Parallel()
-	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
-	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
-	assertDelegationEdgeRefusal(t, r, ciphertest.DelegationForm("acme-agent", daemon.AccessToken))
-}
-
 func TestDaemonDelegationEdgeRefusesDelegationFieldsOnEveryGrant(t *testing.T) {
 	t.Parallel()
 	r := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts(), ciphertest.WithEdge())
 	daemon := r.DelegationDaemon(t, ciphertest.DelegationDaemonAccount)
+	t.Run("token_exchange", func(t *testing.T) {
+		assertDelegationEdgeRefusal(t, r, ciphertest.DelegationForm("acme-agent", daemon.AccessToken))
+	})
 	t.Run("refresh_token", func(t *testing.T) {
 		form := ciphertest.DelegationForm("acme-agent", daemon.AccessToken)
 		form.Set("grant_type", "refresh_token")

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -27,17 +27,11 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		attempt = 1
 	}
 	started := h.day.Add(2 * time.Hour)
-	if attempt > 1 {
-		started = started.Add(time.Hour)
-	}
 	conclusion := run.Conclusion
 	if attempt > 1 && h.scenario.Failure != "" {
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
-	if run.ID == 900 {
-		path = ".github/workflows/ci-main-record.yaml"
-	}
 	_, writer := h.writerApp()
 	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": runtimeRepo}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, run.ID), "actor": bot, "triggering_actor": bot}
@@ -45,10 +39,13 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 
 const runtimeFailedLeg = "test-x86_64 (2)"
 
+const runtimeBEPFailedLabel = "//tools/tagged-tests:ci_acceptance_failure"
+const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
+
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	i := slices.Index(h.jobNames, name)
 	if i < 0 {
-		panic(fmt.Sprintf("jobs.json holds no job %q", name))
+		panic(fmt.Sprintf("runtime fixture has no job %q", name))
 	}
 	return run.ID*100 + int64(i)
 }
@@ -58,7 +55,11 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	for _, name := range h.jobNames {
 		conclusion := "success"
 		step := "Judge every job of this run"
-		if name != mergebot.CIOKCheck {
+		switch name {
+		case mergebot.CICheck:
+			step = runner.BazelBuildStep
+		case mergebot.CIOKCheck:
+		default:
 			step = "Run the job's own work"
 		}
 		if strings.HasPrefix(name, "test-") {
@@ -66,7 +67,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		}
 		if run.Push > 0 {
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == mergebot.CIOKCheck || name == runtimeFailedLeg {
+				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == mergebot.CICheck {
 					conclusion = "failure"
 				}
 			}
@@ -89,26 +90,79 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	}
 	return jobs
 }
+
+func (h *mergeBotRuntime) sawStagedJob(s mergebot.Staging, name, conclusion string) bool {
+	p := fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs", runtimeRepoPath, s.Pushes[0].Run)
+	for _, call := range h.recorder.all() {
+		path, _, _ := strings.Cut(call.URL, "?")
+		if path != p || call.Method != http.MethodGet || call.Status != http.StatusOK {
+			continue
+		}
+		var listing struct {
+			Jobs []runtimeCheck `json:"jobs"`
+		}
+		if json.Unmarshal([]byte(call.Answer), &listing) != nil || (name == mergebot.CICheck && len(listing.Jobs) != 1) {
+			continue
+		}
+		for _, job := range listing.Jobs {
+			if job.ID > 0 && job.Name == name && job.Head == s.SHA && job.Status == "completed" && job.Conclusion == conclusion {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (h *mergeBotRuntime) bazelArtifact(evidence string) []byte {
+	bep := runtimeZipEntry{"bep.json", []byte(evidence)}
+	if h.scenario.BazelOOM == "" {
+		return runtimeZipEntries(bep)
+	}
+	return runtimeZipEntries(bep, runtimeZipEntry{"oom-kills.json", []byte(h.scenario.BazelOOM)})
+}
+
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
-	if run.ID == 900 {
-		b, err := os.ReadFile(runtimeFixture(h.t, "packages/envoy/internal/dispatch/mergebot/testdata/main-record.json"))
-		if err != nil {
-			panic(err)
+	if h.scenario.OneCIJob {
+		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
+			return 0, "", nil
 		}
-		var record map[string]any
-		if err := json.Unmarshal(b, &record); err != nil {
-			panic(err)
+		var completion string
+		var testEvents string
+		switch h.scenario.Failure {
+		case "failed-build", "failed-build-test-killed", "failed-build-test-killed-no-summary":
+			completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
+		case "build-killed":
+			completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
+		case "build-no-detail":
+			completion = `{"success":false}`
 		}
-		record["repository"] = runtimeRepo
-		record["read_from"] = h.day.Add(-24 * time.Hour)
-		record["read_through"] = h.day.Add(time.Hour)
-		record["complete"] = true
-		record["confirmed_flaky"] = []any{map[string]any{"target": "//pkg:x_test", "input_key": runtimeInputKey, "main_commit": h.base, "excluded_runs": []int64{1, 2}, "confirmation": map[string]any{"at": h.day.Add(time.Hour), "run": 4, "attempt": 1}, "failed": map[string]any{"run": 1, "attempt": 1}, "passed": map[string]any{"run": 2, "attempt": 1}}}
-		if !h.scenario.Retry {
-			record["confirmed_flaky"] = []any{}
+		if h.scenario.Failure == "failed-build-test-killed" || h.scenario.Failure == "failed-build-test-killed-no-summary" {
+			testEvents = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", runtimeBEPMixedTestLabel)
+			if h.scenario.Failure == "failed-build-test-killed" {
+				testEvents += fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`+"\n", runtimeBEPMixedTestLabel)
+			}
 		}
-		data, _ := json.Marshal(record)
-		return 900, "main-record", runtimeZip("main-record.json", data)
+		if completion != "" {
+			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
+%[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
+`, runtimeBEPFailedLabel, completion, testEvents)
+			return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
+		}
+		label := runtimeBEPFailedLabel
+		if h.scenario.Failure == "unrelated" {
+			label = "//outsider:failed_test"
+		}
+		var execution string
+		if h.scenario.Failure == "test-killed" {
+			execution = fmt.Sprintf("{\"id\":{\"testResult\":{\"label\":%q}},\"testResult\":{\"status\":\"FAILED\",\"executionInfo\":{\"exitCode\":137}}}\n", label)
+		}
+		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+`, execution, label)
+		return run.ID * 100, "bazel-bep", h.bazelArtifact(evidence)
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
@@ -120,14 +174,6 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		}
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
-	}
-	if run.Push > 1 && h.scenario.Retry {
-		key := runtimeInputKey
-		if h.scenario.WrongKey {
-			key = strings.Repeat("b", 64)
-		}
-		data, _ := json.Marshal(map[string]any{"version": 1, "complete": true, "targets": []any{map[string]any{"label": "//pkg:x_test", "status": "PASSED", "spawns": []any{map[string]any{"key": key, "cache_hit": h.scenario.CacheHit}}}}})
-		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("executed-targets.json", data)
 	}
 	return 0, "", nil
 }
@@ -287,6 +333,31 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/") && strings.HasSuffix(path, "/pulls"):
+		sha := strings.TrimSuffix(strings.TrimPrefix(path, runtimeRepoPath+"/commits/"), "/pulls")
+		pulls := []json.RawMessage{}
+		for _, p := range h.pulls[:min(h.visible, len(h.pulls))] {
+			if sha != p.Head && sha != p.MergeCommit {
+				continue
+			}
+			request := r.Clone(r.Context())
+			request.URL.Path = fmt.Sprintf("%s/pulls/%d", runtimeRepoPath, p.Number)
+			status, pull := h.githubAnswer(w, request, nil)
+			if status != http.StatusOK {
+				return status, pull
+			}
+			pulls = append(pulls, pull)
+		}
+		return encode(pulls)
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/commits/"):
+		sha := strings.TrimPrefix(path, runtimeRepoPath+"/commits/")
+		if fullCommit.MatchString(sha) {
+			message, err := h.bareGit("show", "-s", "--format=%B", sha)
+			if err != nil {
+				return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
+			}
+			return encode(map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
+		}
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
@@ -297,11 +368,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
-	case path == runtimeRepoPath+"/actions/artifacts":
-		run := runtimeRun{ID: 900, SHA: h.base, Branch: "main", Event: "workflow_dispatch", Status: "completed", Conclusion: "success", Attempt: 1}
-		h.runs[900] = run
-		id, name, zipped := h.artifact(run)
-		return encode(map[string]any{"total_count": 1, "artifacts": []any{h.artifactJSON(id, name, zipped, 900)}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 		return 302, nil
 	case strings.HasPrefix(path, "/download/"):

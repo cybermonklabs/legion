@@ -367,7 +367,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -627,7 +627,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset, nil)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -1340,7 +1340,39 @@ func TestARateReadingOfAnInstallationTheSharedLimitHoldsCarriesTheCounterGitHubA
 	}
 }
 
-type heldInstallation struct{ scope string }
+func TestALedgerHoldOfEveryTransportHoldsItsInstallationsReading(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLLimit: 5000},
+		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000})
+	held := heldInstallation{scope: githubapp.InstallationScope(101), everyTransport: true}
+	client := rateReadingClient(t, base, githubapp.WithLimits(held), githubapp.WithRateCounter(githubrate.NewCounter()))
+	var written logtest.Buffer
+	lines := readPasses(t, client, &written, &steppedClock{at: start, passes: 1})
+	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102"}) {
+		t.Fatalf("the pass logged installations %v, want 101 and 102:\n%s", got, written.String())
+	}
+	if cause, _ := lines[0]["error"].(string); !strings.Contains(cause, "rate limit on installation:101") || !strings.Contains(cause, "not sent") {
+		t.Errorf("installation 101's line has error %q, want the ledger's hold of installation:101, with nothing sent", cause)
+	}
+	if _, present := lines[0]["core_used"]; present {
+		t.Errorf("the held line carries a counter: %v", lines[0])
+	}
+	if _, failed := lines[1]["error"]; failed || lines[1]["core_used"] != float64(21) {
+		t.Errorf("installation 102's line is %v, want a reading: the hold is 101's alone", lines[1])
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if github.tokenCalls[101] != 0 {
+		t.Errorf("installation 101's token made %d calls inside the ledger's hold, want none", github.tokenCalls[101])
+	}
+}
+
+type heldInstallation struct {
+	scope          string
+	everyTransport bool
+}
 
 func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
 	if scope == h.scope {
@@ -1349,9 +1381,22 @@ func (h heldInstallation) Wait(_ context.Context, scope string) (time.Duration, 
 	return 0, time.Time{}, nil
 }
 
-func (h heldInstallation) Record(context.Context, string, time.Duration) error { return nil }
+func (h heldInstallation) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	if !h.everyTransport {
+		return 0, time.Time{}, nil
+	}
+	return h.Wait(ctx, scope)
+}
 
-func (h heldInstallation) Strike(context.Context, string, time.Duration) (ratelimit.Limit, error) {
+func (h heldInstallation) Record(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (h heldInstallation) RecordRESTPrimary(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
+	return ratelimit.Limit{}, nil
+}
+
+func (h heldInstallation) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	return ratelimit.Limit{}, nil
 }
 

@@ -116,10 +116,6 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 	}
 	bounded, cancel := m.clock().WithTimeout(ctx, assigneeBound)
 	defer cancel()
-	// The read runs on its own goroutine so the bound holds even for a reader that does not
-	// watch its context; its answer, if it comes later, goes into the buffered channel and is
-	// dropped. A panic in it is the read's error, as a failed read's is (panicText): net/http
-	// recovers a panic only on a handler's own goroutine, so one here would end the broker.
 	type answer struct {
 		assignee string
 		err      error
@@ -142,8 +138,6 @@ func (m *Machine) claimAssignee(ctx context.Context, e enrollmentRow, set *polic
 		}
 		return a.assignee
 	case <-bounded.Done():
-		// The bound, and not the caller, ended the read when the caller's own context is
-		// still live.
 		return unread(bounded.Err(), ctx.Err() == nil)
 	}
 }

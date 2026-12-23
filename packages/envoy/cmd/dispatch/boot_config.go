@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -24,12 +25,15 @@ type bootConfig struct {
 	MigrateStep                bool
 	AgentTokens                *auth.SharedAgentTokens
 	ProjectOwnerFallback       string
+	Admins                     []string
+	AccessAccounts             []api.ServiceSubject
 	ParentStatusRuleProjects   []string
 	NewIssueLabel              string
 	NewIssueSession            string
 	SpecRoots                  string
 	EnvoyURL                   string
 	GitHubAPIBase              string
+	ResultsGitHubTokenSource   githubapp.RepositoryTokenSource
 	GitHubLink                 routes.GitHubLink
 	VerdictAppID               string
 	RedeliveryHook             string
@@ -40,7 +44,6 @@ type bootConfig struct {
 	MergeBotModes              mergebot.Modes
 	MergeBotGroupSizes         mergebot.GroupSizes
 	MergeBotStacks             mergebot.Stacks
-	MergeBotRetryRecord        string
 	MergeBotBroker             brokertokens.Config
 	MergeGroupCancels          []mergecancel.Entry
 	CancelApp                  *auth.AppConfig
@@ -59,6 +62,7 @@ type bootConfig struct {
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int
 	SettleDelay                time.Duration
+	SettlementResumeInterval   time.Duration
 	MarkWait                   time.Duration
 	UnrecordedMarkTTL          time.Duration
 	RoomQueryDeadline          clock.Deadline
@@ -108,6 +112,7 @@ type bootConfig struct {
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
 	ArchitectureImportAtStart bool
+	DeliveryCommit            string
 	MergeBotFast              bool
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
@@ -116,6 +121,7 @@ type bootConfig struct {
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string
 	IssueCreateScope          bool
+	OutageIssueProjects       []string
 	LegionStateTokenDir       string
 	LegionStateTokenURLs      map[string]string
 	ProofOrigins              []string
@@ -147,6 +153,7 @@ type bootConfig struct {
 	SearchHedgeAfter          time.Duration
 	MeaningVectorsFillPacing  api.MeaningVectorsPacing
 	Embedder                  embedderConfig
+	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
 }

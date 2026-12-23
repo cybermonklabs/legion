@@ -114,7 +114,11 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 		tuned.batchSize = size
 		f = &tuned
 	}
-	fromKey, alreadyDone, err := f.waitForMigrationXid(ctx, s)
+	return f.runWithPoll(ctx, s, clock.Real())
+}
+
+func (f *CursorFill) runWithPoll(ctx context.Context, s *Store, poll clock.Clock) (int64, error) {
+	fromKey, alreadyDone, err := f.waitForMigrationXid(ctx, s, poll)
 	if err != nil {
 		return 0, err
 	}
@@ -145,11 +149,7 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 	}
 }
 
-// waitForMigrationXid waits until every transaction with an xid at or below the progress row's
-// migration_xid has ended (pg_snapshot_xmin(pg_current_snapshot()) > migration_xid), or until
-// another process records done = true. It answers the cursor its last read of the row found, which
-// is where the first batch starts unless another process's batch moves it first.
-func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor string, alreadyDone bool, err error) {
+func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store, poll clock.Clock) (cursor string, alreadyDone bool, err error) {
 	loggedWait := false
 	for {
 		var past, done bool
@@ -170,7 +170,7 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 			loggedWait = true
 			slog.Info(f.waitingLine)
 		}
-		if err := clock.Real().Sleep(ctx, cursorFillXidPoll); err != nil {
+		if err := poll.Sleep(ctx, cursorFillXidPoll); err != nil {
 			return "", false, err
 		}
 	}

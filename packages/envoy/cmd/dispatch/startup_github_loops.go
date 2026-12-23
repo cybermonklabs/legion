@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -38,6 +40,27 @@ func (startup *startupState) startGitHubLoops() {
 	redeliverLeases, ciReconcileLeases, ciVerifyLeases := leases.redeliver, leases.ciReconcile, leases.ciVerify
 	windowReconcileLeases, mergeWindowLeases := leases.windowReconcile, leases.mergeWindow
 	architectureImportLeases := leases.architectureImport
+	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
+		startup.exitBoot()
+	}
+	shownCancels := make([]string, len(boot.MergeGroupCancels))
+	for i, entry := range boot.MergeGroupCancels {
+		shownCancels[i] = entry.Repo + "/" + entry.Workflow
+	}
+
+	var cancelApp int64
+	if mergeGroupCancel != nil {
+		cancelApp = boot.CancelApp.ID
+	}
+	var primaryApp int64
+	if appCfg != nil {
+		primaryApp = appCfg.ID
+	}
+	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
+	gitHubCalls.OnInstallation(rateScopes.see)
+
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -130,15 +153,6 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
-	mergeGroupCancel, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls)
-	if err != nil {
-		slog.Error("dispatch: build the merge-group cancel App client", "error", err)
-		startup.exitBoot()
-	}
-	shownCancels := make([]string, len(boot.MergeGroupCancels))
-	for i, entry := range boot.MergeGroupCancels {
-		shownCancels[i] = entry.Repo + "/" + entry.Workflow
-	}
 	cancelStopped := make(chan struct{})
 	switch {
 	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
@@ -164,9 +178,34 @@ func (startup *startupState) startGitHubLoops() {
 	if gitHub := appCtx.GitHub(); gitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
 		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
-			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
+			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset), rateScopes)
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")
+	}
+	// The process's GitHub API use: every minute, one github_rate message for each scope of its
+	// set, quiet minutes included, on the notification stream (githubRatePass). It needs NATS and
+	// calls no GitHub. It runs past the process context, so the calls the HTTP drain and the
+	// intakes' stop make after the signal are in its final messages: main stops it once serving has
+	// stopped (stopGitHubRate), and its stop ends by the serving exit deadline (exitDeadline, zero
+	// on a boot return, which leaves githubrateevents.ShutdownGrace as the bound).
+	gitHubRateStopped := make(chan struct{})
+	rates, stopRates := context.WithCancel(context.WithoutCancel(ctx))
+	if natsClient != nil {
+		identity := githubrateevents.NewIdentity(githubrateevents.ProgramDispatch, "", processStarted)
+		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
+		go func() {
+			defer close(gitHubRateStopped)
+			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
+				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).Run(rates)
+		}()
+	} else {
+		// No message takes what the counter's accumulator holds, so it takes nothing.
+		gitHubCalls.SetAccumulator(nil, false)
+		close(gitHubRateStopped)
+	}
+	startup.stopGitHubRate = func() {
+		stopRates()
+		<-gitHubRateStopped
 	}
 	startup.recordGitHubRead = recordGitHubRead
 	startup.gitHubReadCopy = gitHubReadCopy

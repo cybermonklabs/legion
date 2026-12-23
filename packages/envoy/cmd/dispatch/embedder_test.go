@@ -198,8 +198,9 @@ func TestNewEmbedderBuildsBedrockWhenNothingNewIsSet(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 // If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestNewEmbedderBuildsAzureFromEitherCredential(t *testing.T) {
 	for credential, env := range map[string]map[string]string{
 		"key":     azureEmbedEnvironment(nil),

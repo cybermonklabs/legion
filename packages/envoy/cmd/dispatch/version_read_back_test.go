@@ -136,7 +136,75 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 			dropVersionMember(otherDoc, member.path)
 		}
 	}
-	return versionJSONDifference(baseDoc, otherDoc, builds)
+	var additions []string
+	if builds == acrossBuilds {
+		var difference string
+		if difference, additions = declaredKeysAdded(baseDoc, otherDoc); difference != "" {
+			return difference, nil
+		}
+	}
+	difference, members := versionJSONDifference(baseDoc, otherDoc, builds)
+	return difference, append(additions, members...)
+}
+
+// queryKeyUnknownCode is the code of a route's refusal of a query key it does not declare: its
+// body lists every key the route declares (declared), sorted, and its message names them (error).
+// A read at the cut of a route that answers no as_of reads this refusal.
+const queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
+
+// declaredKeysAdded holds other, this build's refusal of a query key its route does not declare,
+// to base, the previous release's refusal of the same read: other declares every key base
+// declares, in base's order, and each key it declares beside them is an addition, a key this
+// build's route reads that a deployed client may leave out, named by its JSON pointer. It then
+// writes base's keys in place of other's in other's list and in its message, so the comparison
+// holds every other member, the rest of the message among them, equal. It changes nothing where
+// either answer is not that refusal with a list of keys.
+func declaredKeysAdded(base, other any) (string, []string) {
+	baseRefusal, baseKeys, baseRefused := queryKeyRefusal(base)
+	otherRefusal, otherKeys, otherRefused := queryKeyRefusal(other)
+	if !baseRefused || !otherRefused {
+		return "", nil
+	}
+	var kept, additions []string
+	for index, key := range otherKeys {
+		if slices.Contains(baseKeys, key) {
+			kept = append(kept, key)
+		} else {
+			additions = append(additions, "/declared/"+strconv.Itoa(index))
+		}
+	}
+	if !slices.Equal(kept, baseKeys) {
+		return fmt.Sprintf("/declared holds %s of the keys the manifest's answer declares, %s",
+			abbreviatedValue(kept), abbreviatedValue(baseKeys)), nil
+	}
+	if message, isText := otherRefusal["error"].(string); isText {
+		otherRefusal["error"] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+	}
+	otherRefusal["declared"] = baseRefusal["declared"]
+	return "", additions
+}
+
+// queryKeyRefusal is answer, decoded as JSON, as a refusal of an undeclared query key, with the
+// keys it declares, and false where it is no such refusal or its declared member is no list of
+// strings.
+func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
+	refusal, isObject := answer.(map[string]any)
+	if !isObject || refusal["code"] != queryKeyUnknownCode {
+		return nil, nil, false
+	}
+	listed, isList := refusal["declared"].([]any)
+	if !isList {
+		return nil, nil, false
+	}
+	keys := make([]string, 0, len(listed))
+	for _, member := range listed {
+		key, isText := member.(string)
+		if !isText {
+			return nil, nil, false
+		}
+		keys = append(keys, key)
+	}
+	return refusal, keys, true
 }
 
 func decodeVersionJSON(body []byte) (any, error) {
@@ -349,6 +417,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{subject: "the issue's references", route: "GET /api/v1/issues/{key}/references", target: "/api/v1/issues/RBK-1/references"},
 		{subject: "chain.md version 3", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3", trees: true},
 		{subject: "the spec's questions", route: "GET /api/v1/references/questions", target: "/api/v1/references/questions?id=a1&kind=artifact"},
+		{subject: "chain.md version 3 at the cut", route: "GET /api/v2/artifacts/{id}/versions/{number}", target: "/api/v2/artifacts/a1/versions/3?as_of=2026-12-04T05%3A00%3A00Z"},
 	}
 	names := func(line string, read versionRead) bool {
 		return strings.HasPrefix(line, read.subject+", "+read.String()+": ")
@@ -387,6 +456,12 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			questions.header.Set("ETag", `"qm3.sealed-under-one-nonce"`)
 			return questions
 		}(),
+		reads[6].key(): func() versionAnswer {
+			// A route that answers no as_of refuses it, naming every key it declares.
+			refusal := answer("application/json", `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session","key":"as_of","declared":["download","include","session"]}`)
+			refusal.status = http.StatusBadRequest
+			return refusal
+		}(),
 	}
 	manifest := readEvery(reads, func(r versionRead) versionAnswer { return recorded[r.key()] })
 	later := readEvery(reads, func(r versionRead) versionAnswer {
@@ -407,6 +482,8 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			answer.header.Set("ETag", `"sha256-of-this-answer"`)
 		case reads[5]:
 			answer.header.Set("ETag", `"qm3.sealed-under-another-nonce"`)
+		case reads[6]:
+			answer.body = []byte(`{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares download, include, session, task-identities","key":"as_of","declared":["download","include","session","task-identities"]}`)
 		}
 		answer.header.Set("Content-Length", strconv.Itoa(len(answer.body)))
 		return answer
@@ -414,9 +491,10 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 	wantAdditions := []string{
 		reads[1].subject + ", " + reads[1].String() + ", member /text_form",
 		reads[3].subject + ", " + reads[3].String() + ", member /members/0/versions/0/approved",
+		reads[6].subject + ", " + reads[6].String() + ", member /declared/3",
 	}
 	if lines, additions := manifest.differences(later, acrossBuilds); len(lines) != 0 || !slices.Equal(additions, wantAdditions) {
-		t.Fatalf("a reading that differs from the manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the ETag values of the download, the issue references, the /api/v2 version and the question map, and two members it adds fails the comparison with the lines\n%s\nand names the additions %q; want no line, and the additions %q",
+		t.Fatalf("a reading that differs from the manifest only in the Date and Content-Length headers, the search's took_ms and search_id, the ETag values of the download, the issue references, the /api/v2 version and the question map, two members it adds and a query key its refusal declares beside the manifest's fails the comparison with the lines\n%s\nand names the additions %q; want no line, and the additions %q",
 			strings.Join(lines, "\n"), additions, wantAdditions)
 	}
 
@@ -468,6 +546,22 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 			func(answer *versionAnswer) { answer.header.Set("Cache-Control", "no-store") }},
 		{"a status this build changes", reads[1],
 			func(answer *versionAnswer) { answer.status = http.StatusInternalServerError }},
+		{"a query key the previous release's refusal declares, which this build's refusal does not", reads[6],
+			changedJSON(func(object map[string]any) {
+				object["declared"] = []any{"download", "include", "task-identities"}
+				object["error"] = `this route does not declare the query key "as_of"; it declares download, include, task-identities`
+			})},
+		{"the previous release's declared keys in another order", reads[6],
+			changedJSON(func(object map[string]any) {
+				object["declared"] = []any{"include", "download", "session", "task-identities"}
+				object["error"] = `this route does not declare the query key "as_of"; it declares include, download, session, task-identities`
+			})},
+		{"the refusal's message, changed beside the keys it names", reads[6],
+			changedJSON(func(object map[string]any) {
+				object["error"] = strings.Replace(object["error"].(string), "does not declare", "never declares", 1)
+			})},
+		{"the key the refusal names, changed", reads[6],
+			changedJSON(func(object map[string]any) { object["key"] = "as_at" })},
 	} {
 		lines, _ := manifest.differences(later.withAnswer(change.read, change.change), acrossBuilds)
 		if len(lines) != 1 || !names(lines[0], change.read) {
@@ -475,10 +569,11 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		}
 	}
 
-	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 2 ||
+	if lines, additions := manifest.differences(later, oneBuild); len(lines) != 3 ||
 		!names(lines[0], reads[1]) || !strings.Contains(lines[0], ": /text_form ") ||
-		!names(lines[1], reads[3]) || !strings.Contains(lines[1], ": /members/0/versions/0/approved ") || len(additions) != 0 {
-		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, and /members/0/versions/0/approved of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
-			reads[1].subject, reads[1], reads[3].subject, reads[3], lines, additions)
+		!names(lines[1], reads[3]) || !strings.Contains(lines[1], ": /members/0/versions/0/approved ") ||
+		!names(lines[2], reads[6]) || !strings.Contains(lines[2], ": /declared holds 4 elements, and 3 in the manifest") || len(additions) != 0 {
+		t.Errorf("two readings of one build, the later of which holds /text_form of %s, %s, /members/0/versions/0/approved of %s, %s, and a fourth declared key of %s, %s, which the earlier lacks, compare with the lines %q and the additions %q; want one line naming each of those members, and no addition",
+			reads[1].subject, reads[1], reads[3].subject, reads[3], reads[6].subject, reads[6], lines, additions)
 	}
 }

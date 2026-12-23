@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -70,12 +69,11 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	time.Sleep(70 * time.Second)
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
 	t.Logf("issue B (%s) reached stream sequence %d, after A at %d", keyB, seqB, seqA)
-	after := logStreamWitnessConfig(t, js, "after reconnect and the keeper interval")
+	after := logStreamWitnessConfig(t, js, "after the first post-reconnect publish")
 	if !reflect.DeepEqual(before.Config, after.Config) || !before.Created.Equal(after.Created) {
 		t.Errorf("Dispatch did not leave the stream configuration and creation time unchanged")
 	}

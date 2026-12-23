@@ -61,7 +61,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Log:           slog.Default(),
 		Tokens:        mergeBotTokens{writer: writer},
 		Teller:        api.NewMergeBotTeller(deps),
-		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
 		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
 	}
 	if boot.MergeBotFast {

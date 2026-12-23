@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -15,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
+
+const mergeStateCaller = "merge_state"
 
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
 	if natsClient == nil {
@@ -39,7 +42,9 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
 		},
 	}
-	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: reader.Pass}, nil
+	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: func(ctx context.Context) time.Time {
+		return reader.Pass(githubrate.WithCaller(ctx, mergeStateCaller))
+	}}, nil
 }
 
 type appMergeStates struct{ client *githubapp.Client }

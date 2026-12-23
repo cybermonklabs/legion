@@ -23,16 +23,18 @@ import (
 
 const rateReadingCaller = "rate_reading"
 
-func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration) {
-	readRates(ctx, client, log, nil, beforeReset)
+func runRateReading(ctx context.Context, client *githubapp.Client, log *slog.Logger, beforeReset time.Duration, scopes *githubRateScopes) {
+	readRates(ctx, client, log, nil, beforeReset, scopes)
 }
 
-func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration) {
+func readRates(ctx context.Context, client *githubapp.Client, log *slog.Logger, clk clock.Clock, beforeReset time.Duration, scopes *githubRateScopes) {
 	process, err := os.Hostname()
 	if err != nil {
 		slog.Warn("dispatch: the GitHub rate reading names no process: the host name could not be read", "error", err)
 	}
-	newRateReading(client, log, process, clk, beforeReset).run(ctx)
+	reading := newRateReading(client, log, process, clk, beforeReset)
+	reading.scopes = scopes
+	reading.run(ctx)
 }
 
 type rateReading struct {
@@ -47,6 +49,8 @@ type rateReading struct {
 	installations map[int64]readingHeld
 	listed        int
 	suspended     map[int64]struct{}
+	// scopes takes the installations of each answered list (githubRateScopes.listed); nil takes none.
+	scopes *githubRateScopes
 }
 
 type readingHeld struct {
@@ -115,6 +119,8 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		return r.untriedResets()
 	}
 	line.Installations = len(installations)
+	appID, _ := strconv.ParseInt(r.appID, 10, 64)
+	r.scopes.listed(installations, appID)
 	start := r.clock.Now()
 	slices.SortStableFunc(installations, func(a, b githubapp.Installation) int {
 		return lastMinuteFirst(r.inLastMinute(start, a.ID), r.inLastMinute(start, b.ID))

@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-#   dispatch-build-test.sh [--declare <VARIABLE>=<runfile>]... [--base-build <runfile>]
-#                          [--tool <runfile>]... --wrapper <wrapper.sh>
-#                          (--tagged <tagged-tests> <tag> <package> | --check <check> --test <Test>)
-#                          <inner> [<argument>...]
-# --declare exports <VARIABLE> naming <runfile>, a path from the runfiles root ($(rlocationpath) of
-#   a file or a directory the target holds, or a path in such a directory), as its absolute path,
-#   and fails unless it exists: a build the target holds, or a file of this tree's current side.
-# --base-build links the server of <runfile>, a base release the target holds, as
-#   $TEST_TMPDIR/tmp/base-dispatch and runs the tests with TMPDIR=$TEST_TMPDIR/tmp, where
-#   baseRelease (previous_build_answer_test.go) reads it.
-# --tool puts <runfile>, an executable the target holds, first on the inner's PATH under its own
-#   name: the Bun the rows run each build's `dispatch` command with.
-# --tagged runs the tests of <package>'s files constrained by //go:build <tag> alone, the names
-#   <tagged-tests> prints (wrapper.sh --tagged).
-# --test runs the one top-level test <Test> (-test.run ^<Test>$), and wrapper.sh runs <check>
-#   over the inner's output once the inner passed: Bazel passes a target whose test skipped or
-#   whose filter matched no test, so the check fails the target unless <Test> passed alone
-#   (require-one-go-test-pass.sh).
-# <argument>s go to the inner after the filter.
-#
 set -euo pipefail
 
 usage() {

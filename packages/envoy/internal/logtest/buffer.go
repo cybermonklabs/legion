@@ -19,7 +19,6 @@ import (
 type Buffer struct {
 	mu      sync.Mutex
 	written strings.Builder
-	// partial is the text written since the last newline, which becomes a line at the next one.
 	partial []byte
 	lines   testwait.Stream[string]
 	changed chan struct{}
@@ -118,8 +117,6 @@ func AwaitLogged(t testing.TB, logs *Buffer, what string, wants ...string) {
 	})
 }
 
-// lacked is AwaitLogged's reading: the first part a read found the log without, and the log it
-// read. The shared wait renders it (String) only when it gives up, so a read quotes nothing.
 type lacked struct {
 	want, logged string
 }

@@ -105,7 +105,6 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
@@ -126,9 +125,11 @@ func (state *startupState) prepareServer() {
 		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 		cancel()
 		waitIntakes()
+		// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
-	postSystemMessage.Store(&background.PostSystemMessage)
+	go state.listenerHub.Run(ctx)
 	serving := state.serving
 	fillStopped := make(chan struct{})
 	if boot.SearchFillOff {
@@ -181,6 +182,7 @@ func (state *startupState) prepareServer() {
 		waitFill()
 		waitCounts()
 		waitCancel()
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
 	state.announcer = announcer
@@ -308,6 +310,9 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
+		// os.Exit skips main's deferred stop of the rate publisher: stop it here, within the exit
+		// deadline, so the calls of the drain and the last minute reach their messages.
+		state.stopGitHubRate()
 		os.Exit(1)
 	}
 }

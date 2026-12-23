@@ -98,25 +98,19 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			live: true,
 		},
 	}
-	templates := make([]memoryTemplate[createdIssue], len(histories))
-	for index, history := range histories {
-		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
-			t.Logf("building the log of the history %q", history.name)
-			writer := memory.startWriter(t)
-			issue := history.write(t, writer)
-			artifactID := issue.PrimaryArtifactID
-			memory.waitForSettled(t, artifactID)
-			writer.kill(t)
-			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
-			return issue
-		})
-		templates[index].open(t)
-	}
-	for index, history := range histories {
-		writes := templates[index]
+	for _, history := range histories {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
+			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				writer := memory.startWriter(t, "GOGC=200")
+				issue := history.write(t, writer)
+				artifactID := issue.PrimaryArtifactID
+				memory.waitForSettled(t, artifactID)
+				writer.kill(t)
+				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+				return issue
+			})
 			textDB, issue := writes.open(t)
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)

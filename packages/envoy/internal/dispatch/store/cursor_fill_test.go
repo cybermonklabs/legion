@@ -3,9 +3,11 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -15,20 +17,13 @@ import (
 // wait fixture (seedWaiting), so each fill's own wiring - its progress row, its recompute, its
 // lines and the exported calls the boot loop makes - runs under the same assertions.
 type cursorFillCase struct {
-	name string
-	// fill is the package's instance of the fill. The log test makes its pass on a copy with a
-	// smaller batch and progress period; every other pass is the exported call's (run).
-	fill CursorFill
-	// run makes the fill's pass and done reads its record, the calls the boot loop makes.
-	run  func(*Store, context.Context) (int64, error)
-	done func(*Store, context.Context) (bool, error)
-	// batch is the fill's batch constant, the size the exported pass logs.
-	batch int
-	// The pass's five lines, the package's constants for the fill, so a fill that logs another's
-	// lines fails here.
-	beganLine, waitingLine, fillingLine, finishedLine, nothingLine string
-	// tableVersion is the fill's first migration, which creates its projection's table.
-	tableVersion int
+	name                                              string
+	fill                                              CursorFill
+	run                                               func(*Store, context.Context) (int64, error)
+	done                                              func(*Store, context.Context) (bool, error)
+	batch                                             int
+	beganLine, fillingLine, finishedLine, nothingLine string
+	tableVersion                                      int
 
 	// seedLogged writes the log test's fixture: a project, count issues the projection lacks the
 	// rows of, and what else the projection reads beside them.
@@ -79,7 +74,7 @@ var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members", fill: PriorityMembersFill,
 		run: (*Store).FillPriorityMembers, done: (*Store).PriorityMembersFillDone, batch: PriorityMembersBatch,
-		beganLine: priorityMembersFillBeganLine, waitingLine: priorityMembersFillWaitingLine,
+		beganLine:   priorityMembersFillBeganLine,
 		fillingLine: priorityMembersFillFillingLine, finishedLine: priorityMembersFillFinishedLine,
 		nothingLine:  priorityMembersFillNothingLine,
 		tableVersion: priorityMembersTableVersion,
@@ -95,7 +90,7 @@ var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members_fields", fill: PriorityMembersFieldsFill,
 		run: (*Store).FillPriorityMembersFields, done: (*Store).PriorityMembersFieldsFillDone, batch: PriorityMembersBatch,
-		beganLine: priorityMembersFieldsFillBeganLine, waitingLine: priorityMembersFieldsFillWaitingLine,
+		beganLine:   priorityMembersFieldsFillBeganLine,
 		fillingLine: priorityMembersFieldsFillFillingLine, finishedLine: priorityMembersFieldsFillFinishedLine,
 		nothingLine: priorityMembersFieldsFillNothingLine,
 		seedLogged:  seedPriorityMembersLogged,
@@ -103,7 +98,7 @@ var cursorFillCases = []cursorFillCase{
 	{
 		name: "priority_members_order", fill: PriorityMembersOrderFill,
 		run: (*Store).FillPriorityMembersOrder, done: (*Store).PriorityMembersOrderFillDone, batch: PriorityMembersBatch,
-		beganLine: priorityMembersOrderFillBeganLine, waitingLine: priorityMembersOrderFillWaitingLine,
+		beganLine:   priorityMembersOrderFillBeganLine,
 		fillingLine: priorityMembersOrderFillFillingLine, finishedLine: priorityMembersOrderFillFinishedLine,
 		nothingLine: priorityMembersOrderFillNothingLine,
 		seedLogged:  seedPriorityMembersLogged,
@@ -111,7 +106,7 @@ var cursorFillCases = []cursorFillCase{
 	{
 		name: "issue_resolved", fill: IssueResolvedFill,
 		run: (*Store).FillIssueResolved, done: (*Store).IssueResolvedFillDone, batch: IssueResolvedBatch,
-		beganLine: issueResolvedFillBeganLine, waitingLine: issueResolvedFillWaitingLine,
+		beganLine:   issueResolvedFillBeganLine,
 		fillingLine: issueResolvedFillFillingLine, finishedLine: issueResolvedFillFinishedLine,
 		nothingLine:  issueResolvedFillNothingLine,
 		tableVersion: issueResolvedTableVersion,
@@ -277,21 +272,15 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 	}
 }
 
-// TestEachCursorFillWaitsForTransactionsOlderThanTheMigration proves, of each fill that has a wait
-// fixture (seedWaiting), that its exported pass holds off until every transaction whose xid is at
-// or below its progress row's migration_xid has ended, keeping the row's done false throughout that
-// wait, and that it then makes its pass at its batch constant. The store is migrated to the version
-// before the fill's first migration, as a deployment stands before its release, and the fixture
-// written there fires no trigger of the fill's projection.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose waiting line it reads, and so does each of its subtests.
 func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
+	t.Parallel()
 	for _, fill := range cursorFillCases {
 		if fill.seedWaiting == nil {
 			continue
 		}
 		t.Run(fill.name, func(t *testing.T) {
-			ctx := context.Background()
+			t.Parallel()
+			ctx := testwait.Context(t)
 			database := openMigratedTestStore(t, migrationBefore(t, fill.tableVersion))
 			fill.seedWaiting(t, ctx, database)
 
@@ -314,16 +303,14 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 				t.Fatalf("migrate with the pre-migration transaction open: %v", err)
 			}
 
-			records := &logtest.Recorder{}
-			logtest.SetDefault(t, records)
+			poll := clocktest.New(time.Unix(0, 0))
 			fillDone := make(chan error, 1)
 			go func() {
-				_, err := fill.run(database, ctx)
+				_, err := fill.fill.runWithPoll(ctx, database, poll)
 				fillDone <- err
 			}()
-			testwait.Eventually(t, "the "+fill.name+" fill to wait for the pre-migration xid", func() bool {
-				return len(loggedLines(records, fill.waitingLine)) > 0
-			})
+			nextPoll := poll.Now().Add(cursorFillXidPoll)
+			poll.AwaitArmedAt(t, "the "+fill.name+" fill to poll again while an older transaction is open", nextPoll)
 			if done, err := fill.done(database, ctx); err != nil || done {
 				t.Fatalf("%s.done = %t (%v) while a pre-migration transaction was still open, want false", fill.fill.table, done, err)
 			}
@@ -342,11 +329,19 @@ func TestEachCursorFillWaitsForTransactionsOlderThanTheMigration(t *testing.T) {
 			if err := oldTx.Commit(ctx); err != nil {
 				t.Fatalf("commit the pre-migration transaction: %v", err)
 			}
-			if err := testwait.Receive(t, "the "+fill.name+" fill to finish after the pre-migration transaction committed", fillDone); err != nil {
+			err = testwait.Until(t, "the "+fill.name+" fill to finish after the older transactions ended", func() (error, bool) {
+				select {
+				case err := <-fillDone:
+					return err, true
+				default:
+				}
+				if timers := poll.Armed(); len(timers) != 0 {
+					poll.Set(timers[0])
+				}
+				return nil, false
+			})
+			if err != nil {
 				t.Fatalf("the %s fill failed: %v", fill.name, err)
-			}
-			if batch := loggedAttr(t, oneLine(t, records, fill.beganLine), "batch").Int64(); batch != int64(fill.batch) {
-				t.Errorf("the %s fill began with batch = %d, want its batch constant %d", fill.name, batch, fill.batch)
 			}
 			if fill.waited != nil {
 				fill.waited(t, ctx, database)

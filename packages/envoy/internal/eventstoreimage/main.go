@@ -62,39 +62,23 @@ const Image = "ghcr.io/cybermonklabs/legion/ci@sha256:8b28eb09479c36c4533eec7a62
 // keep it a single-line string constant: CI reads it.
 const ReaderImage = "ghcr.io/cybermonklabs/legion/ci@sha256:ab3201976be78c5c3cf96abe4931a208b450cea368ad181c0e3e413429b2fc3e"
 
-// The containers' names on the store's network, where the reader reaches them. Every ClickHouse
-// server of a store answers at clickHouseAlias; a store of two replicas names each server also
-// by one of replicaNames, its host name, which its replica macro and its interserver host take
-// (telemetrytest's clickhouse/replica.xml), and its Keeper keeperAlias.
 const (
 	natsAlias       = "nats"
 	clickHouseAlias = "clickhouse"
 	keeperAlias     = "keeper"
 )
 
-// replicaNames are the servers of a store of two replicas, in order.
 var replicaNames = []string{"clickhouse-1", "clickhouse-2"}
 
-// The files a server of a store of two replicas takes beside the start's server configuration
-// (config.d/legion.xml): its replica configuration, merged after that one, and the environment
-// variable it reads its server's name from.
 const (
 	replicaConfigPath = "/etc/clickhouse-server/config.d/replica.xml"
 	replicaEnv        = "LEGION_REPLICA"
 )
 
-// keeperConfigPath is where the Keeper container reads the start's Keeper configuration.
 const keeperConfigPath = "/etc/clickhouse-keeper/keeper.xml"
 
-// readerPort is the container port of the reader's HTTP server on a store's network: the address
-// telemetrytest gives it there is 0.0.0.0:4195.
 const readerPort = "4195/tcp"
 
-// The containers' limits (docs/testing/containers-a-test-starts.md): ClickHouse capped at 1 GiB,
-// as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it, unless a
-// start names another cap (StartArgs.ClickHouseMemory); NATS, which holds a few hundred small
-// messages, at half a CPU and 256 MiB; the reader, one process reading a few hundred small
-// messages, at half a CPU and 256 MiB.
 const (
 	clickHouseNanoCPUs = 2_000_000_000
 	clickHouseMemory   = 1 << 30
@@ -106,39 +90,25 @@ const (
 	readerMemory       = 256 << 20
 )
 
-// startDeadline bounds ClickHouse's start until it answers: ClickHouse 26.8 answers /ping within
-// about 10 s of its start on a dev box, so a minute and more is a server that will not start.
 const startDeadline = 3 * time.Minute
 
-// stopGrace is how long a stop (helper.ActionStop) waits for a server to end after SIGTERM before
-// Docker kills it: ClickHouse 26.8 ends within a few seconds of SIGTERM on a dev box once its
-// queries end, and the reader's insert, its one query, waits at most 60 s (the reader's
-// read_timeout); a server still up at 90 s is killed, as Docker's own stop would kill it.
 const stopGrace = 90 * time.Second
 
-// networkRemoval bounds the retries of a store network's removal: removeAll removes a store and
-// its reader at once, and Docker refuses to remove a network while the reader's endpoint on it
-// stays, which its removal takes a moment to drop.
 const networkRemoval = 30 * time.Second
 
 func main() { os.Exit(helper.Run(start, act)) }
 
-// stores is each running store, by the store's id: its network, which a reader of the store
-// joins, and its ClickHouse servers by name, which an action stops, kills and starts again; and
-// each running reader's container, by the reader's id, which an action kills.
 var stores = struct {
 	sync.Mutex
 	byID    map[string]*runningStore
 	readers map[string]*testcontainers.DockerContainer
 }{byID: map[string]*runningStore{}, readers: map[string]*testcontainers.DockerContainer{}}
 
-// runningStore is a running store's network and its ClickHouse servers, by name.
 type runningStore struct {
 	network *testcontainers.DockerNetwork
 	servers map[string]*testcontainers.DockerContainer
 }
 
-// start runs args' store, reader or Postgres.
 func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	switch args.Kind {
 	case helper.KindStore:
@@ -151,9 +121,6 @@ func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.Sta
 	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s, a %s or a %s, not %q", helper.KindStore, helper.KindReader, helper.KindPostgres, args.Kind)
 }
 
-// act does args' action to one container of a running start: a server of a store (Store, Server)
-// stopped, killed, or started again, after which it answers that server's addresses on the host,
-// which Docker picks anew at each start; or a reader (Store, the reader's id) killed.
 func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) {
 	ctr, err := actedOn(args)
 	if err != nil {
@@ -178,8 +145,6 @@ func act(ctx context.Context, args helper.StartArgs) (helper.StartReply, error) 
 	return helper.StartReply{}, fmt.Errorf("an action is %s, %s or %s, not %q", helper.ActionStop, helper.ActionKill, helper.ActionStart, args.Action)
 }
 
-// actedOn is the container args' action is done to: a server of a running store, or a running
-// reader, which takes a kill alone (a reader killed is started anew, as a pod's container is).
 func actedOn(args helper.StartArgs) (*testcontainers.DockerContainer, error) {
 	stores.Lock()
 	defer stores.Unlock()
@@ -207,9 +172,6 @@ func actedOn(args helper.StartArgs) (*testcontainers.DockerContainer, error) {
 	return nil, fmt.Errorf("an action is done to a %s's server or to a %s, not to a %q", helper.KindStore, helper.KindReader, args.Kind)
 }
 
-// kill sends ctr's process SIGKILL, as `docker kill` does, and returns once Docker reports it
-// ended. testcontainers' Stop sends SIGTERM first, which starts a server's shutdown, so the kill
-// goes through testcontainers' Docker client.
 func kill(ctx context.Context, ctr *testcontainers.DockerContainer) error {
 	docker, err := testcontainers.NewDockerClientWithOpts(ctx)
 	if err != nil {
@@ -229,7 +191,6 @@ func kill(ctx context.Context, ctr *testcontainers.DockerContainer) error {
 	}
 }
 
-// limited is a host configuration modifier that sets a container's CPU and memory limits.
 func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	return func(host *container.HostConfig) {
 		host.NanoCPUs = nanoCPUs
@@ -237,19 +198,6 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	}
 }
 
-// startRetrying calls start, which starts what and has removed whatever it started when it fails
-// (removedOnFailure), again while Docker refuses the start because a host port it picked to publish
-// one of the container's ports is in use (testport.AddressInUse), up to testport.RetryAddressInUse's
-// three calls, and writes each refusal to standard error, which the test binary's output holds
-// (telemetrytest, storeimage.go). The containers this command starts publish their ports at
-// Docker's default binding, where Docker picks each host port, and another process can hold the
-// port it picks. Docker tries ten ports in a row before it refuses (moby v28.5.2,
-// libnetwork/drivers/bridge/port_mapping_linux.go, bindHostPorts), and its allocator goes on from
-// the last port it tried, so another start tries ten more. On the test-arm64 leg of CI runs
-// 50567235157 and 50570316111 a reader's start failed so: "failed to bind host port for
-// 0.0.0.0::10.211.0.4:4195/tcp: address already in use". start makes its container's options anew
-// on each call, since testcontainers reads a file's reader to its end as it creates the container,
-// before Docker refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 func startRetrying[S any](what string, start func() (S, error)) (S, error) {
 	var started S
 	attempt := 0
@@ -265,8 +213,6 @@ func startRetrying[S any](what string, start func() (S, error)) (S, error) {
 	return started, err
 }
 
-// removedOnFailure answers a container start's container and error for startRetrying's start: on
-// an error it removes the container and answers none.
 func removedOnFailure[C testcontainers.Container](ctr C, err error) (C, error) {
 	if err != nil {
 		var none C
@@ -275,9 +221,6 @@ func removedOnFailure[C testcontainers.Container](ctr C, err error) (C, error) {
 	return ctr, nil
 }
 
-// startStore runs args' NATS and ClickHouse in containers on a network of their own, where a
-// reader reaches them at natsAlias and clickHouseAlias, and answers their addresses: one server,
-// or, with args.Replicas 2, a Keeper and then two servers that keep their replicated state in it.
 func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
 	if args.Replicas < 0 || args.Replicas > len(replicaNames) {
 		return helper.StartReply{}, nil, fmt.Errorf("a store has one ClickHouse server or %d replicas, not %d", len(replicaNames), args.Replicas)
@@ -332,8 +275,6 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 				testcontainers.WithEntrypoint("/usr/bin/clickhouse"),
 				testcontainers.WithCmd("keeper", "--config-file="+keeperConfigPath),
 				testcontainers.WithHostConfigModifier(limited(keeperNanoCPUs, keeperMemory)),
-				// Keeper answers imok to ruok once it serves (four-letter word commands, which its
-				// default list allows); the image's bash reaches its port with no client.
 				testcontainers.WithWaitStrategy(wait.ForExec([]string{"bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9181 && printf ruok >&3 && grep -q imok <&3"}).WithStartupTimeout(startDeadline)),
 			))
 		})
@@ -363,9 +304,6 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 	return reply, remove, nil
 }
 
-// startServer runs one ClickHouse server of args' store on bridge at name: the store's one server,
-// or, where replicated, one of its two, also at clickHouseAlias, under its own host name, and
-// with the replica configuration, which reads the server's name from replicaEnv.
 func startServer(ctx context.Context, args helper.StartArgs, bridge *testcontainers.DockerNetwork, name string, replicated bool) (*testcontainers.DockerContainer, error) {
 	return startRetrying("the store's ClickHouse "+name, func() (*testcontainers.DockerContainer, error) {
 		aliases := []string{name}
@@ -393,7 +331,6 @@ func startServer(ctx context.Context, args helper.StartArgs, bridge *testcontain
 	})
 }
 
-// serverAddresses are the server name's addresses on the host, as server publishes them now.
 func serverAddresses(ctx context.Context, name string, server *testcontainers.DockerContainer) (helper.Server, error) {
 	addresses := helper.Server{Name: name}
 	var err error
@@ -406,9 +343,6 @@ func serverAddresses(ctx context.Context, name string, server *testcontainers.Do
 	return addresses, nil
 }
 
-// removeNetwork removes a store's network, trying again within networkRemoval while Docker refuses
-// it, since a reader of the store being removed at the same moment may still hold an endpoint on
-// it.
 func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 	deadline := time.Now().Add(networkRemoval)
 	for {
@@ -420,9 +354,6 @@ func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 	}
 }
 
-// startReader runs args' reader on args' configuration file, its output appended to log: on the
-// network of the store args name, where it reaches the servers by their aliases, or, where args
-// name no store, on the host's.
 func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	if log == nil {
 		return helper.StartReply{}, nil, errors.New("a reader's start names the file its output goes to (Log)")
@@ -450,8 +381,6 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 	}
 	options = append(options, testcontainers.WithHostConfigModifier(host))
 	image := cmp.Or(args.ReaderImage, ReaderImage)
-	// The options hold no reader a start consumes (the configuration is a host file's path), so each
-	// start takes them as they are.
 	reader, err := startRetrying("the reader's container from "+image, func() (*testcontainers.DockerContainer, error) {
 		return removedOnFailure(testcontainers.Run(ctx, image, options...))
 	})
@@ -476,14 +405,6 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 	}, nil
 }
 
-// postgresCommand is the server command of a Postgres start: the connection and extension settings
-// of every CI lane's Postgres (bazel/postgres/pg_server.sh, and .github/scripts/
-// postgres-service-settings.sh), since the tests that take this server run Dispatch processes,
-// which refuse a server that allows fewer than testlimits.FullSizeServerConnections beyond its
-// superuser reserve (testlimits.PoolBudget): 1255 is the ceiling those servers allow, with room
-// above that number and Postgres's reserve of 3, which
-// TestThePostgresStartAllowsDispatchsTestProcesses checks. testpg's container takes its image's
-// default of 100, as its own tests need no more.
 var postgresCommand = []string{
 	"postgres",
 	"-c", "max_connections=1255",
@@ -492,9 +413,6 @@ var postgresCommand = []string{
 	"-c", "pg_textsearch.compress_segments=off",
 }
 
-// startPostgres runs testpg's Postgres (testpg.StartContainer) from the image args name, ""
-// for testpg.Image (testpg.ImageFor, which refuses a loaded tag of another image), with
-// postgresCommand, and answers its postgres database's loopback connection URL.
 func startPostgres(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
 	image, err := testpg.ImageFor(args.PostgresImage)
 	if err != nil {
