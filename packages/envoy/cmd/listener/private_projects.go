@@ -147,13 +147,6 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-// privateProjectsFor is the copy main reads the private projects into for cfg, on the connection
-// conn answers and asking nothing where lookup's environment connects as a static NATS user
-// (bus.ConnectsAsStaticUser), or nil where the listener reads none. An edge listener holds every
-// request to its token's projects already (project_scope.go). The listener beside envoy-dispatch
-// (config.Service.NoSessionConsumerGrant) takes no broker token (validateNoSessionConsumerGrant),
-// so the rule holds none of its requests (holdOf), and it relays no session whose frames it would
-// judge (sessionRelays.wanted): nothing it serves reads the list.
 func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
 	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
 		return nil
@@ -163,9 +156,6 @@ func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logg
 	return private
 }
 
-// validateNoSessionConsumerGrant refuses broker authentication (broker.configured) on a listener
-// whose configuration says its NATS user holds no session-consumer grant: such a listener reads no
-// list of private projects (privateProjectsFor), so it would hold a broker token to none.
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
 		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",

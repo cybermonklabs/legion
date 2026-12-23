@@ -180,7 +180,6 @@ func TestAClaimRefreshThatKeepsTheMachineLeavesTheSessionsOwn(t *testing.T) {
 		t.Errorf("the refresh of %s left %+v (%v) and answered %q; want the bare record on dispatch", none, after, err, registration.MachineID)
 	}
 
-	// A writer's record naming no key, one an earlier build wrote, is kept as the session's own is.
 	const noKey = "ses_refresh_keeps_no_key"
 	if _, _, err := r.PutWithin(ctx, noKey, SessionEntry{MachineID: "own-hub", Projects: []string{"PUB"}}, nil); err != nil {
 		t.Fatalf("register %s: %v", noKey, err)

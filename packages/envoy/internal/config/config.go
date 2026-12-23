@@ -30,13 +30,8 @@ type Service struct {
 	AllowedHosts             []string
 	ConsumerNames            consumernames.Mode
 	HostListener             bool
-	// NoSessionConsumerGrant is ENVOY_NO_SESSION_CONSUMER_GRANT=true
-	// (bus.ParseNoSessionConsumerGrant): the listener's NATS user holds none of the session
-	// consumers' calls and no read of their selection bucket, as Dispatch's user does not, so the
-	// listener makes none of them and answers each caller as a refusal of the grant answers it
-	// (NoSelectionRead). Edge mode, whose grant holds those calls, is refused beside it.
-	NoSessionConsumerGrant bool
-	EdgeProjects           []string
+	NoSessionConsumerGrant   bool
+	EdgeProjects             []string
 }
 
 func (s Service) ListenAddress() string {

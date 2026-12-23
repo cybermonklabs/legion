@@ -143,18 +143,11 @@ type sessionDelivery struct {
 	// create the consumer in that window at the session's resume point, or at what the stream holds
 	// for the session, or run its own restart's calls between this one's, and across two tasks the
 	// delete's own read of the bucket narrows that window rather than closing it.
-	locks      sessionLocks
-	deleteMu   sync.Mutex
-	deletes    inflight
-	deletesOff bool
-	failed     failedDeletes
-	// noConsumerGrant is the configuration's word that this listener's NATS user holds none of the
-	// session consumers' calls (config.Service.NoSessionConsumerGrant), set before the delivery is
-	// used. A refusal episode then stands for the process's life (refusingAt), so every caller that
-	// asks the episode sends no call and is answered as within any refusal episode. The callers that
-	// ask no episode read it themselves (configuredNoGrant): the relays, which relay no session and
-	// list no consumer, a filter write's pass, which answers as an update the server refused, and a
-	// role claim's refresh, which keeps the session's machine.
+	locks           sessionLocks
+	deleteMu        sync.Mutex
+	deletes         inflight
+	deletesOff      bool
+	failed          failedDeletes
 	noConsumerGrant bool
 	grantMu         sync.Mutex
 	noGrantUntil    time.Time
@@ -1242,9 +1235,6 @@ func (m *sessionDelivery) grantRefused() bool {
 	return m.refusingAt(m.now())
 }
 
-// configuredNoGrant reports whether the configuration says this listener's NATS user holds none of
-// the session consumers' calls (noConsumerGrant). A delivery that is nil, which only a test builds
-// (listenerDeps.consumers), says no.
 func (m *sessionDelivery) configuredNoGrant() bool {
 	return m != nil && m.noConsumerGrant
 }

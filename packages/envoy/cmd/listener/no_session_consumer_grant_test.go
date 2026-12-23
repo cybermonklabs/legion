@@ -1,9 +1,5 @@
 package main
 
-// The listener beside envoy-dispatch connects as Dispatch's NATS user, which holds none of the
-// session consumers' calls, and its configuration says so (ENVOY_NO_SESSION_CONSUMER_GRANT): it
-// sends no call that grant refuses.
-
 import (
 	"cmp"
 	"context"
@@ -35,13 +31,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// grantedHub is a server with JetStream whose one account holds three users: admin, which may
-// publish and subscribe to every subject and makes what a deployment's fixtures make; dispatch,
-// which holds exactly Dispatch's static grant (natsgrant.Dispatch, as cmd/dispatch-grant renders it
-// for a hub's own configuration), the user the listener beside envoy-dispatch connects as; and
-// listener, which holds a shared listener's grant as the auth service answers it
-// (natsgrant.Listener with natsgrant.PrivateProjectsRead). It returns the server and its URL as
-// each user.
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, listenerURL string) {
 	t.Helper()
 	listener := natsgrant.Listener(grantedListenerMachine)
@@ -59,16 +48,12 @@ authorization {
 	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "listener")
 }
 
-// The machine ids grantedHub's two grants are rendered for, and the machine of a session no
-// listener on its server relays.
 const (
 	besideDispatchMachine  = "dispatch"
 	grantedListenerMachine = "granted-hub"
 	unrelayedMachine       = "elsewhere"
 )
 
-// violations is each line of a server's log that records a call the server refused: a publish or
-// a subscription its user's grant does not allow.
 func violations(log string) []string {
 	var refused []string
 	for line := range strings.SplitSeq(log, "\n") {
@@ -79,8 +64,6 @@ func violations(log string) []string {
 	return refused
 }
 
-// sessionConsumersConnections is the server's id of each open session-consumer connection
-// (bus.ConnectSessionConsumers names each so).
 func sessionConsumersConnections(t *testing.T, server *testnats.Server) []uint64 {
 	t.Helper()
 	connz, err := server.Connz()
@@ -96,11 +79,6 @@ func sessionConsumersConnections(t *testing.T, server *testnats.Server) []uint64
 	return ids
 }
 
-// startGrantedListener connects a listener of cfg's configuration as main.go's start does: its
-// client, which owns the stream, its session-consumer connection (startSessionDelivery), and the
-// start's steps of the consumer naming mode (startConsumerNaming), which in the fixed mode read the
-// selection bucket's cutover marker on both connections unless the configuration says the
-// listener's user holds no session-consumer grant.
 func startGrantedListener(t *testing.T, cfg config.Service, logger *logging.Logger) (*bus.Client, *sessionDelivery) {
 	t.Helper()
 	client, err := bus.ConnectOwningStream(cfg.NATSURLs, heldClient(t, bus.WithReplicas(1))...)
@@ -121,14 +99,6 @@ func startGrantedListener(t *testing.T, cfg config.Service, logger *logging.Logg
 	return client, delivery
 }
 
-// grantedListener is a listener of a configuration on grantedHub's server, built as main.go builds
-// one (startGrantedListener) with the parts main.go wires around its session delivery: its /v1
-// routes over deps, its session relays holding its machine's durable binding, and its copy of the
-// private projects (privateProjectsFor), read once as main.go reads it before /v1 serves. Its
-// environment names no NATS seed, as a password user's does, so a copy it holds reads the bucket
-// (bus.ConnectsAsStaticUser). Its stores are a delivery harness's on grantedHub's admin user, as a
-// deployment's fixtures make them, and its reaper reads a session registry of its own on a clock
-// the row moves past the gone horizon (reap).
 type grantedListener struct {
 	deps      *listenerDeps
 	mux       *http.ServeMux
@@ -137,8 +107,6 @@ type grantedListener struct {
 	reapClock *stateClock
 }
 
-// startGrantedListenerWithRoutes starts a grantedListener of cfg whose session delivery and copy of
-// the private projects take the refusal backoff's time from now.
 func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Service, now func() time.Time) *grantedListener {
 	t.Helper()
 	admin := relayRigClient(t, adminURL)
@@ -178,8 +146,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
 }
 
-// register writes sessionID's entry on consumer delivery naming machine, as its listener's
-// registration writes one, and waits until this listener's copy holds it.
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
 	t.Helper()
 	if err := l.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
@@ -191,8 +157,6 @@ func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
 	})
 }
 
-// deleteAtEnd deletes sessionID's record once t ends, failed or not: the reaper of a later subtest
-// takes every gone session's record, and counts this one's otherwise.
 func (l *grantedListener) deleteAtEnd(t *testing.T, sessionID string) {
 	t.Cleanup(func() {
 		if err := l.deps.sessions.Delete(context.Background(), sessionID); err != nil {
@@ -201,10 +165,6 @@ func (l *grantedListener) deleteAtEnd(t *testing.T, sessionID string) {
 	})
 }
 
-// reap registers sessionID on consumer delivery naming a machine no listener relays, lets before
-// act on it, moves the reaper's clock past the gone horizon and runs one pass of the session reaper
-// with the consumer delete main.go wires (sessionDelivery.deleteConsumer). Whatever the delete
-// comes to, the pass deletes the session's record.
 func (l *grantedListener) reap(t *testing.T, sessionID string, before func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -310,15 +270,12 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			prefix := fmt.Sprintf("ses_beside_%t_", noGrant)
 			logged, listed := len(granted.Log()), refusedProbes(granted)
 			if noGrant {
-				// Registered first, so it runs last: the log is read once every part this row
-				// starts has stopped.
 				t.Cleanup(func() {
 					if refused := violations(granted.Log()[logged:]); len(refused) != 0 {
 						t.Errorf("the server refused the listener beside envoy-dispatch %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
 					}
 				})
 			}
-			// lists runs ask and, in the control, waits for the server to refuse one consumer list more.
 			lists := func(what string, ask func()) {
 				before := refusedProbes(granted)
 				ask()
@@ -347,9 +304,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			})
 			calls := 0
 			callers := []struct {
-				name string
-				// probes is a caller that asks the grant, which a refusal episode answers; lists, one
-				// that lists the consumers whatever the episode.
+				name          string
 				probes, lists bool
 				ask           func(name string)
 			}{
@@ -437,14 +392,10 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				return fmt.Sprintf("connections %v, %v before the reconnect", connections, connected),
 					slices.ContainsFunc(connections, func(id uint64) bool { return !slices.Contains(connected, id) })
 			})
-			// Where the fixed mode gates the connection, this waits for a read of the marker on the
-			// new connection, the reconnect hook's or its own.
 			if err := l.deps.consumers.consumers.OpenMarker(ctx); err != nil {
 				t.Errorf("the session consumers' connection after the reconnect: %v", err)
 			}
 
-			// The session's own listener, under a user that holds every call, relays it as main
-			// relays a session.
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			own.relays.receiptWait = math.MaxInt64
 			own.relays.setOwned(true)
@@ -522,7 +473,6 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 	t.Run("a shared listener's grant", func(t *testing.T) {
 		ctx := testwait.Context(t)
 		logged := len(granted.Log())
-		// Registered first, so it runs last, once every part this row starts has stopped.
 		t.Cleanup(func() {
 			if refused := violations(granted.Log()[logged:]); len(refused) != 0 {
 				t.Errorf("the server refused the listener under the listener's grant %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
