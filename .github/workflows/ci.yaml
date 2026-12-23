@@ -117,11 +117,8 @@ jobs:
   # pull request it selects the reached fast tests and the reached targets that `build` builds.
   targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    # Selecting targets does not run the tests. Keep main and staging out of the pull-request Arm queue.
-    runs-on: >-
-      ${{ (github.event_name == 'push' ||
-           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    # Staging selects targets on x64. Main dispatches use the Arm runner again.
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -1024,11 +1021,7 @@ jobs:
     # bot reads ci-ok alone, the verdict fails unless the scan ran and succeeded.
     needs: [gate, targets, pr-title, build, test-arm64, test-x86_64, test-browser, daily-report, private-names]
     if: ${{ (github.event_name == 'merge_group' && always() || !cancelled()) && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]'))) }}
-    # A main dispatch checks browser artifacts and judges results without the staging or
-    # merge-group failure analysis. It does not need an Arm runner.
-    runs-on: >-
-      ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-          && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

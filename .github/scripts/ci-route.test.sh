@@ -956,24 +956,23 @@ class Routes(unittest.TestCase):
             case = next(case for case in CASES if case.name == name)
             self.assertEqual(mismatches(document, case), [])
 
-    def test_only_main_dispatch_and_staging_use_x64_for_target_selection(self):
+    def test_only_staging_uses_x64_for_target_selection(self):
         document = load(CI_TEXT)
         for case in CASES:
             if case.refusal or case.draft:
                 continue
             with self.subTest(case=case.name):
-                main_dispatch = case.event == "workflow_dispatch" and case.ref == "refs/heads/main"
-                expected = "ubuntu-24.04" if main_dispatch or case.bot else "ubuntu-24.04-arm"
+                expected = "ubuntu-24.04" if case.bot else "ubuntu-24.04-arm"
                 runner = interpolate(document["jobs"]["targets"]["runs-on"], Evaluator(case.context(document)))
                 self.assertEqual(runner, expected)
 
-    def test_verdict_and_release_gate_use_x64_without_moving_other_ci_verdicts(self):
+    def test_ci_verdicts_use_arm_but_the_release_gate_keeps_x64(self):
         document = load(CI_TEXT)
         for case in CASES:
             if case.refusal or started(document, case, False)["ci-ok"] == "skipped":
                 continue
             with self.subTest(case=case.name):
-                expected = "ubuntu-24.04" if case.name == "bypass check's dispatch of main" else "ubuntu-24.04-arm"
+                expected = "ubuntu-24.04-arm"
                 runner = interpolate(document["jobs"]["ci-ok"]["runs-on"], Evaluator(case.context(document)))
                 self.assertEqual(runner, expected)
         release_gate = load((CI_PATH.parent / "release-tree-tested.yaml").read_text())
