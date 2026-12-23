@@ -248,7 +248,8 @@ private theorem queuesReport (merge : OpaqueMerge.State) (faulty : Bool) :
   have ready : (DispatchDuty.deliver 7).effect.ready (world (authored merge)) :=
     ⟨reportProbe.report, issue, rfl, rfl, rfl, rfl, rfl, readyReport merge⟩
   have actual : TimedFleet.Step (authored merge).fleet .daemon enqueueLabel (queued merge).fleet :=
-    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 6 (.deliver 7) ready rfl rfl trivial) trivial) trivial trivial
+    .base _ _ _ _ (.work (fleet (authored merge)) .daemon (.enqueue 6 (.deliver 7)) _
+      (.enqueue (fleet (authored merge)).work 6 (.deliver 7) ready rfl rfl trivial) trivial) trivial trivial
   have drain : Original.permitsDrainFleet (authored merge) enqueueLabel (queued merge).fleet := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
@@ -300,8 +301,9 @@ private theorem commitCaptured (merge : OpaqueMerge.State) :
       have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
       subst effect
       exact ⟨issue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
-    · have queuedRequest : (fleet s).workRequests 6 = some (.deliver 7) := rfl
-      simp [NativeDrain.captureCommit, queuedRequest, Ne.symm atId] at wrote
+    · change (decide (7 = id) && _) = true at wrote
+      have exactId : 7 = id := of_decide_eq_true (Bool.and_eq_true_iff.mp wrote).1
+      exact (atId exactId.symm).elim
 
 theorem configuredReportObligationFork (merge : OpaqueMerge.State) :
     ∃ good bad,
