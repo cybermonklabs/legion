@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
-	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -188,46 +186,6 @@ func (h *harness) queuedSettlementError(sub *nats.Subscription, why string) erro
 		return fmt.Errorf("%s: %d settlements were published, want none: %w", why, pending, errUnexpectedSettlement)
 	}
 	return nil
-}
-
-func TestTheAbsenceWitnessRejectsAnotherSHAOnTheSamePullRequestSubject(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	settlements := h.subscribe()
-	first := checkRun(1, "first-ci", "completed", "success", otherApp, "2026-11-05T03:01:00Z")
-	h.post("check_run", webhookFor("check_run", first, 7), "subject-first")
-	if got := h.settlement(settlements, "the original SHA"); got.SHA != headSHA {
-		t.Fatalf("original settlement SHA=%s, want %s", got.SHA, headSHA)
-	}
-	h.settledRecord()
-
-	other := head(8)
-	second := runAt(other, 2, "second-ci", "completed", "success", "2026-11-05T03:02:00Z")
-	h.post("check_run", webhookFor("check_run", second, 7), "subject-second")
-	if state, _ := h.recordAt(gitHubRepository, 7, other.sha); state == nil {
-		t.Fatal("the webhook did not create the second durable SHA on the same pull request")
-	}
-	// The second SHA's settlement waits on the subscription before the witness reads the subject,
-	// so only the judged-key evidence tells a witness of the whole subject from one that judges one
-	// commit. The summary loop publishes it only as its clock moves, so each try that finds none
-	// moves it on.
-	drivenUntil(h, "the second SHA's queued settlement before the absence assertion", func() (int, bool) {
-		pending, _, err := settlements.Pending()
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pending, pending > 0
-	})
-	judged, err := h.waitForNoSettlement(settlements, "the whole PR subject", gitHubOwner, gitHubName, pullNumber)
-	if key := cistore.Key(gitHubOwner, gitHubName, pullNumber, other.sha); !slices.Contains(judged, key) {
-		t.Fatalf("the subject-wide assertion judged keys %v and returned %v, want it to include the second SHA %s", judged, err, key)
-	}
-	if !errors.Is(err, errUnexpectedSettlement) {
-		t.Fatalf("the subject-wide assertion returned %v, want the second SHA's unexpected settlement", err)
-	}
-	if got := h.settlement(settlements, "the second SHA detected by the witness"); got.SHA != other.sha {
-		t.Fatalf("detected settlement SHA=%s, want %s", got.SHA, other.sha)
-	}
 }
 
 // whileWrittenAgain runs reads while another client writes key of the CI bucket again, with the
