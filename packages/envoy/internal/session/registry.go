@@ -1670,6 +1670,18 @@ func (r *SessionRegistry) rewriteStoredEntry(ctx context.Context, sessionID, wha
 // claim's credential and scope writes to the registration (ClaimCredentialWithin,
 // KnownSessions.RecordClaimScopeWithin).
 func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
+	return r.putClearingGap(ctx, sessionID, machineID, false, selfSubscribed)
+}
+
+// PutClearingGapKeepingMachine is PutClearingGap for a listener that relays no session
+// (cmd/listener's ENVOY_NO_SESSION_CONSUMER_GRANT): a record it keeps, the session's own or one an
+// earlier build wrote, keeps the machine it names, so the listener that relays the session goes on
+// relaying it, and machineID names only a record that names none, which it writes bare.
+func (r *SessionRegistry) PutClearingGapKeepingMachine(ctx context.Context, sessionID, machineID string, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
+	return r.putClearingGap(ctx, sessionID, machineID, true, selfSubscribed)
+}
+
+func (r *SessionRegistry) putClearingGap(ctx context.Context, sessionID, machineID string, keepMachine, selfSubscribed bool) (prior SessionEntry, own bool, registration ClaimRegistration, err error) {
 	if machineID == "" {
 		return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("write session %s to the bucket: %w: the entry names no machine", sessionID, ErrEntryUnbound)
 	}
@@ -1690,15 +1702,18 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		// relay delivers the message then (cmd/listener's
 		// TestARoleClaimOverAMissingRecordHoldsAMessageUntilTheHeartbeat).
 		own = found && stored.SessionID == sessionID
-		entry := SessionEntry{MachineID: machineID, SelfSubscribed: selfSubscribed}
+		entry := SessionEntry{SelfSubscribed: selfSubscribed}
 		switch {
 		case own:
 			entry = stored
-			entry.MachineID, entry.SelfSubscribed, entry.Port = machineID, selfSubscribed, 0
+			entry.SelfSubscribed, entry.Port = selfSubscribed, 0
 		case found && stored.SessionID == "":
 			entry = stored
-			entry.MachineID, entry.SelfSubscribed, entry.Port, entry.unknown = machineID, selfSubscribed, 0, nil
+			entry.SelfSubscribed, entry.Port, entry.unknown = selfSubscribed, 0, nil
 			entry.Projects, entry.BrokerToken, entry.CredentialAt = nil, false, 0
+		}
+		if !keepMachine || entry.MachineID == "" {
+			entry.MachineID = machineID
 		}
 		entry.SessionID = sessionID
 		recorded := own && entry.CredentialRecorded()
@@ -1718,7 +1733,7 @@ func (r *SessionRegistry) PutClearingGap(ctx context.Context, sessionID, machine
 		}
 	}
 	if stored, _, found, err := r.readForClear(ctx, kv, sessionID); err == nil && found && stored.SessionID == sessionID &&
-		stored.MachineID == machineID && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
+		(stored.MachineID == machineID || (keepMachine && stored.MachineID != "")) && stored.SelfSubscribed == selfSubscribed && stored.Port == 0 && stored.UpdatedAt >= started {
 		return stored, true, claimRegistrationOf(stored), nil
 	}
 	return SessionEntry{}, false, ClaimRegistration{}, fmt.Errorf("%w: session %s", ErrWriteConflict, sessionID)

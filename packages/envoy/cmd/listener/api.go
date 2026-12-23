@@ -3366,7 +3366,10 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// replica admitted it on (edgeAdmissions), and relays nothing to a session it admitted
 		// none of, so the claim records the admission of its own token first, as a registration
 		// does (subscribeHandler): the relay the refresh starts here has it, and the session's
-		// messages keep reaching it before its next registration.
+		// messages keep reaching it before its next registration. A listener whose NATS user holds
+		// no session-consumer grant relays no session (sessionRelays.wanted), so its refresh keeps
+		// the machine the record names (PutClearingGapKeepingMachine): moved here, the session's
+		// relay would stop where it runs and start nowhere until its next registration.
 		d.consumers.admitHeld(r, body.SessionID)
 		// Whether the claimant was live before this refresh is read before it, from this
 		// listener's cache with no bucket call, as a registration reads it (registerPass): a
@@ -3401,7 +3404,11 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// admission token and registration time, and the claim below is stamped at that time
 		// (store.RoleClaimRequest.RegisteredAt says why).
 		_, brokerToken := brokerCaller(r)
-		prior, own, registration, err := d.sessions.PutClearingGap(ctx, body.SessionID, machineID, true)
+		refresh := d.sessions.PutClearingGap
+		if d.consumers.configuredNoGrant() {
+			refresh = d.sessions.PutClearingGapKeepingMachine
+		}
+		prior, own, registration, err := refresh(ctx, body.SessionID, machineID, true)
 		if err != nil {
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return

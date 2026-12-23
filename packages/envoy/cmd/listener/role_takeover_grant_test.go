@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
+	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,10 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -175,11 +177,15 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 
 // grantedHub is a server with JetStream whose one account holds three users: admin, which may
 // publish and subscribe to every subject and makes what a deployment's fixtures make; dispatch,
-// which holds exactly Dispatch's grant (natsgrant.Dispatch), the user the listener beside
-// envoy-dispatch connects as; and listener, which holds exactly a shared listener's
-// (natsgrant.Listener). It returns the server and its URL as each user.
+// which holds exactly Dispatch's static grant (natsgrant.Dispatch, as cmd/dispatch-grant renders it
+// for a hub's own configuration), the user the listener beside envoy-dispatch connects as; and
+// listener, which holds a shared listener's grant as the auth service answers it
+// (natsgrant.Listener with natsgrant.PrivateProjectsRead). It returns the server and its URL as
+// each user.
 func grantedHub(t *testing.T) (server *testnats.Server, adminURL, dispatchURL, listenerURL string) {
 	t.Helper()
+	listener := natsgrant.Listener(grantedListenerMachine)
+	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
 	config := fmt.Sprintf(`jetstream {}
 authorization {
   users = [
@@ -188,7 +194,7 @@ authorization {
     { user: listener, password: listener, permissions: %s }
   ]
 }
-`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(natsgrant.Listener(grantedListenerMachine)))
+`, grantPermissions(natsgrant.Dispatch(besideDispatchMachine)), grantPermissions(listener))
 	server, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return server, asUser(t, uri, "admin"), asUser(t, uri, "dispatch"), asUser(t, uri, "listener")
 }
@@ -199,31 +205,33 @@ const (
 	grantedListenerMachine = "granted-hub"
 )
 
-// publishViolations is each line of a server's log that records a publish the server refused.
-func publishViolations(log string) []string {
+// violations is each line of a server's log that records a call the server refused: a publish or
+// a subscription its user's grant does not allow.
+func violations(log string) []string {
 	var refused []string
 	for line := range strings.SplitSeq(log, "\n") {
-		if strings.Contains(line, "Publish Violation") {
+		if strings.Contains(line, "Violation") {
 			refused = append(refused, line)
 		}
 	}
 	return refused
 }
 
-// sessionConsumersConnection is the server's id of its one open session-consumer connection
-// (bus.ConnectSessionConsumers names each so), 0 while it holds none.
-func sessionConsumersConnection(t *testing.T, server *testnats.Server) uint64 {
+// sessionConsumersConnections is the server's id of each open session-consumer connection
+// (bus.ConnectSessionConsumers names each so).
+func sessionConsumersConnections(t *testing.T, server *testnats.Server) []uint64 {
 	t.Helper()
 	connz, err := server.Connz()
 	if err != nil {
 		t.Fatalf("list the server's connections: %v", err)
 	}
+	var ids []uint64
 	for _, conn := range connz.Conns {
 		if strings.HasPrefix(conn.Name, "envoy-session-consumers") {
-			return conn.Cid
+			ids = append(ids, conn.Cid)
 		}
 	}
-	return 0
+	return ids
 }
 
 // startGrantedListener connects a listener of cfg's configuration as main.go's start does: its
@@ -252,202 +260,33 @@ func startGrantedListener(t *testing.T, cfg config.Service, logger *logging.Logg
 }
 
 // main.go hands the claim route and the sweep their answer from the listener's session delivery
-// (holdsConsumerGrant), which remembers it as every consumer call's refusal is remembered.
-//
-// The listener beside envoy-dispatch connects as Dispatch's user (natsgrant.Dispatch), which holds
-// none of the session consumers' calls and no read of their selection bucket, and its
-// configuration says so (config.Service.NoSessionConsumerGrant). Under that grant it sends none of
-// those calls: not at its start, where the fixed naming mode reads the cutover marker on both its
-// connections; not from a takeover pass, the durable's hold of a copy for a session's consumer, a
-// registration, a pass of the session reaper, the relays' list on gaining the durable binding or an
-// unsubscribe's write of a session's consumer filter, the first of them before the refusal backoff
-// (noGrantBackoff) and each again once a backoff has passed since the call before it; and not at a
-// reconnect of either connection. Each caller is answered as a refusal answers it, the
-// registration leaves no filter for its settle to judge, and the reaper still deletes the gone
-// session's record. The server's log of the publishes it refused holds none of that listener's.
-//
-// The controls. A listener of no such configuration under a user with the same refusals is refused
-// one read per refusal episode and asks the server again once the episode is over, so the server's
-// log does record a refused call. A listener under a shared listener's own grant
-// (natsgrant.Listener) sends the marker read on both connections and the grant's probe, the server
-// answers both, refusing nothing, and its reaper deletes the gone session's consumer with its
-// record; it is answered yes with no read while a consumer call it made succeeded less than that
-// long ago.
+// (holdsConsumerGrant), which remembers it as every consumer call's refusal is remembered: Dispatch's
+// listener is refused one read per refusal episode (noGrantBackoff), however many passes ask, and asks
+// the server again once the episode is over; a listener whose user holds the calls is answered yes
+// with no read while a consumer call it made succeeded less than that long ago.
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	logger := logging.NewWithWriter("test", io.Discard)
-	granted, adminURL, besideURL, grantedListenerURL := grantedHub(t)
-	admin := testnats.Connect(t, adminURL)
-	t.Cleanup(admin.Close)
-	wire := make(chan *natsgo.Msg, 1<<10)
-	const markerRead = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
-	for _, subject := range []string{"$JS.API.CONSUMER.LIST." + bus.Stream, markerRead} {
-		if _, err := admin.ChanSubscribe(subject, wire); err != nil {
-			t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
-		}
-	}
-	if err := admin.Flush(); err != nil {
-		t.Fatalf("flush the wire reading's subscriptions: %v", err)
-	}
-	var reapClock stateClock
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin), session.WithSessionReplicas(1),
-		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(reapClock.Now))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	waitForSessions(t, sessions)
-	registry, err := store.Open(t.Context(), bustest.Fixture(admin), store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
-	if err != nil {
-		t.Fatalf("open the interest registry: %v", err)
-	}
-	waitForRegistry(t, registry)
-	// reap registers a session with consumer delivery on machine, lets before act on it, moves the
-	// registry's clock past the gone horizon, and runs one pass of the session reaper with the
-	// consumer delete main.go wires (sessionDelivery.deleteConsumer on m and d). Whatever the delete
-	// comes to, the pass deletes the session's record.
-	reaps := 0
-	reap := func(m *sessionDelivery, d *listenerDeps, machine string, before func(sessionID string)) string {
-		t.Helper()
-		reaps++
-		sessionID := fmt.Sprintf("ses_reaped_%d", reaps)
-		if err := sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
-			t.Fatalf("register %s: %v", sessionID, err)
-		}
-		testwait.Until(t, "the session registry's copy to hold "+sessionID, func() (string, bool) {
-			_, err := sessions.Get(sessionID)
-			return fmt.Sprint(err), err == nil
-		})
-		before(sessionID)
-		_, gone := sessions.Windows()
-		reapClock.advance(gone + time.Millisecond)
-		if reaped := sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { m.deleteConsumer(call, d, id, nil) }}); reaped != 1 {
-			t.Errorf("the reap of %s deleted %d records, want its own", sessionID, reaped)
-		}
-		if _, err := sessions.RefreshFromLeader(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Errorf("the record of %s after its reap: %v, want none", sessionID, err)
-		}
-		return sessionID
-	}
-
-	logged := len(granted.Log())
-	beside := config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: true}
-	client, delivery := startGrantedListener(t, beside, logger)
-	var clock stateClock
-	delivery.now = clock.Now
-	handler := listenerDeliveryHandlerConfig{client: client, consumerGrant: answeredBy(delivery.holdsConsumerGrant)}
-	handler.consumerGrant.setRefused(delivery.grantRefused)
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &handler}
-	unsubscribes := 0
-	callers := []struct {
-		name string
-		ask  func(name string)
-	}{
-		{"a takeover pass", func(name string) {
-			if records, err := passRecords(ctx, handler, ""); err != nil || len(records) != 0 {
-				t.Errorf("%s read %d takeover records (%v); want none and no error, as under a refusal", name, len(records), err)
-			}
-		}},
-		{"the durable's hold for a session's consumer", func(name string) {
-			if readsSessionConsumers(handler) {
-				t.Errorf("%s would read the session's consumer; want the copy acknowledged, as under a refusal", name)
-			}
-		}},
-		{"a registration", func(name string) {
-			_, refusal, unlock := delivery.consumerFor(ctx, deps, listenerwire.SubscribeRequest{
-				SessionID: "ses_beside_dispatch", SelfSubscribed: true,
-				Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-			}, nil, false)
-			unlock()
-			if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
-				t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, deliveryReasonNoGrant)
-			} else if refusal.filtered {
-				t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
-			}
-		}},
-		{"a reap of a gone session", func(string) {
-			reap(delivery, deps, besideDispatchMachine, func(string) {})
-		}},
-		{"the relays' list of the session consumers on gaining the durable binding", func(name string) {
-			if listed := (&sessionRelays{ctx: ctx, delivery: delivery, logger: logger}).listConsumers(); listed != nil {
-				t.Errorf("%s listed %d consumers; want none, as under a refusal", name, len(listed))
-			}
-		}},
-		{"an unsubscribe's filter write for a session its consumer delivers", func(name string) {
-			unsubscribes++
-			sessionID := fmt.Sprintf("ses_unsubscribed_%d", unsubscribes)
-			if err := sessions.Put(sessionID, session.SessionEntry{MachineID: grantedListenerMachine, Delivery: session.DeliveryConsumer}); err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
-			testwait.Until(t, "the session registry's copy to hold "+sessionID, func() (string, bool) {
-				_, err := sessions.Get(sessionID)
-				return fmt.Sprint(err), err == nil
-			})
-			if err := delivery.refollow(ctx, deps, sessionID); err != nil {
-				t.Errorf("%s answered %v; want nil, as under a refusal", name, err)
-			}
-			if err := delivery.refollowStrict(ctx, deps, sessionID); err == nil {
-				t.Errorf("%s, made strict, answered nil; want the error a refusal answers", name)
-			}
-			if err := sessions.Delete(ctx, sessionID); err != nil {
-				t.Fatalf("delete the record of %s: %v", sessionID, err)
-			}
-		}},
-	}
-	for _, caller := range callers {
-		caller.ask(caller.name + " before the refusal backoff")
-	}
-	for _, caller := range callers {
-		clock.advance(noGrantBackoff)
-		caller.ask(caller.name + " after the refusal backoff")
-	}
-	hooked, consumersConnection := client.HookedConnectionEvents(), sessionConsumersConnection(t, granted)
-	if err := client.Conn.ForceReconnect(); err != nil {
-		t.Fatalf("reconnect the listener's client: %v", err)
-	}
-	if err := delivery.consumers.ForceReconnect(); err != nil {
-		t.Fatalf("reconnect the session consumers' connection: %v", err)
-	}
-	testwait.Until(t, "the listener's client to run its reconnect hooks on its new connection", func() (string, bool) {
-		events := client.HookedConnectionEvents()
-		return fmt.Sprintf("%d connection events covered, %d before the reconnect", events, hooked), events > hooked
-	})
-	testwait.Until(t, "the session consumers' connection to reconnect", func() (string, bool) {
-		connection := sessionConsumersConnection(t, granted)
-		return fmt.Sprintf("connection %d, %d before the reconnect", connection, consumersConnection), connection != 0 && connection != consumersConnection
-	})
-	// Where the fixed mode gates the connection, this waits for a read of the marker on the new
-	// connection, the reconnect hook's or its own.
-	if err := delivery.consumers.OpenMarker(ctx); err != nil {
-		t.Errorf("the session consumers' connection after the reconnect: %v", err)
-	}
-	if refused := publishViolations(granted.Log()[logged:]); len(refused) != 0 {
-		t.Fatalf("the listener beside envoy-dispatch sent %d calls its grant refuses, at its start, from its callers before and after the refusal backoff and at a reconnect; want none:\n%s",
-			len(refused), strings.Join(refused, "\n"))
-	}
-
-	// Control: a listener of no such configuration under the same refusals, today's listener
-	// beside envoy-dispatch, sends the grant's probe once per refusal episode, and the server
-	// refuses it.
 	server, listenerURL, dispatchURL := grantHub(t)
-	var episodes stateClock
-	open := func(url string) *sessionDelivery {
+	var clock stateClock
+	delivery := func(url string) *sessionDelivery {
 		t.Helper()
 		client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
 		t.Cleanup(client.Close)
-		m, err := connectSessionDelivery([]string{url}, 0, client, logger, heldClient(t)...)
+		m, err := connectSessionDelivery([]string{url}, 0, client, newListenerDeliveryHarnessOn(t, client).config.logger, heldClient(t)...)
 		if err != nil {
 			t.Fatalf("open the session delivery: %v", err)
 		}
 		t.Cleanup(m.close)
 		awaitConsumerDeletesAtEnd(t, m)
-		m.now = episodes.Now
+		m.now = clock.Now
 		return m
 	}
-	dispatch := open(dispatchURL)
+	ctx := testwait.Context(t)
+
+	dispatch := delivery(dispatchURL)
 	for range 3 {
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
@@ -456,7 +295,7 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	if refused := refusedProbes(server); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
-	episodes.advance(noGrantBackoff)
+	clock.advance(noGrantBackoff)
 	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
@@ -464,48 +303,368 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 		t.Fatalf("the ask after the episode was refused %d times in all, want twice: it asks the server again", refused)
 	}
 
-	// Control: a listener under a shared listener's own grant sends the marker read on both its
-	// connections and the grant's probe, the server answers each, and its reaper deletes the
-	// consumer of the session whose record it deletes.
-	for len(wire) > 0 {
-		<-wire
-	}
-	logged = len(granted.Log())
-	holderClient, holder := startGrantedListener(t, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}, logger)
-	if holds, err := holder.holdsConsumerGrant(ctx); err != nil || !holds {
-		t.Fatalf("the delivery under the listener's grant answered %t, %v; want the grant", holds, err)
-	}
-	sent := map[string]int{}
-	testwait.Until(t, "the listener under the listener's grant to send the marker read on both its connections and the grant's probe", func() (string, bool) {
-		for len(wire) > 0 {
-			sent[(<-wire).Subject]++
-		}
-		return fmt.Sprint(sent), sent[markerRead] >= 2 && sent["$JS.API.CONSUMER.LIST."+bus.Stream] >= 1
-	})
-	reaped := reap(holder, &listenerDeps{client: holderClient, sessions: sessions, consumers: holder}, grantedListenerMachine, func(sessionID string) {
-		if _, err := holder.consumers.Ensure(ctx, sessionID, sessionConsumerFilter(sessionID, nil), 0); err != nil {
-			t.Fatalf("create the consumer of %s: %v", sessionID, err)
-		}
-	})
-	if info, err := holder.consumers.Info(ctx, reaped); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
-		t.Errorf("the consumer of %s after its reap under the listener's grant = %+v (%v), want it deleted", reaped, info, err)
-	}
-	if refused := publishViolations(granted.Log()[logged:]); len(refused) != 0 {
-		t.Fatalf("the server refused the listener under the listener's grant %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
-	}
-
-	listener := open(listenerURL)
-	watched := watchTakeoverWire(t, listenerURL)
+	listener := delivery(listenerURL)
+	wire := watchTakeoverWire(t, listenerURL)
 	for range 3 {
 		if holds, err := listener.holdsConsumerGrant(ctx); err != nil || !holds {
 			t.Fatalf("the listener user's delivery answered %t, %v; want the grant", holds, err)
 		}
 	}
 	// The reads go out on the delivery's own connection, so the mark does too.
-	reads := watched.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: watched.mark}) })
+	reads := wire.countAfter(func() error { return listener.consumers.Publish(ctx, &natsgo.Msg{Subject: wire.mark}) })
 	if reads.consumerLists != 1 || reads.consumers != 0 {
 		t.Fatalf("three asks of the listener user's delivery sent %d consumer lists and %d consumer info reads, want one list and no info: the first answer counts as a call that succeeded", reads.consumerLists, reads.consumers)
 	}
+}
+
+// grantedListener is a listener of a configuration on grantedHub's server, built as main.go builds
+// one (startGrantedListener) with the parts main.go wires around its session delivery: its /v1
+// routes, its session relays holding its machine's durable binding, and its copy of the private
+// projects (privateProjectsFor), read once as main.go reads it before /v1 serves. Its environment
+// names no NATS seed, as a password user's does, so a copy it holds reads the bucket
+// (bus.ConnectsAsStaticUser). Its stores are a delivery harness's on grantedHub's admin user, as a
+// deployment's fixtures make them, and its reaper reads a session registry of its own on a clock
+// the row moves past the gone horizon (reap).
+type grantedListener struct {
+	client    *bus.Client
+	delivery  *sessionDelivery
+	handler   listenerDeliveryHandlerConfig
+	deps      *listenerDeps
+	mux       *http.ServeMux
+	relays    *sessionRelays
+	sessions  *session.SessionRegistry
+	private   *privateProjects
+	reaper    *session.SessionRegistry
+	reapClock *stateClock
+}
+
+// startGrantedListenerWithRoutes starts a grantedListener of cfg whose session delivery and copy of
+// the private projects take the refusal backoff's time from now.
+func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Service, now func() time.Time) *grantedListener {
+	t.Helper()
+	admin := relayRigClient(t, adminURL)
+	harness := newListenerDeliveryHarnessAt(t, admin, time.Now, nil)
+	logger := harness.config.logger
+	client, delivery := startGrantedListener(t, cfg, logger)
+	delivery.now = now
+	private := privateProjectsFor(cfg, client.Connection, logger, func(string) (string, bool) { return "", false })
+	if private != nil {
+		private.now = now
+		private.refresh(testwait.Context(t))
+	}
+	handler := harness.config
+	handler.client, handler.machineID = client, cfg.MachineID
+	handler.consumerGrant = answeredBy(delivery.holdsConsumerGrant)
+	handler.consumerGrant.setRefused(delivery.grantRefused)
+	handler = wireTestRoleForwarder(t, handler)
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &handler, privateProjects: private})
+	mux := http.NewServeMux()
+	registerV1Routes(mux, deps, cfg.MachineID, logger)
+	relays, err := startSessionRelays(delivery, handler)
+	if err != nil {
+		t.Fatalf("start the session relays of %s: %v", cfg.MachineID, err)
+	}
+	t.Cleanup(func() { testwait.Returns(t, "the session relays to stop", func() { relays.stop(testwait.Context(t)) }) })
+	if private != nil {
+		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(metrics.New())
+	}
+	relays.setOwned(true)
+	reapClock := &stateClock{}
+	reaper, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin.Conn), session.WithSessionReplicas(1),
+		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(reapClock.Now))
+	if err != nil {
+		t.Fatalf("open the reaper's session registry: %v", err)
+	}
+	waitForSessions(t, reaper)
+	return &grantedListener{client: client, delivery: delivery, handler: handler, deps: deps, mux: mux, relays: relays,
+		sessions: harness.sessions, private: private, reaper: reaper, reapClock: reapClock}
+}
+
+// register writes sessionID's entry on consumer delivery naming machine, as its listener's
+// registration writes one, and waits until this listener's copy holds it.
+func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
+	t.Helper()
+	if err := l.sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	testwait.Until(t, "the session registry's copy of "+sessionID+" to name "+machine, func() (string, bool) {
+		entry, err := l.sessions.Get(sessionID)
+		return fmt.Sprint(entry.MachineID, err), err == nil && entry.MachineID == machine
+	})
+}
+
+// deleteAtEnd deletes sessionID's record once t ends, failed or not: the reaper of a later subtest
+// takes every gone session's record, and counts this one's otherwise.
+func (l *grantedListener) deleteAtEnd(t *testing.T, sessionID string) {
+	t.Cleanup(func() {
+		if err := l.sessions.Delete(context.Background(), sessionID); err != nil {
+			t.Errorf("delete the record of %s: %v", sessionID, err)
+		}
+	})
+}
+
+// reap registers sessionID on consumer delivery naming machine, lets before act on it, moves the
+// reaper's clock past the gone horizon and runs one pass of the session reaper with the consumer
+// delete main.go wires (sessionDelivery.deleteConsumer). Whatever the delete comes to, the pass
+// deletes the session's record.
+func (l *grantedListener) reap(t *testing.T, sessionID, machine string, before func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	if err := l.reaper.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	testwait.Until(t, "the reaper's copy to hold "+sessionID, func() (string, bool) {
+		_, err := l.reaper.Get(sessionID)
+		return fmt.Sprint(err), err == nil
+	})
+	before()
+	_, gone := l.reaper.Windows()
+	l.reapClock.advance(gone + time.Millisecond)
+	deps := &listenerDeps{client: l.client, registry: l.deps.registry, sessions: l.reaper, consumers: l.delivery, delivery: &l.handler}
+	if reaped := l.reaper.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { l.delivery.deleteConsumer(call, deps, id, nil) }}); reaped != 1 {
+		t.Errorf("the reap of %s deleted %d records, want its own", sessionID, reaped)
+	}
+	if _, err := l.reaper.RefreshFromLeader(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Errorf("the record of %s after its reap: %v, want none", sessionID, err)
+	}
+}
+
+// The listener beside envoy-dispatch connects as Dispatch's user, here its static grant
+// (natsgrant.Dispatch), which holds none of the session consumers' calls, no read of their
+// selection bucket and no read of the private projects' bucket. Its configuration says so of the
+// session consumers (config.Service.NoSessionConsumerGrant), and with that setting it sends no call
+// the grant refuses: the server logs no violation at all of its, from its start to its end. Each
+// caller is answered as a refusal answers it, and a session's delivery goes on through its own
+// listener. The same listener on the same server with the setting false, today's, sends each call
+// and is refused it, so the count is not empty for want of a call.
+//
+// The rows drive each caller as main.go wires it. At the start: the fixed naming mode's read of the
+// cutover marker on both connections, the private projects' first read (privateProjectsFor) and
+// the ClickHouse durable's create, which asks the grant. Each once before the refusal backoff
+// (noGrantBackoff) and again once a backoff has passed since the call before it: a takeover pass,
+// the durable's hold of a copy for a session's consumer, a registration, which leaves no filter for
+// its settle to judge, a pass of the session reaper, which still deletes the gone session's record,
+// the relays' list on gaining the durable binding, an unsubscribe's write of a session's consumer
+// filter, and a read of the private projects. Then a reconnect of both connections. Then a role
+// claim through this listener of a session that registered through its own listener: with the
+// setting the claim keeps the session's machine, and its own listener relays the next message to
+// it; today the claim writes this listener's machine, its own listener stops relaying it, and this
+// one starts a relay whose read of the session's consumer the grant refuses. Last, a session whose
+// entry already names this listener's machine, as such a claim leaves one: with the setting this
+// listener relays no session.
+//
+// The last subtest is the control of the grant itself: a listener under a shared listener's grant
+// as the auth service answers it sends the marker read on both connections and the grant's probe,
+// the server answers each and refuses it nothing, and its reaper deletes the gone session's
+// consumer with its record.
+func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
+	t.Parallel()
+	granted, adminURL, besideURL, grantedListenerURL := grantedHub(t)
+	const markerRead = "$JS.API.STREAM.MSG.GET.KV_" + consumernames.SessionBucket
+	// elsewhere is the machine of a session no listener on this server relays.
+	const elsewhere = "elsewhere"
+	for _, noGrant := range []bool{true, false} {
+		t.Run(fmt.Sprintf("%s %t", bus.NoSessionConsumerGrantEnvVar, noGrant), func(t *testing.T) {
+			ctx := testwait.Context(t)
+			prefix := fmt.Sprintf("ses_beside_%t_", noGrant)
+			logged := len(granted.Log())
+			var backoff stateClock
+			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
+			if noGrant && l.private != nil {
+				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
+			}
+			if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, l.delivery.holdsConsumerGrant, l.client); asked || unread {
+				t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
+			}
+			calls := 0
+			callers := []struct {
+				name string
+				ask  func(name string)
+			}{
+				{"a takeover pass", func(name string) {
+					if records, err := passRecords(ctx, l.handler, ""); err != nil || len(records) != 0 {
+						t.Errorf("%s read %d takeover records (%v); want none and no error, as under a refusal", name, len(records), err)
+					}
+				}},
+				{"the durable's hold for a session's consumer", func(name string) {
+					if readsSessionConsumers(l.handler) {
+						t.Errorf("%s would read the session's consumer; want the copy acknowledged, as under a refusal", name)
+					}
+				}},
+				{"a registration", func(name string) {
+					_, refusal, unlock := l.delivery.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
+						SessionID: prefix + "registered", SelfSubscribed: true,
+						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
+					}, nil, false)
+					unlock()
+					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, deliveryReasonNoGrant)
+					} else if refusal.filtered {
+						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
+					}
+				}},
+				{"a reap of a gone session", func(string) {
+					calls++
+					l.reap(t, fmt.Sprintf("%sreaped_%d", prefix, calls), elsewhere, func() {})
+				}},
+				{"the relays' list of the session consumers on gaining the durable binding", func(name string) {
+					if listed := (&sessionRelays{ctx: ctx, delivery: l.delivery, logger: l.handler.logger}).listConsumers(); listed != nil {
+						t.Errorf("%s listed %d consumers; want none, as under a refusal", name, len(listed))
+					}
+				}},
+				{"an unsubscribe's filter write for a session its consumer delivers", func(name string) {
+					calls++
+					sessionID := fmt.Sprintf("%sunsubscribed_%d", prefix, calls)
+					l.register(t, sessionID, elsewhere)
+					if err := l.delivery.refollow(ctx, l.deps, sessionID); err != nil {
+						t.Errorf("%s answered %v; want nil, as under a refusal", name, err)
+					}
+					if err := l.delivery.refollowStrict(ctx, l.deps, sessionID); err == nil {
+						t.Errorf("%s, made strict, answered nil; want the error a refusal answers", name)
+					}
+					if err := l.sessions.Delete(ctx, sessionID); err != nil {
+						t.Fatalf("delete the record of %s: %v", sessionID, err)
+					}
+				}},
+				{"a read of the private projects", func(string) {
+					if l.private != nil {
+						l.private.refresh(ctx)
+					}
+				}},
+			}
+			for _, caller := range callers {
+				caller.ask(caller.name + " before the refusal backoff")
+			}
+			for _, caller := range callers {
+				backoff.advance(noGrantBackoff)
+				caller.ask(caller.name + " after the refusal backoff")
+			}
+
+			hooked, connected := l.client.HookedConnectionEvents(), sessionConsumersConnections(t, granted)
+			if err := l.client.Conn.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the listener's client: %v", err)
+			}
+			if err := l.delivery.consumers.ForceReconnect(); err != nil {
+				t.Fatalf("reconnect the session consumers' connection: %v", err)
+			}
+			testwait.Until(t, "the listener's client to run its reconnect hooks on its new connection", func() (string, bool) {
+				events := l.client.HookedConnectionEvents()
+				return fmt.Sprintf("%d connection events covered, %d before the reconnect", events, hooked), events > hooked
+			})
+			testwait.Until(t, "the session consumers' connection to reconnect", func() (string, bool) {
+				connections := sessionConsumersConnections(t, granted)
+				return fmt.Sprintf("connections %v, %v before the reconnect", connections, connected),
+					slices.ContainsFunc(connections, func(id uint64) bool { return !slices.Contains(connected, id) })
+			})
+			// Where the fixed mode gates the connection, this waits for a read of the marker on the
+			// new connection, the reconnect hook's or its own.
+			if err := l.delivery.consumers.OpenMarker(ctx); err != nil {
+				t.Errorf("the session consumers' connection after the reconnect: %v", err)
+			}
+
+			// The session's own listener, under a user that holds every call, relays it as main
+			// relays a session.
+			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
+			own.relays.receiptWait = math.MaxInt64
+			own.relays.setOwned(true)
+			claimed := prefix + "claimed"
+			agent := contracts.LegacyAgentSubject(claimed)
+			standIn := startSessionStandIn(t, adminURL, claimed, answerDone)
+			own.subscribe(t, consumerRegistration(claimed, "epoch-1"))
+			l.deleteAtEnd(t, claimed)
+			first, firstSeq := own.storeEvent(t, agent)
+			requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+			awaitAcked(t, own.consumers, claimed, firstSeq)
+			registered := own.entry(t, claimed)
+			claim := httptest.NewRecorder()
+			l.mux.ServeHTTP(claim, httptest.NewRequest(http.MethodPost, "/v1/roles/set",
+				strings.NewReader(`{"session_id":"`+claimed+`","role":"beside-claim-`+strconv.FormatBool(noGrant)+`"}`)))
+			if claim.Code != http.StatusOK {
+				t.Fatalf("the role claim of %s through the listener beside envoy-dispatch: status %d: %s", claimed, claim.Code, claim.Body.String())
+			}
+			var refreshed session.SessionEntry
+			testwait.Until(t, "the own listener's copy of "+claimed+" to hold the claim's refresh", func() (string, bool) {
+				entry, err := own.harness.sessions.Get(claimed)
+				refreshed = entry
+				return fmt.Sprint(entry.MachineID, entry.UpdatedAt, err), err == nil && entry.UpdatedAt != registered.UpdatedAt
+			})
+			ownRelays, _ := own.relays.wanted(claimed)
+			named := prefix + "named"
+			l.register(t, named, besideDispatchMachine)
+			l.deleteAtEnd(t, named)
+			relaysNamed, _ := l.relays.wanted(named)
+
+			if noGrant {
+				if refreshed.MachineID != registered.MachineID || !ownRelays {
+					t.Errorf("the claim through the listener beside envoy-dispatch wrote machine %q, and the session's own listener relays it %t; want %q kept and relayed there", refreshed.MachineID, ownRelays, registered.MachineID)
+				}
+				sent, _ := own.storeEvent(t, agent)
+				frames := standIn.collect(t, 1, 10*time.Second)
+				requireFrames(t, frames, sent)
+				if from := frames[0].listener(); from != own.relays.inbox {
+					t.Errorf("the message after the claim came from the relay at %s, want the session's own listener's at %s", from, own.relays.inbox)
+				}
+				if relaysNamed {
+					t.Errorf("the listener beside envoy-dispatch relays %s, whose entry names its machine; want no session relayed", named)
+				}
+				if refused := violations(granted.Log()[logged:]); len(refused) != 0 {
+					t.Errorf("the server refused the listener beside envoy-dispatch %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
+				}
+			} else {
+				if refreshed.MachineID != besideDispatchMachine || ownRelays || !relaysNamed {
+					t.Errorf("control: today's claim wrote machine %q, the session's own listener relays it %t and this one relays %s %t; want %s, false and true", refreshed.MachineID, ownRelays, named, relaysNamed, besideDispatchMachine)
+				}
+				relayRead := "$JS.API.CONSUMER.INFO." + bus.Stream + ".s-" + claimed
+				testwait.Until(t, "today's relay of "+claimed+" to send the read of its consumer", func() (string, bool) {
+					return relayRead, strings.Contains(granted.Log()[logged:], relayRead)
+				})
+				refused := strings.Join(violations(granted.Log()[logged:]), "\n")
+				for _, call := range []string{"$JS.API.CONSUMER.LIST." + bus.Stream, markerRead, ".s-" + prefix + "reaped_", ".s-" + prefix + "unsubscribed_", relayRead, "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket} {
+					if !strings.Contains(refused, call) {
+						t.Errorf("control: the server refused today's listener beside envoy-dispatch no call naming %s:\n%s", call, refused)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("a shared listener's grant", func(t *testing.T) {
+		ctx := testwait.Context(t)
+		logged := len(granted.Log())
+		admin := testnats.Connect(t, adminURL)
+		wire := make(chan *natsgo.Msg, 1<<10)
+		for _, subject := range []string{"$JS.API.CONSUMER.LIST." + bus.Stream, markerRead} {
+			if _, err := admin.ChanSubscribe(subject, wire); err != nil {
+				t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
+			}
+		}
+		if err := admin.Flush(); err != nil {
+			t.Fatalf("flush the wire reading's subscriptions: %v", err)
+		}
+		l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: grantedListenerMachine, NATSURLs: []string{grantedListenerURL}}, time.Now)
+		if holds, err := l.delivery.holdsConsumerGrant(ctx); err != nil || !holds {
+			t.Fatalf("the delivery under the listener's grant answered %t, %v; want the grant", holds, err)
+		}
+		sent := map[string]int{}
+		testwait.Until(t, "the listener under the listener's grant to send the marker read on both its connections and the grant's probe", func() (string, bool) {
+			for len(wire) > 0 {
+				sent[(<-wire).Subject]++
+			}
+			return fmt.Sprint(sent), sent[markerRead] >= 2 && sent["$JS.API.CONSUMER.LIST."+bus.Stream] >= 1
+		})
+		const reaped = "ses_granted_reaped"
+		l.reap(t, reaped, elsewhere, func() {
+			if _, err := l.delivery.consumers.Ensure(ctx, reaped, sessionConsumerFilter(reaped, nil), 0); err != nil {
+				t.Fatalf("create the consumer of %s: %v", reaped, err)
+			}
+		})
+		if info, err := l.delivery.consumers.Info(ctx, reaped); !errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			t.Errorf("the consumer of %s after its reap under the listener's grant = %+v (%v), want it deleted", reaped, info, err)
+		}
+		if refused := violations(granted.Log()[logged:]); len(refused) != 0 {
+			t.Errorf("the server refused the listener under the listener's grant %d calls; want none:\n%s", len(refused), strings.Join(refused, "\n"))
+		}
+	})
 }
 
 // grantCacheRig keeps the stores and observer on the permitted user while deliveryURL chooses

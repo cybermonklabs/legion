@@ -5,16 +5,20 @@ body: |-
   says that the listener's NATS user holds none of the session consumers' calls and no read of
   their selection bucket. A listener so configured answers each caller as a refusal of that grant
   answers it, with no call: no consumer list to probe the grant (from a takeover pass, the
-  durable's hold of a copy for a session's consumer or a registration, once its refusal backoff
-  has passed), no consumer read or delete when its session reaper deletes a gone session's record
-  (it still deletes the record), no consumer list when it gains its durable binding, no write of a
+  durable's hold of a copy for a session's consumer, a registration or the ClickHouse durable's
+  create), no consumer read or delete when its session reaper deletes a gone session's record (it
+  still deletes the record), no consumer list when it gains its durable binding, no write of a
   session's consumer filter after an unsubscribe or a role takeover (it answers as a refused write
-  answers), and no read
-  of the cutover marker at its start or at a reconnect. Each of those calls was refused, and
-  logged at ERROR by the hub and by the listener. Any value but `true`, `false` or unset refuses
-  startup naming the variable; a listener build older than the setting ignores it.
-  `envoy-infra:gcp:Dispatch` renders the setting on its dispatch-listener, so that container's
-  environment changes once.
+  answers), and no read of the cutover marker at its start or at a reconnect. Each of those calls
+  was refused, and logged at ERROR by the hub and by the listener. It relays no session, and a
+  role claim through it keeps the machine the session's record names, so the session's own
+  listener goes on relaying it: before, the claim moved the session's relay to this listener,
+  whose read of the session's consumer was refused, and the session's messages waited until its
+  next registration. It reads no list of private projects either, since nothing it serves reads
+  one. `true`, `false`, empty or unset are its values; any other refuses startup naming the
+  variable, and so does `true` beside `ENVOY_CONSUMER_NAMES=fresh` or `ENVOY_EDGE_PROJECTS`. A
+  listener build older than the setting ignores it. `envoy-infra:gcp:Dispatch` renders the setting
+  on its dispatch-listener, so that container's environment changes once.
 time: 2026-12-23T03:30:00Z
 custom:
     Issue: INFRA-9352

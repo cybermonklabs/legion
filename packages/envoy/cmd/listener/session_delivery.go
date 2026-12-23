@@ -353,8 +353,11 @@ type sessionDelivery struct {
 	failed failedDeletes
 	// noConsumerGrant is the configuration's word that this listener's NATS user holds none of the
 	// session consumers' calls (config.Service.NoSessionConsumerGrant), set before the delivery is
-	// used. A refusal episode then stands for the process's life (refusingAt), so no caller sends a
-	// call the server would refuse, and each is answered as within any refusal episode.
+	// used. A refusal episode then stands for the process's life (refusingAt), so every caller that
+	// asks the episode sends no call and is answered as within any refusal episode. The callers that
+	// ask no episode read it themselves (configuredNoGrant): the relays, which relay no session and
+	// list no consumer, a filter write's pass, which answers as an update the server refused, and a
+	// role claim's refresh, which keeps the session's machine.
 	noConsumerGrant bool
 	// grantMu guards the refusal episode below.
 	grantMu sync.Mutex
@@ -1832,12 +1835,20 @@ func consumerLimitReached(err error) bool {
 	return errors.Is(err, bus.ErrConsumerLimitReached)
 }
 
-// grantRefused reports whether a refusal for want of a grant was met less than noGrantBackoff
-// ago, so a registration is answered no_grant without asking the server.
+// grantRefused reports whether a refusal episode runs now (refusingAt): the configuration says the
+// user holds no grant, or a refusal for want of a grant was met less than noGrantBackoff ago. A
+// registration is then answered no_grant without asking the server.
 func (m *sessionDelivery) grantRefused() bool {
 	m.grantMu.Lock()
 	defer m.grantMu.Unlock()
 	return m.refusingAt(m.now())
+}
+
+// configuredNoGrant reports whether the configuration says this listener's NATS user holds none of
+// the session consumers' calls (noConsumerGrant). A delivery that is nil, which only a test builds
+// (listenerDeps.consumers), says no.
+func (m *sessionDelivery) configuredNoGrant() bool {
+	return m != nil && m.noConsumerGrant
 }
 
 // refusingAt reports whether a refusal episode runs at now: the configuration says the user holds

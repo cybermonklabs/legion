@@ -56,13 +56,14 @@ type Service struct {
 	ConsumerNames consumernames.Mode
 	// HostListener is ENVOY_LISTENER_ROLE=host (bus.ParseListenerRole): the listener of a host,
 	// connecting as the NATS user its sessions share, which runs fixed names for good, reads no
-	// cutover marker and owns no stream. The fresh naming mode and ENVOY_SESSION_MAX_AGE are
-	// refused beside it.
+	// cutover marker and owns no stream (NoSelectionRead). ENVOY_SESSION_MAX_AGE is refused beside
+	// it.
 	HostListener bool
 	// NoSessionConsumerGrant is ENVOY_NO_SESSION_CONSUMER_GRANT=true
 	// (bus.ParseNoSessionConsumerGrant): the listener's NATS user holds none of the session
 	// consumers' calls and no read of their selection bucket, as Dispatch's user does not, so the
-	// listener makes none of them and answers each caller as a refusal of the grant answers it.
+	// listener makes none of them and answers each caller as a refusal of the grant answers it
+	// (NoSelectionRead). Edge mode, whose grant holds those calls, is refused beside it.
 	NoSessionConsumerGrant bool
 	// EdgeProjects is ENVOY_EDGE_PROJECTS (parseEdgeProjects): the project keys an edge listener
 	// serves, sorted, each once. Non-empty is edge mode, in which the listener runs under the edge
@@ -75,6 +76,22 @@ type Service struct {
 
 func (s Service) ListenAddress() string {
 	return net.JoinHostPort(s.ListenHost, strconv.Itoa(s.Port))
+}
+
+// NoSelectionRead names the setting that says the listener's NATS user holds no read of the
+// session consumers' selection bucket (consumernames.SessionBucket), and is empty where none does:
+// a host's listener (HostListener), whose user is the one its sessions share, and a listener whose
+// user holds no session-consumer grant (NoSessionConsumerGrant). Such a listener runs fixed names
+// for good and reads no cutover marker (cmd/listener's guardFixedNaming), and Load refuses the
+// fresh naming mode beside it.
+func (s Service) NoSelectionRead() string {
+	switch {
+	case s.HostListener:
+		return bus.ListenerRoleEnvVar + "=" + bus.ListenerRoleHost
+	case s.NoSessionConsumerGrant:
+		return bus.NoSessionConsumerGrantEnvVar + "=true"
+	}
+	return ""
 }
 
 // Load reads the listener's configuration from its environment, with defaultPort the port when
@@ -166,10 +183,6 @@ func Load(defaultPort int) (Service, error) {
 	if err != nil {
 		return Service{}, err
 	}
-	if hostListener && consumerNames == consumernames.ModeFresh {
-		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener runs fixed names for good, since the NATS user its sessions share holds no selection bucket and no fresh name",
-			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, consumernames.ModeEnvVar, consumernames.ModeFresh)
-	}
 	if hostListener && sessionMaxAge > 0 {
 		return Service{}, fmt.Errorf("%s=%s with %s=%s: a host's listener owns no stream, so it may not set the session bucket's maximum age; it adopts the age the bucket carries, which a listener of a user of its own sets",
 			bus.ListenerRoleEnvVar, bus.ListenerRoleHost, bus.SessionMaxAgeEnvVar, os.Getenv(bus.SessionMaxAgeEnvVar))
@@ -184,7 +197,11 @@ func Load(defaultPort int) (Service, error) {
 	if allowMsgTTL && interestRetention {
 		return Service{}, fmt.Errorf("%s=true requires Limits retention; unset %s or set it to limits", bus.NotificationsAllowMsgTTLEnvVar, bus.NotificationsRetentionEnvVar)
 	}
-	return Service{
+	if noSessionConsumerGrant && len(edgeProjects) != 0 {
+		return Service{}, fmt.Errorf("%s=true with %s=%s: an edge listener's NATS grant (natsgrant.Edge) holds the session consumers' calls and the read of their selection bucket",
+			bus.NoSessionConsumerGrantEnvVar, EdgeProjectsEnvVar, os.Getenv(EdgeProjectsEnvVar))
+	}
+	service := Service{
 		AllowedHosts:             allowedHosts,
 		MachineID:                machine,
 		NATSURLs:                 urls,
@@ -200,7 +217,12 @@ func Load(defaultPort int) (Service, error) {
 		HostListener:             hostListener,
 		NoSessionConsumerGrant:   noSessionConsumerGrant,
 		EdgeProjects:             edgeProjects,
-	}, nil
+	}
+	if setting := service.NoSelectionRead(); setting != "" && consumerNames == consumernames.ModeFresh {
+		return Service{}, fmt.Errorf("%s with %s=%s: the listener's NATS user holds no selection bucket and no fresh name, so the listener runs fixed names for good",
+			setting, consumernames.ModeEnvVar, consumernames.ModeFresh)
+	}
+	return service, nil
 }
 
 // hostEntry is an ENVOY_ALLOWED_HOSTS entry's shape: a name or an IPv4 address, or an IPv6

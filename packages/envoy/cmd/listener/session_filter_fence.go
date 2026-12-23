@@ -358,12 +358,11 @@ const (
 //
 // It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
 // consumer to filter, and otherwise why it may not: a listener with no session-consumer
-// connection, one whose configuration says its user holds no session-consumer grant
-// (sessionDelivery.noConsumerGrant), which makes no call and answers what an update the server
-// refused for want of the grant answers, a budget that had ended before the write began, a lock
-// that was not free within the budget, or the end the fence answered (fenceFilterWrite). A fence a
-// read or a consumer call of which lost its connection (bus.ErrRequestLostWithConnection) is made
-// again once the connection is
+// connection, a budget that had ended before the write began, a lock that was not free within the
+// budget, or the end the fence answered (fenceFilterWrite), which for a listener whose
+// configuration says its user holds no session-consumer grant is the end of an update the server
+// refused (storedFilterStep). A fence a read or a consumer call of which lost its connection
+// (bus.ErrRequestLostWithConnection) is made again once the connection is
 // back, inside the budget, with the session's lock released while it waits (relockAfterReconnect):
 // every pass plans from the bucket's newest row, so the fence made again writes what the lost one
 // would have. When its last pass's consumer call brought no answer because NATS is reconnecting, or
@@ -393,12 +392,6 @@ func (m *sessionDelivery) strictFilterWrite(ctx context.Context, registry *store
 func (m *sessionDelivery) storedFilterWriteMode(ctx context.Context, registry *store.Registry, sessionID, after string, strict bool) error {
 	if m == nil || m.consumers == nil {
 		return errNoSessionConsumers
-	}
-	if m.noConsumerGrant {
-		if strict {
-			return fmt.Errorf("%w: %w", bus.ErrConsumerNotGranted, errFilterNotWritten)
-		}
-		return errFilterNotWritten
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sessionConsumerCallTimeout))
 	defer cancel()
@@ -471,7 +464,10 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // one the stream does not hold is left to the session's next registration, so the server's
 // answer for a consumer that is gone (bus.ErrSessionConsumerNotFound) is logged by nothing here
 // and ends the fence, there being no consumer for a filter of any row to stand on
-// (filterWriteSettled). after names what the write follows, for the log.
+// (filterWriteSettled). after names what the write follows, for the log. A listener whose
+// configuration says its user holds no session-consumer grant (configuredNoGrant) reads and calls
+// nothing: its pass is an update the server refused for want of the grant, which leaves what was
+// there and ends the fence (filterWriteNotMade, bus.ErrConsumerNotGranted).
 //
 // A row it could not read, or whose topics it could not judge (storedRowFilter), is a pass that
 // planned nothing, and a call the server refused one that sent nothing: each leaves what the pass
@@ -486,6 +482,9 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // It takes no lock and bounds nothing: the caller holds the session's lock over every pass of
 // the fence and bounds ctx (storedFilterWrite, and sessionRelays.settleFilter under a restart).
 func (m *sessionDelivery) storedFilterStep(ctx context.Context, registry *store.Registry, sessionID, after string) (uint64, filterWriteOutcome, error) {
+	if m.configuredNoGrant() {
+		return 0, filterWriteNotMade, bus.ErrConsumerNotGranted
+	}
 	topics, revision, err := storedTopics(ctx, registry, sessionID)
 	if bus.RequestUnsent(err) {
 		return 0, filterWriteNotMade, err

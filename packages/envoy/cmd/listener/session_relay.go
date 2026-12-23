@@ -1584,13 +1584,19 @@ func (m *sessionRelays) stopAll(reason relayCancelReason) {
 }
 
 // wanted reports whether this listener relays sessionID: it holds its machine's durable binding,
-// and the session's entry records consumer delivery and names this machine. The reason it
-// answers beside that is why the relay of a session it does not want is cancelled, taken from
-// the very lookup that decided it rather than from a second one, which the session could have
-// changed under; it is relayCancelUnknown for a session this listener does relay.
+// and the session's entry records consumer delivery and names this machine. A listener whose
+// configuration says its NATS user holds no session-consumer grant relays no session
+// (sessionDelivery.configuredNoGrant): a relay's first act, the read of the session's consumer,
+// would be refused. The reason it answers beside that is why the relay of a session it does not
+// want is cancelled, taken from the very lookup that decided it rather than from a second one,
+// which the session could have changed under; it is relayCancelUnknown for a session this
+// listener does relay.
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost
+	}
+	if m.delivery.configuredNoGrant() {
+		return false, relayCancelNotOurs
 	}
 	// Get answers nats.ErrKeyNotFound and nothing else: the cache holds no record of the
 	// session, or holds one the bucket's maximum age has passed (session.SessionRegistry.Get).
@@ -1609,13 +1615,13 @@ func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
 // restart would keep unchanged starts pulling with no call of its own (sessionRelays.restart). It
 // returns nil when the list fails, and each relay then reads its own consumer; a list the NATS
 // user may not make is logged once. A listener whose configuration says its user holds no
-// session-consumer grant (sessionDelivery.noConsumerGrant) lists nothing and returns nil, as on a
-// refused list. A list whose connection was lost
+// session-consumer grant (sessionDelivery.configuredNoGrant) relays no session and lists nothing.
+// A list whose connection was lost
 // (bus.ErrRequestLostWithConnection) is made again once the connection is back, inside the list's
 // budget (bus.Reconnected): it holds nothing while it waits, and the session consumers' client
 // answers a list made while its connection is down with that error at once.
 func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
-	if m.delivery.noConsumerGrant {
+	if m.delivery.configuredNoGrant() {
 		return nil
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)

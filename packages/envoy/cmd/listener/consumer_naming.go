@@ -66,25 +66,20 @@ type gatedConnection struct {
 // so no consumer call, durable create or bind runs on it until a read of the marker on that very
 // connection answers that the cutover did not convert the store, then reads the marker on each
 // before the start goes on (awaitFixedNaming). From then on every reconnect shuts the gate and reads
-// again, calling converted when the marker says done. A host's listener (ENVOY_LISTENER_ROLE=host)
-// skips both and reads nothing: it runs fixed names for good. Its NATS user, the one its host's
-// sessions share (natsgrant.Host), holds no read of the bucket, so each read would only have the
-// server log a permissions violation at every start and connect; natsgrant.Host is retiring (plan
-// E's t-e-59 deletes it), no production connection holds it, and the cutover's window has the
-// precondition that no host listener runs at or after it, so a host listener never meets a
-// converted bucket and its durable is never converted. A listener whose user holds no
-// session-consumer grant (ENVOY_NO_SESSION_CONSUMER_GRANT, the listener beside envoy-dispatch)
-// skips both too: its user holds no read of the bucket either, and the refusal each read would
-// meet answers no marker (awaitFixedNaming), so the read could change nothing it does.
+// again, calling converted when the marker says done. A listener whose NATS user holds no read of
+// the bucket (config.Service.NoSelectionRead) skips both and reads nothing: it runs fixed names for
+// good, and each read would only have the server log a permissions violation at every start and
+// connect, its refusal answering no marker (awaitFixedNaming). That is a host's listener
+// (ENVOY_LISTENER_ROLE=host), whose user is the one its host's sessions share (natsgrant.Host):
+// natsgrant.Host is retiring (plan E's t-e-59 deletes it), no production connection holds it, and
+// the cutover's window has the precondition that no host listener runs at or after it, so a host
+// listener never meets a converted bucket and its durable is never converted. It is also the
+// listener beside envoy-dispatch (ENVOY_NO_SESSION_CONSUMER_GRANT), whose user is Dispatch's
+// (natsgrant.Dispatch): the grant change that lets that user read the bucket unsets the setting.
 func guardFixedNaming(ctx context.Context, cfg config.Service, connections []gatedConnection, logger *logging.Logger, interval time.Duration, converted func(error)) error {
-	switch {
-	case cfg.HostListener:
-		logger.Info("a host's listener runs fixed consumer names for good and reads no cutover marker",
-			slog.String("role", bus.ListenerRoleHost), slog.String("bucket", consumernames.SessionBucket))
-		return nil
-	case cfg.NoSessionConsumerGrant:
-		logger.Info("a listener whose NATS user holds no session-consumer grant runs fixed consumer names and reads no cutover marker",
-			slog.String("setting", bus.NoSessionConsumerGrantEnvVar), slog.String("bucket", consumernames.SessionBucket))
+	if setting := cfg.NoSelectionRead(); setting != "" {
+		logger.Info("the listener's NATS user holds no read of the selection bucket, so it runs fixed consumer names for good and reads no cutover marker",
+			slog.String("setting", setting), slog.String("bucket", consumernames.SessionBucket))
 		return nil
 	}
 	for _, gated := range connections {

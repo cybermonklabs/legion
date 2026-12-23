@@ -2500,26 +2500,25 @@ func main() {
 		// sends it again.
 		repositories.refresh(context.Background())
 	}
-	// Every listener but an edge one holds a broker token to the private projects it names, from
-	// Dispatch's list of them, read once before /v1 serves and then on each tick of its refresh
-	// loop. While the bucket does not exist and this listener has never seen it exist, no project
-	// is private, as before the private projects, and envoy_private_projects_absent reads 1: a
-	// listener rolled out before the Dispatch that creates the bucket acts as before. Once the
-	// bucket exists there is no list until a read lists it holding the writer's completion marker -
-	// an unfinished bucket, a grant that refuses the read and a bucket missing after it existed
-	// included - and each request that would act for a project its token does not name is answered
-	// 503 until a read answers; envoy_private_projects_unknown reads 1 meanwhile. A listener that
-	// connects as a static NATS user reads nothing: only the auth service grants the bucket's read,
-	// and no project is private on a hub that runs none. The loop starts here, with /v1, and not
-	// with the loops below that wait for the durable binding: a rolling deploy holds that binding
-	// for most of a minute, longer than a list may age before the rules stop acting on it, while
-	// /v1 already serves. The shutdown ends it with the other parts (stopListener).
-	var private *privateProjects
+	// Every listener but an edge one and the one beside envoy-dispatch holds a broker token to the
+	// private projects it names (privateProjectsFor), from Dispatch's list of them, read once before
+	// /v1 serves and then on each tick of its refresh loop. While the bucket does not exist and this
+	// listener has never seen it exist, no project is private, as before the private projects, and
+	// envoy_private_projects_absent reads 1: a listener rolled out before the Dispatch that creates
+	// the bucket acts as before. Once the bucket exists there is no list until a read lists it
+	// holding the writer's completion marker - an unfinished bucket, a grant that refuses the read and
+	// a bucket missing after it existed included - and each request that would act for a project its
+	// token does not name is answered 503 until a read answers; envoy_private_projects_unknown reads 1
+	// meanwhile. A listener that connects as a static NATS user reads nothing: only the auth service
+	// grants the bucket's read, and no project is private on a hub that runs none. The loop starts
+	// here, with /v1, and not with the loops below that wait for the durable binding: a rolling
+	// deploy holds that binding for most of a minute, longer than a list may age before the rules
+	// stop acting on it, while /v1 already serves. The shutdown ends it with the other parts
+	// (stopListener).
+	private := privateProjectsFor(cfg, client.Connection, logger, os.LookupEnv)
 	var stopPrivate func()
 	var privateDone chan struct{}
-	if len(cfg.EdgeProjects) == 0 {
-		private = newPrivateProjects(client.Connection, logger)
-		private.static = bus.ConnectsAsStaticUser(os.LookupEnv)
+	if private != nil {
 		private.refresh(context.Background())
 		var privateCtx context.Context
 		privateCtx, stopPrivate = context.WithCancel(context.Background())

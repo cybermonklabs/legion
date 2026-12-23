@@ -160,7 +160,7 @@ func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, s
 	}
 	if cfg.NoSessionConsumerGrant {
 		delivery.noConsumerGrant = true
-		logger.Info("the NATS user holds no session-consumer grant, so this listener makes no session-consumer call: every registration is refused no_grant, and it runs no takeover pass, holds no copy for a session's consumer and deletes no consumer of a session it reaps",
+		logger.Info("the NATS user holds no session-consumer grant, so this listener makes none of the calls the setting names (deploy/README.md)",
 			slog.String("setting", bus.NoSessionConsumerGrantEnvVar))
 	}
 	return delivery, nil

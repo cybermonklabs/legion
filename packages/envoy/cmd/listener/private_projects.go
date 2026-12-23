@@ -37,6 +37,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -220,6 +221,22 @@ type privateProjects struct {
 // pass, and knows nothing until its first pass.
 func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *privateProjects {
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
+}
+
+// privateProjectsFor is the copy main reads the private projects into for cfg, on the connection
+// conn answers and asking nothing where lookup's environment connects as a static NATS user
+// (bus.ConnectsAsStaticUser), or nil where the listener reads none. An edge listener holds every
+// request to its token's projects already (project_scope.go). The listener beside envoy-dispatch
+// (config.Service.NoSessionConsumerGrant) serves Dispatch alone, whose service credential the rule
+// holds to no project (holdOf), and relays no session whose frames it would judge
+// (sessionRelays.wanted), so nothing it serves reads the list.
+func privateProjectsFor(cfg config.Service, conn func() *nats.Conn, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+		return nil
+	}
+	private := newPrivateProjects(conn, logger)
+	private.static = bus.ConnectsAsStaticUser(lookup)
+	return private
 }
 
 // fresh is the view the rules may act on, nil while there is none: before the first read that
