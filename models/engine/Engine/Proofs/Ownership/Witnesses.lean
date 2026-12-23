@@ -273,12 +273,14 @@ private def trainEvent : Nat → RuleRunner.Event
 private theorem configuredTrainEvents : ∀ n, configureTrainRun.event n = trainEvent n
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _+9 => rfl
 
-private def trainOwner (n : Nat) : Part :=
-  if n = 6 then .agent else if n < 9 then .dispatch else .daemon
+private def trainOwner : Nat → Part
+  | 0 | 1 | 2 | 3 | 4 | 5 | 7 | 8 => .dispatch
+  | 6 => .agent
+  | _ => .daemon
 
 private theorem configuredTrainOwners : ∀ n, configureTrainRun.owner n = trainOwner n
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => rfl
-  | n+9 => by change Part.daemon = trainOwner (n+9); simp [trainOwner, show n+9 ≠ 6 by omega, show ¬ n+9 < 9 by omega]
+  | _+9 => rfl
 
 private theorem configuredTrainNoSender : ∀ n, configureTrainRun.senderEvent n = none
   | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | _+9 => rfl
@@ -299,10 +301,13 @@ private theorem causalTrainInput : CausalInputs configureTrainRun configuredInpu
     ?entries, ?defined, ?order, rfl⟩, ?readyOrigin, ?stopOrigin, ?senderOrigin⟩
   case entries =>
     intro index item present _
+    change trainScript index = some item at present
     exact ⟨index, (configuredArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
   case defined =>
     intro n index present
-    exact ((configuredArrival _ _).mp present).1
+    obtain ⟨defined, same⟩ := (configuredArrival _ _).mp present
+    subst index
+    exact defined
   case order =>
     intro n m i j earlier left right
     have first := ((configuredArrival _ _).mp left).2
@@ -314,10 +319,8 @@ private theorem causalTrainInput : CausalInputs configureTrainRun configuredInpu
     | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | n+9 =>
       simp [configuredTrainEvents, configuredTrainOwners, configuredTrainNoSender,
         configuredInputAt, trainEvent, trainOwner, trainScript, nativeInputAt, Input.isNativeIntake,
-        Seen, timedEvent, DispatchCommand, RuleRunner.Event.capturedFleet]
-  all_goals
-    intro entry
-    cases entry <;> simp [Input.isNativeIntake]
+        Seen, timedEvent, DispatchCommand, NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet] <;>
+          (intro entry; cases entry <;> simp [Input.isNativeIntake])
 
 /-- A protected result enters via the external train, is atomically recorded
 with its obligation, and is published by a later Dispatch step. -/
@@ -421,10 +424,13 @@ private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput
     ?entries, ?defined, ?order, rfl⟩, ?readyOrigin, ?stopOrigin, ?senderOrigin⟩
   case entries =>
     intro index item present _
+    change grantLaunchScript index = some item at present
     exact ⟨index, (grantArrival _ _).mpr ⟨by rw [present]; simp, rfl⟩⟩
   case defined =>
     intro n index present
-    exact ((grantArrival _ _).mp present).1
+    obtain ⟨defined, same⟩ := (grantArrival _ _).mp present
+    subst index
+    exact defined
   case order =>
     intro n m i j earlier left right
     have first := ((grantArrival _ _).mp left).2
@@ -437,10 +443,8 @@ private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput
       simp [grantInputAt, grantRunEvents, grantRunOwners, grantRunNoSender, launchEvent, launchOwner,
         RuleRunner.grantLaunchEvent, RuleRunner.EligibilityVerdict.event,
         grantLaunchScript, nativeInputAt, Input.isNativeIntake, Seen, timedEvent,
-        DispatchCommand, RuleRunner.Event.capturedFleet]
-  all_goals
-    intro entry
-    cases entry <;> simp [Input.isNativeIntake]
+        DispatchCommand, RuleRunner.Event.capturedFleet] <;>
+          (intro entry; cases entry <;> simp [Input.isNativeIntake])
 
 /-- The same configured run observes a Dispatch grant receipt, a daemon
 reservation, and the daemon's different same-numbered outbox send. -/
