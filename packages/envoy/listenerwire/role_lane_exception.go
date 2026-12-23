@@ -29,7 +29,8 @@ type RoleLaneException struct {
 	PayloadSummary   string  `json:"payload_summary"`
 	// Payload is the original message's payload whole, as its sender wrote it: for a notice of the
 	// daemon's outbox, that notice's own JSON, which the daemon decodes strictly. No field of
-	// this report goes inside it.
+	// this report goes inside it. The report of a publish the listener refused leaves out a payload
+	// past 64 KiB (cmd/listener's refusalExceptionBound) and keeps PayloadSummary.
 	Payload string `json:"payload"`
 	// DedupeKey is the original message's own dedupe key. A stored notice's own id is its
 	// Nats-Msg-Id header, never this field.

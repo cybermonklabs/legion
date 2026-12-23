@@ -16,4 +16,4 @@ body: |-
   stored-notice durable.
 time: 2026-12-20T10:00:00Z
 custom:
-    Issue: INFRA-8537
+    Issue: pr9239

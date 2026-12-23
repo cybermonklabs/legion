@@ -29,4 +29,4 @@ body: |-
   and changes nothing, where it was refused as malformed.
 time: 2026-12-12T20:29:03Z
 custom:
-    Issue: INFRA-8537
+    Issue: pr9239

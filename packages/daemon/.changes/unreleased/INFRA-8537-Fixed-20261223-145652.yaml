@@ -7,4 +7,4 @@ body: |-
   ends the same way and is acknowledged.
 time: 2026-12-23T14:56:52Z
 custom:
-    Issue: INFRA-8537
+    Issue: pr9239

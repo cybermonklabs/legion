@@ -14,4 +14,4 @@ body: |-
   producer-written notices to a daemon, to Dispatch and to a session.
 time: 2026-12-12T20:29:03Z
 custom:
-    Issue: INFRA-8537
+    Issue: pr9239

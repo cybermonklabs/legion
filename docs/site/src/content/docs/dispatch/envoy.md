@@ -1047,8 +1047,10 @@ Envoy reserves two subjects under its kept lane, `notifications.envoy.kept.>`, f
 role message it kept ended undelivered: `notifications.envoy.kept.daemon.<PROJECT>.<role>`, a
 notice to the Legion daemon of project `<PROJECT>` about a message to that role, and
 `notifications.envoy.kept.session.<project>.<sid>`, a notice to a session. The stream stores both,
-as it stores the whole kept lane, and like the rest of the lane they are Envoy's own: no session
-may subscribe to them, the publish route refuses them, and no session's consumer takes them. A
+as it stores the whole kept lane, and like the rest of the lane they are Envoy's own. Envoy
+registers no session's interest in them, the publish route refuses them, and no session's
+consumer takes them; no session or host user that a deployment renders may publish or subscribe
+there either, since the deployed grants give the kept daemon lane to the role service alone. A
 reader takes a notice's project from the token after `daemon.` or `session.` alone, never from the
 role or the session id. Nothing publishes on either subject yet: both are for a role service this
 release does not include, and nothing reads the session subject. The daemon of each project reads
@@ -1062,10 +1064,13 @@ message's `Nats-Msg-Id` header, and so does such a notice to Dispatch on a role'
 `notifications.envoy.kept.expired.<role>`; the `dedupe_key` of either body stays the key of the
 original message. A notice to a session is a dead letter from source `envoy` on the sender's agent
 subject, as the listener's own are ([above](#topics-and-subscriptions)), with the id as both its
-`event_id` and its `dedupe_key`, so the session's client applies it once by its `event_id`.
+`event_id` and its `dedupe_key`, so the session's client applies it once by its `event_id`. The
+letter carries an id of up to 192 escaped bytes whole, and a longer one as its longest prefix that
+fits beside a mark and a hash of the whole id, so two ids still render apart.
 
-A notice names one of three reasons, an open set: `expired`, the message's keep ended with no
-session taking it; `lost`, Envoy lost the message and will not deliver it; and
+A notice names one of three reasons, an open set: `expired`, the message's keep ended before
+Envoy saw a session take it, a forward the session never confirmed included; `lost`, Envoy lost
+the message and will not deliver it; and
 `recipient_refused`, the session that held the role took the message and refused it. The daemon
 acts only on a notice whose original message is a notice its own outbox sent to an architect of
 its project, and by the reason alone. For `lost` it queues its notice again, as it does after a
