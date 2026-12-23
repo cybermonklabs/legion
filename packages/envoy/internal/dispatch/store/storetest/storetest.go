@@ -53,9 +53,9 @@
 // packages/envoy/scripts/dev-postgres.sh runs holds the local Dispatch's), and a change to them
 // outlives the run. It sets one setting of each database it makes, which goes with the database:
 // JIT is off (testdb.WithoutJIT), as on production's database. Open's template also turns
-// autovacuum off for embeddings and search_items, and for the four tables a document search build
+// autovacuum off for embeddings and search_items, and for the four tables a search chunk build
 // writes, which each clone copies (embeddingsStatistics, searchItemsStatistics,
-// documentSearchBuildTables).
+// searchChunkBuildTables).
 //
 // A test's database is dropped in the background once the test ends, and Main waits for the
 // drops, up to a bound (Run). Dropping a database forces a checkpoint and waits for it, and every
@@ -401,28 +401,28 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// documentSearchBuildTables turns autovacuum off for the four tables a document search build unit
-// writes (store.BuildOwedDocumentSearch) in each template migrateWith builds, and so in each clone.
-// A unit runs under a 1 ms lock_timeout and answers ErrDocumentSearchBusy at any wait, which the
-// server's loop takes as its document due again a second later. Autovacuum's truncation of a
-// table the builds' own deletes have emptied, document_search_builds or document_search_owed, holds
-// ACCESS EXCLUSIVE on it for up to 20 ms, so a test that builds its documents and requires every
-// unit to succeed failed wherever autovacuum reached its clone part way through the builds. With
-// it off, every lock a test's build meets is one the test or its server takes. A template migrated
-// through a version before those tables, as the question revision templates are, has none of them,
-// so each statement names its table if it exists.
-const documentSearchBuildTables = `
-	alter table if exists document_search_owed set (autovacuum_enabled = false);
-	alter table if exists document_search_builds set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
-	alter table if exists document_search_chunks set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
-	alter table if exists document_search_state set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
+// searchChunkBuildTables turns autovacuum off for the four tables a search chunk build unit writes
+// (store.BuildOwedSearchChunks) in each template migrateWith builds, and so in each clone. A unit runs
+// under a 1 ms lock_timeout and answers ErrSearchChunksBusy at any wait, which the server's loop
+// takes as its owner due again a second later. Autovacuum's truncation of a table the builds' own
+// deletes have emptied, search_chunk_builds or search_chunk_owed, holds ACCESS EXCLUSIVE on it for up
+// to 20 ms, so a test that builds its owners and requires every unit to succeed failed wherever
+// autovacuum reached its clone part way through the builds. With it off, every lock a test's build
+// meets is one the test or its server takes. A template migrated through a version before those
+// tables, as the question revision templates are, has none of them, so each statement names its
+// table if it exists.
+const searchChunkBuildTables = `
+	alter table if exists search_chunk_owed set (autovacuum_enabled = false);
+	alter table if exists search_chunk_builds set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
+	alter table if exists search_chunks set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
+	alter table if exists search_chunk_state set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, documentSearchBuildTables}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, searchChunkBuildTables}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's

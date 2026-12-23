@@ -695,14 +695,14 @@ type artifactClear struct {
 // document_search_backfill's one row is not cleared, though it carries an artifact_id: that id is
 // the search fill's keyset cursor, a position in the fill and not a row of the document, and the
 // boot's fill reads that row every time, so deleting it when the cursor named the removed document
-// would leave no Dispatch process able to start. document_search_cutover's fill and rebuild cursors
+// would leave no Dispatch process able to start. search_chunk_cutover's fill and rebuild cursors
 // are positions too, and are kept for the same reason.
 //
-// The document's search chunks, its complete state, its build and its owed version (migration
-// 20261221070000) are cleared with its document_search row: a state or a chunk left would read the
-// removed document's words, and an owed row would build a document no version names any more. A
-// delete touches no GIN entry, so clearing the chunks of the largest document reads its heap and
-// TOAST pages alone.
+// The document's search chunks, its complete state, its build and its owed rows (migration
+// 20261221070000, kind 'document') are cleared with its document_search row: a state or a chunk
+// left would read the removed document's words, and an owed row would build a document no version
+// names any more. A delete touches no GIN entry, so clearing the chunks of the largest document
+// reads its heap and TOAST pages alone.
 //
 // Five other keys to artifacts(id) carry no cascade - asks.artifact_id, asks.block_artifact_id,
 // comments.artifact_id, events.artifact_id and artifact_reviews.artifact_id - and no statement of
@@ -737,10 +737,10 @@ func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
 		{what: "search rows", statement: `delete from document_search where artifact_id = $1`, args: id},
-		{what: "search owed", statement: `delete from document_search_owed where artifact_id = $1`, args: id},
-		{what: "search build", statement: `delete from document_search_builds where artifact_id = $1`, args: id},
-		{what: "search state", statement: `delete from document_search_state where artifact_id = $1`, args: id},
-		{what: "search chunks", statement: `delete from document_search_chunks where artifact_id = $1`, args: id},
+		{what: "search owed", statement: `delete from search_chunk_owed where kind = 'document' and id = $1::text`, args: id},
+		{what: "search build", statement: `delete from search_chunk_builds where kind = 'document' and id = $1::text`, args: id},
+		{what: "search state", statement: `delete from search_chunk_state where kind = 'document' and id = $1::text`, args: id},
+		{what: "search chunks", statement: `delete from search_chunks where kind = 'document' and id = $1::text`, args: id},
 		{what: "compaction owed", statement: `delete from doc_compaction_owed where artifact_id = $1`, args: id},
 		{what: "search terms owed", statement: `delete from search_term_queue where artifact_id = $1`, args: id},
 		{what: "inbox threads", statement: `delete from user_threads where artifact_id = $1`, args: id},

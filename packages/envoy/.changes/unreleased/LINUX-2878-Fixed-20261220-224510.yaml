@@ -4,11 +4,12 @@ body: |-
   transaction. Each version upserted the document's `document_search` row, and its index took one
   entry for each word: on a cold cache the save of the largest spec or of a 1 MiB document spent
   about 5.5 s there. Migration `20261221070000_document_search_chunks` keeps each document's words in
-  chunks of whole hash buckets under an index of their own. Once the cutover is set, a version writes
-  one `document_search_owed` row; a loop in every process builds the document in bounded
-  transactions of at most 2,000 words each (`store.DocumentSearchLexemeBudget`), and one row write
-  swaps the complete build in. Until its swap, keyword readers answer a saved document by its
-  previous version: about a second after the save for a small document, longer for a large one. The
-  cutover waits until no process of an earlier build serves, so a roll keeps the earlier build's
-  search current. To roll back past the cutover, run `envoy-dispatch document-search-rebuild` and
-  start the earlier build only once it exits 0.
+  chunks of whole hash buckets under an index of their own, in tables keyed by an owner (a kind and
+  an id). Once the cutover is set, a version adds one `search_chunk_owed` row, and a save never waits
+  for a build that holds the document's earlier rows; a loop in every process builds the document in
+  bounded transactions of at most 2,000 words each (`store.SearchChunkLexemeBudget`), from the vector
+  its plan read, and one row write swaps the complete build in. Until its swap, keyword readers
+  answer a saved document by its previous version: about a second after the save for a small
+  document, longer for a large one. The cutover waits until no process of an earlier build serves,
+  so a roll keeps the earlier build's search current. To roll back past the cutover, run
+  `envoy-dispatch document-search-rebuild` and start the earlier build only once it exits 0.

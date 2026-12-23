@@ -123,11 +123,11 @@ func (startup *startupState) startStoreLoops() {
 	// waiting; the loop ends with the narrowing (api.RunIssueSpecSearchPasses).
 	// Boot fill.
 	go api.RunIssueSpecSearchPasses(ctx, database)
-	// A document's search chunks (migration 20261221070000): the loop builds, in every process with
-	// no lease, each document a version owes its chunks, one unit a transaction, each claimed without
-	// waiting (api.RunDocumentSearchBuilds).
+	// An owner's search chunks (migration 20261221070000): the loop builds, in every process with no
+	// lease, each owner a write owes its chunks, one unit a transaction, each claimed without waiting
+	// (api.RunSearchChunkBuilds).
 	// Timer that stays.
-	go api.RunDocumentSearchBuilds(ctx, database)
+	go api.RunSearchChunkBuilds(ctx, database)
 	// The cutover and the fill of the states of the documents stored before the migration, one step
 	// at a time under the cutover row's lock, which each step takes without waiting; the loop ends
 	// once the fill is done and the cutover set (api.RunDocumentSearchChunkPasses).

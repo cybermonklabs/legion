@@ -70,8 +70,8 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	}
 	// The builds the seed's versions owe their documents' search chunks run after that fill: each
 	// swaps a state at its document_search row's version, which queues nothing.
-	if r.documentSearchOwed {
-		if err := r.settleOwedDocumentSearch(ctx); err != nil {
+	if r.searchChunkOwed {
+		if err := r.settleOwedSearchChunks(ctx); err != nil {
 			return err
 		}
 	}
@@ -398,16 +398,16 @@ func (r *seedRun) settleOwedIssueSearch(ctx context.Context) error {
 	}
 }
 
-// settleOwedDocumentSearch builds every document the seed's versions owe its search chunks
-// (document_search_owed, 20261221070000) with the server's own units (store.BuildOwedDocumentSearch)
-// until no owed row is left, as the server's loop does (api.RunDocumentSearchBuilds), so a server
+// settleOwedSearchChunks builds every owner the seed's writes owe its search chunks
+// (search_chunk_owed, 20261221070000) with the server's own units (store.BuildOwedSearchChunks)
+// until no owed row is left, as the server's loop does (api.RunSearchChunkBuilds), so a server
 // started on the seeded database builds nothing. A unit that met a held row is tried again.
-func (r *seedRun) settleOwedDocumentSearch(ctx context.Context) error {
+func (r *seedRun) settleOwedSearchChunks(ctx context.Context) error {
 	started := time.Now()
 	for swapped := 0; ; {
-		build, err := r.database.BuildOwedDocumentSearch(ctx)
-		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
-			return fmt.Errorf("build the owed document search after %d swaps: %w", swapped, err)
+		build, err := r.database.BuildOwedSearchChunks(ctx)
+		if err != nil && !errors.Is(err, store.ErrSearchChunksBusy) {
+			return fmt.Errorf("build the owed search chunks after %d swaps: %w", swapped, err)
 		}
 		if build.Swapped {
 			swapped++
@@ -416,8 +416,8 @@ func (r *seedRun) settleOwedDocumentSearch(ctx context.Context) error {
 			continue
 		}
 		var left int
-		if err := r.database.Pool.QueryRow(ctx, `select count(*) from document_search_owed`).Scan(&left); err != nil {
-			return fmt.Errorf("count the owed document search builds: %w", err)
+		if err := r.database.Pool.QueryRow(ctx, `select count(*) from search_chunk_owed`).Scan(&left); err != nil {
+			return fmt.Errorf("count the owed search chunk builds: %w", err)
 		}
 		if left == 0 {
 			fmt.Fprintf(r.out, "  owed document search swaps %d in %s\n", swapped, time.Since(started).Round(time.Millisecond))

@@ -23,8 +23,8 @@ import (
 // the previous build, which reads document_search alone, and this tree, which reads a document from
 // its complete chunk state where that state is at its document_search row's version, name a
 // document either build saved alike. A process of a build before this one registers no row of
-// server_process_document_search_chunks, so while it serves the cutover is not set, the fill done
-// or not (processes.EarlierDocumentSearchChunks); once it stops, this tree's passes set it, and a
+// server_process_search_chunks, so while it serves the cutover is not set, the fill done or not
+// (processes.EarlierSearchChunks); once it stops, this tree's passes set it, and a
 // version insert after it writes the document's owed row and no document_search row, and this
 // tree names the document once its build swaps. In CI's same-build job the previous build is this
 // tree, which registers: there the cutover is set while both serve.
@@ -39,24 +39,24 @@ func TestTheDocumentSearchCutoverWaitsForThePreviousBuildAndBothBuildsNameADocum
 	// started here.
 	testwait.Until(t, "the rebuild of the lane database's document_search", func() (store.DocumentSearchRebuildStep, bool) {
 		got, err := database.StepDocumentSearchRebuild(ctx)
-		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
+		if err != nil && !errors.Is(err, store.ErrSearchChunksBusy) {
 			t.Fatalf("rebuild the lane database's document_search: %v", err)
 		}
 		return got, got.Done
 	})
-	if _, err := database.Pool.Exec(ctx, `update document_search_cutover set cut_refused_at = null`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update search_chunk_cutover set cut_refused_at = null where family = 'document'`); err != nil {
 		t.Fatalf("clear the rebuild's refusal: %v", err)
 	}
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	state := func() (filled, cut bool) {
 		t.Helper()
-		if err := database.Pool.QueryRow(ctx, `select filled_at is not null, cut_at is not null from document_search_cutover`).Scan(&filled, &cut); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select filled_at is not null, cut_at is not null from search_chunk_cutover where family = 'document'`).Scan(&filled, &cut); err != nil {
 			t.Fatalf("read the document search cutover: %v", err)
 		}
 		return filled, cut
 	}
-	earlier, err := processes.EarlierDocumentSearchChunks(ctx, database.Pool)
+	earlier, err := processes.EarlierSearchChunks(ctx, database.Pool)
 	if err != nil {
 		t.Fatalf("read whether an earlier build serves: %v", err)
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A registered process of this build reads a document from its chunk state (DocumentSearchChunks),
+// A registered process of this build reads a document from its chunk state (SearchChunks),
 // so it holds the document search cutover off for no one; a process of a build before 20261221070000
 // writes no registration and holds it off while it heartbeats within store.OwnerLockLegacyWindow.
 func TestTheDocumentSearchCutoverWaitsForAnEarlierBuildAndNotForThisBuildsProcess(t *testing.T) {
@@ -25,7 +25,7 @@ func TestTheDocumentSearchCutoverWaitsForAnEarlierBuildAndNotForThisBuildsProces
 	}
 	step := func(what string) store.DocumentSearchChunksStep {
 		t.Helper()
-		got, err := database.StepDocumentSearchChunks(ctx, EarlierDocumentSearchChunks)
+		got, err := database.StepDocumentSearchChunks(ctx, EarlierSearchChunks)
 		if err != nil {
 			t.Fatalf("%s: step the document search passes: %v", what, err)
 		}

@@ -394,9 +394,9 @@ var CutReadTables = map[string]string{
 		"for a version that document_indexed_versions holds.",
 	"document_indexed_versions": "Only the rows of the document's version at the cut.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
-	"document_search_state": "Only the documents whose version read now was made at or before the cut, " +
+	"search_chunk_state": "Only the documents whose version read now was made at or before the cut, " +
 		"each read at that version (migration 20261221070000): its created_at is the version's.",
-	"document_search_chunks": "Only the chunks the complete state of a document read at or before the cut names, " +
+	"search_chunks": "Only the chunks the complete state of a document read at or before the cut names, " +
 		"as candidates whose version's own vector, read through the artifact_versions shadow, is tested.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",

@@ -1,12 +1,12 @@
 -- 20261221070000_document_search_chunks.down.sql
 --
 -- The rollback an operator runs by hand, with no process of the release that carries
--- 20261221070000 serving. Once the cutover (document_search_cutover.cut_at) is set, a version insert
--- writes no document_search row, so that table holds each document at its version at the cutover,
--- which the release before reads as the document's newest. So past the cutover run envoy-dispatch
--- document-search-rebuild first: it rebuilds document_search from each document's newest version
--- online and clears the cutover. Before the cutover every save still wrote document_search, and an
--- image rollback alone is enough.
+-- 20261221070000 serving. Once the document family's cutover (search_chunk_cutover.cut_at) is set, a
+-- version insert writes no document_search row, so that table holds each document at its version at
+-- the cutover, which the release before reads as the document's newest. So past the cutover run
+-- envoy-dispatch document-search-rebuild first: it rebuilds document_search from each document's
+-- newest version online and clears the cutover. Before the cutover every save still wrote
+-- document_search, and an image rollback alone is enough.
 create or replace function artifact_versions_document_search() returns trigger language plpgsql as $$
 begin
   insert into document_search (artifact_id, number, created_at, search)
@@ -18,19 +18,20 @@ begin
 end;
 $$;
 
-drop trigger document_search_state_queue on document_search_state;
-drop function document_search_state_queue();
+drop trigger search_chunk_state_queue on search_chunk_state;
+drop function search_chunk_state_queue();
 drop view document_search_current;
-drop function document_search_words(tsquery);
-drop function document_search_swap(uuid);
-drop function document_search_chunk_pass(uuid, integer);
-drop function document_search_plan(uuid, integer, integer);
-drop function document_search_bucket(text, integer);
-drop function document_search_buckets(integer, integer);
-drop table server_process_document_search_chunks;
-drop table document_search_cutover;
-drop table document_search_state;
-drop table document_search_chunks;
-drop table document_search_builds;
-drop table document_search_owed;
+drop function search_chunk_words(tsquery);
+drop function search_chunk_swap(text, text);
+drop function search_chunk_pass(text, text, integer);
+drop function search_chunk_plan(tsvector, integer);
+drop function search_chunk_source(text, text, integer);
+drop function search_chunk_bucket(text, integer);
+drop function search_chunk_buckets(integer, integer);
+drop table server_process_search_chunks;
+drop table search_chunk_cutover;
+drop table search_chunk_state;
+drop table search_chunks;
+drop table search_chunk_builds;
+drop table search_chunk_owed;
 drop table if exists document_search_rebuild;

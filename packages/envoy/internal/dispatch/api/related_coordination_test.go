@@ -302,14 +302,14 @@ func newRelatedCoordinationFixture(t *testing.T) relatedCoordinationFixture {
 		commit`)
 
 	buildOwedDocumentSearch(t, database)
-	exec("put the behind document's state behind its document_search row", `update document_search_state set number = -number where artifact_id = $1::uuid`, behind)
-	exec("write a chunk of a build in flight", `insert into document_search_chunks (artifact_id, buckets, bucket, digest, lexemes)
-		select s.artifact_id, s.buckets, 0, '\x00ff'::bytea, to_tsvector('english', 'garnet garnet garnet')
-		  from document_search_state s where s.artifact_id = $1::uuid`, rocks)
+	exec("put the behind document's state behind its document_search row", `update search_chunk_state set number = -number where kind = 'document' and id = $1::text`, behind)
+	exec("write a chunk of a build in flight", `insert into search_chunks (kind, id, buckets, bucket, digest, lexemes)
+		select s.kind, s.id, s.buckets, 0, '\x00ff'::bytea, to_tsvector('english', 'garnet garnet garnet')
+		  from search_chunk_state s where s.kind = 'document' and s.id = $1::text`, rocks)
 	var narrowed, legacy, states int
 	if err := database.Pool.QueryRow(ctx, `select (select count(*) from issues where project_key = 'RC' and not issue_search_whole(search)),
-		(select count(*) from document_search d where not exists (select from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)),
-		(select count(*) from document_search_state)`).Scan(&narrowed, &legacy, &states); err != nil {
+		(select count(*) from document_search d where not exists (select from search_chunk_state s where s.kind = 'document' and s.artifact_id = d.artifact_id and s.number >= d.number)),
+		(select count(*) from search_chunk_state where kind = 'document')`).Scan(&narrowed, &legacy, &states); err != nil {
 		t.Fatalf("read the fixture's states: %v", err)
 	}
 	if narrowed < 14 || legacy != 1 || states < 20 {
@@ -446,7 +446,7 @@ func TestTheRelatedStatementsAnswerTheHeadsPages(t *testing.T) {
 
 // The check's meaning search walks its meaning arms in a statement of their own before the
 // statement that reads its keywords, in one REPEATABLE READ transaction. The test holds
-// document_search_chunks, which of the two only the keyword CTEs read (doc_chunk_hits), so the
+// search_chunks, which of the two only the keyword CTEs read (doc_chunk_hits), so the
 // second statement waits on it; by then the walks have read embeddings, whose lock the
 // transaction holds to its end, and a walk inside or after the keyword statement would not have.
 // While it waits, the issue only the keyword arm answers is renamed and the hold released: the page
@@ -471,8 +471,8 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 		t.Fatalf("begin the hold: %v", err)
 	}
 	defer func() { _ = hold.Rollback(ctx) }()
-	if _, err := hold.Exec(ctx, `lock table document_search_chunks in access exclusive mode`); err != nil {
-		t.Fatalf("hold document_search_chunks: %v", err)
+	if _, err := hold.Exec(ctx, `lock table search_chunks in access exclusive mode`); err != nil {
+		t.Fatalf("hold search_chunks: %v", err)
 	}
 	type searched struct {
 		response displaymodel.SearchResponse
@@ -484,13 +484,13 @@ func TestTheRelatedMeaningSearchWalksBeforeItReadsItsKeywordsInOneSnapshot(t *te
 		response, err := srv.relatedMeaningSearch(ctx, "RORD", everyProjectViewer, picked, queryVector(), nil)
 		answered <- searched{response, err}
 	}()
-	awaitLockWaits(t, ctx, database, "the check's keyword statement to wait on document_search_chunks", func(waiting func(like string) int) bool {
+	awaitLockWaits(t, ctx, database, "the check's keyword statement to wait on search_chunks", func(waiting func(like string) int) bool {
 		return waiting("%doc_chunk_hits as materialized%") == 1
 	})
 	var walked bool
 	if err := database.Pool.QueryRow(ctx, `select exists (
 		select from pg_locks w join pg_locks e on e.pid = w.pid
-		 where w.database = (select oid from pg_database where datname = current_database()) and w.relation = 'document_search_chunks'::regclass
+		 where w.database = (select oid from pg_database where datname = current_database()) and w.relation = 'search_chunks'::regclass
 		   and not w.granted and e.database = w.database and e.relation = 'embeddings'::regclass and e.granted)`).Scan(&walked); err != nil {
 		t.Fatalf("read the waiting transaction's locks: %v", err)
 	}
@@ -975,10 +975,10 @@ var relatedCutoverStates = []struct {
 	name, set string
 	legacy    bool
 }{
-	{"before the fill", `update document_search_cutover set filled_at = null, cut_at = null, rebuild_started_at = null`, true},
-	{"the fill done", `update document_search_cutover set filled_at = now(), cut_at = null, rebuild_started_at = null`, true},
-	{"the fill done and cut over", `update document_search_cutover set filled_at = now(), cut_at = now(), rebuild_started_at = null`, false},
-	{"a rebuild begun after the cutover", `update document_search_cutover set filled_at = now(), cut_at = now(), rebuild_started_at = now()`, true},
+	{"before the fill", `update search_chunk_cutover set filled_at = null, cut_at = null, rebuild_started_at = null where family = 'document'`, true},
+	{"the fill done", `update search_chunk_cutover set filled_at = now(), cut_at = null, rebuild_started_at = null where family = 'document'`, true},
+	{"the fill done and cut over", `update search_chunk_cutover set filled_at = now(), cut_at = now(), rebuild_started_at = null where family = 'document'`, false},
+	{"a rebuild begun after the cutover", `update search_chunk_cutover set filled_at = now(), cut_at = now(), rebuild_started_at = now() where family = 'document'`, true},
 }
 
 // In each state of the cutover row the statements answer the head's pages, the behind document read
@@ -1001,7 +1001,7 @@ func TestTheRelatedDocumentArmSkipsTheLegacyRowsOnlyAfterTheFillAndTheCutover(t 
 	runs := fixture.runs()
 	for _, state := range relatedCutoverStates {
 		if !state.legacy {
-			exec("put every state back at its version", `update document_search_state set number = abs(number)`)
+			exec("put every state back at its version", `update search_chunk_state set number = abs(number) where kind = 'document'`)
 		}
 		exec(state.name, state.set)
 		requireHeadsPages(t, fixture.database, runs, state.name)
@@ -1264,7 +1264,7 @@ func TestTheRelatedStatementsReadNoVectorTableOutsideTheirTieSteps(t *testing.T)
 	t.Parallel()
 	fixture := newRelatedCoordinationFixture(t)
 	ctx := context.Background()
-	for _, statement := range []string{`update document_search_state set number = abs(number)`, relatedCutoverStates[2].set, "analyze"} {
+	for _, statement := range []string{`update search_chunk_state set number = abs(number) where kind = 'document'`, relatedCutoverStates[2].set, "analyze"} {
 		if _, err := fixture.database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}

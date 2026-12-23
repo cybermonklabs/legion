@@ -646,7 +646,7 @@ type meaningCatalogFixture struct {
 	// a meaning statement in its planning, after Postgres has given its backend the statement's
 	// query id, without stopping its parse or any statement that does not plan on embeddings.
 	heldIndex string
-	// pageIndex is the smallest index of document_search_chunks, which the related-item check's
+	// pageIndex is the smallest index of search_chunks, which the related-item check's
 	// page over its walks' rows plans on and its walks do not: the walks keep every index of
 	// embeddings locked to their transaction's end, so heldIndex never stops the page.
 	pageIndex string
@@ -691,9 +691,9 @@ func newMeaningCatalogFixture(t *testing.T) *meaningCatalogFixture {
 	}
 	if err := raw.Pool.QueryRow(context.Background(), `
 		select i.indexrelid::regclass::text from pg_index i
-		 where i.indrelid = 'document_search_chunks'::regclass
+		 where i.indrelid = 'search_chunks'::regclass
 		 order by pg_relation_size(i.indexrelid), i.indexrelid limit 1`).Scan(&f.pageIndex); err != nil {
-		t.Fatalf("read the smallest index of document_search_chunks: %v", err)
+		t.Fatalf("read the smallest index of search_chunks: %v", err)
 	}
 	createSuggestionProject(t, handler, meaningCatalogProject)
 	// A keyword hit for the search load's word, so that a keyword fallback of that search answers
@@ -884,7 +884,7 @@ func (f *meaningCatalogFixture) runShapes(t *testing.T) []meaningCatalogShape {
 
 // meaningCatalogLiveCase is one run the live reading holds while each of its meaning statements
 // waits in its planning: want statements behind the held index of embeddings, then pages behind
-// the held index of document_search_chunks, and, where keyword is set, a keyword transaction of
+// the held index of search_chunks, and, where keyword is set, a keyword transaction of
 // the same run ended meanwhile.
 type meaningCatalogLiveCase struct {
 	name    string
@@ -947,7 +947,7 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 // its parse and the locks of their indexes in its planning, and Postgres gives the backend the
 // statement's query id between the two, so the row shows the id the statement runs under. Where
 // live has pages, once those statements have queued it holds the smallest index of
-// document_search_chunks too, in a second transaction, lets the first index go, and reads the
+// search_chunks too, in a second transaction, lets the first index go, and reads the
 // statements that queue behind the second hold, the related-item check's pages over its walks'
 // rows. Not sooner: the check's probe of its words reads that table before its walks start. It
 // then lets the index go and waits for the run's answer.

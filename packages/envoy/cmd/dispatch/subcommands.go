@@ -953,7 +953,7 @@ const documentSearchRebuildUsage = `usage: envoy-dispatch document-search-rebuil
 The rollback of a document's search chunks (migration 20261221070000) past their cutover, after which a
 version insert writes no document_search row. Before the cutover it refuses the cutover and is done: every
 save wrote document_search. After it, it rebuilds document_search online while this build serves: it
-refuses the cutover (document_search_cutover.cut_refused_at), so no process sets it again, and creates
+refuses the cutover (search_chunk_cutover.cut_refused_at), so no process sets it again, and creates
 document_search_rebuild, which every version insert writes from then on; fills it from each document's
 newest version in batches of whole documents bounded as the fill's are; builds its GIN and its created_at
 index concurrently; then in one transaction that waits 1 ms for its locks and ends at 5 s writes the row of
@@ -1001,7 +1001,7 @@ func documentSearchRebuild(ctx context.Context, args []string, databaseURL strin
 	var stopped error
 	for {
 		step, err := database.StepDocumentSearchRebuild(ctx)
-		if err != nil && !errors.Is(err, store.ErrDocumentSearchBusy) {
+		if err != nil && !errors.Is(err, store.ErrSearchChunksBusy) {
 			stopped = err
 			break
 		}

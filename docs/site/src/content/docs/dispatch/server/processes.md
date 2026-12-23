@@ -718,9 +718,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Only where no row is narrowed does an image rollback need no step.
 
 - **A document's search words.**
-  Each process registers how it reads a document's keyword vector in `server_process_document_search_chunks`, keyed by its instance (migration `20261221070000_document_search_chunks`):
-  this build registers 1 (`processes.DocumentSearchChunks`), a build that reads a document from its complete chunk state where that state's version is at least its `document_search` row's.
-  A build with no row reads `document_search` alone, so the document search pass sets its cutover, after which a version insert writes no `document_search` row, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierDocumentSearchChunks`).
+  Each process registers how it reads a document's keyword vector in `server_process_search_chunks`, keyed by its instance (migration `20261221070000_document_search_chunks`):
+  this build registers 1 (`processes.SearchChunks`), a build that reads a document from its complete chunk state where that state's version is at least its `document_search` row's.
+  A build with no row reads `document_search` alone, so the document search pass sets its cutover, after which a version insert writes no `document_search` row, only while no such process has heartbeated within the owner lock's legacy window (`processes.EarlierSearchChunks`).
   Before the cutover every version insert writes `document_search` as the earlier build does, so either build finds a saved document at once, and a rollback is an image rollback.
   After it, run `envoy-dispatch document-search-rebuild` before a rollback, and start the earlier build only once it exits 0; this build may serve while it runs.
   It refuses the cutover (`cut_refused_at`), rebuilds `document_search` online in `document_search_rebuild`, which every version insert writes from then on, in batches of whole documents; builds its indexes concurrently; then in one transaction that waits 1 ms for its locks and ends at 5 s, tried again while refused, swaps it in as `document_search` with its indexes, triggers and view, and clears the cutover; and last drops the old table.

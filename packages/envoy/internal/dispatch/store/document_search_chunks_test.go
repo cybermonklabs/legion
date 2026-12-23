@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,11 +14,11 @@ import (
 
 func buildAllOwedDocumentSearch(t *testing.T, ctx context.Context, store *Store) {
 	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `update document_search_owed set next_attempt_at = clock_timestamp()`); err != nil {
+	if _, err := store.Pool.Exec(ctx, `update search_chunk_owed set next_attempt_at = clock_timestamp()`); err != nil {
 		t.Fatalf("make every owed document due: %v", err)
 	}
 	for range 10000 {
-		build, err := store.BuildOwedDocumentSearch(ctx)
+		build, err := store.BuildOwedSearchChunks(ctx)
 		if err != nil {
 			t.Fatalf("build the owed document search: %v", err)
 		}
@@ -65,16 +66,17 @@ func documentSearchStateShape(t *testing.T, ctx context.Context, store *Store, d
 	var shape [5]bool
 	if err := store.Pool.QueryRow(ctx, `
 		select s.number = (select max(number) from artifact_versions where artifact_id = s.artifact_id and markdown is not null),
-			s.digests = (select p.plan_digests from document_search_plan(s.artifact_id, s.number, $2::integer) p),
-			(select count(*) from document_search_chunks c where c.artifact_id = s.artifact_id)
+			s.digests = (select p.plan_digests from artifact_versions v cross join lateral search_chunk_plan(v.search, $2::integer) p
+				where v.artifact_id = s.artifact_id and v.number = s.number),
+			(select count(*) from search_chunks c where c.kind = 'document' and c.id = s.id)
 				= (select count(*) from unnest(s.digests) d where d is not null),
-			(select array_agg(l order by l collate "C") from document_search_chunks c cross join unnest(tsvector_to_array(c.lexemes)) l
-				where c.artifact_id = s.artifact_id and c.buckets = s.buckets and c.digest = s.digests[c.bucket + 1])
+			(select array_agg(l order by l collate "C") from search_chunks c cross join unnest(tsvector_to_array(c.lexemes)) l
+				where c.kind = 'document' and c.id = s.id and c.buckets = s.buckets and c.digest = s.digests[c.bucket + 1])
 				is not distinct from (select array_agg(l order by l collate "C") from artifact_versions v
 				cross join unnest(tsvector_to_array(v.search)) l where v.artifact_id = s.artifact_id and v.number = s.number),
-			(select count(*) from document_search_builds where artifact_id = s.artifact_id)
-				+ (select count(*) from document_search_owed where artifact_id = s.artifact_id) = 0
-		from document_search_state s where s.artifact_id = $1::uuid`, document, DocumentSearchLexemeBudget,
+			(select count(*) from search_chunk_builds where kind = 'document' and id = s.id)
+				+ (select count(*) from search_chunk_owed where kind = 'document' and id = s.id) = 0
+		from search_chunk_state s where s.kind = 'document' and s.id = $1`, document, SearchChunkLexemeBudget,
 	).Scan(&shape[0], &shape[1], &shape[2], &shape[3], &shape[4]); err != nil {
 		t.Fatalf("read the search state of %s: %v", document, err)
 	}
@@ -84,22 +86,27 @@ func documentSearchStateShape(t *testing.T, ctx context.Context, store *Store, d
 func stateNumber(t *testing.T, ctx context.Context, store *Store, document string) int {
 	t.Helper()
 	var number int
-	if err := store.Pool.QueryRow(ctx, `select coalesce((select number from document_search_state where artifact_id = $1::uuid), 0)`,
+	if err := store.Pool.QueryRow(ctx, `select coalesce((select number from search_chunk_state where kind = 'document' and id = $1), 0)`,
 		document).Scan(&number); err != nil {
 		t.Fatalf("read the state number of %s: %v", document, err)
 	}
 	return number
 }
 
-// stallDocumentSearch makes each write of event on table for document sleep seconds first.
-func stallDocumentSearch(t *testing.T, ctx context.Context, store *Store, table, event, document string, seconds int) func() {
+// ownerIs is the stall condition of a row of a search chunk table that names the document as its
+// owner, and artifactIs that of a row keyed by the document's artifact id.
+func ownerIs(document string) string    { return `new.kind = 'document' and new.id = '` + document + `'` }
+func artifactIs(document string) string { return `new.artifact_id = '` + document + `'::uuid` }
+
+// stallDocumentSearch makes each write of event on table whose row meets when sleep seconds first.
+func stallDocumentSearch(t *testing.T, ctx context.Context, store *Store, table, event, when string, seconds int) func() {
 	t.Helper()
 	if _, err := store.Pool.Exec(ctx, fmt.Sprintf(`create or replace function document_search_test_stall() returns trigger
 		language plpgsql as $$ begin perform pg_sleep(%d); return new; end $$`, seconds)); err != nil {
 		t.Fatalf("create the stall: %v", err)
 	}
 	if _, err := store.Pool.Exec(ctx, `create trigger document_search_test_stall before `+event+` on `+table+` for each row
-		when (new.artifact_id = '`+document+`'::uuid) execute function document_search_test_stall()`); err != nil {
+		when (`+when+`) execute function document_search_test_stall()`); err != nil {
 		t.Fatalf("install the stall on %s: %v", table, err)
 	}
 	return func() {
@@ -122,32 +129,32 @@ func TestADocumentSearchBuildKilledMidPassOrMidSwapResumesToItsPlan(t *testing.T
 	buildAllOwedDocumentSearch(t, ctx, store)
 	cutDocumentSearchOver(t, ctx, store)
 	saveSpecVersion(t, ctx, store, key, wideSpec("Revised", 6000))
-	if build, err := store.BuildOwedDocumentSearch(ctx); err != nil || !build.Planned || build.Swapped {
+	if build, err := store.BuildOwedSearchChunks(ctx); err != nil || !build.Planned || build.Swapped {
 		t.Fatalf("the first unit of a 6,000-word version answered %+v, %v; want its plan alone", build, err)
 	}
 	var before int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from document_search_chunks where artifact_id = $1::uuid`, document).Scan(&before); err != nil {
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_chunks where kind = 'document' and id = $1`, document).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	unstall := stallDocumentSearch(t, ctx, store, "document_search_chunks", "insert", document, 6)
-	if build, err := store.BuildOwedDocumentSearch(ctx); err == nil {
+	unstall := stallDocumentSearch(t, ctx, store, "search_chunks", "insert", ownerIs(document), 6)
+	if build, err := store.BuildOwedSearchChunks(ctx); err == nil {
 		t.Fatalf("a chunk pass stalled past the transaction's 5 s answered %+v; want it ended by its transaction_timeout", build)
 	}
 	unstall()
 	var after int
-	if err := store.Pool.QueryRow(ctx, `select count(*) from document_search_chunks where artifact_id = $1::uuid`, document).Scan(&after); err != nil {
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_chunks where kind = 'document' and id = $1`, document).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before {
 		t.Fatalf("the killed pass left %d chunks where %d stood; want none of its buckets", after, before)
 	}
-	unstall = stallDocumentSearch(t, ctx, store, "document_search_state", "update", document, 6)
-	if _, err := store.Pool.Exec(ctx, `update document_search_owed set next_attempt_at = clock_timestamp()`); err != nil {
+	unstall = stallDocumentSearch(t, ctx, store, "search_chunk_state", "update", ownerIs(document), 6)
+	if _, err := store.Pool.Exec(ctx, `update search_chunk_owed set next_attempt_at = clock_timestamp()`); err != nil {
 		t.Fatal(err)
 	}
 	var swapErr error
 	for range 100 {
-		build, err := store.BuildOwedDocumentSearch(ctx)
+		build, err := store.BuildOwedSearchChunks(ctx)
 		if err != nil {
 			swapErr = err
 			break
@@ -202,7 +209,7 @@ func TestBeforeTheCutoverAVersionWritesDocumentSearchAndTheCutoverWaitsForAnEarl
 		t.Fatal("a version after the cutover wrote document_search; want its owed row alone")
 	}
 	var owed int
-	if err := store.Pool.QueryRow(ctx, `select number from document_search_owed where artifact_id = $1::uuid`, document).Scan(&owed); err != nil || owed != 3 {
+	if err := store.Pool.QueryRow(ctx, `select max(number) from search_chunk_owed where kind = 'document' and id = $1`, document).Scan(&owed); err != nil || owed != 3 {
 		t.Fatalf("the owed row after the cutover names %d (%v); want version 3", owed, err)
 	}
 }
@@ -218,11 +225,11 @@ func TestAClaimKeepsASecondBuildLoopFromTheDocumentTheFirstBuilds(t *testing.T) 
 	buildAllOwedDocumentSearch(t, ctx, store)
 	cutDocumentSearchOver(t, ctx, store)
 	saveSpecVersion(t, ctx, store, key, "The axolotl stays in the lake.")
-	unstall := stallDocumentSearch(t, ctx, store, "document_search_builds", "insert", document, 2)
+	unstall := stallDocumentSearch(t, ctx, store, "search_chunk_builds", "insert", ownerIs(document), 2)
 	defer unstall()
-	first := make(chan DocumentSearchBuild, 1)
+	first := make(chan SearchChunkBuild, 1)
 	go func() {
-		build, err := store.BuildOwedDocumentSearch(ctx)
+		build, err := store.BuildOwedSearchChunks(ctx)
 		if err != nil {
 			t.Errorf("the first loop's unit: %v", err)
 		}
@@ -231,10 +238,10 @@ func TestAClaimKeepsASecondBuildLoopFromTheDocumentTheFirstBuilds(t *testing.T) 
 	testwait.Until(t, "the first loop's unit inside its plan", func() (bool, bool) {
 		var planning bool
 		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where datname = current_database()
-			and wait_event = 'PgSleep' and query ilike '%document_search_builds%')`).Scan(&planning)
+			and wait_event = 'PgSleep' and query ilike '%search_chunk_builds%')`).Scan(&planning)
 		return planning, err == nil && planning
 	})
-	second, err := store.BuildOwedDocumentSearch(ctx)
+	second, err := store.BuildOwedSearchChunks(ctx)
 	if err != nil || second.Claimed {
 		t.Fatalf("a second loop beside the first's unit answered %+v, %v; want nothing claimed", second, err)
 	}
@@ -275,30 +282,30 @@ func TestEachDocumentSearchTransactionStaysUnderTheColdBound(t *testing.T) {
 		t.Fatalf("the fill batch packs %d documents; want a batch of several", len(small))
 	}
 	check(fmt.Sprintf("a fill batch of %d documents (%d stored bytes)", len(small), bytes),
-		statementBuffers(t, ctx, store, documentSearchFillWrite, small, DocumentSearchLexemeBudget))
+		statementBuffers(t, ctx, store, documentSearchFillWrite, small, SearchChunkLexemeBudget))
 	key := seedSpecIssue(t, ctx, store, 1, "Plan", "Plan.")
 	document := specDocument(t, ctx, store, key)
 	buildAllOwedDocumentSearch(t, ctx, store)
 	cutDocumentSearchOver(t, ctx, store)
 	check("the version insert of 15,000 words", statementBuffers(t, ctx, store, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1::uuid, 2, $2, '[]')`, document, wideSpec("Plan", 15000)))
-	check("the plan", statementBuffers(t, ctx, store, documentSearchPlan, document, DocumentSearchLexemeBudget))
+	check("the plan", statementBuffers(t, ctx, store, searchChunkPlan, "document", document, SearchChunkLexemeBudget))
 	for pass := 1; ; pass++ {
 		var remaining int
-		if err := store.Pool.QueryRow(ctx, `select remaining_buckets from document_search_builds b,
+		if err := store.Pool.QueryRow(ctx, `select remaining_buckets from search_chunk_builds b,
 			lateral (select count(*)::integer as remaining_buckets from generate_series(0, b.buckets - 1) g
-				where b.sizes[g + 1] > 0 and not exists (select from document_search_chunks c where c.artifact_id = b.artifact_id
-					and c.buckets = b.buckets and c.bucket = g and c.digest = b.digests[g + 1])) r
-			where b.artifact_id = $1::uuid`, document).Scan(&remaining); err != nil {
+				where b.sizes[g + 1] > 0 and not exists (select from search_chunks c where c.kind = b.kind and c.id = b.id
+					and c.project_key = b.project_key and c.buckets = b.buckets and c.bucket = g and c.digest = b.digests[g + 1])) r
+			where b.kind = 'document' and b.id = $1`, document).Scan(&remaining); err != nil {
 			t.Fatal(err)
 		}
 		if remaining == 0 {
 			break
 		}
 		check(fmt.Sprintf("chunk pass %d", pass), statementBuffers(t, ctx, store,
-			`select * from document_search_chunk_pass($1::uuid, $2::integer)`, document, DocumentSearchLexemeBudget))
+			`select * from search_chunk_pass('document', $1, $2::integer)`, document, SearchChunkLexemeBudget))
 	}
-	check("the swap", statementBuffers(t, ctx, store, `select * from document_search_swap($1::uuid)`, document))
+	check("the swap", statementBuffers(t, ctx, store, `select * from search_chunk_swap('document', $1)`, document))
 	if shape := documentSearchStateShape(t, ctx, store, document); shape != [5]bool{true, true, true, true, true} {
 		t.Fatalf("after the measured build the state is %v; want all true", shape)
 	}
@@ -339,7 +346,7 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	cursor := func() string {
 		t.Helper()
 		var c *string
-		if err := store.Pool.QueryRow(ctx, `select rebuild_cursor::text from document_search_cutover`).Scan(&c); err != nil {
+		if err := store.Pool.QueryRow(ctx, `select rebuild_cursor from search_chunk_cutover where family = 'document'`).Scan(&c); err != nil {
 			t.Fatal(err)
 		}
 		if c == nil {
@@ -351,10 +358,10 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	// the stalled step is a batch only once they have ended.
 	testwait.Until(t, "every transaction older than the rebuild's start to end", func() (bool, bool) {
 		var past bool
-		err := store.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > rebuild_xid from document_search_cutover`).Scan(&past)
+		err := store.Pool.QueryRow(ctx, `select pg_snapshot_xmin(pg_current_snapshot()) > rebuild_xid from search_chunk_cutover where family = 'document'`).Scan(&past)
 		return past, err == nil && past
 	})
-	unstall := stallDocumentSearch(t, ctx, store, "document_search_rebuild", "insert", documents[0], 6)
+	unstall := stallDocumentSearch(t, ctx, store, "document_search_rebuild", "insert", artifactIs(documents[0]), 6)
 	before := cursor()
 	if step, err := store.StepDocumentSearchRebuild(ctx); err == nil {
 		t.Fatalf("a rebuild batch stalled past 5 s answered %+v; want it ended", step)
@@ -371,7 +378,7 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	buildAllOwedDocumentSearch(t, ctx, store)
 	stepDocumentSearchRebuildUntil(t, ctx, store, "the fill's end", func(DocumentSearchRebuildStep) bool {
 		var filled bool
-		if err := store.Pool.QueryRow(ctx, `select rebuild_filled_at is not null from document_search_cutover`).Scan(&filled); err != nil {
+		if err := store.Pool.QueryRow(ctx, `select rebuild_filled_at is not null from search_chunk_cutover where family = 'document'`).Scan(&filled); err != nil {
 			t.Fatal(err)
 		}
 		return filled
@@ -415,8 +422,8 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	if _, err := reader.Exec(ctx, `select count(*) from document_search`); err != nil {
 		t.Fatal(err)
 	}
-	if step, err := store.StepDocumentSearchRebuild(ctx); !errors.Is(err, ErrDocumentSearchBusy) {
-		t.Fatalf("the swap beside a held reader answered %+v, %v; want ErrDocumentSearchBusy at its 1 ms lock_timeout", step, err)
+	if step, err := store.StepDocumentSearchRebuild(ctx); !errors.Is(err, ErrSearchChunksBusy) {
+		t.Fatalf("the swap beside a held reader answered %+v, %v; want ErrSearchChunksBusy at its 1 ms lock_timeout", step, err)
 	}
 	if err := reader.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -437,7 +444,94 @@ func TestTheDocumentSearchRebuildResumesKeepsEverySaveAndAHeldReaderRefusesItsSw
 	}
 	var cut, refused, retired bool
 	if err := store.Pool.QueryRow(ctx, `select cut_at is not null, cut_refused_at is not null, to_regclass('document_search_retired') is not null
-		from document_search_cutover`).Scan(&cut, &refused, &retired); err != nil || cut || !refused || retired {
+		from search_chunk_cutover where family = 'document'`).Scan(&cut, &refused, &retired); err != nil || cut || !refused || retired {
 		t.Fatalf("after the rebuild cut %t refused %t retired %t (%v); want the cutover cleared and refused, the old table dropped", cut, refused, retired, err)
+	}
+}
+
+// A save owes its document a row of its own: a transaction that holds the document's earlier owed
+// rows, as a swap holds the rows it deletes until it commits, keeps no save waiting, and the save's
+// row is there beside them.
+func TestASaveOwesItsDocumentWithoutWaitingForATransactionThatHoldsItsOwedRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	key := seedSpecIssue(t, ctx, store, 1, "Plan", "The zebrafish migrates north.")
+	document := specDocument(t, ctx, store, key)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	cutDocumentSearchOver(t, ctx, store)
+	saveSpecVersion(t, ctx, store, key, "The axolotl stays in the lake.")
+	hold, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	var held int
+	if err := hold.QueryRow(ctx, `select count(*) from (select seq from search_chunk_owed
+		where kind = 'document' and id = $1 for update) h`, document).Scan(&held); err != nil || held == 0 {
+		t.Fatalf("hold the document's owed rows: %d held (%v); want at least one", held, err)
+	}
+	save, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = save.Rollback(ctx) }()
+	if _, err := save.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err = save.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1::uuid, 3, 'The okapi hides in the forest.', '[]')`, document)
+	if waited := time.Since(started); err != nil || waited > time.Second {
+		t.Fatalf("a save beside held owed rows answered %v after %s; want it done at once", err, waited)
+	}
+	if err := save.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_chunk_owed where kind = 'document' and id = $1 and number = 3`,
+		document).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("the save left %d owed rows of version 3 (%v); want its own", rows, err)
+	}
+}
+
+// A build splits the vector its plan read: a pass after the version is rewritten in place stores
+// the plan's lexemes under the plan's digests, so when the rewrite is undone and the next build
+// plans the same digests again, the chunks it reuses hold the version's lexemes.
+func TestAChunkHoldsTheLexemesOfItsDigestThoughTheSourceChangedAfterThePlan(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	key := seedSpecIssue(t, ctx, store, 1, "Plan", "Plan.")
+	document := specDocument(t, ctx, store, key)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	cutDocumentSearchOver(t, ctx, store)
+	planned := wideSpec("Revised", 6000)
+	saveSpecVersion(t, ctx, store, key, planned)
+	if build, err := store.BuildOwedSearchChunks(ctx); err != nil || !build.Planned || build.Swapped {
+		t.Fatalf("the first unit of a 6,000-word version answered %+v, %v; want its plan alone", build, err)
+	}
+	var other strings.Builder
+	other.WriteString("Rewritten")
+	for i := range 6000 {
+		fmt.Fprintf(&other, " v%dx", i)
+	}
+	rewrite := func(markdown string) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, `update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 2`,
+			document, markdown); err != nil {
+			t.Fatalf("rewrite version 2: %v", err)
+		}
+	}
+	rewrite(other.String())
+	var written int
+	if err := store.Pool.QueryRow(ctx, `select written_buckets from search_chunk_pass('document', $1, $2::integer)`,
+		document, SearchChunkLexemeBudget).Scan(&written); err != nil || written == 0 {
+		t.Fatalf("a pass after the rewrite wrote %d buckets (%v); want some", written, err)
+	}
+	rewrite(planned)
+	buildAllOwedDocumentSearch(t, ctx, store)
+	if shape := documentSearchStateShape(t, ctx, store, document); shape != [5]bool{true, true, true, true, true} {
+		t.Fatalf("after the rewrite's undo the state is [latest plan no-orphan union nothing-left] = %v; want all true", shape)
 	}
 }

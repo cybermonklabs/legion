@@ -107,7 +107,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 			return read
 		}
 		readsState := func(at int) bool {
-			return slices.ContainsFunc(explaintest.Subtree(nodes, at), func(n int) bool { return nodes[n].Relation == "document_search_state" })
+			return slices.ContainsFunc(explaintest.Subtree(nodes, at), func(n int) bool { return nodes[n].Relation == "search_chunk_state" })
 		}
 		probe := func(relation, index string) (loops, perLoop float64) {
 			for _, node := range nodes {
@@ -126,8 +126,8 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 		}
 		var states float64
 		for at, node := range nodes {
-			if node.Relation == "document_search_state" || node.Relation == "document_search_chunks" ||
-				strings.HasPrefix(node.Index, "document_search_state") || strings.HasPrefix(node.Index, "document_search_chunks") {
+			if node.Relation == "search_chunk_state" || node.Relation == "search_chunks" ||
+				strings.HasPrefix(node.Index, "search_chunk_state") || strings.HasPrefix(node.Index, "search_chunks") {
 				states += own(at)
 			}
 		}
@@ -211,7 +211,7 @@ func TestAFullPastTimeDocumentSearchKeepsMainsCandidateJoinReads(t *testing.T) {
 	}
 	measure(0)
 	buildOwedDocumentSearch(t, database)
-	if _, err := database.Pool.Exec(ctx, `analyze document_search_state, document_search_chunks, document_search_owed`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze search_chunk_state, search_chunks, search_chunk_owed`); err != nil {
 		t.Fatal(err)
 	}
 	measure(1)

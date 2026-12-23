@@ -13,11 +13,11 @@ import (
 func buildOwedDocumentSearch(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `update document_search_owed set next_attempt_at = clock_timestamp()`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update search_chunk_owed set next_attempt_at = clock_timestamp()`); err != nil {
 		t.Fatalf("make every owed document due: %v", err)
 	}
 	for range 10000 {
-		build, err := database.BuildOwedDocumentSearch(ctx)
+		build, err := database.BuildOwedSearchChunks(ctx)
 		if err != nil {
 			t.Fatalf("build the owed document search: %v", err)
 		}
@@ -46,20 +46,20 @@ func TestNoReaderFindsAWordOfADocumentsBuildBeforeItsSwap(t *testing.T) {
 		fmt.Fprintf(&words, "w%dx ", i)
 	}
 	words.WriteString("The quetzal nests high.")
-	if _, err := database.Pool.Exec(ctx, `update document_search_cutover set cut_at = now()`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update search_chunk_cutover set cut_at = now() where family = 'document'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select $1::uuid, max(number) + 1, $2, '[]' from artifact_versions where artifact_id = $1::uuid`, document, words.String()); err != nil {
 		t.Fatalf("save a version of %s: %v", document, err)
 	}
-	if build, err := database.BuildOwedDocumentSearch(ctx); err != nil || !build.Planned || build.Swapped {
+	if build, err := database.BuildOwedSearchChunks(ctx); err != nil || !build.Planned || build.Swapped {
 		t.Fatalf("the first unit of a 3,000-word version answered %+v, %v; want its plan alone", build, err)
 	}
 	for range 100 {
 		var remaining int
-		if err := database.Pool.QueryRow(ctx, `select remaining_buckets from document_search_chunk_pass($1::uuid, $2::integer)`,
-			document, store.DocumentSearchLexemeBudget).Scan(&remaining); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select remaining_buckets from search_chunk_pass('document', $1, $2::integer)`,
+			document, store.SearchChunkLexemeBudget).Scan(&remaining); err != nil {
 			t.Fatal(err)
 		}
 		if remaining == 0 {
@@ -89,7 +89,7 @@ func TestNoReaderFindsAWordOfADocumentsBuildBeforeItsSwap(t *testing.T) {
 		}
 	}
 	read("every chunk written, before the swap", false)
-	if _, err := database.Pool.Exec(ctx, `select * from document_search_swap($1::uuid)`, document); err != nil {
+	if _, err := database.Pool.Exec(ctx, `select * from search_chunk_swap('document', $1)`, document); err != nil {
 		t.Fatalf("swap: %v", err)
 	}
 	read("after the swap", true)
@@ -105,7 +105,7 @@ func TestAConjunctionReadsOnlyTheStatesOfTheDocumentsHoldingEveryWord(t *testing
 	database := fixture.database
 	ctx := context.Background()
 	buildOwedDocumentSearch(t, database)
-	if _, err := database.Pool.Exec(ctx, `analyze document_search, document_search_state, document_search_chunks`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze document_search, search_chunk_state, search_chunks`); err != nil {
 		t.Fatal(err)
 	}
 	query := `'note' & 'zebra'`
@@ -121,7 +121,7 @@ func TestAConjunctionReadsOnlyTheStatesOfTheDocumentsHoldingEveryWord(t *testing
 	var states, versions float64
 	for _, node := range explaintest.Nodes(t, plan) {
 		switch node.Relation {
-		case "document_search_state":
+		case "search_chunk_state":
 			states += node.Loops
 		case "artifact_versions":
 			versions += node.Loops
@@ -130,7 +130,7 @@ func TestAConjunctionReadsOnlyTheStatesOfTheDocumentsHoldingEveryWord(t *testing
 	// The chunk arm reads the state of each document holding both words, and the legacy arm's
 	// reading rule the state of each document_search row holding both.
 	if states > float64(2*both) {
-		t.Fatalf("the read of %s read document_search_state %.0f times for %d document holding both words of %d holding either:\n%s", query, states, both, either, text)
+		t.Fatalf("the read of %s read search_chunk_state %.0f times for %d document holding both words of %d holding either:\n%s", query, states, both, either, text)
 	}
 	if versions > 0 {
 		t.Fatalf("the read of %s read artifact_versions %.0f times, where the chunks decide a conjunction of plain lexemes:\n%s", query, versions, text)
@@ -172,7 +172,7 @@ func TestTheTermPassCountsADocumentAtTheVersionItIsReadAt(t *testing.T) {
 	stepped("a save before the cutover")
 	buildOwedDocumentSearch(t, database)
 	stepped("the swap of the version document_search holds")
-	if _, err := database.Pool.Exec(ctx, `update document_search_cutover set cut_at = now()`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update search_chunk_cutover set cut_at = now() where family = 'document'`); err != nil {
 		t.Fatal(err)
 	}
 	save("The axolotl stays in the lake.")
@@ -184,7 +184,7 @@ func TestTheTermPassCountsADocumentAtTheVersionItIsReadAt(t *testing.T) {
 		fmt.Fprintf(&words, "w%dx ", i)
 	}
 	save(words.String())
-	if build, err := database.BuildOwedDocumentSearch(ctx); err != nil || !build.Planned || build.Swapped {
+	if build, err := database.BuildOwedSearchChunks(ctx); err != nil || !build.Planned || build.Swapped {
 		t.Fatalf("the first unit of a 3,000-word version answered %+v, %v; want its plan alone", build, err)
 	}
 	save("The okapi hides in the forest.")

@@ -98,7 +98,7 @@ func decisionStepRig(t *testing.T) *docsWriterRig {
 //
 // A version's insert takes the document's fence row and, through the insert's triggers, the
 // document's search row and the search build it owes, its question-map revisions, its re-index
-// mark and its version count (document_search, document_search_owed, question_document_revisions,
+// mark and its version count (document_search, search_chunk_owed, question_document_revisions,
 // question_version_revisions, refs_grammar_owed and artifact_version_counts, whose row the
 // statement trigger artifact_versions_version_count_insert stores or adds to); the decisions
 // document's version event takes the issue's row, which its append locks and moves the last_seq
@@ -136,7 +136,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			name: name, order: docsFenceStep, hold: fenceRow(document), at: "with head as (select ",
 			takes: []docsTableLock{
 				{"document_block_versions", docsRowExclusiveMode},
-				{"document_search", docsRowExclusiveMode}, {"document_search_owed", docsRowExclusiveMode},
+				{"document_search", docsRowExclusiveMode}, {"search_chunk_owed", docsRowExclusiveMode},
 				{"refs_grammar_owed", docsRowExclusiveMode},
 				{"artifact_version_counts", docsRowExclusiveMode},
 				// Every lock of a revision row is a bump's `for update skip locked`, which takes only

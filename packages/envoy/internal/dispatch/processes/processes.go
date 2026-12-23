@@ -36,10 +36,10 @@
 // 20261221032447), which the issue spec pass reads before it sets the cutover
 // (EarlierIssueSpecSearch); server_process_batched_flush records whether it answers a document room
 // flush that names several rooms (migration 20261221060000), which a hold of several documents
-// reads before it asks for that flush (EarlierBatchedFlush); server_process_document_search_chunks
-// records whether it reads a document's keyword vector through its complete chunk state
-// (DocumentSearchChunks, migration 20261221070000), which the document search pass reads before it
-// sets the cutover (EarlierDocumentSearchChunks).
+// reads before it asks for that flush (EarlierBatchedFlush); server_process_search_chunks records
+// whether it reads a document's keyword vector through its complete chunk state (SearchChunks,
+// migration 20261221070000), which the document search pass reads before it sets the cutover
+// (EarlierSearchChunks).
 package processes
 
 import (
@@ -362,28 +362,27 @@ func EarlierBatchedFlush(ctx context.Context, db store.Queryer) (bool, error) {
 	return earlier, nil
 }
 
-// DocumentSearchChunks is how this build reads a document's keyword vector, which admit registers
-// in server_process_document_search_chunks (migration 20261221070000): 1, a build that reads a
-// document from its complete chunk state where that state is at least its document_search row's
-// version. A process with no registration row, or a row at 0, reads document_search alone, which no
-// version insert writes once the cutover is set, so the cutover is not set while such a process is
-// in the fleet (EarlierDocumentSearchChunks).
-const DocumentSearchChunks = 1
+// SearchChunks is how this build reads an owner's keyword vector, which admit registers in
+// server_process_search_chunks (migration 20261221070000): 1, a build that reads a document from its
+// complete chunk state where that state is at least its document_search row's version. A process
+// with no registration row, or a row at 0, reads document_search alone, which no version insert
+// writes once the cutover is set, so the cutover is not set while such a process is in the fleet
+// (EarlierSearchChunks).
+const SearchChunks = 1
 
-// selectEarlierDocumentSearchChunks is the owner lock's fleet read of an earlier build
-// (selectEarlierKeywordSpecVectors' form) over server_process_document_search_chunks.
-const selectEarlierDocumentSearchChunks = `
+// selectEarlierSearchChunks is the owner lock's fleet read of an earlier build
+// (selectEarlierKeywordSpecVectors' form) over server_process_search_chunks.
+const selectEarlierSearchChunks = `
 	select exists (
 		select from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)
-			and coalesce((select c.document_search_chunks from server_process_document_search_chunks c where c.instance = server_processes.instance), 0) = 0)`
+			and coalesce((select c.search_chunks from server_process_search_chunks c where c.instance = server_processes.instance), 0) = 0)`
 
-// EarlierDocumentSearchChunks reports whether a process whose document search registration reads 0
-// (no row, or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's
-// now(), so until that row is deregistered or pruned (PruneAge), as EarlierIssueSpecSearch counts
-// one.
-func EarlierDocumentSearchChunks(ctx context.Context, db store.Queryer) (bool, error) {
-	return earlierInFleet(ctx, db, selectEarlierDocumentSearchChunks,
+// EarlierSearchChunks reports whether a process whose search chunk registration reads 0 (no row, or
+// a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(), so until
+// that row is deregistered or pruned (PruneAge), as EarlierIssueSpecSearch counts one.
+func EarlierSearchChunks(ctx context.Context, db store.Queryer) (bool, error) {
+	return earlierInFleet(ctx, db, selectEarlierSearchChunks,
 		"read whether a Dispatch process of a build that reads document_search alone is in the fleet")
 }
 
@@ -657,7 +656,7 @@ func tryRegister(ctx context.Context, pool *store.Pool, id string, instance Inst
 // row, it writes the process's feature rows in server_process_rank_lock_order,
 // server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document,
 // server_process_issue_spec_search, server_process_batched_flush,
-// server_process_document_search_chunks and, for a print-enabled Instance,
+// server_process_search_chunks and, for a print-enabled Instance,
 // server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
 // with no keyword, issue spec or document search row reads as 0; one with no excerpt row reads refs
 // alone; one with no batched flush row is asked one flush per document room; one with no barrier
@@ -710,7 +709,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			select instance from registered
 			on conflict (instance) do nothing
 		), documents as (
-			insert into server_process_document_search_chunks (instance, document_search_chunks)
+			insert into server_process_search_chunks (instance, search_chunks)
 			select instance, $15::integer from registered
 			on conflict (instance) do nothing
 		)
@@ -720,7 +719,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder,
-		IssueSpecSearch, DocumentSearchChunks); err != nil {
+		IssueSpecSearch, SearchChunks); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -941,7 +940,7 @@ const deregisterStatement = `
 	), specs as (
 		delete from server_process_issue_spec_search s using removed where s.instance = removed.instance
 	), documents as (
-		delete from server_process_document_search_chunks c using removed where c.instance = removed.instance
+		delete from server_process_search_chunks c using removed where c.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	), flushes as (
@@ -988,7 +987,7 @@ const pruneStatement = `
 	), specs as (
 		delete from server_process_issue_spec_search s using pruned where s.instance = pruned.instance
 	), documents as (
-		delete from server_process_document_search_chunks c using pruned where c.instance = pruned.instance
+		delete from server_process_search_chunks c using pruned where c.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), flushes as (

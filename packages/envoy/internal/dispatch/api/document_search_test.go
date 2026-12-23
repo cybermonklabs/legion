@@ -29,7 +29,7 @@ const documentSearchIndex = "document_search_vector"
 
 // documentSearchChunkIndex is the GIN index migration 20261221070000 builds over the chunks of each
 // document's lexemes, where a document read from its complete state takes its candidates.
-const documentSearchChunkIndex = "document_search_chunks_lexemes"
+const documentSearchChunkIndex = "search_chunks_document_lexemes"
 
 const (
 	// documentSearchWord is in the latest version of two of the project's documents, and in its
@@ -356,10 +356,10 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	fixture := newDocumentSearchFixture(t)
 	buildOwedDocumentSearch(t, fixture.database)
 	for _, statement := range []string{
-		`update document_search_state set number = -number
-			where artifact_id in (select artifact_id from document_search_state order by artifact_id
-				limit (select count(*) / 2 from document_search_state))`,
-		`analyze document_search, document_search_state, document_search_chunks`,
+		`update search_chunk_state set number = -number
+			where kind = 'document' and id in (select id from search_chunk_state where kind = 'document' order by id
+				limit (select count(*) / 2 from search_chunk_state where kind = 'document'))`,
+		`analyze document_search, search_chunk_state, search_chunks`,
 	} {
 		if _, err := fixture.database.Pool.Exec(context.Background(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -415,8 +415,8 @@ func TestDocumentSearchPlanTracksVersionSubplans(t *testing.T) {
 		{"version scan inside subplan", `{"Node Type":"Seq Scan","Relation Name":"search_items","Plans":[{"Parent Relationship":"SubPlan","Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 		{"version scan", `{"Node Type":"Seq Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}`, 1},
 		{"version join", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 1},
-		{"version join over chunk candidates", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Outer","Node Type":"Bitmap Index Scan","Index Name":"document_search_chunks_lexemes","Index Cond":"lexemes @@ q"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
-		{"version scan beside a state's", `{"Node Type":"Nested Loop","Plans":[{"Parent Relationship":"Outer","Node Type":"Index Scan","Relation Name":"document_search_state"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 0},
+		{"version join over chunk candidates", `{"Node Type":"Nested Loop","Join Filter":"v.search @@ q","Plans":[{"Parent Relationship":"Outer","Node Type":"Bitmap Index Scan","Index Name":"search_chunks_document_lexemes","Index Cond":"lexemes @@ q"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions"}]}`, 0},
+		{"version scan beside a state's", `{"Node Type":"Nested Loop","Plans":[{"Parent Relationship":"Outer","Node Type":"Index Scan","Relation Name":"search_chunk_state"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 0},
 		{"version scan beside an artifact's", `{"Node Type":"Nested Loop","Plans":[{"Parent Relationship":"Outer","Node Type":"Index Scan","Relation Name":"artifacts"},{"Parent Relationship":"Inner","Node Type":"Index Scan","Relation Name":"artifact_versions","Filter":"search @@ q"}]}`, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -464,7 +464,7 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testin
 		requireMatchingAnswersMains(t, fixture)
 	})
 	for {
-		build, err := fixture.database.BuildOwedDocumentSearch(ctx)
+		build, err := fixture.database.BuildOwedSearchChunks(ctx)
 		if err != nil {
 			t.Fatalf("build the owed document search: %v", err)
 		}
@@ -472,18 +472,18 @@ func TestEveryDocumentArmAnswersWhatMainsStatementDoesInEachChunkState(t *testin
 			break
 		}
 	}
-	exec("put half the states behind their document_search rows", `update document_search_state set number = -number
-		where artifact_id in (select artifact_id from document_search_state order by artifact_id
-			limit (select count(*) / 2 from document_search_state))`)
+	exec("put half the states behind their document_search rows", `update search_chunk_state set number = -number
+		where kind = 'document' and id in (select id from search_chunk_state where kind = 'document' order by id
+			limit (select count(*) / 2 from search_chunk_state where kind = 'document'))`)
 	t.Run("half the documents read from a state", func(t *testing.T) {
 		requireDocumentArmsAnswerMains(t, fixture)
 		requireMatchingAnswersMains(t, fixture)
 	})
-	exec("put every state back at its version", `update document_search_state set number = -number where number < 0`)
-	exec("set the cutover", `update document_search_cutover set cut_at = now()`)
+	exec("put every state back at its version", `update search_chunk_state set number = -number where kind = 'document' and number < 0`)
+	exec("set the cutover", `update search_chunk_cutover set cut_at = now() where family = 'document'`)
 	var legacy int
 	if err := fixture.database.Pool.QueryRow(ctx, `select count(*) from document_search d
-		where not exists (select from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)`).Scan(&legacy); err != nil || legacy != 0 {
+		where not exists (select from search_chunk_state s where s.kind = 'document' and s.artifact_id = d.artifact_id and s.number >= d.number)`).Scan(&legacy); err != nil || legacy != 0 {
 		t.Fatalf("%d documents are still read from document_search (%v); want every one from its state", legacy, err)
 	}
 	t.Run("every document read from its state", func(t *testing.T) {
@@ -605,7 +605,7 @@ type documentSearchPlanNode struct {
 // than against the node's own. A document read from its complete state is tested on its version's
 // vector over the candidates the chunk GIN gave, or over every state for a query whose querytree is
 // T, as the legacy GIN reads every row for it: the version is read beside, or below, a read of
-// document_search_state or of the chunk GIN. The page's lateral still reads artifact_versions for
+// search_chunk_state or of the chunk GIN. The page's lateral still reads artifact_versions for
 // the snippet's markdown, and tests no tsquery there, so the assertion is about the match and not
 // about the table. The meaning arms read no artifact_versions at all
 // (TestEverySearchStatementReadsEachGrowingTableThroughAnIndex).
@@ -616,7 +616,7 @@ func artifactVersionsTestingATSQuery(t *testing.T, planJSON json.RawMessage) []s
 		t.Fatalf("decode the plan tree: %v", err)
 	}
 	stateKeyed := func(node documentSearchPlanNode) bool {
-		return readsIndex(node, documentSearchChunkIndex) || readsRelation(node, "document_search_state")
+		return readsIndex(node, documentSearchChunkIndex) || readsRelation(node, "search_chunk_state")
 	}
 	var matched []string
 	var walk func(node documentSearchPlanNode, keyed bool)

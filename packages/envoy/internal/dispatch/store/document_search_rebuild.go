@@ -24,9 +24,9 @@ type DocumentSearchRebuildStep struct {
 // documentSearchRebuildRow locks the cutover row without waiting and reads where the rebuild stands.
 const documentSearchRebuildRow = `
 	select cut_at is not null, cut_refused_at is not null, rebuild_started_at is not null,
-		coalesce(pg_snapshot_xmin(pg_current_snapshot()) > rebuild_xid, false), rebuild_cursor::text,
+		coalesce(pg_snapshot_xmin(pg_current_snapshot()) > rebuild_xid, false), rebuild_cursor,
 		rebuild_filled_at is not null
-	from document_search_cutover for no key update nowait`
+	from search_chunk_cutover where family = 'document' for no key update nowait`
 
 // documentSearchRebuildCatalog reads, once the cutover row is held, whether the rebuilt table's two
 // indexes are built and valid (null where none stands), and whether a swap left the old table to
@@ -40,8 +40,9 @@ const documentSearchRebuildCatalog = `
 // rebuild: from its commit the version trigger writes each version into document_search_rebuild
 // too. rebuild_xid is the transaction it runs in, which the rebuild's batches wait past.
 const documentSearchRebuildStart = `
-	update document_search_cutover set cut_refused_at = coalesce(cut_refused_at, now()), rebuild_started_at = now(),
-		rebuild_xid = pg_current_xact_id(), rebuild_cursor = null, rebuild_filled_at = null`
+	update search_chunk_cutover set cut_refused_at = coalesce(cut_refused_at, now()), rebuild_started_at = now(),
+		rebuild_xid = pg_current_xact_id(), rebuild_cursor = null, rebuild_filled_at = null
+	where family = 'document'`
 
 // documentSearchRebuildTable is document_search's shape with no index but its key, so a row the
 // rebuild writes pays its heap and TOAST pages alone.
@@ -76,14 +77,14 @@ const documentSearchRebuildWrite = `
 	on conflict (artifact_id) do update set number = excluded.number, created_at = excluded.created_at, search = excluded.search
 		where excluded.number >= document_search_rebuild.number`
 
-// documentSearchRebuildCatchUp reads each owed document whose rebuilt row is behind its owed
-// version, with the stored bytes of that version's vector: a version whose insert read the
-// cutover row before the rebuild began.
+// documentSearchRebuildCatchUp reads each owed document whose rebuilt row is behind the highest
+// version it is owed, with the stored bytes of that version's vector: a version whose insert read
+// the cutover row before the rebuild began.
 const documentSearchRebuildCatchUp = `
-	select o.artifact_id::text, pg_column_size(v.search)::bigint
-	from document_search_owed o
-	join artifact_versions v on v.artifact_id = o.artifact_id and v.number = o.number
-	left join document_search_rebuild r on r.artifact_id = o.artifact_id
+	select v.artifact_id::text, pg_column_size(v.search)::bigint
+	from (select id, max(number) as number from search_chunk_owed where kind = 'document' group by id) o
+	join artifact_versions v on v.artifact_id = o.id::uuid and v.number = o.number
+	left join document_search_rebuild r on r.artifact_id = v.artifact_id
 	where r.number is null or r.number < o.number`
 
 // documentSearchRebuildDependents reads what names document_search by its oid, which the swap makes
@@ -115,8 +116,9 @@ var documentSearchRebuildRenames = []string{
 // documentSearchRebuildEnd clears the cutover and ends the rebuild: from its commit the version
 // trigger writes document_search again. The cutover stays refused.
 const documentSearchRebuildEnd = `
-	update document_search_cutover set cut_at = null, rebuild_started_at = null, rebuild_xid = null,
-		rebuild_cursor = null, rebuild_filled_at = null`
+	update search_chunk_cutover set cut_at = null, rebuild_started_at = null, rebuild_xid = null,
+		rebuild_cursor = null, rebuild_filled_at = null
+	where family = 'document'`
 
 // documentSearchRebuildIndexLock is the session lock one rebuild holds while it builds the rebuilt
 // table's indexes, so a second run drops no index the first is building.
@@ -139,7 +141,7 @@ const documentSearchRebuildIndexLock = `hashtextextended('document_search_rebuil
 // document for its search table row, and clears the cutover. The last step drops the old table.
 // Each transaction is bounded as the passes' are (1 ms lock_timeout, 5 s transaction_timeout), so a
 // rebuild that dies leaves its committed steps and resumes where they end, and the swap, which takes
-// document_search's lock whole, never waits for a reader: a held lock answers ErrDocumentSearchBusy,
+// document_search's lock whole, never waits for a reader: a held lock answers ErrSearchChunksBusy,
 // for the caller to try again.
 func (s *Store) StepDocumentSearchRebuild(ctx context.Context) (DocumentSearchRebuildStep, error) {
 	var step DocumentSearchRebuildStep
@@ -168,7 +170,7 @@ func (s *Store) StepDocumentSearchRebuild(ctx context.Context) (DocumentSearchRe
 			if refused {
 				return nil
 			}
-			_, err := tx.Exec(ctx, `update document_search_cutover set cut_refused_at = now()`)
+			_, err := tx.Exec(ctx, `update search_chunk_cutover set cut_refused_at = now() where family = 'document'`)
 			return err
 		case !started:
 			step.Started = true
@@ -199,7 +201,7 @@ func (s *Store) StepDocumentSearchRebuild(ctx context.Context) (DocumentSearchRe
 		step.Indexed = err == nil
 	}
 	if IsLockNotAvailable(err) {
-		return DocumentSearchRebuildStep{}, fmt.Errorf("%w: %w", ErrDocumentSearchBusy, err)
+		return DocumentSearchRebuildStep{}, fmt.Errorf("%w: %w", ErrSearchChunksBusy, err)
 	}
 	if err != nil {
 		return DocumentSearchRebuildStep{}, fmt.Errorf("step the document search rebuild: %w", err)
@@ -221,7 +223,7 @@ func documentSearchRebuildBatch(ctx context.Context, tx pgx.Tx, cursor *string) 
 		return 0, err
 	}
 	if len(ids) == 0 {
-		_, err := tx.Exec(ctx, `update document_search_cutover set rebuild_filled_at = now()`)
+		_, err := tx.Exec(ctx, `update search_chunk_cutover set rebuild_filled_at = now() where family = 'document'`)
 		return 0, err
 	}
 	ids = ids[:issueSpecSearchBudgetPrefix(costs, documentSearchFillBytes)]
@@ -229,7 +231,7 @@ func documentSearchRebuildBatch(ctx context.Context, tx pgx.Tx, cursor *string) 
 	if err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec(ctx, `update document_search_cutover set rebuild_cursor = $1::uuid`, ids[len(ids)-1])
+	_, err = tx.Exec(ctx, `update search_chunk_cutover set rebuild_cursor = $1 where family = 'document'`, ids[len(ids)-1])
 	return int(tag.RowsAffected()), err
 }
 
@@ -305,7 +307,7 @@ func documentSearchRebuildSwap(ctx context.Context, tx pgx.Tx) (bool, error) {
 	}
 	for _, statement := range []string{
 		`update search_term_totals set snapshot = null where snapshot is not null`,
-		`insert into search_items_queue (kind, item_id) select 'document', artifact_id::text from document_search_owed`,
+		`insert into search_items_queue (kind, item_id) select distinct 'document', id from search_chunk_owed where kind = 'document'`,
 		documentSearchRebuildEnd,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
@@ -319,7 +321,7 @@ func documentSearchRebuildSwap(ctx context.Context, tx pgx.Tx) (bool, error) {
 // (fastupdate off) and its created_at index as document_search_created_at, without blocking a write
 // of the table, first dropping an invalid one a build that died left, under a session lock that
 // keeps a second rebuild from dropping an index this one builds. Another rebuild holding the lock
-// answers ErrDocumentSearchBusy. The builds and the drops run under withoutTransactionWatch, as the
+// answers ErrSearchChunksBusy. The builds and the drops run under withoutTransactionWatch, as the
 // search index build's do: a concurrent index build is outside the transactions the log covers, runs
 // as long as the table takes to read, and bounds each of its lock waits instead, here at
 // pgmigrate.IndexBuildLockTimeout. The setting stays with the session, so the connection is closed
@@ -335,7 +337,7 @@ func (s *Store) indexDocumentSearchRebuild(ctx context.Context, invalidVector, i
 		return err
 	}
 	if !locked {
-		return ErrDocumentSearchBusy
+		return ErrSearchChunksBusy
 	}
 	defer func() {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock(`+documentSearchRebuildIndexLock+`)`)

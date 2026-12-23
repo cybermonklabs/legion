@@ -42,16 +42,16 @@ kinds as (select * from (
          false, ((select sum(w.idf) from term_weights w where v.search @@ w.tq) + 0.001 * ts_rank_cd(v.search, q.tsq, 32))
     from (select s.artifact_id, s.number, s.created_at, sv.search
     from (select h.artifact_id, h.n, array_agg(h.i) as i, array_agg(h.buckets) as buckets, array_agg(h.bucket) as bucket, array_agg(h.digest) as digest
-       from (select c.artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
-               from document_search_words((select q.tsq from q)) w
+       from (select c.id::uuid as artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
+               from search_chunk_words((select q.tsq from q)) w
                cross join lateral unnest(w.words) with ordinality x(word, i)
-               join document_search_chunks c on c.lexemes @@ x.word
+               join search_chunks c on c.kind = 'document' and c.lexemes @@ x.word
               where w.exact) h
       group by h.artifact_id, h.n
      having count(distinct h.i) = h.n) k
     cross join lateral (
-      select s.artifact_id, s.number, s.created_at from document_search_state s
-       where s.artifact_id = k.artifact_id
+      select s.artifact_id, s.number, s.created_at from search_chunk_state s
+       where s.kind = 'document' and s.artifact_id = k.artifact_id
          and (select count(distinct y.i) from unnest(k.i, k.buckets, k.bucket, k.digest) y(i, buckets, bucket, digest)
                where y.buckets = s.buckets and y.digest = s.digests[y.bucket + 1]) = k.n
          and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
@@ -60,16 +60,16 @@ kinds as (select * from (
   union all
   select s.artifact_id, s.number, s.created_at, sv.search
     from (select h.artifact_id, h.n, array_agg(h.i) as i, array_agg(h.buckets) as buckets, array_agg(h.bucket) as bucket, array_agg(h.digest) as digest
-       from (select c.artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
-               from document_search_words((select q.tsq from q)) w
+       from (select c.id::uuid as artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
+               from search_chunk_words((select q.tsq from q)) w
                cross join lateral unnest(w.words) with ordinality x(word, i)
-               join document_search_chunks c on c.lexemes @@ x.word
+               join search_chunks c on c.kind = 'document' and c.lexemes @@ x.word
               where not w.exact) h
       group by h.artifact_id, h.n
      having count(distinct h.i) = h.n) k
     cross join lateral (
-      select s.artifact_id, s.number, s.created_at from document_search_state s
-       where s.artifact_id = k.artifact_id
+      select s.artifact_id, s.number, s.created_at from search_chunk_state s
+       where s.kind = 'document' and s.artifact_id = k.artifact_id
          and (select count(distinct y.i) from unnest(k.i, k.buckets, k.bucket, k.digest) y(i, buckets, bucket, digest)
                where y.buckets = s.buckets and y.digest = s.digests[y.bucket + 1]) = k.n
          and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
@@ -78,15 +78,15 @@ kinds as (select * from (
    where sv.search @@ (select q.tsq from q)
   union all
   select s.artifact_id, s.number, s.created_at, sv.search
-    from document_search_state s
+    from search_chunk_state s
     join artifact_versions sv on sv.artifact_id = s.artifact_id and sv.number = s.number
-   where (select w.words is null from document_search_words((select q.tsq from q)) w)
+   where s.kind = 'document' and (select w.words is null from search_chunk_words((select q.tsq from q)) w)
      and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
      and sv.search @@ (select q.tsq from q)
   union all
   select d.artifact_id, d.number, d.created_at, d.search from document_search d
  where d.search @@ (select q.tsq from q)
-   and not exists (select 1 from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)) v
+   and not exists (select 1 from search_chunk_state s where s.kind = 'document' and s.artifact_id = d.artifact_id and s.number >= d.number)) v
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q

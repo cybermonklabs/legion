@@ -64,7 +64,7 @@ export async function forgetKilledProcess(
     ), flushes as (
       delete from server_process_batched_flush f using removed where f.instance = removed.instance
     ), documents as (
-      delete from server_process_document_search_chunks c using removed where c.instance = removed.instance
+      delete from server_process_search_chunks c using removed where c.instance = removed.instance
     )
     delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
   await restoreProcesses();

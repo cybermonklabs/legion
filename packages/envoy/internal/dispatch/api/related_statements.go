@@ -344,14 +344,14 @@ func relatedCoordination(depth, exclude string, posts bool, bound *relatedTieBou
   select ` + documentSearchLegacyRead + ` as read
 ),
 doc_chunk_hits as materialized (
-  select c.artifact_id, c.buckets, c.bucket, c.digest, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
-    from term_weights w join document_search_chunks c on c.lexemes @@ w.tq
+  select c.id::uuid as artifact_id, c.buckets, c.bucket, c.digest, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
+    from term_weights w join search_chunks c on c.kind = 'document' and c.lexemes @@ w.tq
 ),
 doc_legacy_hits as materialized (
   select d.artifact_id, d.number, d.created_at, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
     from term_weights w join document_search d on d.search @@ w.tq
    where (select l.read from doc_legacy l)
-     and not exists (select 1 from document_search_state s where s.artifact_id = d.artifact_id and s.number >= d.number)
+     and not exists (select 1 from search_chunk_state s where s.kind = 'document' and s.artifact_id = d.artifact_id and s.number >= d.number)
 ),
 doc_project as materialized (
   select a.id, a.issue_key, a.slug, a.name, a.project_key, a.session_id
@@ -365,8 +365,8 @@ doc_hits_proj as materialized (
 ),
 doc_state as materialized (
   select s.artifact_id, s.number, s.created_at, s.buckets, s.digests
-    from document_search_state s
-   where s.artifact_id in (select h.artifact_id from doc_hits_proj h)
+    from search_chunk_state s
+   where s.kind = 'document' and s.artifact_id in (select h.artifact_id from doc_hits_proj h)
 ),
 doc_coord as materialized (
   select h.artifact_id, 'state'::text as src, s.number, s.created_at, sum(h.idf order by h.ord) as coord, bool_or(h.in_q) as in_q
