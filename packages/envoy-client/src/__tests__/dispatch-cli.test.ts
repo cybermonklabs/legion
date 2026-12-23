@@ -1788,36 +1788,6 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  test.each([
-    ["an escaped copy of the same command", "true && true", "true &amp;&amp; true", 0],
-    ["escaped redirection signs", "echo <in >out", "echo &lt;in &gt;out", 0],
-    ["another spelling of a literal reference", "echo &#38;amp;", "echo &amp;amp;", 0],
-    ["named references in the same command", "echo &copy; &example;", "echo © &amp;example;", 0],
-    ["a different command", "true && true", "true &amp;&amp; false", 2],
-    ["one fewer layer of escaping", "echo &amp;amp;", "echo &amp;", 2],
-  ])("inline upload with %s", async (_, givenRun, storedRun, exit) => {
-    const document = (command: string) =>
-      `# Checks\n\n:::check{#c-run surface="cli" run="${command}" when="before_merge" negative_control="Run false."}\nThe check.\n:::\n`;
-    const given = document(givenRun);
-    const stored = document(storedRun);
-    roundTrip = () => Response.json({ markdown: stored });
-
-    const result = await run(UPLOAD, omp, given);
-    const uploads = requests.filter(
-      (request) => request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
-    );
-
-    expect(result.code, result.stdout).toBe(exit);
-    if (exit === 0) {
-      expect(result.stdout).toContain(" as version 1");
-      expect(result.stdout).not.toContain("in the order Dispatch stores");
-      expect(uploads).toMatchObject([{ body: { content: given } }]);
-    } else {
-      expect(result.stdout).toContain(`which Dispatch stores as run="${storedRun}"`);
-      expect(uploads).toEqual([]);
-    }
-  });
-
   test("an upload's dry run refuses a text past the document limit in UTF-8 bytes as the call does, sending nothing", async () => {
     expect(PAST_DOCUMENT_LIMIT.length).toBeLessThan(MARKDOWN_DOCUMENT_MAX_BYTES);
     expect(Buffer.byteLength(PAST_DOCUMENT_LIMIT, "utf8")).toBeGreaterThan(
@@ -2412,6 +2382,113 @@ describe("the dispatch CLI", () => {
         )
         .map((request) => request.body)
     ).toEqual([expect.objectContaining({ content: stored })]);
+  });
+
+  describe("inline upload attribute spelling", () => {
+    const surface = 'surface="cli"';
+    const tail = 'when="before_merge" negative_control="Run false."';
+    const check = (attributes: string, id = "c") =>
+      `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
+    const uploadPath = "/api/v1/issues/DSP-1/artifacts";
+
+    test.each([
+      ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
+      ["escaped redirection signs", "echo <in >out", "echo &lt;in &gt;out"],
+      ["another spelling of a literal reference", "echo &#38;amp;", "echo &amp;amp;"],
+      ["named references in the same command", "echo &copy; &example;", "echo © &amp;example;"],
+      [
+        "names that only start like references",
+        "echo &acy1; &pm1; &kjcyb",
+        "echo &amp;acy1; &amp;pm1; &amp;kjcyb",
+      ],
+      ["references Go does not decode", "echo &nLt; &nGt;", "echo &amp;nLt; &amp;nGt;"],
+    ])("accepts %s", async (_, givenRun, storedRun) => {
+      const given = check(`${surface} run="${givenRun}" ${tail}`);
+      const stored = check(`${surface} run="${storedRun}" ${tail}`);
+      roundTrip = () => Response.json({ markdown: stored });
+
+      const dry = await run([...UPLOAD, "--dry-run"], omp, given);
+      expect(dry.code, dry.stdout).toBe(0);
+      expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(given) }]);
+      requests.length = 0;
+
+      const result = await run(UPLOAD, omp, given);
+      expect(result.code, result.stdout).toBe(0);
+      expect(
+        requests.filter((request) => request.method === "POST" && request.path === uploadPath)
+      ).toMatchObject([{ body: { content: given } }]);
+    });
+
+    test("uploads the whole stored text when one block is reordered and another is escaped", async () => {
+      const given = `${check(`${tail} ${surface}`, "order")}\n${check(`${surface} run="true && true" ${tail}`, "escape")}`;
+      const stored = `${check(`${surface} ${tail}`, "order")}\n${check(`${surface} run="true &amp;&amp; true" ${tail}`, "escape")}`;
+      roundTrip = () => Response.json({ markdown: stored });
+
+      const dry = await run([...UPLOAD, "--dry-run"], omp, given);
+      expect(dry.code, dry.stdout).toBe(0);
+      expect(requests).toEqual([{ method: "POST", path: ROUND_TRIP, body: markdownBody(given) }]);
+      requests.length = 0;
+
+      const result = await run(UPLOAD, omp, given);
+      expect(result.code, result.stdout).toBe(0);
+      expect(result.stdout).toContain(
+        "This upload put the attributes of check block order (line 1) in the order Dispatch stores: id, surface, when, negative_control."
+      );
+      expect(
+        requests.filter((request) => request.method === "POST" && request.path === uploadPath)
+      ).toMatchObject([{ body: { content: stored } }]);
+    });
+
+    test.each([
+      [
+        "a different command",
+        `${surface} run="true && true" ${tail}`,
+        `${surface} run="true &amp;&amp; false" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="true &amp;&amp; false"',
+      ],
+      [
+        "one fewer layer of escaping",
+        `${surface} run="echo &amp;amp;" ${tail}`,
+        `${surface} run="echo &amp;" ${tail}`,
+        'line 1 holds the attribute run="echo &amp;amp;", which Dispatch stores as run="echo &amp;"',
+      ],
+      [
+        "a change in letter case",
+        `${surface} run="true && true" ${tail}`,
+        `${surface} run="True &amp;&amp; true" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="True &amp;&amp; true"',
+      ],
+      [
+        "a reordered block with a changed command",
+        `${surface} ${tail} run="true && true"`,
+        `${surface} run="true &amp;&amp; false" ${tail}`,
+        'line 1 holds the attribute run="true && true", which Dispatch stores as run="true &amp;&amp; false"',
+      ],
+      [
+        "a space change beside an escaped value",
+        `${surface} run="a&&b"  ${tail}`,
+        `${surface} run="a&amp;&amp;b" ${tail}`,
+        'line 1, with its attribute values written as Dispatch stores them, reads the space "  " at character 45',
+      ],
+      [
+        "a space change beside reordered and escaped attributes",
+        `run="a&&b" ${surface}  ${tail}`,
+        `${surface} run="a&amp;&amp;b" ${tail}`,
+        'line 1, with its attributes written and ordered as Dispatch stores them, reads the space "  " at character 45',
+      ],
+    ])("refuses %s", async (_, givenAttributes, storedAttributes, difference) => {
+      const given = check(givenAttributes);
+      roundTrip = () => Response.json({ markdown: check(storedAttributes) });
+
+      const result = await run(UPLOAD, omp, given);
+      expect(result.code, result.stdout).toBe(2);
+      expect(result.stdout).toContain(
+        `Dispatch stores this text under another spelling: ${difference}`
+      );
+      expect(requests.filter((request) => request.method === "POST")).toEqual([
+        { method: "POST", path: ROUND_TRIP, body: markdownBody(given) },
+      ]);
+    });
   });
 
   test("an upload's dry run against a Dispatch with no round-trip route passes within its bound, saying the call uploads unchecked", async () => {

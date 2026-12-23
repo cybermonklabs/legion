@@ -1,7 +1,7 @@
 import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
 import {
   type DirectiveAttribute,
-  decodeDirectiveAttribute,
+  sameAttributeValue,
   type TypedOpener,
   typedFenceBrace,
   typedOpenerAt,
@@ -22,17 +22,6 @@ function headedOpener(line: string): HeadedOpener | undefined {
   return undefined;
 }
 
-function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveAttribute): boolean {
-  if (given.text === stored.text) return true;
-  const keyEnd = given.name.length;
-  return (
-    given.text.startsWith('="', keyEnd) &&
-    stored.text.startsWith('="', keyEnd) &&
-    decodeDirectiveAttribute(given.text.slice(keyEnd + 2, -1)) ===
-      decodeDirectiveAttribute(stored.text.slice(keyEnd + 2, -1))
-  );
-}
-
 function attributesByName(
   attributes: readonly DirectiveAttribute[]
 ): ReadonlyMap<string, DirectiveAttribute> | undefined {
@@ -44,6 +33,7 @@ function attributesByName(
 interface AlignedOpener {
   readonly line: string;
   readonly reordered: boolean;
+  readonly respelled: boolean;
 }
 
 function inStoredOrder(
@@ -61,14 +51,25 @@ function inStoredOrder(
   }
   let line = `${given.head}${given.gaps[0] ?? ""}`;
   let reordered = false;
+  let respelled = false;
   for (const [index, attribute] of stored.attributes.entries()) {
     const source = written.get(attribute.name);
     if (source === undefined) return undefined;
     reordered ||= source !== given.attributes[index];
     const text = sameAttributeValue(source, attribute) ? attribute.text : source.text;
+    respelled ||= text !== source.text;
     line += `${text}${given.gaps[index + 1] ?? ""}`;
   }
-  return { line: `${line}}`, reordered };
+  return { line: `${line}}`, reordered, respelled };
+}
+
+function acceptedOpener(
+  given: HeadedOpener | undefined,
+  held: string,
+  stored: HeadedOpener | undefined
+): AlignedOpener | undefined {
+  const aligned = inStoredOrder(given, stored);
+  return aligned?.line === held ? aligned : undefined;
 }
 
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
@@ -87,8 +88,8 @@ function attributeOrderNotices(given: string, stored: string): string[] | undefi
     if (wrote === held) continue;
     const opener = headedOpener(held);
     if (wrote === undefined || opener === undefined) return undefined;
-    const aligned = inStoredOrder(headedOpener(wrote), opener);
-    if (aligned?.line !== held) return undefined;
+    const aligned = acceptedOpener(headedOpener(wrote), held, opener);
+    if (aligned === undefined) return undefined;
     if (aligned.reordered) lines.push(reorderedBlockLine(index + 1, opener));
   }
   return lines;
@@ -195,18 +196,25 @@ function lineDifference(
   wrote: string,
   given: HeadedOpener | undefined,
   held: string,
-  stored: HeadedOpener | undefined,
-  aligned: AlignedOpener | undefined
+  stored: HeadedOpener | undefined
 ): string {
   if (given === undefined || stored === undefined) {
     return `line ${line} ${wordDifference(lineWords(wrote, undefined), lineWords(held, undefined))}`;
   }
   const attribute = attributeDifference(line, given, stored);
   if (attribute !== undefined) return attribute;
+  const aligned = inStoredOrder(given, stored);
   const source = aligned?.line ?? wrote;
   const words = lineWords(source, source === wrote ? given : headedOpener(source));
-  const order = aligned?.reordered ? ", with its attributes put in the order Dispatch stores," : "";
-  return `line ${line}${order} ${wordDifference(words, lineWords(held, stored))}`;
+  let position = "";
+  if (aligned?.respelled) {
+    position = aligned.reordered
+      ? ", with its attributes written and ordered as Dispatch stores them,"
+      : ", with its attribute values written as Dispatch stores them,";
+  } else if (aligned?.reordered) {
+    position = ", with its attributes put in the order Dispatch stores,";
+  }
+  return `line ${line}${position} ${wordDifference(words, lineWords(held, stored))}`;
 }
 
 function firstStoredDifference(given: string, stored: string): string {
@@ -225,9 +233,8 @@ function firstStoredDifference(given: string, stored: string): string {
     if (wrote !== undefined && held !== undefined) {
       const givenOpener = headedOpener(wrote);
       const storedOpener = headedOpener(held);
-      const aligned = inStoredOrder(givenOpener, storedOpener);
-      if (aligned?.line === held) continue;
-      return lineDifference(line + 1, wrote, givenOpener, held, storedOpener, aligned);
+      if (acceptedOpener(givenOpener, held, storedOpener) !== undefined) continue;
+      return lineDifference(line + 1, wrote, givenOpener, held, storedOpener);
     }
   }
   return "the stored text differs from the text given";
@@ -274,5 +281,5 @@ export function storedUpload(
   const reordered = attributeOrderNotices(given, stored);
   return reordered === undefined
     ? { refusal: storedTextProblem(given, stored, name) }
-    : { sent: reordered.length === 0 ? given : stored, reordered };
+    : { sent: stored, reordered };
 }

@@ -1,9 +1,19 @@
 import { directiveNameChar, runOf, TYPED_BLOCK_ID_SHORTCUT_EXCLUDED } from "@legion/contracts";
-import { decodeHTML } from "entities";
+import { decodeHTML, replaceCodePoint } from "entities/decode";
 
 export interface DirectiveAttribute {
   readonly name: string;
   readonly text: string;
+  readonly quoted?: string;
+}
+
+export function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveAttribute): boolean {
+  return (
+    given.text === stored.text ||
+    (given.quoted !== undefined &&
+      stored.quoted !== undefined &&
+      decodeDirectiveAttribute(given.quoted) === decodeDirectiveAttribute(stored.quoted))
+  );
 }
 
 interface DirectiveAttributes {
@@ -58,6 +68,7 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
     const start = offset;
     const sigil = value.charAt(start);
     let name: string;
+    let quoted: string | undefined;
     if (sigil === "#") {
       offset = start + 1;
       while (
@@ -83,7 +94,8 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
         const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
         if (close === -1 || close === offset + 2 || hasId) return undefined;
         hasId = true;
-        id = decodeDirectiveAttribute(value.slice(offset + 2, close));
+        quoted = value.slice(offset + 2, close);
+        id = decodeDirectiveAttribute(quoted);
         offset = close + 1;
       } else {
         if (name === BLOCK_ID_ATTRIBUTE || named.has(name)) return undefined;
@@ -91,21 +103,19 @@ function directiveAttributes(value: string): DirectiveAttributes | undefined {
         if (offset < value.length && value.charAt(offset) !== " ") {
           const close = value.startsWith('="', offset) ? value.indexOf('"', offset + 2) : -1;
           if (close === -1) return undefined;
+          quoted = value.slice(offset + 2, close);
           offset = close + 1;
         }
       }
     }
     if (offset < value.length && !attributeSpace(value.charAt(offset))) return undefined;
-    attributes.push({ name, text: value.slice(start, offset) });
+    const text = value.slice(start, offset);
+    attributes.push(quoted === undefined ? { name, text } : { name, text, quoted });
   }
   return { attributes, gaps, id };
 }
 
-const WINDOWS_1252 =
-  "\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f" +
-  "\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178";
-
-export function decodeDirectiveAttribute(raw: string): string {
+function decodeDirectiveAttribute(raw: string): string {
   let amp = raw.indexOf("&");
   if (amp === -1) return raw;
   let decoded = "";
@@ -114,7 +124,8 @@ export function decodeDirectiveAttribute(raw: string): string {
     decoded += raw.slice(at, amp);
     let i = 1;
     if (raw.charAt(amp + 1) === "#") {
-      // Go's html.UnescapeString accumulates a numeric reference in a signed 32-bit rune.
+      // Go wraps the accumulator at 32 bits and leaves one-digit decimal references without a
+      // semicolon as text. The library follows the HTML standard instead.
       const hex = raw.charAt(amp + 2) === "x" || raw.charAt(amp + 2) === "X";
       let x = 0;
       i = hex ? 3 : 2;
@@ -131,17 +142,16 @@ export function decodeDirectiveAttribute(raw: string): string {
       if (raw.length - amp <= 3 || i <= 3) {
         decoded += "&";
         i = 1;
-      } else if (x >= 0x80 && x <= 0x9f) {
-        decoded += WINDOWS_1252.charAt(x - 0x80);
-      } else if (x <= 0 || (x >= 0xd800 && x <= 0xdfff) || x > 0x10ffff) {
-        decoded += "\ufffd";
       } else {
-        decoded += String.fromCodePoint(x);
+        decoded += String.fromCodePoint(x < 0 ? 0xfffd : replaceCodePoint(x));
       }
     } else {
       while (/^[A-Za-z0-9]$/.test(raw.charAt(amp + i))) i++;
       if (raw.charAt(amp + i) === ";") i++;
-      decoded += i === 1 ? "&" : decodeHTML(raw.slice(amp, amp + i));
+      const reference = raw.slice(amp, amp + i);
+      // Go leaves nLt and nGt as text:
+      // https://github.com/golang/go/blob/go1.27.3/src/html/entity.go
+      decoded += reference === "&nLt;" || reference === "&nGt;" ? reference : decodeHTML(reference);
     }
     at = amp + i;
   }

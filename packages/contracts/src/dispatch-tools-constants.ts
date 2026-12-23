@@ -72,7 +72,12 @@ export function artifactKindConflictRule(held: string, upload: string): string {
 }
 
 export const ARTIFACT_ATTRIBUTE_SPELLING_RULE =
-  'The upload accepts a typed block if only the order or escaping of its attributes differs and their values stay the same. In a check block, run="true && true" and run="true &amp;&amp; true" give run the same value. If the order differs, the upload uses Dispatch\'s order and lists the block.';
+  "If Dispatch would store a different attribute value, the upload refuses the text. " +
+  "Differences in a typed block's attribute order or escaping do not cause a refusal if the values stay the same. " +
+  'In a check block, run="true && true" and run="true &amp;&amp; true" give run the same value. ' +
+  "For text the upload accepts, if no block's attribute order differs, the upload sends the text as written. " +
+  "If any block's attribute order differs, the upload sends the whole text as Dispatch stores it. " +
+  "The output names each block whose attribute order changed.";
 
 export const ARTIFACT_STORED_TEXT_RULE = `content and content-file hold text Dispatch stores as Markdown, and a text the store would write under another spelling is refused. ${ARTIFACT_ATTRIBUTE_SPELLING_RULE} A refusal names the first difference: a changed line by the attribute or the word that differs, a word of more than 200 characters by a window from its first character that differs, and a line the store adds or drops by a quote cut at 200 characters, each cut named. The refusal prints the text Dispatch stores: send that text. A name without the extension .md or .markdown has a second way out, which keeps the text as it was written: send it as a file with ${PATH_KEEPS_BYTES}.`;
 
