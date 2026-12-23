@@ -293,8 +293,9 @@ export type RenderedMarkdownOptions = {
   transformReferences?: TransformReferenceAnchors;
   /** Called after each paint lands, with whether it was for the latest committed render. */
   onRendered?: (current: boolean) => void;
-  /** Called when a paint that keeps the element's nodes (`buildInSlices`) throws, which leaves
-   *  the body its own text or the paint before it and calls no `onRendered`. */
+  /** Called when a paint that keeps the element's nodes (`buildInSlices`) throws and no newer
+   *  answer waits to paint after it. The body keeps its own text or what was painted before,
+   *  unless the throw came in the paint's last step, after its `onRendered`. */
   onPaintFailed?: () => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
@@ -1045,7 +1046,8 @@ export function useRenderedMarkdown(
                 showSource();
               }
             } finally {
-              onPaintFailedRef.current?.();
+              // A newer answer waiting behind this paint paints next, and it reports itself.
+              if (!retained.runner.busy) onPaintFailedRef.current?.();
             }
           }
         }

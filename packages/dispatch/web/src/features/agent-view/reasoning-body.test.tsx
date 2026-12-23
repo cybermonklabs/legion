@@ -9,6 +9,7 @@ import {
 } from "@assistant-ui/react";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
+
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
@@ -258,15 +259,65 @@ test("a held part whose formatted paint fails lets go of the reader's line", asy
     const insert = spyOn(body, "insertBefore").mockImplementationOnce(() => {
       throw failure;
     });
-    const append = spyOn(body, "appendChild").mockImplementationOnce(() => {
-      throw failure;
-    });
     try {
       await expect(clock.land("answer 1", worker.answer(1))).rejects.toBe(failure);
     } finally {
       insert.mockRestore();
-      append.mockRestore();
     }
+    await act(async () => {});
+    expect(events).toEqual(["hold", "release"]);
+  } finally {
+    clock.restore();
+    view.unmount();
+  }
+});
+
+test("a held part whose sliced first paint fails while a newer answer waits keeps the reader's line until that answer's paint lands", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear } = nearCards();
+  const events: string[] = [];
+  const holdLine = () => {
+    events.push("hold");
+    return () => events.push("release");
+  };
+  // The held part's first text is a list longer than one batch of nodes, so it paints across
+  // tasks; its next frame is the newest part's text, whose parse the cache answers at once.
+  const heldAs = (text: string): ThreadMessageLike[] => [
+    { content: [{ text, type: "reasoning" }], id: "held", role: "assistant" },
+    ...MESSAGES.slice(1),
+  ];
+  const view = render(
+    <Thread
+      cards={cards}
+      holdLine={holdLine}
+      messages={heldAs(`Held.\n${"- a step of the reasoning\n".repeat(400)}`)}
+    />
+  );
+  const clock = stepPageTasks();
+  const failure = new Error("The sliced paint failed");
+  try {
+    await clock.land("the newest part's request", worker.waitForRequests(1));
+    act(() => comeNear("held"));
+    await clock.land("answer 0", worker.answer(0));
+    await clock.land("the held part's request", worker.waitForRequests(2));
+    const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
+    if (body === null) throw new Error("the held part shows no text of its own");
+    await clock.land("answer 1", worker.answer(1));
+    expect(clock.pending()).toBeGreaterThan(0);
+
+    view.rerender(<Thread cards={cards} holdLine={holdLine} messages={heldAs(long("Newest."))} />);
+    const insert = spyOn(body, "insertBefore").mockImplementationOnce(() => {
+      throw failure;
+    });
+    try {
+      expect(clock.stepUntilError()).toBe(failure);
+    } finally {
+      insert.mockRestore();
+    }
+    await act(async () => {});
+    expect(events).toEqual(["hold"]);
+
+    clock.stepUntil(() => body.textContent?.startsWith("Newest.") === true);
     await act(async () => {});
     expect(events).toEqual(["hold", "release"]);
   } finally {

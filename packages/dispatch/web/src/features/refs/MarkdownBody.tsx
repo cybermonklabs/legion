@@ -331,8 +331,9 @@ type MarkdownBodyProps = {
    *  watcher there would only churn. */
   namesScrollers?: boolean;
   onRendered?: () => void;
-  /** Called when a paint of a body that keeps its painted nodes (`preservePaintedNodes`) fails,
-   *  which calls no `onRendered` (`useRenderedMarkdown`). */
+  /** Called when a paint that keeps the body's painted blocks throws and no newer answer waits
+   *  after it (`useRenderedMarkdown`'s `onPaintFailed`): a body with `preservePaintedNodes`, or
+   *  one first drawn while reads it links were held (`retainBlocks`). */
   onPaintFailed?: () => void;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;

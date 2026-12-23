@@ -153,8 +153,9 @@ function holdsTheReader(element: Element): boolean {
  * landing puts many held parts on screen at once, and their bodies grow or shrink as they format,
  * so the reader's place across that has one keeper: the part takes a hold on the reader's line as
  * its turn comes near (`useCardNear`'s `comingNear`), before the body replaces the text, and lets
- * go at the body's first formatted paint, as it is held again, or as it leaves the page, a fold
- * included (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where
+ * go at the body's first formatted paint, at a paint that fails with no newer one waiting
+ * (`onPaintFailed`), as it is held again, or as it leaves the page, a fold included
+ * (`ReadersLine`). The follow hook keeps what is under the middle of the viewport where
  * it stood meanwhile, and a body that formats under the hold keeps no place of its own
  * (`keepsPlace`).
  */
