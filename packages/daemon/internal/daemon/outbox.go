@@ -1930,8 +1930,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 	case dispatch.Refused:
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-			// This key belongs to the row. A prior build could post a different body when an
-			// artifact upload failed; retrying that row under a new key would post twice.
 			return nil
 		}
 	}

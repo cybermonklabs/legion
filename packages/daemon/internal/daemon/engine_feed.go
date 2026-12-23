@@ -124,8 +124,6 @@ func (w *workflowRuntime) loadEngineSnapshot(ctx context.Context, minimum int64)
 }
 
 func (w *workflowRuntime) wantSnapshotSessions(ctx context.Context, snapshot engineevent.EngineSnapshot) error {
-	// A covered request may never be delivered again. Wanting it again is safe when
-	// an earlier delivery already persisted the attempt.
 	for _, request := range snapshot.SessionRequests {
 		if err := w.wantA2Session(ctx, request); err != nil {
 			return err

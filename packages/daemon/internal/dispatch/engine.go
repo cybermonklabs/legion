@@ -30,7 +30,6 @@ func (c *HTTPClient) Snapshot(ctx context.Context, project string) (engineevent.
 	if snapshot.Watermark < 0 {
 		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch engine snapshot for %s has no valid watermark", project)
 	}
-	// Missing sections must not be mistaken for an authoritative empty project.
 	if snapshot.Issues == nil || snapshot.Obligations == nil || snapshot.Rank.OrderedKeys == nil ||
 		snapshot.SessionRequests == nil || snapshot.Plans == nil || snapshot.ArchitectAuthority == nil {
 		return engineevent.EngineSnapshot{}, fmt.Errorf("Dispatch engine snapshot for %s is missing a required section", project)

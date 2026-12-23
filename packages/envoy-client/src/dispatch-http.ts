@@ -1560,8 +1560,6 @@ export class DispatchClient {
     );
   }
 
-  /** A merged source head of this issue's exact branch, not its merge commit. A missing
-   * response or two different matches do not prove the branch has no merge. */
   async issueMergedHead(issue: string, branch: string): Promise<string | undefined> {
     const key = await this.#resolveIssue(issue);
     const answer = await this.#read<Pick<IssueReadV2, "key" | "resolved_repo" | "pull_request_heads">>(

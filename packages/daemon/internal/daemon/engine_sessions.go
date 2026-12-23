@@ -65,8 +65,6 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 			return supervise.ErrStartLeft
 		}
 		if issue.Mode == "a1" {
-			// A1 still gets its prompt and checkout from the legacy step. Its start
-			// carries the authority's current run, not the step's historical key.
 			start = runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a1",
 				RunEpoch: issue.RunEpoch, ModeEpoch: issue.ModeEpoch, Architect: c.Role == claim.RoleArchitect}
 			return nil
@@ -307,8 +305,6 @@ func (w *workflowRuntime) awaitEngineRequest(ctx context.Context, id string) (en
 		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("engine request %s was not queued", id)
 	}
 	if request.State == "owed" {
-		// Before boot starts the background lanes, a start may still need its answer. Use the
-		// same leased runner as those lanes so a concurrent wake cannot send a second write.
 		row := record.OutboxRow{ID: request.OutboxID, Issue: request.Issue, Kind: record.OutboxKindEngineRequest}
 		if err := w.outbox.runRow(ctx, row); err != nil {
 			return engineevent.EngineHTTPAnswer{}, err

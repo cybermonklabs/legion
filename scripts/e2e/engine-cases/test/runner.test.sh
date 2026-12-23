@@ -40,8 +40,6 @@ for name in a2-mode-probe backlog-return feed-burst v-engine-replay v-engine-req
   fi
 done
 
-# A valid control must survive the subreaper re-exec. Leave the database unset so
-# the runner reaches its first prerequisite without starting services.
 status=0
 output=$(env -u LEGION_E2E_SUBREAPER -u LEGION_TEST_PG_DSN bash "$runner" \
   v-engine-replay --control skip-snapshot-after-gap 2>&1) || status=$?

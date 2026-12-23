@@ -16,7 +16,6 @@ func ArchitectAuthorityRequestID(attemptID string) string {
 }
 
 func QueueArchitectAuthority(ctx context.Context, tx pgx.Tx, queue engineRequestQueue, attempt SessionAttempt, revision int64, at time.Time) (int64, error) {
-	// Lock the issue first, as a stop does. Each attempt is assigned its own number once.
 	var seen int64
 	if err := tx.QueryRow(ctx, `select architect_authority_epoch from engine_issues
 		where issue_key = $1 and run_epoch = $2 and mode_epoch = $3 and mode = 'a2'

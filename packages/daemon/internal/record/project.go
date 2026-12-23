@@ -947,6 +947,10 @@ func QueuedRoot(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) b
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
+	if issue.Status == "todo" && issue.OwnState == IssueAdmitted && issue.MembersOwed &&
+		issue.ReadmittedGeneration != 0 && issue.ReadmittedGeneration == issue.Generation && issue.CarriesRun() {
+		return false
+	}
 	gateSaysRan := gate.EverOpened() && !(issue.MembersOwed && (!lifecycle.OpenUnderWorkflow() || OnNextChange(issue)))
 	return issue.HandedOverFrom == "" && (issue.CarriesRun() || gateSaysRan)
 }

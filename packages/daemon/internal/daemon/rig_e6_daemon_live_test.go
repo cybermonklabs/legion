@@ -136,11 +136,30 @@ func (f *e6DaemonFeed) await(key, status string, watermark int64) {
 	})
 }
 
+func createE6CompanionIssue(t *testing.T, base string) string {
+	t.Helper()
+	code, body := dispatchAnswerAs(t, base, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "LEGION", "title": "Other E6 proof issue"}, asPerson)
+	if code != http.StatusCreated {
+		t.Fatalf("create E6 companion issue: HTTP %d: %s", code, body)
+	}
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil || issue.Key == "" {
+		t.Fatalf("read E6 companion issue: %s: %v", body, err)
+	}
+	return issue.Key
+}
+
 func e6DaemonReplay(t *testing.T) {
 	r := startEngineContract(t)
 	d := r.startDispatch()
 	key := createScratchDispatchIssue(t, d.base)
-	other := createScratchDispatchIssue(t, d.base)
+	other := createE6CompanionIssue(t, d.base)
+	if other == key {
+		t.Fatal("the replay fixture needs two distinct issues")
+	}
 	tap := r.startTap(true)
 	move := func(key, status string) {
 		t.Helper()
@@ -220,7 +239,11 @@ func e6DaemonReplay(t *testing.T) {
 func e6DaemonFeedBurst(t *testing.T) {
 	r := startEngineContract(t)
 	d := r.startDispatch()
-	busy, other := createScratchDispatchIssue(t, d.base), createScratchDispatchIssue(t, d.base)
+	busy := createScratchDispatchIssue(t, d.base)
+	other := createE6CompanionIssue(t, d.base)
+	if other == busy {
+		t.Fatal("the burst fixture needs two distinct issues")
+	}
 	f := newE6DaemonFeed(t, r)
 	initial, err := f.w.loadEngineSnapshot(t.Context(), 0)
 	if err != nil {
@@ -331,7 +354,6 @@ func e6DaemonRequestAnswer(t *testing.T) {
 		t.Fatalf("lost authority answer left request %s in %q: %v", id, state, err)
 	}
 	now = now.Add(time.Minute)
-	// A new sender sees only the saved request and its next retry.
 	f.w.outbox = &outbox{pool: f.w.pool, records: record.NewStore(), dispatch: f.client,
 		dispatchProject: "LEGION", log: f.w.log, now: f.w.now}
 	start, err := f.w.prepareEngineLaunch(ctx, c)

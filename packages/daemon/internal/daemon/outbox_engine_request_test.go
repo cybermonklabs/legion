@@ -88,7 +88,6 @@ func TestEngineRequestOutboxRetriesTheSameCommittedRequest(t *testing.T) {
 					t.Fatalf("silence did not keep the request owed: %+v, %t, %v", got, ok, err)
 				}
 			}
-			// Rebuild the runner from its database, with no memory of the first delivery.
 			now = now.Add(time.Minute)
 			restarted := &outbox{pool: runner.pool, records: record.NewStore(), dispatch: client, dispatchProject: "TEST",
 				now: func() time.Time { return now }, log: quietLogger()}

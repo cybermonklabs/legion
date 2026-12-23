@@ -120,7 +120,6 @@ func e6DaemonRunEpoch(t *testing.T) {
 	stop()
 	moveE6Issue(t, d.base, key, "backlog")
 	moveE6Issue(t, d.base, key, "todo")
-	// Control for an instrument that could report a process dead without seeing the old launch.
 	if !pane.running() || !alive(pane.pid) {
 		t.Fatalf("UNKNOWN: the old launch %d did not survive the disconnected interval", pane.pid)
 	}
@@ -135,7 +134,6 @@ func e6DaemonRunEpoch(t *testing.T) {
 			t.Fatal("UNKNOWN: the late-receipt control requires a driver built with enginefault")
 		}
 	}
-	// Delay draining the stop long enough for the old live process to try its receipt.
 	if err := f.w.recordEngineReceipt(ctx, old); !errors.Is(err, claim.SameAgentRefusal) {
 		t.Fatalf("FAIL: the late receipt of %s at epoch %d was not refused: %v", old.Token, first.RunEpoch, err)
 	}

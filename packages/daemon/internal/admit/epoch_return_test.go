@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -14,7 +15,7 @@ import (
 func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
+	admission := newAdmissionWithGate(t, 2, config.DesignGateOff, nil)
 	const root = "LEGION-714"
 	ctx := t.Context()
 	projection := func(status string, epoch, revision int64) {
@@ -45,8 +46,6 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 		apply(t, pool, admission, "epoch-"+status, intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets",
 			Seq: seq, Type: "issue.updated", Status: status, Title: root, Rank: "A", HandedOver: true}, admission.engine)
 	}
-	// The legacy issue consumer can see both status changes before the engine projection
-	// sees the stop. The todo delivery must not commit a new run under the old epoch.
 	move("backlog", 2)
 	todo := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "todo", Title: root, Rank: "A", HandedOver: true}
@@ -74,5 +73,15 @@ func TestA1BacklogReturnKeepsEachRunningCursorInTheNewEpoch(t *testing.T) {
 			state != want.state || position != want.position || epoch != 2 {
 			t.Errorf("returned task %s: %s at step %d epoch %d, error %v; want %s at %d in epoch 2", want.task, state, position, epoch, err, want.state, want.position)
 		}
+	}
+	spPass(t, pool, admission)
+	var starts []string
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(payload->>'planTask' order by payload->>'planTask'), '{}') from outbox
+		where issue=$1 and kind='supervise' and payload->>'op'='start' and payload ? 'planTask'
+		and coalesce(payload->>'task','') <> '' and run_epoch=2`, root).Scan(&starts); err != nil {
+		t.Fatal(err)
+	}
+	if len(starts) != 2 || starts[0] != "a" || starts[1] != "b" {
+		t.Fatalf("the return queued %v; want one start for each open task a and b in run epoch 2", starts)
 	}
 }
