@@ -236,6 +236,27 @@ def live_proofs():
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
         )
+    tool_harness_test(
+        name = "pane_environment_tmux_test",
+        src = "e2e/pane-environment-tmux.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        data = [
+            _LEGION,
+            _NATS_SERVER,
+            "daemon-contract.sh",
+            "//packages/contracts:daemon_api_fixtures",
+            "//packages/pi-envoy:package.json",
+            "//packages/pi-legion:package.json",
+            "//scripts/e2e/lib:reads_pane_rig",
+        ],
+        env = {
+            "LEGION_E2E_LEGION_BINARY": _runfile(_LEGION),
+            "LEGION_E2E_NATS_BIN": _runfile(_NATS_SERVER),
+        },
+        services = ["postgres"],
+        tools = ["jq", "postgresql", "tmux"],
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

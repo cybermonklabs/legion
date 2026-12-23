@@ -339,8 +339,10 @@ pane_rig_teardown() {
 # input of the caller's that the run refuses, it refuses here (exit 2).
 pane_rig_prerequisites() {
   local tool pg_host
+  local tools=(python3 jq tmux psql curl)
+  [ -n "$pane_rig_legion" ] || tools+=(go)
   begin prerequisites
-  for tool in go python3 jq tmux psql curl; do
+  for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || fail "$tool is not on PATH"
   done
   [ -n "${LEGION_E2E_PG_DSN:+set}" ] ||
@@ -351,7 +353,8 @@ pane_rig_prerequisites() {
   require_loopback_env pg_host LEGION_E2E_PG_DSN "this run creates and drops a database there" ||
     refuse "$pg_host"
   tmux_bin=$(command -v tmux)
-  note "go $(go version | awk '{print $3}'), $("$tmux_bin" -V) at $tmux_bin, store LEGION_E2E_PG_DSN on $pg_host (set; not printed)"
+  [ -n "$pane_rig_legion" ] || note "go $(go version | awk '{print $3}')"
+  note "$("$tmux_bin" -V) at $tmux_bin, store LEGION_E2E_PG_DSN on $pg_host (set; not printed)"
   pass
 }
 
@@ -371,7 +374,9 @@ pane_rig_build() {
     go -C "$root/packages/daemon" build -o "$legion" ./cmd/legion ||
       fail "packages/daemon/cmd/legion did not build"
   fi
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" | sed 's/^/   /'
+  if [ -z "${TEST_SRCDIR:-}" ]; then
+    bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$legion" | sed 's/^/   /'
+  fi
   pass
 }
 
@@ -383,7 +388,9 @@ pane_rig_services() {
   begin services
   # The box's own nats-server where there is one, as this pod and the worker image carry; else the
   # one built at packages/envoy's pin.
-  if [ -x /usr/local/bin/nats-server ]; then
+  if [ -n "${LEGION_E2E_NATS_BIN:-}" ]; then
+    nats_bin=$LEGION_E2E_NATS_BIN
+  elif [ -x /usr/local/bin/nats-server ]; then
     nats_bin=/usr/local/bin/nats-server
     note "nats-server $("$nats_bin" --version) at $nats_bin"
   else

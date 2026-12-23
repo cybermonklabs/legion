@@ -43,6 +43,12 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/pane-rig.sh
 . "$root/scripts/e2e/lib/pane-rig.sh"
 
+if [ -n "${TEST_SRCDIR:-}" ]; then
+  pane_rig_legion=$TEST_SRCDIR/${LEGION_E2E_LEGION_BINARY:?}
+  export LEGION_E2E_NATS_BIN=$TEST_SRCDIR/${LEGION_E2E_NATS_BIN:?}
+  export LEGION_E2E_PG_DSN=${LEGION_TEST_PG_DSN:?}
+fi
+
 # The tree this proof opens its one pane for. The run's database is its own, so the key is fixed.
 tree=PANE-1
 
