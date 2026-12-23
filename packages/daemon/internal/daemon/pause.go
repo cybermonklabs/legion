@@ -40,8 +40,6 @@ import (
 //   - the boot's read of the flag before any claim is restored, and its pass over the claims a
 //     restart finds live while paused (supervision.start, decision 18 and R5);
 //   - the outbox's `pause_stop` executor (outbox.pauseStop, decision 4);
-//   - the flag that stops the Kubernetes runtime's repository cache sweep during a project pause
-//     (pauseFlag, sandbox.Options.Paused).
 
 // pauseStopWait is how long a `pause_stop` row waits before it asks its claim again while the
 // claim holds the stop for its turn or its launch (ErrSuspendHeld), or a launch whose outcome is
