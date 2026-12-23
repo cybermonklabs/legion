@@ -52,7 +52,7 @@ packages/envoy/loadtest/stack.sh stop
 
 The step script builds the binaries, starts the stack, and seeds it if needed.
 Each step restores the database template, starts NATS with a fresh store, and restarts the listener and Dispatch before sending load.
-When the step's build carries `envoy-dispatch migrate` (its build record's `migrate_step`), the stack runs it on the restored database first, stops on its failure, then starts Dispatch with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz` before `/healthz`; an older build migrates at boot and is waited for on `/healthz` alone (`stack.sh --help`).
+The stack runs a build's `envoy-dispatch migrate` first, then waits for `/readyz`; an older build migrates at boot (`stack.sh --help`).
 For the standard grid, run the series instead. It builds once, resets between steps, and writes a report across the steps.
 
 ```bash
@@ -442,11 +442,11 @@ The deploy lines appear when the mix holds a deploy write, and the hub lines for
 A missing or unread file of a declared part makes its lines unmeasured. `summary.json` names `probe`, `github_fake`, `merges` and `effects` from run flags; `-step-parts` declares `pod_restarts`, `pg_statements`, `hub_store`, `pr_subscribers`, `layout`, `rollout`, `background`, `phase`, `webhooks` and `stand_ins`.
 An entry the replay sent under 0.95 of its offer (`summary.json`'s `unmeasured_entries`) leaves every line over its route unmeasured: its family and kind's, its route's, the results or deploy lines it belongs to, and `errors.all.5xx_rate`.
 Without `-floors tenfold` the load lines are reported and not gated.
-`loadgen judge` exits 0 when every gated line passes, 1 naming each that fails, 2 naming each unmeasured where none fails, 3 for an input it could not read or write and 4 for a flag it refused.
+`loadgen judge -h` gives its exit codes.
 `GET /api/v1/projects/{key}/artifacts` is gated only with its family; its p95, p99 and largest answer are reported.
 The judge's other lines are reported: the count, p50 and 5xx count of each family and kind and of each route of more than 1,000 requests a day, each pool's acquire p99, live delivery's p50 and the deliveries whose commit stamp did not come within 60 s, the outbox's oldest unsent age, the database's lock waits, disk operations and top statements, the replay's counts for each mix entry, and each family's p95 beside its request lines' p95.
 `loadgen judge` writes no `open_docs.*` line; `loadgen open-docs-judge -h` gives that judge's clauses and limits.
-The report's Disturbed pods section lists each pod of the run a node preempted or evicted, or that ended Failed, with its time, node and reason and where in the step it fell, and gates nothing (`cluster.sh --help`, *disturbed-pods.json*).
+The report's Disturbed pods section lists each pod of the run the cluster preempted, evicted or failed, and where in the step, and gates nothing (`cluster.sh --help`).
 
 ## Command help
 
