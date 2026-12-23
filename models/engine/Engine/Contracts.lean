@@ -1357,16 +1357,20 @@ def NativeModeQueue {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueI
              effect.mode = IssueMode author ∧ effect.epoch = author.modeEpoch
      | .reportAcceptance => ∃ a, (world s).agents.reports id = none ∧ (world t).agents.reports id = some a ∧
          a.key.issue = issue ∧ effect.epoch = a.modeEpoch
-     | .request =>
-         (∃ a, (world s).agents.decisions id = none ∧ (world t).agents.decisions id = some a ∧
-           a.key.issue = issue ∧ effect.epoch = a.modeEpoch) ∨
-         (∃ req, (fleet s).finalRequests id = none ∧ (fleet t).finalRequests id = some req ∧
+     | .workDecision =>
+         ∃ a, (world s).agents.decisions id = none ∧ (world t).agents.decisions id = some a ∧
+           a.key.issue = issue ∧ effect.epoch = a.modeEpoch
+     | .personAsk =>
+         effect.epoch = x.modeEpoch ∧ ∃ ask, (world s).agents.personAskIntents id = none ∧
+           (world t).agents.personAskIntents id = some ask ∧ ask.key.issue = issue
+     | .terminalRequest =>
+         ∃ req, (fleet s).finalRequests id = none ∧ (fleet t).finalRequests id = some req ∧
            req.key.issue = issue ∧ effect.epoch = (match req with
-             | .close _ _ epoch _ | .stop _ _ epoch _ => epoch))
+             | .close _ _ epoch _ | .stop _ _ epoch _ => epoch)
      | .wait deadline => effect.epoch = x.modeEpoch ∧ ∃ w,
          w.id = id ∧ w.key.issue = issue ∧ w.deadline = deadline ∧
          (world s).agents.waitRequests issue ≠ some w ∧ (world t).agents.waitRequests issue = some w
-     | .mergeAuthorization => False)
+     | .request | .mergeAuthorization => False)
 
 def ModeQueueAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId)
     (effect : OpaqueModeDrain.Effect) : Prop :=
