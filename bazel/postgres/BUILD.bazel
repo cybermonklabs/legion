@@ -198,7 +198,7 @@ postgres_server_for_test(
 
 sh_test(
     name = "cluster_template_check",
-    size = "medium",
+    size = "small",
     srcs = ["cluster_template_test.sh"],
     data = ["//:bazel_pins"],
     tags = [
@@ -207,34 +207,37 @@ sh_test(
     ],
 )
 
-service_test(
-    name = "cluster_template_test",
-    size = "medium",
-    data = [
-        ":bin_postgres",
-        ":postgres",
-        "//:bazel_pins",
-    ],
-    env = {
-        "PG_COPY": "$${@@//bazel/postgres:server}",
-        "PG_COPY_BUN": "$${@@//bazel/postgres:server_bun}",
-        "PG_COPY_STAT": "$${@@//bazel/postgres:server_pg_stat}",
-        "PG_FRESH": "$${@@//bazel/postgres:cluster_test_fresh}",
-        "PG_FRESH_BUN": "$${@@//bazel/postgres:cluster_test_fresh_bun}",
-        "PG_MISMATCH": "$${@@//bazel/postgres:cluster_test_mismatch}",
-        "POSTGRES": "$(rlocationpath :bin_postgres)",
-    },
-    services = [
-        ":cluster_test_fresh",
-        ":cluster_test_fresh_bun",
-        ":cluster_test_mismatch",
-        ":server",
-        ":server_bun",
-        ":server_pg_stat",
-    ],
-    tags = ["block-network"],
-    test = ":cluster_template_check",
-)
+# Separate the profiles so neither test starts six database services on one worker.
+[
+    service_test(
+        name = name,
+        size = "small",
+        timeout = "short",
+        data = [
+            ":bin_postgres",
+            ":postgres",
+            "//:bazel_pins",
+        ],
+        env = {
+            "PG_ALT": "$${@@//bazel/postgres:" + alternate + "}",
+            "PG_COPY": "$${@@//bazel/postgres:" + copied + "}",
+            "PG_FRESH": "$${@@//bazel/postgres:" + fresh + "}",
+            "PG_PROFILE": profile,
+            "POSTGRES": "$(rlocationpath :bin_postgres)",
+        },
+        services = [":" + service for service in [
+            fresh,
+            copied,
+            alternate,
+        ]],
+        tags = ["block-network"],
+        test = ":cluster_template_check",
+    )
+    for name, profile, fresh, copied, alternate in [
+        ("cluster_template_test", "default", "cluster_test_fresh", "server", "server_pg_stat"),
+        ("cluster_template_bun_test", "bun", "cluster_test_fresh_bun", "server_bun", "cluster_test_mismatch"),
+    ]
+]
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()

@@ -5,7 +5,12 @@ export LC_ALL=C
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 psql_bin=${runfiles}/${POSTGRES%/*}/psql
 metrics=${TEST_UNDECLARED_OUTPUTS_DIR:?}/services-start.jsonl
-ports=("$PG_FRESH" "$PG_FRESH_BUN" "$PG_COPY" "$PG_COPY_BUN" "$PG_COPY_STAT" "$PG_MISMATCH")
+ports=("$PG_FRESH" "$PG_COPY" "$PG_ALT")
+case "$PG_PROFILE" in
+  default) iterations=1 ;;
+  bun) iterations=4096 ;;
+  *) printf 'unknown cluster profile: %s\n' "$PG_PROFILE" >&2; exit 1 ;;
+esac
 
 sql() {
   local port=$1
@@ -55,17 +60,12 @@ en_US.utf8|en_US.utf8
 SETTINGS
 )
 fresh=$(snapshot "$PG_FRESH")
-fresh_bun=$(snapshot "$PG_FRESH_BUN")
-for settings in "$fresh" "$fresh_bun"; do
-  if [[ "$settings" != "$expected_settings"$'\n'*$'\nen_US\nen_US.utf8\nscram-sha-256\ntrust\n'*$'\nt' ]]; then
-    printf 'fresh cluster has unexpected settings:\n%s\n' "$settings" >&2
-    exit 1
-  fi
-done
-assert_eq "$(snapshot "$PG_COPY")" "$fresh" 'default cluster settings'
-assert_eq "$(snapshot "$PG_COPY_BUN")" "$fresh_bun" 'Bun cluster settings'
-assert_eq "$(snapshot "$PG_COPY_STAT")" "$fresh" 'pg_stat cluster settings'
-assert_eq "$(snapshot "$PG_MISMATCH")" "$fresh_bun" 'incompatible template fallback settings'
+if [[ "$fresh" != "$expected_settings"$'\n'*$'\nen_US\nen_US.utf8\nscram-sha-256\ntrust\n'*$'\nt' ]]; then
+  printf 'fresh cluster has unexpected settings:\n%s\n' "$fresh" >&2
+  exit 1
+fi
+assert_eq "$(snapshot "$PG_COPY")" "$fresh" "$PG_PROFILE copied cluster settings"
+assert_eq "$(snapshot "$PG_ALT")" "$fresh" "$PG_PROFILE alternate cluster settings"
 
 controls=()
 for port in "${ports[@]}"; do
@@ -87,10 +87,6 @@ for port in "${ports[@]}"; do
   done
   controls+=("$control")
 
-  iterations=1
-  if [[ "$port" == "$PG_FRESH_BUN" || "$port" == "$PG_COPY_BUN" || "$port" == "$PG_MISMATCH" ]]; then
-    iterations=4096
-  fi
   assert_eq "$(sql "$port" -c "SELECT split_part(rolpassword, ':', 1) FROM pg_authid WHERE rolname = 'postgres'")" \
     "SCRAM-SHA-256\$$iterations" "stored verifier on port $port"
   if result=$(PGPASSWORD=incorrect PGSSLMODE=disable "$psql_bin" -X -w -h 127.0.0.1 \
@@ -103,7 +99,7 @@ for port in "${ports[@]}"; do
     exit 1
   fi
 
-  if [[ "$port" == "$PG_COPY_STAT" ]]; then
+  if [[ "$PG_PROFILE" == default && "$port" == "$PG_ALT" ]]; then
     assert_eq "$(sql "$port" -c 'SHOW max_connections')" 200 'pg_stat connections'
     assert_eq "$(sql "$port" -c 'SHOW shared_preload_libraries')" pg_stat_statements,pg_textsearch 'pg_stat preload'
     sql "$port" -c 'CREATE EXTENSION pg_stat_statements' -c 'SELECT count(*) FROM pg_stat_statements'
@@ -124,7 +120,7 @@ for port in "${ports[@]}"; do
     -c "CREATE INDEX cluster_probe_bm25 ON cluster_probe USING bm25 (body) WITH (text_config='english')"
 
   part=copy
-  if [[ "$port" == "$PG_FRESH" || "$port" == "$PG_FRESH_BUN" || "$port" == "$PG_MISMATCH" ]]; then
+  if [[ "$port" == "$PG_FRESH" || ( "$PG_PROFILE" == bun && "$port" == "$PG_ALT" ) ]]; then
     part=initdb
   fi
   actual=$(grep -F "\"server\":\"127.0.0.1:$port\"" "$metrics" | cut -d '"' -f 8)
