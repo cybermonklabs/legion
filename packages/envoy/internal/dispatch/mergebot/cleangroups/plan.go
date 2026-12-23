@@ -99,9 +99,9 @@ type Git interface {
 	Unique(ctx context.Context, commit, base string) ([]string, error)
 	// Contains reports whether ancestor is commit or one of its ancestors.
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
-	// Edited reports whether a commit that head reaches and none of bases reaches changes path, in
-	// the history git keeps for path: a merge that keeps one parent's version of it changes nothing
-	// there, and only that parent's history counts.
+	// Edited reports whether a commit that head reaches and none of bases reaches changes path:
+	// a commit that differs from its parent there, or a merge that differs from every parent. A
+	// merge that keeps one parent's version is no such commit, but the history behind it counts.
 	Edited(ctx context.Context, head string, bases []string, path string) (bool, error)
 	// Commit writes tree as a commit whose one parent is parent, for the candidate number at
 	// head, and answers it.

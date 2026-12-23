@@ -1757,6 +1757,29 @@ func TestARevertAcrossSharedForksIsNotDropped(t *testing.T) {
 		head := r.commit(map[string]*string{"f": new("main\n"), "own": new("approved\n")}, joined)
 		assertConflict(t, r, main, base, head, []string{"f"})
 	})
+	for _, revertFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on a file the forks conflict in, edited before a merge that keeps it, revert parent first %t", revertFirst), func(t *testing.T) {
+			t.Parallel()
+			r := newRepo(t)
+			root := r.commit(map[string]*string{"f": new("root\n")})
+			main := r.commit(map[string]*string{"f": new("main\n")}, root)
+			oldStage := r.commit(map[string]*string{"f": new("old staging\n")}, root)
+			base := r.commit(map[string]*string{"f": new("chain resolution\n")}, oldStage, main)
+			joined := r.commit(map[string]*string{"f": new("old staging\n")}, main, oldStage)
+			reverted := r.commit(map[string]*string{"f": new("main\n"), "own": new("approved\n")}, joined)
+			sibling := r.commit(map[string]*string{"additional": new("sibling change\n")}, main)
+			parents := []string{reverted, sibling}
+			if !revertFirst {
+				parents = []string{sibling, reverted}
+			}
+			head := r.commit(map[string]*string{"additional": new("sibling change\n"), "f": new("main\n"), "own": new("approved\n")}, parents...)
+			edited, err := openRepo(t, r).Edited(t.Context(), head, []string{main, oldStage}, "f")
+			if err != nil || !edited {
+				t.Fatalf("Edited answered %t, %v; want the revert %s behind the merge that keeps f", edited, err, reverted)
+			}
+			assertConflict(t, r, main, base, head, []string{"f"})
+		})
+	}
 }
 
 // The default branch took a landed group as squash commits, the last with the tree the group's

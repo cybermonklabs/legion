@@ -292,10 +292,12 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	return false, err
 }
 
-// Edited asks git rev-list, with its default history simplification for path, for one commit
-// head reaches and none of bases reaches.
+// Edited lists, with git rev-list --full-history, every commit head reaches and none of bases
+// reaches that differs from one of its parents in path, so the history behind a merge counts
+// whichever parent's version the merge kept. It answers true for any of them but a merge whose
+// path is one of its parents' version.
 func (r *Repository) Edited(ctx context.Context, head string, bases []string, path string) (bool, error) {
-	args := []string{"rev-list", "--max-count=1", "--end-of-options", head}
+	args := []string{"rev-list", "--full-history", "--end-of-options", head}
 	for _, base := range bases {
 		args = append(args, "^"+base)
 	}
@@ -303,7 +305,51 @@ func (r *Repository) Edited(ctx context.Context, head string, bases []string, pa
 	if err != nil {
 		return false, err
 	}
-	return strings.TrimSpace(string(out)) != "", nil
+	commits := strings.Fields(string(out))
+	if len(commits) == 0 {
+		return false, nil
+	}
+	// Without a path, rev-list prints each commit's own parents, not those of the path's history.
+	out, err = r.run(ctx, []byte(strings.Join(commits, "\n")+"\n"), "rev-list", "--stdin", "--no-walk=unsorted", "--parents")
+	if err != nil {
+		return false, err
+	}
+	var merges [][]string
+	var queries strings.Builder
+	for line := range strings.Lines(string(out)) {
+		ids := strings.Fields(line)
+		if len(ids) < 3 {
+			return true, nil
+		}
+		merges = append(merges, ids)
+		for _, id := range ids {
+			queries.WriteString(id + ":" + path + "\n")
+		}
+	}
+	out, err = r.run(ctx, []byte(queries.String()), "cat-file", "--batch-check=%(objectname)")
+	if err != nil {
+		return false, err
+	}
+	var blobs []string
+	for line := range strings.Lines(string(out)) {
+		line = strings.TrimSuffix(line, "\n")
+		if strings.HasSuffix(line, " missing") {
+			line = "" // the commit has no path
+		}
+		blobs = append(blobs, line)
+	}
+	next := 0
+	for _, ids := range merges {
+		if next+len(ids) > len(blobs) {
+			return false, fmt.Errorf("git cat-file answered %d objects for %d names", len(blobs), strings.Count(queries.String(), "\n"))
+		}
+		own, parents := blobs[next], blobs[next+1:next+len(ids)]
+		next += len(ids)
+		if !slices.Contains(parents, own) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // splitNull splits git's -z output into its fields.
