@@ -62,7 +62,7 @@ private theorem nativeFleetRetag (fault : WorkFault) {s : RuleRunner.State} {e :
           cases native <;> try exact action
           all_goals simpa [WorkFault.rules, WorkFault.profile, Original] using action
 
-private theorem sharedWorkStep (fault : WorkFault) {s t : RuleRunner.State} {part event}
+theorem sharedWorkStep (fault : WorkFault) {s t : RuleRunner.State} {part event}
     (common : CommonWorkEvent event) (edge : RuleRunner.Step Original s part event t) :
     RuleRunner.Step fault.rules s part event t := by
   cases common with

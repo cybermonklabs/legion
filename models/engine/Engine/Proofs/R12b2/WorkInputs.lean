@@ -326,6 +326,40 @@ def Case.triggerAt : Case → Nat
   | .heartbeat => 17
   | .retention => 21
 
+private def SharedWorkCut (kind : Case) (merge : OpaqueMerge.State) : Prop :=
+  ∀ n ≤ kind.triggerAt,
+    (tracePrefix kind false merge).state n = (tracePrefix kind true merge).state n ∧
+    (tracePrefix kind false merge).sender n = (tracePrefix kind true merge).sender n
+
+private theorem duplicateSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .duplicate merge := by
+  intro n early
+  change n ≤ 15 at early
+  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+
+private theorem reportSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .report merge := by
+  intro n early
+  change n ≤ 19 at early
+  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+
+private theorem heartbeatSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .heartbeat merge := by
+  intro n early
+  change n ≤ 17 at early
+  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+
+private theorem retentionSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .retention merge := by
+  intro n early
+  change n ≤ 21 at early
+  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+
+private theorem earlyWorkLabel (kind : Case) (n : Nat) (early : n < kind.triggerAt) :
+    workEvent kind false n = workEvent kind true n := by
+  by_cases boot : n < 16
+  · simp only [workEvent, if_pos boot]
+  · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt boot)
+    cases kind <;>
+      rcases offset with _ | _ | _ | _ | _ | offset <;>
+      first | rfl | (simp only [Case.triggerAt] at early; omega)
+
 /-- Both runs agree before the selected observation and share all inputs. -/
 theorem WorkPair.controlFrame {kind : Case} {merge : OpaqueMerge.State} (pair : WorkPair kind merge) (temporal : Bool) :
     MatchedArrivals (workScript kind) (workScript kind) kind.triggerAt temporal ∧
@@ -339,13 +373,16 @@ theorem WorkPair.controlFrame {kind : Case} {merge : OpaqueMerge.State} (pair : 
   · intro n early
     have le : n ≤ kind.cut := Nat.le_trans early (by cases kind <;> decide)
     obtain ⟨a, b, sa, sb⟩ := pair.states n le
-    split_work_sample n <;> cases kind <;>
-      first | (simp only [Case.triggerAt] at early; omega) | exact ⟨a.trans b.symm, sa.trans sb.symm⟩
+    have shared : SharedWorkCut kind merge := by
+      cases kind
+      · exact duplicateSharedCut merge
+      · exact reportSharedCut merge
+      · exact heartbeatSharedCut merge
+      · exact retentionSharedCut merge
+    exact ⟨a.trans ((shared n early).1.trans b.symm), sa.trans ((shared n early).2.trans sb.symm)⟩
   · intro n early
     obtain ⟨a, b, pa, pb, sa, sb⟩ := pair.labels n
-    refine ⟨pa.trans pb.symm, ?_, sa.trans sb.symm⟩
-    split_work_sample n <;> cases kind <;>
-      first | (simp only [Case.triggerAt] at early; omega) | exact a.trans b.symm
+    exact ⟨pa.trans pb.symm, a.trans ((earlyWorkLabel kind n early).trans b.symm), sa.trans sb.symm⟩
 
 #print axioms WorkPair.controlFrame
 
