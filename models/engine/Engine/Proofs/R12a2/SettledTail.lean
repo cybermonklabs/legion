@@ -307,7 +307,7 @@ private theorem nativeFleetTrace (closed : Settled s mail) {profile : Profile} {
       have fault : profile.rules.admission = .startsWithoutReservation := by assumption
       have atFault : profile = .unreservedTurn := by cases profile <;> first | rfl | contradiction
       exact (unreserved atFault _ _ (by assumption) (by assumption)).elim
-    | _ => contradiction
+    | _ => cases profile <;> contradiction
   | parent move _ _ _ _ _ =>
     cases move with
     | native step _ => exact Or.inl step
