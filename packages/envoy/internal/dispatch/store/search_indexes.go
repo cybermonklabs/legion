@@ -225,6 +225,13 @@ const SearchIndexLockKey int64 = 0x5352434849445842
 // that stopped or was killed in mid-build, which builds on to the build's end.
 var ErrSearchIndexBuildHeld = errors.New("another session holds the search index build's advisory lock (store.SearchIndexLockKey), so this process builds nothing now")
 
+// ErrMeaningGraphBuildsRunning is what BuildSearchIndexes answers, with the names it built before,
+// where it finds MeaningGraphBuildsKey held before an index it is to build, drop or swap: meaning
+// graph builds run, and a concurrent build of its own would wait for a running partial graph build
+// up to pgmigrate.IndexBuildLockTimeout and then fail. It changes no index while they run, and its
+// caller tries again later.
+var ErrMeaningGraphBuildsRunning = errors.New("meaning graph builds are running (store.MeaningGraphBuildsKey is held), so the search index build stops before its next index")
+
 // searchIndexKeyName is how an error names SearchIndexLockKey.
 const searchIndexKeyName = "the search index build's advisory lock"
 
@@ -341,7 +348,11 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 // row when its first bm25 build began (or as it leaves such a build to run on past ctx's end),
 // searchIndexBM25RepackLine at ERROR. A build that fails releases the key and connection,
 // diagnoses any timed-out wait, then returns its error with the names built before it; the next
-// call drops the INVALID index it left and builds it again.
+// call drops the INVALID index it left and builds it again. Before it changes an index, it reads
+// whether a session holds MeaningGraphBuildsKey, and while one does it changes nothing more and
+// answers ErrMeaningGraphBuildsRunning: it holds its own key before that read and a graph build
+// takes MeaningGraphBuildsKey before it reads whether this key is held, so of the two, started
+// together, one sees the other.
 //
 // One valid with another definition, as on a database an earlier build booted where this build
 // changes the index, is replaced under its own name, since a search of either build reads it by
@@ -396,6 +407,15 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
 		if err != nil {
 			return built, err
+		}
+		if !catalog.settled() {
+			running, err := advisoryKeyHeld(ctx, conn, MeaningGraphBuildsKey)
+			if err != nil {
+				return built, fmt.Errorf("read whether meaning graph builds run: %w", err)
+			}
+			if running {
+				return built, ErrMeaningGraphBuildsRunning
+			}
 		}
 		swap := catalog.current == searchIndexValid && !catalog.currentDefined
 		keepNext := swap && catalog.nextBuilt()
@@ -588,9 +608,10 @@ func (s *Store) afterSearchIndexStatement(ctx context.Context, statement string)
 // client_min_messages at error (pgmigrate's indexBuildSettings) has the build send no NOTICE or
 // WARNING, so its first write is the build's answer, once the index is valid and committed. The
 // backend then ends, freeing the key. The build is still lost in the cases the package's first
-// comment names. Until the backend ends, the process holds one connection outside the pool, past
+// comment names. Until the backend ends, the process holds its connection outside the pool, past
 // ConnectionsPerProcess, as Pool.Close's detachStoppedPasses lets a stopped lease pass hold one:
-// only once ctx has ended, which is the process stopping.
+// one for the search index build, and one for each meaning graph build in flight, at most twice
+// DISPATCH_MEANING_GRAPH_BUILD_CPUS; only once ctx has ended, which is the process stopping.
 func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()

@@ -862,11 +862,14 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
-			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
+			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason; " +
+			"related_checks_cross_project_drop_reason_check and related_checks_cross_project_dropped_check, one leg dropped with its reason and one kept",
 		rows: []map[string]string{
 			{"source_kind": "'issue'", "source_artifact_id": "null", "source_ask_id": "null", "source_block_id": "null",
-				"outcome": "'found'", "search": "'keywords_only'", "reason": "null"},
-			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'"},
+				"outcome": "'found'", "search": "'keywords_only'", "reason": "null",
+				"cross_project_dropped": "true", "cross_project_drop_reason": "'grace_ended'"},
+			{"source_kind": "'issue'", "source_issue_key": "(select max(key) from issues)", "outcome": "'not_made'", "reason": "'blank_text'",
+				"cross_project_dropped": "false", "cross_project_drop_reason": "null"},
 		},
 	},
 	"request_keys": {
@@ -878,6 +881,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
 	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
+	"search_records.degraded":               {meets: "search_records_degraded_check", literal: "'meaning_partial'"},
+	"search_records.degraded_cause":         {meets: "search_records_degraded_cause_check", literal: "'graph_cold'"},
 	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
 	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
 	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},

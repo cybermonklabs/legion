@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -509,12 +510,19 @@ type bootConfig struct {
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
 	// MeaningVectorArms is DISPATCH_MEANING_VECTOR_ARMS=on (meaningVectorArms): a search of the
-	// present runs the document and comment meaning arms over meaning_vectors, and the process
-	// prewarms the partitions they walk. Unset or off, it runs neither, as main did before the arms.
+	// present runs the document and comment meaning arms over meaning_vectors. Unset or off, it
+	// runs none, as main did before the arms; the prewarm runs either way.
 	MeaningVectorArms bool
 	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing
+	// MeaningVectorPrewarm holds DISPATCH_MEANING_PREWARM_SCOPE and DISPATCH_MEANING_PREWARM_SESSIONS
+	// (meaningVectorPrewarm) for the meaning vector prewarm (api.RunMeaningVectorPrewarm).
+	MeaningVectorPrewarm api.MeaningVectorPrewarm
+	// MeaningGraphBuild holds DISPATCH_MEANING_GRAPH_BUILD_MEMORY, _CPUS and _WORKERS
+	// (meaningGraphBuildBudget), the budget the meaning graph builds share
+	// (api.RunMeaningVectorIndexBuild).
+	MeaningGraphBuild store.GraphBuildBudget
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig

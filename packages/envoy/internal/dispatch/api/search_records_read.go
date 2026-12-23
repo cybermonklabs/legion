@@ -185,6 +185,8 @@ type searchRecordRead struct {
 	Broadened       bool                  `json:"broadened"`
 	Shape           string                `json:"shape"`
 	FallbackReason  *string               `json:"fallback_reason"`
+	Degraded        *string               `json:"degraded"`
+	DegradedCause   *string               `json:"degraded_cause"`
 	Embedder        *string               `json:"embedder"`
 	TextVersion     *int                  `json:"text_version"`
 	Steps           []searchStep          `json:"steps"`
@@ -389,7 +391,8 @@ func searchRecordsPage(direction string) string {
 		select r.id::text as id, r.searched_at, r.source, r.caller_kind, r.caller_id, r.client, r.words, r.filters,
 		       r.keywords_only, r.page_limit, r.page_offset, r.total, r.broadened, r.shape, r.result_kinds,
 		       r.result_ids, r.fallback_reason, r.embedder, r.text_version, r.steps, r.total_us, r.embed_us,
-		       r.status, r.http_status, r.pipeline_version, r.words_cut, ` + realCallerSQL("r") + ` as real_caller
+		       r.status, r.http_status, r.pipeline_version, r.words_cut, r.degraded, r.degraded_cause,
+		       ` + realCallerSQL("r") + ` as real_caller
 		from search_records r
 		where ` + searchRecordsKept + `
 		  and ($10::timestamptz is null or (r.searched_at, r.id) > ($10, $11::uuid))
@@ -458,7 +461,7 @@ func (s *server) pageOfSearchRecords(ctx context.Context, query searchRecordsQue
 // row of a page of no record is null in every one of them.
 type searchRecordRow struct {
 	id, source, callerKind, callerID, client, words, shape, status, pipeline *string
-	fallback, embedder                                                       *string
+	fallback, embedder, degraded, degradedCause                              *string
 	searchedAt                                                               *time.Time
 	filters, steps                                                           []byte
 	keywordsOnly, broadened, realCaller, wordsCut                            *bool
@@ -472,7 +475,7 @@ func (row *searchRecordRow) targets() []any {
 	return []any{&row.id, &row.searchedAt, &row.source, &row.callerKind, &row.callerID, &row.client, &row.words,
 		&row.filters, &row.keywordsOnly, &row.pageLimit, &row.pageOffset, &row.total, &row.broadened, &row.shape,
 		&row.kinds, &row.ids, &row.fallback, &row.embedder, &row.textVersion, &row.steps, &row.totalUS, &row.embedUS,
-		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.realCaller}
+		&row.status, &row.httpStatus, &row.pipeline, &row.wordsCut, &row.degraded, &row.degradedCause, &row.realCaller}
 }
 
 // read is the record a row of a record holds, its results by rank and no opened hit yet; each
@@ -485,7 +488,8 @@ func (row *searchRecordRow) read() (searchRecordRead, error) {
 		ID: *row.id, SearchedAt: *row.searchedAt, Source: *row.source, CallerKind: *row.callerKind,
 		CallerID: *row.callerID, Client: *row.client, Words: *row.words, WordsCut: *row.wordsCut, KeywordsOnly: *row.keywordsOnly,
 		PageLimit: *row.pageLimit, PageOffset: *row.pageOffset, Total: row.total, Broadened: *row.broadened,
-		Shape: *row.shape, FallbackReason: row.fallback, Embedder: row.embedder, TextVersion: row.textVersion,
+		Shape: *row.shape, FallbackReason: row.fallback, Degraded: row.degraded, DegradedCause: row.degradedCause,
+		Embedder: row.embedder, TextVersion: row.textVersion,
 		TotalUS: *row.totalUS, EmbedUS: row.embedUS, LessEmbedUS: *row.totalUS, Status: *row.status,
 		HTTPStatus: row.httpStatus, PipelineVersion: *row.pipeline, RealCaller: *row.realCaller,
 		Results: make([]searchRecordResult, len(row.kinds)), OpenedHits: []searchRecordOpening{},

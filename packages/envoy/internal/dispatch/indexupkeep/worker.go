@@ -656,6 +656,9 @@ func (u *Upkeep) tryStart(ctx context.Context, r *passReadings, catalog map[stri
 		if err != nil {
 			return false, false, err
 		}
+		if input.GraphBuilds, err = u.store.MeaningGraphBuildsRun(ctx); err != nil {
+			return false, false, err
+		}
 		statementCores := 1.0
 		if u.config.BuildWorkers > 0 {
 			statementCores += float64(u.config.BuildWorkers)

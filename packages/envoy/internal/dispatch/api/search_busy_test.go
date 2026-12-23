@@ -280,7 +280,7 @@ func TestSearchWithEverySlotHeldAnswersByKeywordsMarkedKeywordOnly(t *testing.T)
 	}
 	legDeadline, endLeg := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer endLeg()
-	if _, crossErr := srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", e.Identity(), everyProjectViewer); !errors.Is(crossErr, context.DeadlineExceeded) {
+	if _, crossErr := srv.relatedOtherProjects(legDeadline, queryVector(), "ACME", e.Identity(), everyProjectViewer, nil); !errors.Is(crossErr, context.DeadlineExceeded) {
 		t.Errorf("cross-project related search returned %v with all four slots held until its deadline, want the deadline's end", crossErr)
 	}
 	requireNoEmbedding(t, e, "the related checks", "astrolabe")
@@ -653,7 +653,7 @@ func TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot(t *testing.T) 
 	}
 	// Every place is held now, by the case's three, so only the leg can be waiting.
 	waitUntil(t, "the leg to wait for a place", func() bool { return placeIsQueued(places) })
-	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
+	if results, _ := srv.awaitCrossProject(meaning, stage.cross, stage.leg); results != nil {
 		t.Fatalf("the check took %d results from a leg that never had a slot", len(results))
 	}
 	endMeaning()
@@ -703,7 +703,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 	if allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
-	if results := srv.awaitCrossProject(meaning, stage.cross); results != nil {
+	if results, _ := srv.awaitCrossProject(meaning, stage.cross, stage.leg); results != nil {
 		t.Fatalf("the check took %d results from a leg whose read never answered", len(results))
 	}
 	endMeaning()

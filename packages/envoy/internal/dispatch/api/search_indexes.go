@@ -22,8 +22,9 @@ const SearchIndexBuildRetry = time.Minute
 // they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. A
 // step-off boot starts it among the background loops, where it did not build them before serving,
 // and a step-on process once its readiness opens, where any is missing, so the process serves
-// while it builds (cmd/dispatch/startup_search_indexes.go). A try that another
-// session held off is logged at INFO and one that failed at ERROR, and each is tried again retry
+// while it builds (cmd/dispatch/startup_search_indexes.go). A try that another session held off,
+// or that stopped because meaning graph builds run (store.ErrMeaningGraphBuildsRunning), is logged
+// at INFO and one that failed at ERROR, and each is tried again retry
 // later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
 // a search of the present reads around the ones not built yet (searchIndexesMissing). ctx ending
 // is no failure: it is how the server stops the task, and a build whose statement was sent when it
@@ -32,25 +33,27 @@ const SearchIndexBuildRetry = time.Minute
 // except in the cases the first comment of store's search_indexes.go names, which leave the index
 // INVALID for the next try to drop and build again.
 func RunSearchIndexBuild(ctx context.Context, database *store.Store, retry time.Duration) {
-	runSearchIndexBuildOn(ctx, clock.Real(), database, retry)
+	runSearchIndexBuildOn(ctx, clock.Real(), slog.Default(), database, retry)
 }
 
 // runSearchIndexBuildOn is RunSearchIndexBuild with its wait between tries on c, so a test moves a
-// fake to the next try.
-func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.Store, retry time.Duration) {
+// fake to the next try, and its lines written to log.
+func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger, database *store.Store, retry time.Duration) {
 	started := time.Now()
 	for {
 		built, err := database.BuildSearchIndexes(ctx)
 		switch {
 		case err == nil:
-			slog.Info(searchIndexesBuiltLine, "built", len(built), "took", time.Since(started).String())
+			log.Info(searchIndexesBuiltLine, "built", len(built), "took", time.Since(started).String())
 			return
 		case ctx.Err() != nil:
 			return
 		case errors.Is(err, store.ErrSearchIndexBuildHeld):
-			slog.Info(searchIndexBuildHeldLine, "retry", retry.String())
+			log.Info(searchIndexBuildHeldLine, "retry", retry.String())
+		case errors.Is(err, store.ErrMeaningGraphBuildsRunning):
+			log.Info(searchIndexBuildWaitsForGraphsLine, "built", built, "retry", retry.String())
 		default:
-			slog.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
+			log.Error(searchIndexBuildFailedLine, "error", err, "built", built, "retry", retry.String())
 		}
 		if c.Sleep(ctx, retry) != nil {
 			return
@@ -62,20 +65,22 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, database *store.S
 		case ctx.Err() != nil:
 			return
 		case err != nil:
-			slog.Error(searchIndexReadyFailedLine, "error", err)
+			log.Error(searchIndexReadyFailedLine, "error", err)
 		case ready:
-			slog.Info(searchIndexesBuiltElsewhereLine, "took", time.Since(started).String())
+			log.Info(searchIndexesBuiltElsewhereLine, "took", time.Since(started).String())
 			return
 		}
 	}
 }
 
 // The lines RunSearchIndexBuild writes: the indexes built, a try another session held off, a try
-// that failed, a read of the catalog that failed, and the indexes found built by another process.
+// that stopped while meaning graph builds run, a try that failed, a read of the catalog that failed,
+// and the indexes found built by another process.
 const (
-	searchIndexesBuiltLine          = "dispatch: built the search indexes in the background; a search of the present now reads them"
-	searchIndexBuildHeldLine        = "dispatch: another session holds the search index build's advisory lock (another process building, or the backend of one killed in mid-build); trying again later"
-	searchIndexBuildFailedLine      = "dispatch: the background build of the search indexes failed; trying again later"
-	searchIndexReadyFailedLine      = "dispatch: reading whether the search indexes are built failed; trying the build again"
-	searchIndexesBuiltElsewhereLine = "dispatch: another process built the search indexes; this one builds none"
+	searchIndexesBuiltLine             = "dispatch: built the search indexes in the background; a search of the present now reads them"
+	searchIndexBuildHeldLine           = "dispatch: another session holds the search index build's advisory lock (another process building, or the backend of one killed in mid-build); trying again later"
+	searchIndexBuildWaitsForGraphsLine = "dispatch: meaning graph builds are running; the search index build waits for them"
+	searchIndexBuildFailedLine         = "dispatch: the background build of the search indexes failed; trying again later"
+	searchIndexReadyFailedLine         = "dispatch: reading whether the search indexes are built failed; trying the build again"
+	searchIndexesBuiltElsewhereLine    = "dispatch: another process built the search indexes; this one builds none"
 )

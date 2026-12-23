@@ -693,6 +693,15 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.meaningGraphBuildMemory != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_MEMORY", *s.meaningGraphBuildMemory))
+	}
+	if s.meaningGraphBuildCPUs != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_CPUS", strconv.Itoa(*s.meaningGraphBuildCPUs)))
+	}
+	if s.meaningGraphBuildWorkers != nil {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MEANING_GRAPH_BUILD_WORKERS", strconv.Itoa(*s.meaningGraphBuildWorkers)))
+	}
 	if s.databaseGauge {
 		appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_DATABASE_GAUGE"), Value: database.connectionName})
 	}

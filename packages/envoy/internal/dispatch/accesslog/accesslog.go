@@ -162,10 +162,13 @@ type recorder struct {
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
 	pluginReceiptAcceptMS float64
-	// Search fields record the request hash, the primary statement and any fallback.
-	searchKey      string
-	searchShape    string
-	searchFallback string
+	// Search fields record the request hash, the primary statement and any fallback, and the
+	// answer's degraded mark with its cause (NoteSearchDegraded).
+	searchKey           string
+	searchShape         string
+	searchFallback      string
+	searchDegraded      string
+	searchDegradedCause string
 	// The create's steps (NoteCreateSteps): the near-copy gate's and the related-item check's.
 	nearCopy, relatedCheck notedStep
 
@@ -776,6 +779,21 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// NoteSearchDegraded records the mark of a search's answer on its request's line: reason, the value
+// of the answer's degraded member, which the line names as search_degraded, and cause, the
+// reason's cause, which it names under the field search_<reason> and leaves out where it is empty.
+// A later call replaces what an earlier one recorded. Both are words of fixed lists (api's
+// SearchRecordDegradedReasons and SearchRecordDegradedCauses), never text a caller wrote.
+func NoteSearchDegraded(ctx context.Context, reason, cause string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.searchDegraded, rec.searchDegradedCause = reason, cause
+	rec.mu.Unlock()
+}
+
 // The words an issue create's line names its steps by (NoteCreateSteps). The near-copy gate is
 // CreateStepRan for a read that answered, CreateStepBound for one its bound ended (or whose
 // request went away under it), CreateStepFailed for one that failed, and CreateStepExternal for an
@@ -1319,6 +1337,16 @@ const (
 	// replacing its shape. api.searchFallback* in internal/dispatch/api/search.go owns its values.
 	fieldSearchFallback = "search_fallback"
 
+	// fieldSearchDegraded names the degraded mark of a search's answer, the value of its degraded
+	// member, which api's searchTrace.settle notes from the answer runSearch gave. Its cause follows
+	// it under fieldSearchCausePrefix and the reason, as search_meaning_partial=graph_cold or
+	// search_embedder_unavailable=slots_busy; a reason that takes no cause writes no second field.
+	fieldSearchDegraded = "search_degraded"
+
+	// fieldSearchCausePrefix, followed by the reason fieldSearchDegraded names, is the field of that
+	// reason's cause.
+	fieldSearchCausePrefix = "search_"
+
 	// fieldCut records only the source of a past-time read, never its timestamp. A read-only
 	// token's cut ("token") wins over a query cut ("as_of"). Present-time reads (including
 	// GET /api/v1/whoami and GET /api/v2/me with a cut token) and requests refused before
@@ -1398,6 +1426,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
+	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1473,6 +1502,12 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, fieldSearchFallback, searchFallback)
+	}
+	if searchDegraded != "" {
+		attrs = append(attrs, fieldSearchDegraded, searchDegraded)
+		if searchDegradedCause != "" {
+			attrs = append(attrs, fieldSearchCausePrefix+searchDegraded, searchDegradedCause)
+		}
 	}
 	attrs = nearCopy.attrs(attrs, "near_copy", "")
 	attrs = relatedCheck.attrs(attrs, "related_check", "related_embed_ms")

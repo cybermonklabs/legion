@@ -825,22 +825,22 @@ func (k searchKinds) candidateKinds() searchKinds {
 // every kind's vectors, under a kind filter, and on a corpus of production's size either read
 // alone outlasts the statement's bound (SearchStatementBound). So every meaning statement of the
 // present, search's in each project scope and the related-item check's, leaves those two arms over
-// embeddings out (buildSearchMeaningBody). A search's statement reads those kinds by meaning from
-// meaning_vectors instead, through the graph of each searched project the database records as read
-// into shared buffers (searchMeaningVectorFormArms, meaningVectorReachIn), and finds there a document
-// or comment that shares no word with the query. In every other project, and in the related-item
-// check's statement, which walks no such graph, documents and comments are found by their keyword
-// arms alone: each one its kind's keyword arm keeps takes the meaning of its own windows instead,
-// read through embeddings_window_owner within a window budget of each kind (searchOwnWindowLegs),
-// which leaves out the candidates of the projects the vector arms walk. So a search of the present
-// whose kinds are those alone still runs a meaning statement; where no searched project's graph is
-// warm it runs no meaning arm, and runSearch gives it a meaning slot only if one is free, and with
-// none answers it by its keyword statement, unmarked and with no embedding call, as the search with
-// keywords_only answers (searchKinds.hasMeaningArm, meaningVectorsMayRun), where any other
-// interactive search waits in line for a slot (meaningSlots.waitInteractive). A search at a cut
-// leaves both arms out too (searchAsOfMeaningBody) and has no own-window legs, so it finds and
-// ranks documents and comments by their words alone; a search at a cut whose kinds are those alone
-// runs its keyword statement, with no slot and no embedding call (runSearch).
+// embeddings out (buildSearchMeaningBody). With DISPATCH_MEANING_VECTOR_ARMS on, a search reads
+// those kinds by meaning from meaning_vectors instead, through its meaning queue's items over each
+// searched project's bit graphs (meaningQueue, meaningVectorFormArms), and finds there a document or
+// comment that shares no word with the query. Where the queue leaves a slice out, cold or missing,
+// with the switch off, and in the related-item check's statement, documents and comments are found
+// by their keyword arms alone: each one its kind's keyword arm keeps takes the meaning of its own
+// windows instead, read through embeddings_window_owner within a window budget of each kind
+// (searchOwnWindowLegs), which leaves out the candidates the queue's arms reach and can find. So a
+// search of the present whose kinds are those alone runs a meaning statement only with the switch
+// on; with it off, runSearch gives it a meaning slot only if one is free, and with none answers it
+// by its keyword statement, unmarked and with no embedding call, as the search with keywords_only
+// answers (searchKinds.hasMeaningArm, meaningVectorsMayRun), where any other interactive search
+// waits in line for a slot (meaningSlots.waitInteractive). A search at a cut leaves both arms out
+// too (searchAsOfMeaningBody) and has no own-window legs, so it finds and ranks documents and
+// comments by their words alone; a search at a cut whose kinds are those alone runs its keyword
+// statement, with no slot and no embedding call (runSearch).
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // hasMeaningArm reports whether a meaning statement over this set runs a meaning arm, at the
@@ -903,15 +903,15 @@ type searchStatements struct {
 	bm25CountSeveral      string
 	bm25CountUntil        string
 	bm25CountSeveralUntil string
-	// vectors is this set's meaning statements whose document and comment arms read meaning_vectors
-	// (searchMeaningVectorFormArms), which runMeaningSearch reads in place of this set's own where a
-	// vector arm reaches a project the search reads (meaningVectorReachIn). A set that ranks neither
-	// documents nor comments has no such arm, and vectors is the set's own meaning statements.
+	// vectors is this set's meaning statements that bind the document and comment arms' candidate
+	// statements' rows (meaningQueue, meaningArmsBoundSQL) and hold the issue, ask and message arms
+	// inline, which runMeaningSearch runs in place of this set's own before the fill, with
+	// DISPATCH_MEANING_VECTOR_ARMS on. A set that ranks neither documents nor comments has no such
+	// arm, and vectors is the set's own meaning statements.
 	vectors *searchMeaningForms
-	// splits is each of vectors' statements cut in two at its vector arms, keyed by that statement
-	// (searchMeaningSplit), which runMeaningSearch runs in its place where its arms run beside its
-	// keyword read; nil for a set with no vector arm.
-	splits map[string]searchMeaningSplit
+	// bound is this set's meaning statements that bind every arm's candidate statement's rows, which
+	// runMeaningSearch runs once the fill is done with DISPATCH_MEANING_VECTOR_ARMS on (B'4).
+	bound *searchMeaningForms
 }
 
 // searchMeaningForms is a set's seven meaning statements of the present (searchBM25MeaningPage):
@@ -1043,27 +1043,38 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet,
 	pair.bm25CountSeveral = count(searchSeveralProjects, searchSince)
 	pair.bm25CountUntil = count(searchOneProject, searchUntil)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
-	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, beforeFill, nil)
+	writeSearchMeaningForms(&pair.searchMeaningForms, k, exclude, missing, beforeFill, searchMeaningInline)
 	pair.vectors = &pair.searchMeaningForms
 	if k.hasVectorFormArm() {
-		pair.vectors, pair.splits = &searchMeaningForms{}, map[string]searchMeaningSplit{}
-		writeSearchMeaningForms(pair.vectors, k, exclude, missing, beforeFill, pair.splits)
+		pair.vectors = &searchMeaningForms{}
+		writeSearchMeaningForms(pair.vectors, k, exclude, missing, beforeFill, searchMeaningBindsForms)
 	}
+	pair.bound = &searchMeaningForms{}
+	writeSearchMeaningForms(pair.bound, k, exclude, missing, beforeFill, searchMeaningBindsEvery)
 }
 
+// searchMeaningBinding is which arms a meaning statement of the present binds as their candidate
+// statements' rows, read back from jsonb (meaningArmsBoundSQL), rather than holds inline: none, the
+// document and comment arms left out (searchMeaningUnindexedKinds); the document and comment arms
+// beside the issue, ask and message arms held inline; or every arm.
+type searchMeaningBinding int
+
+const (
+	searchMeaningInline searchMeaningBinding = iota
+	searchMeaningBindsForms
+	searchMeaningBindsEvery
+)
+
 // writeSearchMeaningForms writes each of texts' statements for the candidate kinds k, the exclusion
-// exclude and the search indexes missing, with the vector arms' exact read over embeddings where
-// beforeFill. Every statement holds the issue, ask and message arms over meaning_vectors
-// (searchMeaningArms), over what it binds after the bm25 read's four arrays and the capped count's
-// answer (searchBM25Params.withVectors, meaningVectorParams). With splits nil the statements leave
-// the document and comment arms out, as searchMeaningUnindexedKinds says: each keyword candidate
-// takes the meaning of its own windows (searchOwnWindowLegs). Otherwise they read those arms from
-// meaning_vectors too (searchMeaningVectorFormArms), in their places of the same parameters, and the
-// page's meaning lists take the set's own kinds, the vector arms' among them; and each statement
-// cut in two at those arms goes into splits under the statement (splitMeaningVectorStatement).
-// Those two arms read meaning_vectors before the fill too: beforeFill leaves their exact read as
-// it is.
-func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, beforeFill bool, splits map[string]searchMeaningSplit) {
+// exclude and the search indexes missing, with the arms held inline reading embeddings exactly where
+// beforeFill, binding binds' arms after the bm25 read's four arrays, the capped count's answer and
+// what every arm reaches (searchBM25Params.withVectors, meaningVectorParams, meaningArmsBoundSQL).
+// Inline, the statements hold the issue, ask and message arms (searchMeaningArms) and leave the
+// document and comment arms out: each keyword candidate takes the meaning of its own windows
+// (searchOwnWindowLegs). A statement that binds the document and comment arms ranks the set's own
+// kinds in its meaning lists, and its own-window legs leave to those arms each candidate they reach
+// and can find.
+func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude string, missing store.SearchIndexSet, beforeFill bool, binds searchMeaningBinding) {
 	for _, form := range texts.forms() {
 		seen := searchMeaningSeenParam
 		if form.window == searchUntil {
@@ -1071,23 +1082,47 @@ func writeSearchMeaningForms(texts *searchMeaningForms, k searchKinds, exclude s
 		}
 		meaningKinds := k | searchMeaningUnindexedKinds
 		p := searchBM25ParamsFor(12, seen, form.window)
-		// The vector arms' reach follows the capped count's answer, or the read's arrays where the
+		// The arms' reach follows the capped count's answer, or the read's arrays where the
 		// statement counts inside itself and binds no count (searchBM25Totals).
 		vectors := meaningVectorParams{first: p.withVectors(missing).vectors, beforeFill: beforeFill}
 		opener := searchQOpenerIn(12, form.window, true, form.projects)
-		if splits == nil {
+		if binds == searchMeaningInline {
 			*form.text = opener + searchMeaningArms(seen, form.scope, form.window, meaningKinds, vectors) +
 				searchBM25MeaningPage(form.projects, form.window, k, meaningKinds, exclude, p, missing)
 			continue
 		}
-		p = p.withVectors(missing)
-		graphs := meaningVectorGraphs(vectors)
-		ownArms := searchMeaningKindArms(seen, form.scope, form.window, meaningKinds, vectors)
-		vectorArms := searchMeaningVectorFormArms(form.window, seen, meaningVectorParams{first: vectors.first}, k)
-		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p, missing)
-		*form.text = opener + graphs + ownArms + vectorArms + page
-		splits[*form.text] = splitMeaningVectorStatement(opener, graphs, ownArms, vectorArms, page, vectors, k)
+		armsBound, inline := meaningVectorArmKinds, ""
+		if binds == searchMeaningBindsForms {
+			armsBound, inline = meaningVectorFormArms, searchMeaningKindArms(seen, form.scope, form.window, meaningKinds, vectors)
+		}
+		bound := meaningArmsBoundSQL(vectors, vectors.noProject()+1, armsBound)
+		page := searchBM25MeaningPage(form.projects, form.window, k, k, exclude, p.withVectors(missing), missing)
+		*form.text = opener + bound + inline + page
+		// A page that holds no arm and no own-window leg reads none of the meaning leg's three ($9 to
+		// $11), which PostgreSQL then cannot type; the page binds those null (searchMeaningPageUnread).
+		if unread := searchParamsUnread(*form.text, vectors.noProject()+1+len(armsBound)); len(unread) > 0 {
+			*form.text = opener + bound + strings.TrimSuffix(meaningArmsUnreadSQL(unread), "\n") + ",\n" + inline + page
+			searchMeaningPageUnread.Store(*form.text, unread)
+		}
 	}
+}
+
+// searchMeaningPageUnread holds, under each bound meaning statement that names one parameter or
+// more nowhere else, those parameters (writeSearchMeaningForms), which the search binds null.
+var searchMeaningPageUnread sync.Map
+
+// searchMeaningUnreadBound is bindings with each parameter statement names nowhere else bound null
+// (searchMeaningPageUnread).
+func searchMeaningUnreadBound(statement string, bindings []any) []any {
+	unread, ok := searchMeaningPageUnread.Load(statement)
+	if !ok {
+		return bindings
+	}
+	bindings = slices.Clone(bindings)
+	for _, number := range unread.([]int) {
+		bindings[number-1] = nil
+	}
+	return bindings
 }
 
 // searchParam is the placeholder of a numbered parameter, as the query bodies name theirs.
@@ -1375,20 +1410,16 @@ func (s *server) applyMeaningStatementSettings(ctx context.Context, tx pgx.Tx) e
 
 // beginKeywordRead opens the keyword statement's transaction of a search (runKeywordSearch), and
 // beginMeaningRead the meaning statement's (runMeaningSearch), under bound, with the settings
-// searchParameters.readScan adds to scan.
+// searchParameters.readScan adds to scan. A meaning read at a cut opens REPEATABLE READ, so the
+// snapshot it exports is the one every statement of it reads, and its helpers import that one
+// (meaningQueue).
 func (s *server) beginKeywordRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
 	return s.beginSearchScan(ctx, parameters.readScan(searchKeywordScan), bound)
 }
 
 func (s *server) beginMeaningRead(ctx context.Context, parameters searchParameters, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, parameters.readScan(s.meaningArmsScan()), bound)
+	return s.beginSearchScanAt(ctx, parameters.readScan(s.meaningArmsScan()), bound, pgx.RepeatableRead)
 }
-
-// forcedWalkSettings are what a test's forced walk adds to the meaning scan
-// (server.forceMeaningVectorWalk): a sort and a bitmap read priced off, so the planner reads a
-// small fixture's partition through its graph, as it reads production's, rather than sort every
-// copy of the kind. The walk's own settings stay production's (searchMeaningScan).
-var forcedWalkSettings = []string{`set local enable_sort = off`, `set local enable_bitmapscan = off`}
 
 // readScan is scan with what a search adds to it. A search of the present adds the BM25 read's
 // plan settings (searchBM25ReadPlanSettings), which for an unfiltered, project-scoped meaning
@@ -1468,9 +1499,9 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // READ ONLY, since nothing in it writes: not a search's statements, not a related-item check's,
 // whose transaction opens here too, and not the savepoint of the fill-progress read
 // (embeddingProjectKeysFilled). So it meets no serialization failure. Its scan holds the read's
-// plan settings after its own (searchParameters.readScan), made in this same Exec. A search at a
-// cut runs one statement and keeps the default isolation, read only as the store opens every
-// transaction at a cut.
+// plan settings after its own (searchParameters.readScan), made in this same Exec. A keyword
+// search at a cut runs one statement and keeps the default isolation, read only as the store opens
+// every transaction at a cut; a meaning search at a cut opens REPEATABLE READ (beginMeaningRead).
 //
 // Each caller reads what its caller sees on the transaction this opens, before any row
 // (snapshotViewerOf), and binds that read wherever its statements bind a viewer: runKeywordSearch,
@@ -1484,9 +1515,15 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // its historical rows to its caller's access now, as it always has, read on the search's own
 // transaction.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
+	return s.beginSearchScanAt(ctx, scan, bound, "")
+}
+
+// beginSearchScanAt is beginSearchScan whose transaction at a cut takes isolation, the default where
+// it is empty.
+func (s *server) beginSearchScanAt(ctx context.Context, scan []string, bound time.Duration, isolation pgx.TxIsoLevel) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.Begin(ctx)
+		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
 		if err != nil {
 			return nil, err
 		}
@@ -1511,15 +1548,15 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 
 // searchQueryMeaningBody extends searchQueryBody with a second list per kind, ranked by cosine distance
 // to the query's own embedding ($9, a pgvector literal) rather than ts_rank_cd. Each kind's meaning
-// candidates are their own CTE (meaning_issue_candidates and so on). The issue, ask and message
-// arms read meaning_vectors (search_meaning_vector_arms.go): each walks the resident graph of every
-// project partition it reaches and reads every other project of its scope exactly
-// (meaningVectorReachOf, searchMeaningVectorArm), so no arm walks a graph that holds another
-// project's vectors, and the ask arm reads the windows of no project exactly. The document and
-// comment arms over embeddings are written for embeddings_cosine, which held every kind's vectors;
-// no statement of this build runs them (searchMeaningUnindexedKinds; the vector forms read those
-// kinds from meaning_vectors, search_meaning_vectors.go), and this release drops that graph
-// (store.RetiredIndexes). Each candidate CTE reads
+// candidates are their own CTE (meaning_issue_candidates and so on). Held inline, the issue, ask
+// and message arms read meaning_vectors (search_meaning_vector_arms.go) or, before the fill and with
+// DISPATCH_MEANING_VECTOR_ARMS off, every project exactly from embeddings (meaningVectorReachBeforeFill);
+// a search of the present whose arms run as its meaning queue binds their candidate statements' rows
+// in their place (meaningArmsBoundSQL). The document and comment arms over embeddings are written for
+// embeddings_cosine, which held every kind's vectors; no statement of this build runs them
+// (searchMeaningUnindexedKinds; a search's meaning queue reads those kinds from meaning_vectors,
+// search_meaning_vectors.go), and this release drops that graph (store.RetiredIndexes). Each
+// candidate CTE reads
 // only vectors whose model is $11, the query embedder's own identity
 // (embed.Embedder.Identity, INFRA-393): a vector another model or place made lives in a different
 // space, and its cosine distance to this query means nothing. The coverage pass (embedqueue.Cover)
@@ -1945,8 +1982,8 @@ func (own searchOwnWindowKind) blocksSeen(window, owner, seen string) string {
 // (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
 // TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
 //
-// vectorParams is the first parameter a statement binds what its vector arms reach at
-// (searchMeaningVectorFormArms, meaningVectorParams), and 0 for a statement with none. A candidate its
+// vectorParams is the first parameter a statement binds what its arms reach at
+// (meaningVectorParams, meaningArmsBoundSQL), and 0 for a statement with none. A candidate its
 // kind's vector arm reaches and can find takes its meaning from that arm, so its leg reads none of
 // its windows and counts none of them against the budget: it neither has a second meaning row nor
 // stops the walk. The arm reaches a candidate of a project it walks or reads exactly
@@ -2328,10 +2365,10 @@ const (
 	searchShapeNone              = "none"
 )
 
-// searchShapeVectors follows a meaning shape of the present whose statement's document and comment
-// arms read meaning_vectors (runMeaningSearch, meaningVectorReachIn): meaning-every+vectors, say.
-// A meaning shape without it ranked documents and comments by their keyword arms and the meaning of
-// their own windows alone.
+// searchShapeVectors follows a meaning shape of the present or at a cut whose arms ran as its meaning
+// queue (runMeaningSearch, meaningQueue): meaning-every+vectors, say. A meaning shape without it read
+// its issue, ask and message arms inline and ranked documents and comments by their keyword arms and
+// the meaning of their own windows alone.
 const searchShapeVectors = "+vectors"
 
 // The values a search's request line names as search_fallback (accesslog.NoteSearchFallback),
@@ -3237,38 +3274,50 @@ func (p searchParameters) keywordStatement() string {
 // embedder_unavailable and named keyword-degraded, as runKeywordOnlyDegraded answers a search whose
 // embedding failed before any read, so the read is made once either way.
 //
-// Which of the three is meaningStatementFor's, over the project the caller named and the one
-// row that says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
-// meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says
-// why the choice is made here, in Go, rather than written as one "$2 is empty, or it matches"
-// predicate the planner would have to serve all three ways.
-// Each of them is held to the kinds this search ranks, so the choice of scope and the kind
-// parameter compose. A search at a cut runs meaningStatementAtACut's statement, of one shape for
-// each answer of searchParameters.ranksFirstAtACut and held to those same kinds.
+// Which statement is meaningStatementFor's, over the project the caller named and the one row that
+// says whether the fill has labelled the corpus (embeddingProjectKeysFilled), and
+// meaningStatementForSeveral's for a search naming several projects; meaningProjectScope says why
+// the choice is made here, in Go, rather than written as one "$2 is empty, or it matches" predicate
+// the planner would have to serve all three ways. Each of them is held to the kinds this search
+// ranks, so the choice of scope and the kind parameter compose. A search at a cut runs
+// meaningStatementAtACut's statement, or searchAsOfMeaningBoundQuery where its arms run as a queue.
 //
-// The meaning statement runs with searchMeaningScan's settings (beginMeaningRead), under the
-// bound searchBounds gives it, which it carries where Postgres ended it (searchEndedAt). It
+// Once the meaning_vectors fill is done, with DISPATCH_MEANING_VECTOR_ARMS on, every arm the search
+// ranks runs as its meaning queue (search_meaning_vectors_parallel.go) and the page binds their
+// candidate statements' rows (searchStatements.bound): at the present and at a cut alike. With the
+// switch on before the fill, the document and comment arms run as the queue and the issue, ask and
+// message arms read every project exactly from embeddings in the page (searchStatements.vectors);
+// with it off, those three read so and the document and comment arms do not run at all. The search
+// chooses its statement and notes its shape from what it knows when it begins, before any reach is
+// read, so a search its reads end still names its shape.
+//
+// The search fixes its one deadline before its transaction begins: its BM25 read, every item of
+// its queue on every connection, and its page run within it, under searchMeaningScan's settings
+// (beginMeaningRead). It carries the bound where Postgres ended a statement (searchEndedAt) and
 // returns a statement cancellation to its caller, which can serve marked keyword results for a
-// statement timeout and otherwise leaves the error unchanged.
-//
-// Where the statement's vector arms reach a project, a search of the present runs them beside its
-// keyword read, on a second connection that imports its transaction's snapshot, and then the page
-// statement over their rows (search_meaning_vectors_parallel.go); where that connection cannot be
-// had in time, or the arms fail, it runs the one statement after the keyword read, as before.
+// statement timeout and otherwise leaves the error unchanged. A slice the queue left out, or a reach
+// it could not read, marks the answer meaning_partial with its cause.
 func (s *server) runMeaningSearch(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
+	boundClock := parameters.boundClock()
+	deadline := boundClock.Now().Add(bound)
 	// The fills' records are read on pooled connections of their own (meaningVectorsFilled,
 	// embeddingProjectKeysFilledAtACut), which a caller already holding the search's would be
-	// refused (poolguard), so they are read first, as is the mark the vector forms' arms take their
-	// own connection on (meaningArmsMark).
+	// refused (poolguard), so they are read first, as are the marks its helpers take their own
+	// connections on (meaningHelperMarks).
 	vectorsFilled := s.meaningVectorsFilled(ctx)
 	labelsFilled := parameters.versions != nil && s.embeddingProjectKeysFilledAtACut(ctx)
-	armsMark, beside := s.meaningArmsMark(ctx, parameters)
-	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, bound, beside)
+	parameters.meaningVectorsBeforeFill = !vectorsFilled || s.deps.MeaningVectors == nil
+	queueArms := meaningQueueArms(parameters, s.deps.MeaningVectors != nil, vectorsFilled)
+	var marks []context.Context
+	if len(queueArms) > 0 {
+		marks = s.meaningHelperMarks(ctx, parameters)
+	}
+	tx, snapshot, err := s.beginMeaningSearch(ctx, parameters, deadline.Sub(boundClock.Now()), len(marks) > 0)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3278,23 +3327,23 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
+	identity := s.deps.Embedder.Identity()
 	var statement, shape string
-	// Until meaning_vectors_fill records itself done, the vector arms read embeddings exactly, in
-	// the statements written for that (searchKinds.statementsFor, meaningStatementAtACut).
-	parameters.meaningVectorsBeforeFill = !vectorsFilled
+	// reached is the search whose projects the arms read inline bind (meaningVectorReachBeforeFill).
 	reached := parameters
-	// forms is how the vector forms' document and comment arms reach the projects the search reads
-	// (meaningVectorReachIn): nothing at a cut, and failed where reading it failed.
-	var forms meaningVectorReach
-	// split is the statement cut in two at the vector forms' arms, where it has them
-	// (searchMeaningSplit).
-	var split searchMeaningSplit
+	var queue *meaningQueue
 	if parameters.versions != nil {
-		// Every search at a cut reads the flag: it chooses the statement of a search naming one
-		// project, filtered or not (meaningStatementAtACut says why a filter changes nothing at a
-		// cut), and whether any statement's exact reads also take the rows labelled with no project.
-		statement, shape = meaningStatementAtACut(parameters, labelsFilled)
 		reached = parameters.meaningVectorReachAtACut(labelsFilled)
+		statement, shape = meaningStatementAtACut(parameters, labelsFilled)
+		if len(queueArms) > 0 {
+			scope := meaningEveryProject
+			if parameters.project != "" && labelsFilled {
+				scope = meaningOneProject
+			}
+			statement = searchAsOfMeaningBoundQuery(*parameters.versions, parameters.ranksFirstAtACut(), parameters.kinds)
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(reached), meaningVectorReadsNoProject(reached), deadline, identity,
+				searchAsOfMeaningItems(searchAsOfLiteral(*parameters.versions), scope, labelsFilled, parameters.kinds))
+		}
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3303,8 +3352,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
 		set := parameters.statements()
-		forms = s.meaningVectorReachIn(ctx, tx, parameters)
-		statements := forms.forms(set)
+		statements := &set.searchMeaningForms
+		if len(queueArms) > 0 {
+			statements = set.vectors
+			if vectorsFilled {
+				statements = set.bound
+			}
+			queue = s.newMeaningQueue(parameters, queueArms, meaningVectorReadProjects(parameters), meaningVectorReadsNoProject(parameters), deadline, identity, nil)
+		}
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := false
 		if !filtered && parameters.namesProjects() {
@@ -3324,29 +3379,24 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				statement = statements.meaningSeveralJoinedUntil
 			}
 		}
-		split = set.splits[statement]
 	}
-	shape += forms.shapeSuffix()
+	if queue != nil {
+		shape += searchShapeVectors
+		defer queue.stop()
+	}
 	// The shape is noted before the statement's reads run, so a search those reads end, or whose
 	// client leaves during them, still names it (accesslog.NoteSearch); one whose embedding then
 	// fails notes keyword-degraded in its place.
 	parameters.noteShape(ctx, shape)
+	if queue != nil && snapshot != "" {
+		// Each helper takes its connection once the embedding has answered the vector, beside the
+		// keyword read (meaningQueue.helper).
+		queue.startHelpers(marks, snapshot, embedding)
+	}
 	var read searchBM25Read
-	var arms *meaningArms
 	if parameters.versions == nil {
-		if snapshot != "" && split.arms != "" {
-			// The arms bind the query's vector, which the embedding answers beside the read: their
-			// goroutine takes its connection and opens its transaction, then waits for the vector
-			// (startMeaningArms). Only a vector form has a split, and a search runs one only where
-			// its reach runs.
-			identity := s.deps.Embedder.Identity()
-			arms = s.startMeaningArms(armsMark, snapshot, split.arms, embedding, func(vector []float32) []any {
-				return split.armsArguments(searchMeaningQueryArguments(ctx, parameters, vector, identity), forms)
-			}, meaningVectorReadProjects(parameters), time.Now().Add(bound))
-			defer arms.stop()
-		}
 		step := searchTraceOf(ctx).startBM25()
-		read, err = readBM25(ctx, tx, parameters, bound)
+		read, err = readBM25By(ctx, tx, parameters, deadline)
 		step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3357,23 +3407,24 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	walks := false
 	// The embedding is collected in this open transaction, since the page statement must read the
 	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
 	// (collect, searchEmbedWaitReserve).
-	vector, waited, err := embedding.collect(read.deadline.Add(-searchEmbedWaitReserve))
-	if err != nil {
+	vector, _, err := embedding.collect(deadline.Add(-searchEmbedWaitReserve))
+	meaning := err == nil
+	if !meaning {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
-		// The keyword statement reads no vector arm: its arguments take no reach, its answer is
-		// never partial, and the arms' answer has no reader (the deferred stop still ends them).
-		forms, arms = meaningVectorReach{}, nil
 	} else {
-		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
-		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
-		walks = true
+		searchTraceOf(ctx).noteVectorSet(identity)
+		arguments = searchMeaningQueryArguments(ctx, parameters, vector, identity)
+		if queue != nil {
+			if err := queue.join(ctx, tx, vector); err != nil {
+				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+			}
+		}
 	}
 	if parameters.versions == nil {
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3381,69 +3432,26 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
 	}
-	// The vector arms bind how they reach the search's projects after everything else. The issue,
-	// ask and message arms every statement holds read theirs here (meaningVectorReachOf), in this
-	// transaction, where the statement ranks one of them, for the projects its statement's scope
-	// reads (meaningVectorReachAtACut); until meaning_vectors_fill reads done they read every such
-	// project exactly (meaningVectorReachBeforeFill). The vector forms' arms read theirs before the
-	// keyword read (forms), and a vector form binds the two together (meaningVectorReach.with).
-	var reach meaningVectorReach
-	binds := walks && ((parameters.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() || forms.runs())
-	if binds {
-		statementArms := reached.withStatementArms()
-		if !parameters.meaningVectorsBeforeFill {
-			reach, err = meaningVectorReachOf(ctx, tx, statementArms, s.meaningVectorExactBound(), func(string) bool { return true })
-		} else {
-			reach, err = meaningVectorReachBeforeFill(ctx, tx, statementArms)
-		}
+	if meaning {
+		inline, err := meaningInlineReach(ctx, tx, reached, queue, vectorsFilled)
 		if err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
-		if err := lockMeaningVectorGraphs(ctx, tx, reach.walkedProjects()); err != nil {
+		arguments = searchMeaningUnreadBound(statement, meaningPageBindings(arguments, queue, parameters.versions != nil, vectorsFilled, inline))
+	}
+	if parameters.versions == nil || queue != nil {
+		// The page takes what the bound leaves of the search's one deadline after the reads, the
+		// count, the wait for the embedding and the queue before it.
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(boundClock.Now()))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
-	statementReach := reach
-	reach = reach.with(forms)
-	if err := s.applyMeaningStatementSettings(ctx, tx); err != nil {
+	rows, err := tx.Query(ctx, statement, arguments...)
+	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
-	if parameters.versions == nil && (waited || binds) {
-		// countBM25 bounded the page statement to what the bound left when the count ended; the wait
-		// for the embedding, the vector arms' reach read and their partition lock since spent part of
-		// it, so the page statement takes only what is left, and the steps together stay within the
-		// one bound.
-		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(read.deadline.Sub(parameters.boundClock().Now()))); err != nil {
-			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
-		}
-	}
-	bind := func(reach meaningVectorReach) []any {
-		if binds {
-			return append(slices.Clip(arguments), meaningVectorBindings(reach)...)
-		}
-		return arguments
-	}
-	run := func(statement string, bindings []any) (displaymodel.SearchResponse, error) {
-		rows, err := tx.Query(ctx, statement, bindings...)
-		if err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-		defer rows.Close()
-		return scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
-	}
-	page, bindings := statement, bind(reach)
-	if arms != nil {
-		if page, bindings, err = arms.page(ctx, split, statement, bindings, bound, parameters.logKey); err != nil {
-			return displaymodel.SearchResponse{}, err
-		}
-	}
-	response, err := run(page, bindings)
-	if err == nil && binds && meaningVectorGraphsMoved(ctx, tx, reach) {
-		// The one statement runs again, not the page over arms that walked under the old graphs:
-		// the arms every statement holds read their walked projects exactly, and the vector forms'
-		// arms read their reach as before, under the gate the statement reads again.
-		response, err = run(statement, bind(meaningVectorReachExactly(statementReach).with(forms)))
-	}
+	response, err := scanSearchRows(rows, parameters.text, parameters.limit, parameters.offset, parameters.trees)
+	rows.Close()
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3451,15 +3459,56 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if s.searchScanned != nil {
 		s.searchScanned(response)
 	}
-	// A project a vector form's arm skipped, a reach of theirs that could not be read, or a walk of
-	// theirs a rebuild's swap kept from starting (meaningVectorGraphsHeld) leaves the answer short of
-	// those arms' meaning: it is marked so.
-	if forms.partial(ctx, tx) {
-		degraded = contracts.SearchDegradedMeaningPartial
+	if meaning && queue != nil {
+		for _, cause := range queue.degraded() {
+			degraded = contracts.SearchDegradedMeaningPartial
+			searchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, cause)
+		}
 	}
 	response.Degraded = degraded
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
+}
+
+// meaningInlineReach is what the issue, ask and message arms a search's page holds inline reach,
+// read on q, and nil where its page holds none: those arms run inline only before the fill or with
+// DISPATCH_MEANING_VECTOR_ARMS off, so each reads every project the search reached exactly from
+// embeddings (meaningVectorReachBeforeFill).
+func meaningInlineReach(ctx context.Context, q store.Queryer, reached searchParameters, queue *meaningQueue, vectorsFilled bool) (*meaningVectorReach, error) {
+	if queue != nil && (vectorsFilled || reached.versions != nil) || !(reached.kinds.candidateKinds() | searchMeaningUnindexedKinds).hasVectorArm() {
+		return nil, nil
+	}
+	reach, err := meaningVectorReachBeforeFill(ctx, q, reached.withStatementArms())
+	if err != nil {
+		return nil, err
+	}
+	return &reach, nil
+}
+
+// meaningPageBindings is what a meaning statement binds after arguments, its own and the BM25
+// read's: at a cut where the queue ran, the issue, ask and message arms' rows alone
+// (searchAsOfMeaningBoundQuery); where it binds every arm's candidate statement's rows, what the
+// queue's arms reached, the gate, and each arm's rows (meaningArmsBoundSQL); where it binds the
+// document and comment arms', what those and the arms it holds inline reached (inline), the gate,
+// and those two arms' rows; and otherwise what its inline arms reach, where it holds one.
+func meaningPageBindings(arguments []any, queue *meaningQueue, atCut, vectorsFilled bool, inline *meaningVectorReach) []any {
+	switch {
+	case queue != nil && atCut:
+		return append(arguments, queue.answers(searchMeaningVectorArms)...)
+	case queue != nil && vectorsFilled:
+		arguments = append(arguments, meaningVectorBindings(queue.reach())...)
+		return append(append(arguments, true), queue.answers(meaningVectorArmKinds)...)
+	case queue != nil:
+		var reach meaningVectorReach
+		if inline != nil {
+			reach = *inline
+		}
+		arguments = append(arguments, meaningVectorBindings(reach.with(queue.reach()))...)
+		return append(append(arguments, true), queue.answers(meaningVectorFormArms)...)
+	case inline != nil:
+		return append(arguments, meaningVectorBindings(*inline)...)
+	}
+	return arguments
 }
 
 // meaningStatementFor is the meaning statement a search of project runs, and the shape that

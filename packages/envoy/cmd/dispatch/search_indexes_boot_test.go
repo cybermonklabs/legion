@@ -115,6 +115,52 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
+// TestABootServesWhileGraphsBuild: on a search_items as small as every test's, while a session of
+// the test's own holds store.MeaningGraphBuildsKey, as running meaning graph builds hold it, the
+// boot's build of the search indexes stops (store.ErrMeaningGraphBuildsRunning): the boot logs so
+// at INFO and no build failure at ERROR, leaves the indexes to the background task and serves at
+// once, its search of the present answering 200 marked degraded indexes_building. The task logs
+// that it waits for the graph builds, and once the test lets the key go, its next try,
+// DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index.
+func TestABootServesWhileGraphsBuild(t *testing.T) {
+	t.Parallel()
+	database := withoutSearchIndexesForBoot(t)
+	ctx := context.Background()
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock_shared($1)", store.MeaningGraphBuildsKey); err != nil {
+		t.Fatalf("hold the meaning graph builds' key: %v", err)
+	}
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_SEARCH_INDEX_RETRY": (200 * time.Millisecond).String(),
+	}})
+	process.waitHealthy(t)
+	stopped := process.logLines(`msg="` + searchIndexesGraphsRunningLine + `"`)
+	if len(stopped) != 1 || !strings.Contains(stopped[0], "level=INFO") {
+		t.Fatalf("the boot logged %q as %q; want it once, at INFO", searchIndexesGraphsRunningLine, stopped)
+	}
+	if failed := process.logLines(`msg="` + searchIndexesBuildFailedLine + `"`); len(failed) != 0 {
+		t.Fatalf("the boot logged %q: %q; want no failure while graph builds run", searchIndexesBuildFailedLine, failed)
+	}
+	answer := process.send(t, http.MethodGet, presentSearch, "", asUser(dispatchTestLogin))
+	var degraded struct{ Degraded string }
+	_ = json.Unmarshal(answer.body, &degraded)
+	if answer.status != http.StatusOK || degraded.Degraded != contracts.SearchDegradedIndexesBuilding {
+		t.Fatalf("GET %s while graph builds run answered %d %s; want 200 marked degraded %s", presentSearch, answer.status, answer.body, contracts.SearchDegradedIndexesBuilding)
+	}
+	process.waitForLog(t, 30*time.Second, `msg="dispatch: meaning graph builds are running; the search index build waits for them"`)
+	requireBootSearchIndexesReady(t, database, false, "while graph builds run")
+	var freed bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock_shared($1)", store.MeaningGraphBuildsKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("let the key go: %t, %v", freed, err)
+	}
+	process.waitForLog(t, 60*time.Second, `msg="dispatch: built the search indexes in the background`)
+	requireBootSearchIndexesReady(t, database, true, "once the background build logged its end")
+}
+
 // presentSearch is a search of the present, which reads the valid search indexes and answers
 // 200 marked degraded indexes_building while any are not built (api's searchIndexesMissing).
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"

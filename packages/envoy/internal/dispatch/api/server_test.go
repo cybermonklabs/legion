@@ -409,13 +409,20 @@ type testServerOptions struct {
 	// production's duplicateGateTimeout. A case that reads the gate's verdict passes
 	// nearCopyVerdictBound, so whether the machine met duplicateGateTimeout is not what it measures.
 	duplicateBound time.Duration
-	// meaningStatementSettings are set just before each meaning statement the server runs
+	// meaningStatementSettings are set just before each related-item check's meaning statement
 	// (server.meaningStatementSettings); nil sets nothing, as every server the deployment builds.
 	meaningStatementSettings []string
-	// meaningVectorExactWindows is the server's bound of copies its vector arms read exactly
-	// (server.meaningVectorExactWindows); zero keeps store.MeaningVectorExactWindows, and a
-	// negative bound reads no project exactly.
+	// meaningVectorExactWindows is the server's bound of copies its arms read exactly
+	// (server.meaningVectorExactWindows); zero keeps each graph kind's own, and a negative bound
+	// reads no project exactly.
 	meaningVectorExactWindows int64
+	// meaningWalkSettings, meaningGraphTuning, meaningColdBudget and meaningQueueHelpers are the
+	// server's meaning queue seams (server.meaningWalkSettings and the fields beside it); zero keeps
+	// production's.
+	meaningWalkSettings []meaningSetting
+	meaningGraphTuning  func(store.MeaningGraphKind) store.MeaningGraphKind
+	meaningColdBudget   time.Duration
+	meaningQueueHelpers int
 	// referencesBound is the bound an issue's references read runs under
 	// (server.referencesBound); zero is testReferencesClosureBound. A test of the bound itself
 	// passes referencesClosureBound.
@@ -850,6 +857,10 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.duplicateBound = options.duplicateBound
 	served.meaningStatementSettings = options.meaningStatementSettings
 	served.meaningVectorExactWindows = options.meaningVectorExactWindows
+	served.meaningWalkSettings = options.meaningWalkSettings
+	served.meaningGraphTuning = options.meaningGraphTuning
+	served.meaningColdBudget = options.meaningColdBudget
+	served.meaningQueueHelpers = options.meaningQueueHelpers
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
 	if options.issueMapWalkLimit > 0 {
 		served.issueMapWalkLimit = options.issueMapWalkLimit

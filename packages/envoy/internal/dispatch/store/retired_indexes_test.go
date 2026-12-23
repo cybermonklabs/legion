@@ -994,3 +994,82 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 		t.Errorf("the deferred retirement froze its message before the holders' diagnosis was filled:\n%s", deferred.Error())
 	}
 }
+
+// IndexRetired answers true for each meaning_vectors partition's graph of every kind,
+// <partition>_hnsw, schema-qualified, and for no graph of one kind of a partition, whose name holds
+// the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
+// RetiredIndexes still lists the fixed names alone, since a partition's name is the database's.
+func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw"} {
+		if !IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = false; want true", name)
+		}
+	}
+	notRetired := []string{"meaning_vectors_p_labl_hnsw", "other.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew",
+		"public.meaning_vectors_default_hnsw", "public.meaning_vectors_p_hnsw", "public.meaning_vectors_p_1abl_hnsw", "public.meaning_vectors_p_a1234567890_hnsw"}
+	for _, kind := range MeaningGraphKinds {
+		notRetired = append(notRetired, "public."+MeaningGraphName("meaning_vectors_p_labl", kind.Key))
+	}
+	for _, name := range notRetired {
+		if IndexRetired(name) {
+			t.Errorf("IndexRetired(%q) = true; want false", name)
+		}
+	}
+	if listed := RetiredIndexes(); !slices.Equal(listed, []string{retiredGraph}) {
+		t.Fatalf("RetiredIndexes() = %q; want [%s]", listed, retiredGraph)
+	}
+}
+
+// RetireIndexes drops the graph of every kind that the release before built on each partition of
+// meaning_vectors, found through pg_inherits by its exact name, and a leftover of a concurrent
+// rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
+// table that is no partition of meaning_vectors stays too. A second call finds nothing owed.
+func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
+	t.Parallel()
+	store := openLabelTestStore(t)
+	ctx := context.Background()
+	if err := store.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const allKinds = "using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)"
+	issueGraph := MeaningGraphName("meaning_vectors_p_labl", "issue")
+	for _, statement := range []string{
+		"create index meaning_vectors_p_labl_hnsw on public.meaning_vectors_p_labl " + allKinds,
+		"create index " + issueGraph + " on public.meaning_vectors_p_labl using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16, ef_construction = 64) where kind = 'issue'",
+		"create table public.meaning_vectors_p_lone (embedding_prefix halfvec(1024))",
+		"create index meaning_vectors_p_lone_hnsw on public.meaning_vectors_p_lone " + allKinds,
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	failUnderLockTimeout(t, store, "lock table meaning_vectors_p_labl in row exclusive mode",
+		"create index concurrently meaning_vectors_p_labl_hnsw_ccnew on public.meaning_vectors_p_labl "+allKinds)
+	standing := func(when string) []string {
+		t.Helper()
+		rows, err := store.Pool.Query(ctx, `select c.relname::text from pg_class c join pg_am am on am.oid = c.relam
+			where c.relkind = 'i' and am.amname = 'hnsw' and c.relname like 'meaning\_vectors\_p\_%' order by c.relname`)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		return names
+	}
+	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	if want := []string{retiredGraph, "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"}; err != nil || !slices.Equal(dropped, want) {
+		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
+	}
+	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
+	}
+	if again, err := store.RetireIndexes(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("a second RetireIndexes answered %q, %v; want nothing", again, err)
+	}
+}

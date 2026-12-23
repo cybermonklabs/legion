@@ -64,13 +64,15 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if _, err := db.Pool.Exec(ctx, `insert into projects (key,name,default_assignee) values ('MVMOVE','Move','alice@example.test');
-		insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding)
+		insert into meaning_vectors (project_key,kind,id,owner_id,author_kind,model,embedding,text_repeat)
 		values ('MVMOVE','issue','MVMOVE-1','MVMOVE-1','user','test',
-		  ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536))`); err != nil {
+		  ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536), false),
+		  ('MVMOVE','document_block','d0000000-0000-4000-8000-000000000001#b2','d0000000-0000-4000-8000-000000000001','user','test',
+		  ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::halfvec(1536), true)`); err != nil {
 		t.Fatal(err)
 	}
 	var before string
-	if err := db.Pool.QueryRow(ctx, `select tableoid::regclass::text from meaning_vectors where project_key='MVMOVE'`).Scan(&before); err != nil {
+	if err := db.Pool.QueryRow(ctx, `select min(tableoid::regclass::text) from meaning_vectors where project_key='MVMOVE'`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	if before != "meaning_vectors_default" {
@@ -87,8 +89,13 @@ func TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select min(tableoid::regclass::text), count(*) from meaning_vectors where project_key='MVMOVE'`).Scan(&after, &count); err != nil {
 		t.Fatal(err)
 	}
-	if after != "meaning_vectors_p_mvmove" || count != 1 {
+	if after != "meaning_vectors_p_mvmove" || count != 2 {
 		t.Fatalf("after maintenance partition=%s rows=%d", after, count)
+	}
+	// The move keeps a window's repeat mark, so its bits stay null and its graph leaves it out.
+	var repeat, bits bool
+	if err := db.Pool.QueryRow(ctx, `select text_repeat, document_bits is not null from meaning_vectors_p_mvmove where kind = 'document_block'`).Scan(&repeat, &bits); err != nil || !repeat || bits {
+		t.Fatalf("the moved repeat holds text_repeat %t and bits %t (%v), want the mark and no bits", repeat, bits, err)
 	}
 	var cleanupDisabled bool
 	if err := db.Pool.QueryRow(ctx, `select coalesce(reloptions @> array['vacuum_index_cleanup=off'], false)
@@ -114,12 +121,12 @@ func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors_p_mvdrop') is not null`).Scan(&orphan); err != nil || !orphan {
 		t.Fatalf("control: orphan partition exists=%t, error=%v", orphan, err)
 	}
-	built, err := db.BuildMeaningVectorIndexes(ctx)
+	built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 	if err != nil {
 		t.Fatalf("an orphan partition stopped builds: %v", err)
 	}
 	var ready bool
-	if err := db.Pool.QueryRow(ctx, `select to_regclass('public.meaning_vectors_p_labl_hnsw') is not null`).Scan(&ready); err != nil || !ready {
+	if err := db.Pool.QueryRow(ctx, `select to_regclass('public.' || $1) is not null`, MeaningGraphName("meaning_vectors_p_labl", "issue")).Scan(&ready); err != nil || !ready {
 		t.Fatalf("other project's index ready=%t, built=%v, error=%v", ready, built, err)
 	}
 }
@@ -154,14 +161,14 @@ func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T
 	assertMeaningVectorPartitionLog(t, logs.String(), "MVAA", "ERROR")
 	assertMeaningVectorPartitionLog(t, logs.String(), "MVAB", "ERROR")
 
-	built, err := db.BuildMeaningVectorIndexes(ctx)
+	built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
 	if err != nil {
 		t.Fatalf("partition errors stopped index build: %v", err)
 	}
 	var ready bool
 	if err := db.Pool.QueryRow(ctx, `select exists(select 1 from pg_index
-		where indexrelid=to_regclass('public.meaning_vectors_p_mvzz_hnsw')
-		and indisvalid and indisready and indislive)`).Scan(&ready); err != nil || !ready {
+		where indexrelid=to_regclass('public.' || $1)
+		and indisvalid and indisready and indislive)`, MeaningGraphName("meaning_vectors_p_mvzz", "issue")).Scan(&ready); err != nil || !ready {
 		t.Fatalf("later project index ready=%t, built=%v, error=%v", ready, built, err)
 	}
 }

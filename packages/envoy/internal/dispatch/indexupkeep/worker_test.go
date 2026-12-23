@@ -214,9 +214,10 @@ func TestAPartitionsCountersResetMakeItsGraphDue(t *testing.T) {
 // rebuild under each guard in turn: free disk below 2.0 times the graph while room to grow would
 // cover it; a fresh reading at the CPU bar; a reading whose newest sample is 7 minutes old; samples
 // of 32 reserved cores at 40% on an instance of 16 cores; a gauge error; a relation past the freeze
-// threshold; another index build in the same database; and the pause. Each pass logs the refusal
-// with its guard and reading, and the record keeps the guard as what held the cycle. With the
-// guard lifted, the next pass starts the rebuild.
+// threshold; another index build in the same database; a session holding
+// store.MeaningGraphBuildsKey, as meaning graph builds do also between their builds; and the pause.
+// Each pass logs the refusal with its guard and reading, and the record keeps the guard as what held
+// the cycle. With the guard lifted, the next pass starts the rebuild.
 func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
 	t.Parallel()
 	const gib = int64(1) << 30
@@ -238,6 +239,18 @@ func TestARefusedStartLogsItsGuardAndStartsNothing(t *testing.T) {
 		{name: "a relation past the freeze threshold", guard: GuardFreezing, reading: "freeze_threshold", config: Config{FreezeThreshold: 1}},
 		{name: "another index build in this database", guard: GuardOtherBuilds, reading: "other_builds",
 			hold: func(h *harness) func() { return h.otherBuild("elsewhere") }},
+		{name: "meaning graph builds holding their key", guard: GuardGraphBuilds, reading: "graph_builds",
+			hold: func(h *harness) func() {
+				holder := h.connect()
+				if _, err := holder.Exec(h.ctx, `select pg_advisory_lock_shared($1)`, store.MeaningGraphBuildsKey); err != nil {
+					h.t.Fatalf("hold the meaning graph builds' key: %v", err)
+				}
+				return func() {
+					if _, err := holder.Exec(h.ctx, `select pg_advisory_unlock_shared($1)`, store.MeaningGraphBuildsKey); err != nil {
+						h.t.Fatalf("free the meaning graph builds' key: %v", err)
+					}
+				}
+			}},
 		{name: "the pause", guard: GuardPause, reading: "paused", hold: func(h *harness) func() {
 			h.exec(`update index_upkeep_state set paused = true`)
 			return func() { h.exec(`update index_upkeep_state set paused = false`) }

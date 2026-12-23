@@ -444,7 +444,7 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make every project's meaning-vector partition: %v", err)
 	}
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
 		t.Fatalf("build every partition's graph: %v", err)
 	}
 	assertNoDDL := installDDLWitness(t, db)

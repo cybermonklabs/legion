@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -324,7 +326,7 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runSearchIndexBuildOn(taskCtx, fake, database, retry)
+		runSearchIndexBuildOn(taskCtx, fake, slog.New(&logtest.Recorder{}), database, retry)
 	}()
 	query := url.Values{"q": {"orrery"}, "project": {"RIDXT"}, "keywords_only": {"true"}}.Encode()
 	for try := 1; try <= 2; try++ {
@@ -358,6 +360,65 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 	if body := searchResponse(t, handler, query); len(body.Results) != 1 || body.Degraded != "" {
 		t.Fatalf("after the background build, q=orrery answered %+v, degraded %q; want the issue, unmarked", body.Results, body.Degraded)
+	}
+}
+
+// TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild: while a session holds
+// store.MeaningGraphBuildsKey, as each meaning graph build's does, the background build of the search
+// indexes builds nothing, logs that it waits for the graph builds at INFO, as it logs a held key,
+// and no line at ERROR, and tries again after its interval; once the key is free, that try builds
+// every index and the task ends.
+func TestTheSearchIndexTaskRetriesAtInfoWhileGraphsBuild(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+	for _, index := range store.SearchIndexes() {
+		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
+			t.Fatalf("drop %s: %v", index.Name, err)
+		}
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock_shared($1)", store.MeaningGraphBuildsKey); err != nil {
+		t.Fatalf("hold the meaning graph builds' key: %v", err)
+	}
+	logs := &logtest.Recorder{}
+	fake := clocktest.New(time.Now())
+	const retry = time.Minute
+	taskCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runSearchIndexBuildOn(taskCtx, fake, slog.New(logs), database, retry)
+	}()
+	fake.AwaitArmed(t, "the background build's wait after the try that graph builds stopped", 1)
+	if on := searchIndexCount(t, database); on != 0 {
+		t.Fatalf("with graph builds running, %d search indexes are on search_items; want none", on)
+	}
+	var waited, failed int
+	for _, record := range logs.Records() {
+		switch {
+		case record.Level == slog.LevelInfo && record.Message == searchIndexBuildWaitsForGraphsLine:
+			waited++
+		case record.Level >= slog.LevelError:
+			failed++
+		}
+	}
+	if waited != 1 || failed != 0 {
+		t.Fatalf("the try beside graph builds logged %d INFO lines that it waits for them and %d ERROR lines, want 1 and 0: %v", waited, failed, logs.Records())
+	}
+	var freed bool
+	if err := holder.QueryRow(ctx, "select pg_advisory_unlock_shared($1)", store.MeaningGraphBuildsKey).Scan(&freed); err != nil || !freed {
+		t.Fatalf("let the key go: %t, %v", freed, err)
+	}
+	fake.Advance(retry)
+	testwait.Receive(t, "the background build to end once the graph builds have ended", done)
+	if ready, err := database.SearchIndexesReady(ctx); err != nil || !ready {
+		t.Fatalf("after the background build ended, SearchIndexesReady answered %t, %v; want true", ready, err)
 	}
 }
 

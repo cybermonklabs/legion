@@ -23,23 +23,22 @@ import (
 
 // TestExplainSearchExplainsTheStatementTheSearchSends holds ExplainSearch to the search it names,
 // sent through GET /api/v2/search-results: a search of issues by meaning, the same search by
-// keywords alone, and a search of documents, a kind whose meaning arm the present leaves out
-// (searchMeaningUnindexedKinds), which still sends its meaning statement while a meaning slot is
-// free, in the vector forms, which bind what the arms reach after the BM25 read's arrays; then the
-// same search of documents once a pass has read PLAN's partition, which still reads PLAN exactly,
-// since PLAN holds fewer copies than store.MeaningVectorExactWindows. For each, the statement
-// ExplainSearch answers is the one the search's transaction ran last, the settings it answers are
-// the ones that transaction opened with, its shape is the one the search's record names, and its
-// plan is an executed one. Its arguments are the ones the search bound, the BM25 read's answer,
-// the capped count's and what the arms reach among them, but for
-// the credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads
-// as a caller who sees every project. The server runs its vector arms inline
-// (server.meaningArmsInline), as a search with no second connection does: ExplainSearch explains
-// that one statement, and a search whose arms run beside its keyword read sends it cut in two, with
-// the same rows (TestTheVectorArmsBesideTheKeywordReadAnswerTheOneStatementsRows).
-// Last, the same search of documents explained for a server with the arms off
-// (SearchPlanRequest.MeaningVectorArms false) answers the set's own form, and the request with
-// MeaningVectorArms set, the control, a vector form.
+// keywords alone, and a search of documents, a kind whose meaning arm over embeddings the present
+// leaves out (searchMeaningUnindexedKinds), which still sends its meaning statement while a meaning
+// slot is free; then the same search of documents once a pass has read PLAN's graphs, which still
+// reads PLAN exactly, since PLAN holds fewer copies than its kind's exact-read bound. Each search by
+// meaning runs its meaning queue, so its statement binds what the arms reached and each arm's rows
+// after the BM25 read's arrays. For each, the statement ExplainSearch answers is the one the
+// search's transaction ran last, the settings it answers are the ones that transaction opened with,
+// its shape is the one the search's record names, its plan is an executed one, and each item of a
+// queue it answers carries an executed plan. Its arguments are the ones the search bound, the BM25
+// read's answer, the capped count's, what the arms reach and their rows among them, but for the
+// credential and the viewer: the search's caller is a person, alice, and ExplainSearch reads as a
+// caller who sees every project. The server runs its queue on conn 0 alone
+// (server.meaningArmsInline), as ExplainSearch runs it on its one transaction. Last, the same search
+// of documents explained for a server with the arms off (SearchPlanRequest.MeaningVectorArms false)
+// answers the set's own form and no item, and the request with MeaningVectorArms set, the control,
+// a form that binds the queue's rows and its items.
 func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 	t.Parallel()
 	const title, spec, words = "Celestial navigation device maintenance", "Celestial navigation upkeep notes.", "celestial navigation"
@@ -70,26 +69,28 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		request SearchPlanRequest
 		// seen is the parameter the statement binds the acting credential at; the viewer follows it.
 		seen int
-		// warm is whether a pass has read PLAN's partition before the search; vectors whether the
-		// search runs the vector forms (+vectors). PLAN holds fewer copies of a kind than
-		// store.MeaningVectorExactWindows, so a search of documents reads it exactly, warm or not.
-		warm, vectors bool
+		// arm is the arm whose exact projects must hold PLAN, nil for a search by keywords alone; warm
+		// is whether a pass has read PLAN's graphs before the search. PLAN holds fewer copies of a
+		// kind than its kind's bound, so its arms read it exactly, warm or not.
+		arm  *meaningVectorArmKind
+		warm bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
-			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, false},
+			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, meaningVectorIssueArm, false},
 		{"issues by keywords alone", url.Values{"q": {words}, "kind": {"issue"}, "keywords_only": {"true"}},
-			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true, MeaningVectorArms: true}, searchSeenParam, false, false},
+			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true, MeaningVectorArms: true}, searchSeenParam, nil, false},
 		{"documents by meaning", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, false, true},
-		{"documents by meaning, PLAN's graph warm", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, true, true},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, &meaningVectorDocumentArm, false},
+		{"documents by meaning, PLAN's graphs warm", url.Values{"q": {words}, "kind": {"document"}},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity(), MeaningVectorArms: true}, searchMeaningSeenParam, &meaningVectorDocumentArm, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			vectors := row.arm != nil
 			if row.warm {
 				graphs(t, database)
 				residency.Prewarm(t.Context(), database, time.Minute)
-				if warm := residency.Warm(); !slices.Contains(warm, "PLAN") {
-					t.Fatalf("the pass holds %v warm, not PLAN, so the search walks no graph", warm)
+				if resident := residentProjects(t, database); !slices.Contains(resident, "PLAN") {
+					t.Fatalf("the pass records %v resident, not PLAN", resident)
 				}
 			}
 			target := "/api/v2/search-results?" + row.query.Encode()
@@ -109,24 +110,36 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
 			// The BM25 read's answer is four arrays after the statement's own arguments, the capped
 			// count's answer follows them where the count ran (countBM25,
-			// searchBM25StatementArguments), and what the vector arms reach comes last where the
-			// statement ranks a vector arm (meaningVectorBindings, written after the graphs' check it
-			// then holds: each registered arm's walked and exact projects, and whether the arms read
-			// the rows of no project); a vector form's document arm reads PLAN exactly. A read that
-			// found nothing binds four empty arrays, which would hold neither read to the other.
+			// searchBM25StatementArguments), and a statement that binds the queue's rows binds after
+			// them what the arms reached (meaningVectorBindings: each registered arm's walked and exact
+			// projects, and whether the arms read the rows of no project), the gate, and each bound
+			// arm's rows (meaningArmsBoundSQL). A read that found nothing binds four empty arrays, which
+			// would hold neither read to the other.
 			answer := plan.Arguments
 			if strings.Contains(plan.Statement, "meaning_vector_graphs as") {
+				bound := len(meaningVectorFormArms)
+				if strings.Contains(plan.Statement, meaningVectorIssueArm.name+" as (\n  select * from jsonb_to_recordset(") {
+					bound = len(meaningVectorArmKinds)
+				}
 				reached := 2*len(meaningVectorArmKinds) + 1
-				if len(answer) < reached {
-					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the vector arms reach", len(answer))
+				if len(answer) < reached+1+bound {
+					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the arms reach and their rows", len(answer))
 				}
-				reach, p := answer[len(answer)-reached:], meaningVectorParams{first: 1}
-				if exact, _ := reach[p.exact(&meaningVectorDocumentArm)-1].([]string); row.vectors && !slices.Contains(exact, "PLAN") {
-					t.Fatalf("ExplainSearch binds the document arm's exact projects %s, without PLAN", searchPlanValue(reach[p.exact(&meaningVectorDocumentArm)-1]))
+				reach, p := answer[len(answer)-reached-1-bound:], meaningVectorParams{first: 1}
+				if exact, _ := reach[p.exact(row.arm)-1].([]string); vectors && !slices.Contains(exact, "PLAN") {
+					t.Fatalf("ExplainSearch binds the %s arm's exact projects %s, without PLAN", row.arm.name, searchPlanValue(reach[p.exact(row.arm)-1]))
 				}
-				answer = answer[:len(answer)-reached]
-			} else if row.vectors {
-				t.Fatalf("ExplainSearch answers a statement with no graphs' check, where the search runs the vector arms: %s", plan.Statement)
+				answer = answer[:len(answer)-reached-1-bound]
+			} else if vectors {
+				t.Fatalf("ExplainSearch answers a statement that binds no queue's rows, where the search runs its queue: %s", plan.Statement)
+			}
+			if vectors && len(plan.Items) == 0 {
+				t.Errorf("ExplainSearch answers no item of the search's meaning queue")
+			}
+			for _, item := range plan.Items {
+				if !strings.Contains(string(item.Plan), "Actual Rows") {
+					t.Errorf("ExplainSearch answers the %s item of %s's %s slice with no executed plan: %s", item.Kind, item.Project, item.Graph, item.Plan)
+				}
 			}
 			if len(answer) > 0 {
 				if _, counted := answer[len(answer)-1].(int64); counted {
@@ -142,8 +155,8 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {
 				t.Errorf("ExplainSearch answers the shape %q, and the search's record names %q", plan.Shape, record.Shape)
 			}
-			if vectors := strings.HasSuffix(plan.Shape, searchShapeVectors); vectors != row.vectors {
-				t.Errorf("ExplainSearch answers the shape %q, which runs the vector arms: %t; want %t", plan.Shape, vectors, row.vectors)
+			if vectors := strings.HasSuffix(plan.Shape, searchShapeVectors); vectors != (row.arm != nil) {
+				t.Errorf("ExplainSearch answers the shape %q, which runs the queue: %t; want %t", plan.Shape, vectors, row.arm != nil)
 			}
 			var root map[string]json.RawMessage
 			if err := json.Unmarshal(explaintest.OnePlan(t, plan.Plan), &root); err != nil {
@@ -155,8 +168,8 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		})
 	}
 	// A server with the arms off (DISPATCH_MEANING_VECTOR_ARMS off) sends the set's own forms for a
-	// search of documents, so ExplainSearch asked for such a server explains them, on the same
-	// database where the rows above explained the vector forms: the same request with
+	// search of documents, and runs no queue, so ExplainSearch asked for such a server explains them,
+	// on the same database where the rows above explained the queue's forms: the same request with
 	// MeaningVectorArms set is the control.
 	t.Run("documents by meaning, the arms off", func(t *testing.T) {
 		request := SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}
@@ -171,13 +184,13 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		}
 		documents, _ := parseSearchKinds([]string{"document"})
 		own, _ := meaningStatementFor(&documents.statements().searchMeaningForms, "", false, false)
-		if off.Shape != searchShapeMeaningEvery || off.Statement != own {
-			t.Errorf("with the arms off ExplainSearch answers the shape %q and the set's own form %t, want %q and the own form",
-				off.Shape, off.Statement == own, searchShapeMeaningEvery)
+		if off.Shape != searchShapeMeaningEvery || off.Statement != own || len(off.Items) != 0 {
+			t.Errorf("with the arms off ExplainSearch answers the shape %q, the set's own form %t and %d items, want %q, the own form and none",
+				off.Shape, off.Statement == own, len(off.Items), searchShapeMeaningEvery)
 		}
-		if on.Shape != searchShapeMeaningEvery+searchShapeVectors || on.Statement == own {
-			t.Errorf("control: with the arms on ExplainSearch answers the shape %q and the set's own form %t, want %q and a vector form",
-				on.Shape, on.Statement == own, searchShapeMeaningEvery+searchShapeVectors)
+		if on.Shape != searchShapeMeaningEvery+searchShapeVectors || on.Statement == own || len(on.Items) == 0 {
+			t.Errorf("control: with the arms on ExplainSearch answers the shape %q, the set's own form %t and %d items, want %q, a form that binds the queue's rows and its items",
+				on.Shape, on.Statement == own, len(on.Items), searchShapeMeaningEvery+searchShapeVectors)
 		}
 	})
 }

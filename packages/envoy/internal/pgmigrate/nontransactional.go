@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -188,6 +189,33 @@ type IndexBuild struct {
 	Name                 string
 	Schema, Table, Index string
 	Definition           string
+	Settings             *BuildSettings
+}
+
+// ErrBuildSettingsRefused is what ExecIndexBuildOutlivingCancel answers, having sent nothing, for an
+// IndexBuild whose Settings it does not take: on a Definition that does not use hnsw, or with a
+// worker count outside 0 to maxBuildWorkers.
+var ErrBuildSettingsRefused = errors.New("the build's own memory and workers are refused")
+
+func (b IndexBuild) settingsRefusal() error {
+	switch {
+	case b.Settings == nil:
+		return nil
+	case !usesHNSW(b.Definition):
+		return fmt.Errorf("%w: index %s is not built using hnsw, and every other build keeps the serial %s rule", ErrBuildSettingsRefused, b.Index, IndexBuildMaintenanceWorkMem)
+	case b.Settings.ParallelWorkers < 0 || b.Settings.ParallelWorkers > maxBuildWorkers:
+		return fmt.Errorf("%w: index %s asks for %d parallel workers, and a build takes 0 to %d", ErrBuildSettingsRefused, b.Index, b.Settings.ParallelWorkers, maxBuildWorkers)
+	}
+	return nil
+}
+
+func usesHNSW(definition string) bool {
+	fields := strings.Fields(definition)
+	if len(fields) < 2 || !strings.EqualFold(fields[0], "using") {
+		return false
+	}
+	method, _, _ := strings.Cut(fields[1], "(")
+	return strings.EqualFold(method, "hnsw")
 }
 
 func (b IndexBuild) migration() (Migration, concurrentStatement) {
@@ -202,18 +230,22 @@ func (b IndexBuild) migration() (Migration, concurrentStatement) {
 }
 
 // ExecIndexBuildOutlivingCancel runs build as ExecNonTransactionalOutlivingCancel runs a marked
-// migration that builds one index: the same session settings, the same drop of the build's own
-// INVALID leftover, the same lock watch, and a statement that outlives ctx's end once it is sent.
-// It calls no parser (IndexBuild).
+// migration that builds one index: the same session settings, but for build's own Settings where
+// it has them, the same drop of the build's own INVALID leftover, the same lock watch, and a
+// statement that outlives ctx's end once it is sent. It calls no parser (IndexBuild). Settings it
+// does not take it refuses first, before it touches the session (settingsRefusal).
 func (l Locking) ExecIndexBuildOutlivingCancel(ctx context.Context, conn *pgx.Conn, build IndexBuild, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
 	migration, statement := build.migration()
+	if err := build.settingsRefusal(); err != nil {
+		return fmt.Errorf("migration %s: %w", migration.Name, err)
+	}
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, false)
+	return l.execConcurrent(ctx, conn, migration, statement, build.Settings, signIn, sent, nil, false)
 }
 
 // IndexDrop is a concurrent drop of one index whose name its caller holds as data, such as an index
@@ -248,7 +280,7 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil, drop.Before, false)
+	err := l.execConcurrent(ctx, conn, migration, statement, nil, signIn, nil, drop.Before, false)
 	var timedOut *LockTimeoutError
 	if errors.As(err, &timedOut) {
 		timedOut.CallerRetries = true
@@ -273,10 +305,10 @@ func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if waits && (statement.Drop || statement.Build.Unique) {
 		return fmt.Errorf("migration %s: waiting requires a non-unique index build", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, sent, nil, waits)
+	return l.execConcurrent(ctx, conn, migration, statement, nil, signIn, sent, nil, waits)
 }
 
-func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
+func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration Migration, statement concurrentStatement, sized *BuildSettings, signIn func(context.Context, *pgx.ConnConfig) error, sent func(), before func(context.Context, *pgx.Conn) error, waits bool) (err error) {
 	pinned := l.pinSettings()
 	names := make([]string, 0, len(pinned)+len(resetSettings)+len(indexBuildSettingNames))
 	for _, s := range pinned {
@@ -320,7 +352,11 @@ func (l Locking) execConcurrent(ctx context.Context, conn *pgx.Conn, migration M
 		return fmt.Errorf("migration %s: set the statement's lock_timeout: %w", migration.Name, err)
 	}
 	if !statement.Drop {
-		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem); err != nil {
+		var own BuildSettings
+		if sized != nil {
+			own = *sized
+		}
+		if _, err := conn.Exec(ctx, indexBuildSettings, IndexBuildMaintenanceWorkMem, own.MaintenanceWorkMem, own.ParallelWorkers); err != nil {
 			return fmt.Errorf("migration %s: set the index build's settings: %w", migration.Name, err)
 		}
 		if err := l.dropOwnLeftover(ctx, conn, migration, statement.Build, signIn); err != nil {

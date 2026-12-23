@@ -8,109 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// The residency lifecycle of the vector arms: which graphs a search walks as the database records
-// them read, what a prewarm pass reads and when, and what a search answers, marked meaning_partial,
-// where a large project's graph is not ready. The fixture they share with the arms' result,
-// ranking, visibility and plan tests (vectorArmWorld, graphs, prewarm) is in
-// search_meaning_vectors_test.go.
-
-// TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash holds the arms to the graphs the
-// database records as read into shared buffers (meaning_vectors_residency): a project whose
-// partition has no valid graph, a graph built and not prewarmed, a graph rebuilt since its prewarm
-// concurrently (another OID) or in place (the same OID and another file), a partition rewritten in
-// place (VACUUM FULL), the record emptied as crash recovery empties every unlogged table, and an
-// epoch of an earlier server start, which a clean restart leaves (the window after a database
-// restart or failover), and a graph rebuilt since its prewarm (the window after a rebuild), each skip
-// the project's document and comment arms: the search finds neither the comment nor the document by
-// meaning alone, names its shape alone, and is marked meaning_partial. The process's own state still
-// holds the partition warm through each, so each is read off the database. Each has its control,
-// the prewarm pass after it, after which the search finds both, names +vectors and is not marked.
-func TestASearchWalksNoGraphThatIsMissingColdRebuiltOrEmptiedByACrash(t *testing.T) {
-	t.Parallel()
-	w := newVectorArmWorld(t, "VCLD")
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VCLD"}}.Encode()
-	falls := func(t *testing.T, why string) {
-		t.Helper()
-		if comments, documents, shape, degraded := w.meaningMarked(t, target); len(comments) != 0 || len(documents) != 0 || shape != searchShapeMeaningScoped || degraded != contracts.SearchDegradedMeaningPartial {
-			t.Errorf("%s: the search answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
-				why, comments, documents, shape, degraded, searchShapeMeaningScoped)
-		}
-	}
-	walks := func(t *testing.T, why string) {
-		t.Helper()
-		if comments, documents, shape, degraded := w.meaningMarked(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-			shape != searchShapeMeaningScoped+searchShapeVectors || degraded != "" {
-			t.Fatalf("control, %s: the search answered the comments %v and documents %v with shape %q marked %q", why, comments, documents, shape, degraded)
-		}
-	}
-	if err := w.database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	w.prewarm(t)
-	falls(t, "no graph")
-	graphs(t, w.database)
-	falls(t, "a graph built and not prewarmed")
-	w.prewarm(t, "VCLD")
-	walks(t, "the graph prewarmed")
-	for _, change := range []struct{ why, statement string }{
-		{"the graph rebuilt concurrently since its prewarm", `reindex index concurrently meaning_vectors_p_vcld_hnsw`},
-		{"the graph rebuilt in place since its prewarm", `reindex index meaning_vectors_p_vcld_hnsw`},
-		{"the partition rewritten in place since its prewarm", `vacuum full meaning_vectors_p_vcld`},
-		{"the record emptied as crash recovery empties it", `truncate meaning_vectors_residency, meaning_vectors_residency_epochs`},
-		{"an epoch of an earlier server start", `update meaning_vectors_residency_epochs set server_started = server_started - interval '1 hour'`},
-	} {
-		seedExec(t, w.database, change.why, change.statement)
-		if warm := w.residency.Warm(); !slices.Equal(warm, []string{"VCLD"}) {
-			t.Fatalf("%s: the process holds %v warm, want VCLD, so the search would not read the database", change.why, warm)
-		}
-		falls(t, change.why)
-		w.prewarm(t, "VCLD")
-		walks(t, "the pass after "+change.why)
-	}
-}
-
-// TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt holds the window after a server
-// starts: the database records the project's graph as read (another process's pass recorded it),
-// and still this process skips the project's document and comment arms, marked meaning_partial,
-// until its own first pass publishes the project (meaningVectorWalkable). The server reads no
-// project exactly (meaningVectorExactWindows -1), so the small fixture counts as a large project, and
-// it forces no walk, so the process's own state decides. The control is the same search after this
-// process's pass, with the database's record as it was: it walks, finds both, and is not marked.
-func TestAServerSkipsALargeProjectUntilItsOwnFirstPassPublishesIt(t *testing.T) {
-	t.Parallel()
-	w := newVectorArmWorldWith(t, "VSTR", testServerOptions{meaningVectorExactWindows: -1})
-	graphs(t, w.database)
-	other := NewMeaningVectorResidency()
-	other.Prewarm(context.Background(), w.database, time.Minute)
-	if warm := other.Warm(); !slices.Equal(warm, []string{"VSTR"}) {
-		t.Fatalf("the other process's pass holds %v warm, want VSTR, so the database records nothing", warm)
-	}
-	if warm := w.residency.Warm(); len(warm) != 0 {
-		t.Fatalf("this process holds %v warm before its first pass", warm)
-	}
-	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {"VSTR"}}.Encode()
-	if comments, documents, shape, degraded := w.meaningMarked(t, target); len(comments) != 0 || len(documents) != 0 ||
-		shape != searchShapeMeaningScoped || degraded != contracts.SearchDegradedMeaningPartial {
-		t.Errorf("before this process's first pass the search answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
-			comments, documents, shape, degraded, searchShapeMeaningScoped)
-	}
-	w.prewarm(t, "VSTR")
-	if comments, documents, shape, degraded := w.meaningMarked(t, target); !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) ||
-		shape != searchShapeMeaningScoped+searchShapeVectors || degraded != "" {
-		t.Errorf("control: after this process's pass the search answered the comments %v and documents %v with shape %q marked %q", comments, documents, shape, degraded)
-	}
-}
+// The residency's prewarm: what a pass reads and when, and what a search answers where a small
+// project needs no graph. The fixture they share with the arms' result, ranking, visibility and
+// plan tests (vectorArmWorld, graphs) is in search_meaning_vectors_test.go; the prewarm's start,
+// its place across passes and its pass lines are in meaning_vectors_prewarm_test.go.
 
 // TestASmallProjectIsReadExactlyWithNoGraph holds the exact read: a project of fewer copies of a
 // kind than store.MeaningVectorExactWindows is read exactly, with no graph built and no pass run,
@@ -142,13 +49,12 @@ func TestASmallProjectIsReadExactlyWithNoGraph(t *testing.T) {
 	}
 }
 
-// TestAPrewarmReadsTheRowsAWalkReads holds the prewarm to reading into shared buffers the rows a
-// search with the arms reads beside the partition (prewarmMeaningVectorRows): with every buffer of
-// the owner, source and search tables evicted, a prewarm pass leaves the page of the comment, of
-// the notes' artifact, of the notes' document_search row, of the comment window's embeddings row
-// and of the comment's search_items row in shared buffers.
-// The control is the partition and graph prewarm alone (store.PrewarmMeaningVectorPartition) after
-// the same eviction, which leaves none of them there.
+// TestAPrewarmReadsTheRowsAWalkReads holds the rerank scope to reading into shared buffers the rows
+// a search with the arms reads beside the partition (meaningVectorRowsSQL): with every buffer of
+// the owner, source and search tables evicted, a rerank pass leaves the page of the comment, of the
+// notes' artifact, of the notes' document_search row, of the comment window's embeddings row and of
+// the comment's search_items row in shared buffers. The control is a pass of the graphs scope after
+// the same eviction, which reads those tables' keys and none of those rows.
 func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VROW")
@@ -198,120 +104,133 @@ func TestAPrewarmReadsTheRowsAWalkReads(t *testing.T) {
 		}
 		return in
 	}
-	read, err := store.ReadMeaningVectorIndexes(ctx, w.database.Pool, []string{"VROW"})
-	if err != nil || len(read) != 1 {
-		t.Fatalf("read VROW's graph: %v, %v", read, err)
-	}
 	evict()
-	if _, err := w.database.PrewarmMeaningVectorPartition(ctx, read[0]); err != nil {
-		t.Fatal(err)
-	}
+	NewMeaningVectorResidency().Prewarm(ctx, w.database, time.Minute)
 	if in := resident(); len(in) != 0 {
-		t.Fatalf("control: after the partition's prewarm alone the rows of %v are in shared buffers, so this reads nothing", in)
+		t.Fatalf("control: after a pass of the graphs scope the rows of %v are in shared buffers, so this reads nothing", in)
 	}
+	seedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
 	evict()
-	w.prewarm(t, "VROW")
+	residency := NewMeaningVectorResidency()
+	residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmRerank, Sessions: 1}
+	residency.Prewarm(ctx, w.database, time.Minute)
 	if in, want := resident(), []string{"comments", "artifacts", "document_search", "embeddings", "search_items"}; !slices.Equal(in, want) {
-		t.Errorf("after a prewarm pass the rows of %v are in shared buffers, want %v", in, want)
+		t.Errorf("after a pass of the rerank scope the rows of %v are in shared buffers, want %v", in, want)
 	}
 }
 
-// TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh holds a pass to reading a warm
-// partition again only at the refresh cadence (meaningVectorRefreshEvery), whatever stays cold. The
-// passes run as a login that owns VWRA's partition and not VCLX's: pg_prewarm reads a relation only
-// for a login that may select from it, and a partition's graph and TOAST table only for their
-// owner, so every pass warms VWRA and leaves VCLX cold. Once the first pass has read VWRA, its
-// partition and graph are evicted from shared buffers; the next pass leaves them there unread. The
-// control moves the last refresh back past the cadence, after which the next pass reads VWRA again
-// and its graph's pages are back.
-func TestAColdPartitionLeavesTheWarmOnesUnreadUntilTheRefresh(t *testing.T) {
+// TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges holds the prewarm to reading no recorded
+// graph again: once a pass has recorded the partition's document graph, its pages are evicted from
+// shared buffers, and the next passes read none of them back and read no block at all. The control
+// rebuilds the graph in place (REINDEX gives it another file), after which the next pass reads it
+// again and its pages are back.
+func TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges(t *testing.T) {
 	t.Parallel()
-	w := newVectorArmWorld(t, "VWRA")
-	other := createInteractionIssue(t, w.handler, "VCLX", "Rig the ketch", "The other plan.")
-	otherComment := decodeBody[model.Comment](t, asOfWrite(t, w.handler, "POST", "/api/v1/issues/"+other.Key+"/comments",
-		map[string]any{"body": "The hull needs fresh tar."}, "alice")).ID
-	w.embedPost(t, "comment", otherComment, angledVector(0.95, 7))
-	processAllPending(t, w.database, w.embedder)
+	w := newVectorArmWorld(t, "VRRD")
 	graphs(t, w.database)
 	ctx := context.Background()
-	seedExec(t, w.database, "install pg_prewarm and pg_buffercache", `create extension if not exists pg_prewarm; create extension if not exists pg_buffercache`)
-	role := "meaning_prewarm_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-	password := strings.ReplaceAll(uuid.NewString(), "-", "")
-	var owner string
-	if err := w.database.Pool.QueryRow(ctx, `select current_user`).Scan(&owner); err != nil {
-		t.Fatal(err)
-	}
-	seedExec(t, w.database, "make the prewarm's login", `create role `+role+` login password '`+password+`'`)
-	testcleanup.Add(t, func() {
-		for _, statement := range []string{
-			`alter table meaning_vectors_p_vwra owner to ` + owner,
-			`revoke all on all tables in schema public from ` + role,
-			`revoke usage on schema public from ` + role,
-			`drop role ` + role,
-		} {
-			if _, err := w.database.Pool.Exec(context.Background(), statement); err != nil {
-				t.Errorf("%s: %v", statement, err)
-			}
-		}
-	})
-	seedExec(t, w.database, "let the login read every table and write the residency record",
-		`grant usage on schema public to `+role+`; grant select, insert, update on all tables in schema public to `+role)
-	seedExec(t, w.database, "give the login VWRA's partition", `alter table meaning_vectors_p_vwra owner to `+role)
-	limited := storetest.Reopened(t, w.database, func(config *pgxpool.Config) {
-		config.ConnConfig.User, config.ConnConfig.Password = role, password
-		config.MinConns, config.MinIdleConns = 0, 0
-	})
-	residency := NewMeaningVectorResidency()
-	pass := func(want ...string) {
+	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	graph := store.MeaningGraphName(meaningVectorPartitionOf(t, w.database, "VRRD"), "document")
+	pages := func() (n int) {
 		t.Helper()
-		residency.Prewarm(ctx, limited, time.Minute)
-		if got := residency.Warm(); !slices.Equal(got, want) {
-			t.Fatalf("the pass holds %v warm, want %v", got, want)
-		}
-	}
-	graphPages := func() int {
-		t.Helper()
-		var pages int
 		if err := w.database.Pool.QueryRow(ctx, `select count(*) from pg_buffercache
 			where reldatabase = (select oid from pg_database where datname = current_database())
-			  and relfilenode = pg_relation_filenode('meaning_vectors_p_vwra_hnsw')`).Scan(&pages); err != nil {
+			  and relfilenode = pg_relation_filenode($1::regclass)`, graph).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		return pages
+		return n
 	}
-	evict := func() {
-		t.Helper()
-		seedExec(t, w.database, "evict VWRA's partition and graph",
-			`select pg_buffercache_evict_relation('meaning_vectors_p_vwra'), pg_buffercache_evict_relation('meaning_vectors_p_vwra_hnsw')`)
-		if pages := graphPages(); pages != 0 {
-			t.Fatalf("after the eviction %d pages of VWRA's graph are in shared buffers, so this reads nothing", pages)
+	residency := NewMeaningVectorResidency()
+	residency.pass(ctx, w.database, time.Minute)
+	if !graphRecorded(t, w.database, graph) {
+		t.Fatalf("the first pass recorded no row of %s", graph)
+	}
+	seedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
+	for pass := 1; pass <= 2; pass++ {
+		var blocks int64
+		for _, read := range residency.pass(ctx, w.database, time.Minute) {
+			blocks += read.blocks
+		}
+		if n := pages(); n != 0 || blocks != 0 {
+			t.Errorf("pass %d after the record read %d blocks and left %d pages of the recorded graph %s in shared buffers, want none", pass, blocks, n, graph)
 		}
 	}
-	pass("VWRA")
-	evict()
-	pass("VWRA")
-	if pages := graphPages(); pages != 0 {
-		t.Errorf("a pass with VCLX still cold read VWRA's warm graph again (%d pages), before the refresh cadence", pages)
-	}
-	residency.refreshed = time.Now().Add(-meaningVectorRefreshEvery - time.Minute)
-	pass("VWRA")
-	if pages := graphPages(); pages == 0 {
-		t.Errorf("control: the pass after the refresh cadence read none of VWRA's graph")
+	seedExec(t, w.database, "rebuild the document graph in place", `reindex index `+graph)
+	seedExec(t, w.database, "evict the rebuilt graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
+	residency.pass(ctx, w.database, time.Minute)
+	if n := pages(); n == 0 {
+		t.Errorf("control: the pass after the rebuild read none of %s", graph)
 	}
 }
 
-// TestTheRowsPrewarmReadsEveryWindowInBatches holds the rows prewarm (prewarmMeaningVectorRows) to
-// reading the rows of every document and comment window of a partition across batches of its own
-// transactions: a partition of more comment windows than one batch holds (meaningVectorRowsBatch)
-// is read whole, its window count equal to the partition's. The control is a partition of fewer
+// TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing holds the sampled check that replaces a
+// periodic re-read: a recorded graph's misses of shared buffers since the last reading, read from
+// pg_statio_all_indexes, are its sample of envoy_dispatch_meaning_graph_misses, and the pass that
+// reads them reads no block. With the document graph evicted after its record, a walk of it misses,
+// and the next pass's sample of that graph is above 0. The control is the pass before the walk,
+// whose sample of the graph is 0.
+func TestTheMissCheckCountsARecordedGraphsMissesAndReadsNothing(t *testing.T) {
+	t.Parallel()
+	w := newVectorArmWorld(t, "VMIS")
+	graphs(t, w.database)
+	ctx := context.Background()
+	seedExec(t, w.database, "read the shared buffers", `create extension if not exists pg_buffercache`)
+	partition := meaningVectorPartitionOf(t, w.database, "VMIS")
+	graph := store.MeaningGraphName(partition, "document")
+	registry := metrics.New()
+	residency := NewMeaningVectorResidency()
+	RegisterMeaningGraphMisses(registry, residency)
+	sample := func() string {
+		t.Helper()
+		for line := range strings.Lines(string(registry.Text("envoy_dispatch_meaning_graph_misses"))) {
+			if strings.HasPrefix(line, `envoy_dispatch_meaning_graph_misses{graph="`+graph+`"}`) {
+				return strings.TrimSpace(strings.TrimPrefix(line, `envoy_dispatch_meaning_graph_misses{graph="`+graph+`"}`))
+			}
+		}
+		return ""
+	}
+	residency.pass(ctx, w.database, time.Minute)
+	residency.pass(ctx, w.database, time.Minute)
+	if got := sample(); got != "0" {
+		t.Fatalf("control: before any walk the graph %s's sample is %q, want 0", graph, got)
+	}
+	seedExec(t, w.database, "evict the document graph", `select pg_buffercache_evict_relation($1::regclass)`, graph)
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, statement := range []string{`set local enable_seqscan = off`, `set local enable_bitmapscan = off`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `select id from `+partition+` where kind = 'document_block'
+		order by document_bits <~> (select document_bits from `+partition+` where document_bits is not null limit 1) limit 5`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var blocks int64
+	for _, read := range residency.pass(ctx, w.database, time.Minute) {
+		blocks += read.blocks
+	}
+	if got := sample(); got == "" || got == "0" || blocks != 0 {
+		t.Errorf("after a walk of the evicted graph %s the pass read %d blocks and its sample is %q, want none and above 0", graph, blocks, got)
+	}
+}
+
+// TestTheRowsPrewarmReadsEveryWindowInBatches holds the rows prewarm to reading the rows of every
+// document and comment window of a partition across batches of its own transactions
+// (meaningVectorRowsBatch): a rerank pass over a partition of more comment windows than one batch
+// holds reads them all, its windows equal to the partition's. The control is a partition of fewer
 // windows than one batch, read in one.
 func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 	t.Parallel()
 	w := newVectorArmWorld(t, "VBAT")
 	ctx := context.Background()
-	if err := w.database.EnsureMeaningVectorPartitions(ctx); err != nil {
-		t.Fatal(err)
-	}
+	graphs(t, w.database)
 	partition := func() int64 {
 		t.Helper()
 		var windows int64
@@ -321,8 +240,18 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 		}
 		return windows
 	}
-	if read, err := prewarmMeaningVectorRows(ctx, w.database, "VBAT"); err != nil || read != partition() || read >= meaningVectorRowsBatch {
-		t.Fatalf("control: the rows prewarm read %d windows (error %v) of a partition of %d, want all in one batch", read, err, partition())
+	windows := func() (read int64) {
+		t.Helper()
+		seedExec(t, w.database, "clear the residency", `truncate meaning_vectors_residency`)
+		residency := NewMeaningVectorResidency()
+		residency.prewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmRerank, Sessions: 1}
+		for _, session := range residency.pass(ctx, w.database, time.Minute) {
+			read += session.windows
+		}
+		return read
+	}
+	if read := windows(); read != partition() || read >= meaningVectorRowsBatch {
+		t.Fatalf("control: the rows prewarm read %d windows of a partition of %d, want all in one batch", read, partition())
 	}
 	seedExec(t, w.database, "add more comment windows than one batch holds",
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
@@ -330,11 +259,11 @@ func TestTheRowsPrewarmReadsEveryWindowInBatches(t *testing.T) {
 		        (select array_agg(case when d = 1 then 0.5 when d = 2 + g % 1000 then 0.5 else 0 end order by d) from generate_series(1, 1536) d)::vector,
 		        $2, now()
 		   from generate_series(1, $3::int) g`, w.comment, w.embedder.Identity(), meaningVectorRowsBatch+500)
-	windows := partition()
-	if windows <= meaningVectorRowsBatch {
-		t.Fatalf("the partition holds %d windows, not more than one batch of %d", windows, meaningVectorRowsBatch)
+	total := partition()
+	if total <= meaningVectorRowsBatch {
+		t.Fatalf("the partition holds %d windows, not more than one batch of %d", total, meaningVectorRowsBatch)
 	}
-	if read, err := prewarmMeaningVectorRows(ctx, w.database, "VBAT"); err != nil || read != windows {
-		t.Errorf("the rows prewarm read %d windows (error %v) of a partition of %d", read, err, windows)
+	if read := windows(); read != total {
+		t.Errorf("the rows prewarm read %d windows of a partition of %d", read, total)
 	}
 }

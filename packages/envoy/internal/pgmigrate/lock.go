@@ -122,9 +122,10 @@ const MigrationStatementTimeout = 5 * time.Minute
 const IndexBuildMaintenanceWorkMem = "1GB"
 
 const indexBuildSettings = `select set_config('maintenance_work_mem',
-         case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
+         case when $2::text <> '' then $2::text
+              when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
-       set_config('max_parallel_maintenance_workers', '0', false),
+       set_config('max_parallel_maintenance_workers', $3::int::text, false),
        set_config('statement_timeout', '0', false),
        case when current_setting('transaction_timeout', true) is null then null
             else set_config('transaction_timeout', '0', false) end,

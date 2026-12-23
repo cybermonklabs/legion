@@ -27,11 +27,11 @@ import (
 const searchIndexSyncLimit = 64 << 20
 
 // searchIndexLines are the lines of buildSearchIndexesWhereSmall that each caller words for
-// itself: the INFO lines on the search indexes it found missing, built, and left to the background
-// task past searchIndexSyncLimit, and the ERROR lines of a read of whether they are built, of a
-// read of search_items' size and of a build that failed, after which it leaves them to the
-// background task too.
-type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFailed string }
+// itself: the INFO lines on the search indexes it found missing, built, left to the background
+// task past searchIndexSyncLimit, and left to it while meaning graph builds run, and the ERROR lines
+// of a read of whether they are built, of a read of search_items' size and of a build that failed,
+// after which it leaves them to the background task too.
+type searchIndexLines struct{ built, background, graphsRunning, readFailed, sizeFailed, buildFailed string }
 
 // buildSearchIndexesWhereSmall builds the search indexes where search_items is small and answers
 // whether it left them to the background task of a serving process (api.RunSearchIndexBuild). A
@@ -44,7 +44,10 @@ type searchIndexLines struct{ built, background, readFailed, sizeFailed, buildFa
 // while another session holds the build's key, which on so small a table is another process
 // building them at the same time, it tries again after a pause until the key is granted and finds
 // them built, with the pauses of the migration runner's poll for its key (store.KeyPollFirstPause,
-// store.NextKeyPollPause). A read or a build that fails leaves them to the background task, logged
+// store.NextKeyPollPause). A try that stops because meaning graph builds run
+// (store.ErrMeaningGraphBuildsRunning) leaves them to the background task at once, logged at INFO
+// (lines.graphsRunning): a graph build, outlived ones among them, can run for hours, so nothing
+// waits for it. A read or a build that fails leaves them to the background task, logged
 // at ERROR (lines.readFailed, lines.sizeFailed or lines.buildFailed), rather than stop the boot or
 // fail migrate: everything serves without them, and a search of the present reads around the
 // indexes not yet built (store.MissingSearchIndexes, api's searchIndexesMissing).
@@ -75,6 +78,10 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 			slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
 			return false
 		}
+		if errors.Is(err, store.ErrMeaningGraphBuildsRunning) {
+			slog.Info(lines.graphsRunning, "built", built)
+			return true
+		}
 		if !errors.Is(err, store.ErrSearchIndexBuildHeld) {
 			slog.Error(lines.buildFailed, "error", err, "built", built)
 			return true
@@ -101,31 +108,34 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, fo
 func buildSearchIndexesAtBoot(ctx context.Context, database *store.Store, forceBackground bool) bool {
 	return buildSearchIndexesWhereSmall(ctx, database, forceBackground, searchIndexLines{
 		built: searchIndexesBeforeServingLine, background: searchIndexesBackgroundLine,
-		readFailed: searchIndexesReadFailedLine,
+		graphsRunning: searchIndexesGraphsRunningLine, readFailed: searchIndexesReadFailedLine,
 		sizeFailed: searchIndexesSizeFailedLine, buildFailed: searchIndexesBuildFailedLine,
 	})
 }
 
 // The boot's lines on the search indexes it found missing: built before serving, or left to the
-// background task; and on a read of search_items' size or a build that failed, after which the
-// background task builds them.
+// background task, past searchIndexSyncLimit or while meaning graph builds run; and on a read of
+// search_items' size or a build that failed, after which the background task builds them.
 const (
 	searchIndexesBeforeServingLine = "dispatch: built the search indexes before serving"
 	searchIndexesBackgroundLine    = "dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves"
+	searchIndexesGraphsRunningLine = "dispatch: meaning graph builds are running; building the search indexes in the background"
 	searchIndexesSizeFailedLine    = "dispatch: reading the size of search_items failed; building the search indexes in the background"
 	searchIndexesBuildFailedLine   = "dispatch: building the search indexes before serving failed; building them in the background"
 )
 
 // migrate's lines on the search indexes it found missing: built in the step, or left to the
 // serving processes, which build them in the background once they are ready
-// (startSearchIndexBuildOnceReady); and on a read of whether they are built, a read of
-// search_items' size or a build that failed, after which it leaves them to those processes too.
+// (startSearchIndexBuildOnceReady), past searchIndexSyncLimit or while meaning graph builds run;
+// and on a read of whether they are built, a read of search_items' size or a build that failed,
+// after which it leaves them to those processes too.
 const (
-	searchIndexesMigrateBuiltLine       = "dispatch: built the search indexes in the migrate step"
-	searchIndexesMigrateBackgroundLine  = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateReadFailedLine  = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
-	searchIndexesMigrateSizeFailedLine  = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
-	searchIndexesMigrateBuildFailedLine = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateBuiltLine         = "dispatch: built the search indexes in the migrate step"
+	searchIndexesMigrateBackgroundLine    = "dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateGraphsRunningLine = "dispatch: meaning graph builds are running; the serving processes build the search indexes in the background once they are ready"
+	searchIndexesMigrateReadFailedLine    = "dispatch: reading whether the search indexes are built failed in the migrate step; the serving processes build them in the background once they are ready"
+	searchIndexesMigrateSizeFailedLine    = "dispatch: reading the size of search_items in the migrate step failed; the serving processes build the search indexes in the background once they are ready"
+	searchIndexesMigrateBuildFailedLine   = "dispatch: building the search indexes in the migrate step failed; the serving processes build them in the background once they are ready"
 )
 
 // searchIndexesReadFailedLine is the ERROR line a step-off boot (buildSearchIndexesAtBoot) and a

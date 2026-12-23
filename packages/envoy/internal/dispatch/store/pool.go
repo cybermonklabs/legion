@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -112,6 +113,10 @@ type Pool struct {
 	// (healthPool).
 	closed       bool
 	healthClosed bool
+	// repeatBacklog is the queue rows the last pass of MarkMeaningVectorRepeats on this pool left
+	// owed, once repeatBacklogRead says a pass ran (RegisterMeaningVectorRepeatMetrics).
+	repeatBacklog     atomic.Int64
+	repeatBacklogRead atomic.Bool
 }
 
 // NewPool wraps an open pgx pool, whose separate pools open at production's sizes.
@@ -924,11 +929,15 @@ var productionPoolSizes = PoolSizes{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (poolguard.ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), and the two index builds, the search index build and the meaning-vector
-//     index build (BuildMeaningVectorIndexes), whose lock watch reads on a second while their
-//     builds run on the first. The watch runs independently while a build's statement runs, and a
-//     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, which both builds use), so two connections serve every caller.
+//     acquireStepConn), and the two index builds. The search index build (BuildSearchIndexes) runs
+//     its builds on one connection, and its lock watch reads on a second. The meaning graph builder
+//     (BuildMeaningVectorIndexes) holds one connection for its coordinator and one for each build in
+//     flight, at most 2 × DISPATCH_MEANING_GRAPH_BUILD_CPUS, and each build's lock watch takes
+//     another. A watch, and a holder's diagnosis after a timed-out wait, acquire their connection
+//     only within a bound (searchIndexWatchConn). The coordinator waits for a build's connection only
+//     within a bound, and a pass that can start nothing, for want of a connection or because a key it
+//     probes is held, ends once nothing of its own is in flight and frees its own connection. So at
+//     two connections the graph builds run one at a time, and every caller is still served.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -1764,6 +1773,12 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if err != nil {
 		return nil, err
 	}
+	return handOn(ctx, tx, cut, atCut), nil
+}
+
+// handOn is tx, which the pool opened under ctx, as begin hands it on: in a trackedTx where ctx
+// holds a mark or a BeforeCommit step, and in a cutTx where it was opened at cut.
+func handOn(ctx context.Context, tx pgx.Tx, cut asof.Cut, atCut bool) pgx.Tx {
 	beforeCommit := beforeCommitOf(ctx)
 	if poolguard.Tracked(ctx) || beforeCommit != nil {
 		tx = &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}
@@ -1771,7 +1786,56 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 	if atCut {
 		tx = &cutTx{Tx: tx, cut: cut}
 	}
-	return tx, nil
+	return tx
+}
+
+// snapshotID is the form of what pg_export_snapshot answers. SET TRANSACTION SNAPSHOT takes no
+// parameter, so BeginImportAtCut writes the id into the statement and refuses any other text.
+var snapshotID = regexp.MustCompile(`^[0-9A-F]+-[0-9A-F]+-[0-9]+$`)
+
+// ErrImportNeedsACut is what BeginImportAtCut answers, having sent nothing, under a context that
+// carries no cut.
+var ErrImportNeedsACut = errors.New("BeginImportAtCut opens a transaction at a cut, and the context carries none (asof.WithCut)")
+
+// BeginImportAtCut opens, under ctx's cut, a read-only REPEATABLE READ transaction whose first
+// statement imports snapshot, which another transaction exported (pg_export_snapshot), so that each
+// connection that reads for one search at a cut reads the same rows. Every statement the
+// transaction sends after the import is bound to the cut, as in any transaction BeginTx opens at a
+// cut (cutTx). Bind refuses a SET TRANSACTION, the import among them, and BeginTx refuses a begin
+// query at a cut, since such a query could set its own access mode: this method alone sends the
+// import, beside the begin and its read-only mode that it writes itself.
+//
+// It sends the begin, the import and settings in one round trip. Each setting is one `set`
+// statement that asof.Bind passes unchanged, and Bind refuses one that sets the transaction's
+// modes or its read-only flag. A context with no cut (ErrImportNeedsACut), a snapshot that is not
+// of pg_export_snapshot's form and a setting that is not such a statement are refused before a
+// connection is taken.
+func (p *Pool) BeginImportAtCut(ctx context.Context, snapshot string, settings ...string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil, ErrImportNeedsACut
+	}
+	if !snapshotID.MatchString(snapshot) {
+		return nil, fmt.Errorf("BeginImportAtCut: %q is not a snapshot pg_export_snapshot names", snapshot)
+	}
+	begin := "begin isolation level repeatable read read only; set transaction snapshot '" + snapshot + "'"
+	for _, setting := range settings {
+		if words := strings.Fields(setting); len(words) == 0 || !strings.EqualFold(words[0], "set") {
+			return nil, fmt.Errorf("BeginImportAtCut: %q is not a set statement", setting)
+		}
+		if _, err := asof.Bind(setting, cut); err != nil {
+			return nil, err
+		}
+		begin += "; " + setting
+	}
+	tx, err := p.pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+	if err != nil {
+		return nil, err
+	}
+	return handOn(ctx, tx, cut, true), nil
 }
 
 // BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.

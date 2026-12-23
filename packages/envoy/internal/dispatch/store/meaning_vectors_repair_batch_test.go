@@ -43,7 +43,7 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+			if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 				t.Fatal(err)
 			}
 			copies := func(project string) int {
@@ -60,9 +60,10 @@ func TestALargeOwnersRepairFinishesInBatches(t *testing.T) {
 			}
 			var graphs int
 			if err := db.Pool.QueryRow(ctx, `select count(*) from pg_index i
-				where i.indexrelid in (to_regclass('public.meaning_vectors_p_labl_hnsw'), to_regclass('public.meaning_vectors_p_mvto_hnsw'))
-				  and i.indisvalid and i.indisready and i.indislive`).Scan(&graphs); err != nil || graphs != 2 {
-				t.Fatalf("LABL and MVTO have %d valid graphs (error %v), want 2", graphs, err)
+				where i.indexrelid in (to_regclass('public.' || $1), to_regclass('public.' || $2))
+				  and i.indisvalid and i.indisready and i.indislive`,
+				MeaningGraphName("meaning_vectors_p_labl", "comment"), MeaningGraphName("meaning_vectors_p_mvto", "comment")).Scan(&graphs); err != nil || graphs != 2 {
+				t.Fatalf("LABL and MVTO have %d valid comment graphs (error %v), want 2", graphs, err)
 			}
 			exec("clear the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
 			exec("move the comment's issue to MVTO", `update issues set project_key = 'MVTO', number = 1000 where key = 'LABL-1'`)

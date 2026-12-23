@@ -31,52 +31,51 @@ import (
 //   - The partitions the reader walks must hold the same live copies on both sides.
 //   - The control leaves one hidden copy in the subject's graph, and the comparison must name it.
 
-// twinRead answers what reader reads from the vector forms of a search of project ("" for every
-// project) on database: the arms walk walked and read the comments of no project where noProject
-// is true, under the meaning scan's settings and the forced walk's, so the small fixture's walk
-// runs through its graph. rewrite, where not nil, rewrites the statement first (a control's
-// planted fault).
-func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, project string, walked []string, noProject bool, rewrite func(string) string) statementAnswer {
+// twinRead answers what reader reads from the meaning statement that binds every arm's rows, of a
+// search of project ("" for every project, which also reads the comments of no project) on database:
+// the queue runs as runMeaningSearch runs it, on the world's server, which walks every graph
+// recorded resident (forceMeaningVectorWalk), and database's every graph is recorded resident
+// first (markMeaningVectorGraphsResident), so the subject and its twin walk the same graphs. rewrite,
+// where not nil, rewrites each item's statement first (a control's planted fault,
+// server.meaningItemRewrite).
+func twinRead(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, project string, rewrite func(string) string) statementAnswer {
 	t.Helper()
 	ctx := context.Background()
 	parameters := searchParameters{text: searchAtCutQuery, project: project, limit: searchDefaultLimit, viewer: reader}
-	statement := parameters.kinds.statements().vectors.meaningScoped
+	statement := parameters.kinds.statements().bound.meaningScoped
 	if project == "" {
-		statement = parameters.kinds.statements().vectors.meaningEvery
+		statement = parameters.kinds.statements().bound.meaningEvery
 	}
-	if rewrite != nil {
-		statement = rewrite(statement)
-	}
-	reach := meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: noProject}
-	arguments := presentVectorFormArguments(t, ctx, database, parameters, queryVector(), w.embedder.Identity(), reach)
-	return readStatementAnswer(t, ctx, database, statement, arguments,
-		append(searchScanSettings(searchMeaningScan, searchStatementBound), forcedWalkSettings...))
+	markMeaningVectorGraphsResident(t, database)
+	w.served.meaningItemRewrite = rewrite
+	defer func() { w.served.meaningItemRewrite = nil }()
+	arguments := presentQueueArguments(t, ctx, w.served, database, parameters, statement, queryVector(), w.embedder.Identity())
+	return readStatementAnswer(t, ctx, database, statement, arguments, searchScanSettings(searchMeaningScan, searchStatementBound))
 }
 
-// twinPlan answers the executed plan of the vector forms of a search of every project as twinRead
-// runs it - reader's viewer, walked walked, the comments of no project read, under the meaning
-// scan's and the forced walk's settings - with rewrite applied to the statement where it is not nil.
-func twinPlan(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, walked []string, rewrite func(string) string) string {
+// twinPlan answers the executed plan of the comment arm's read of its rows of no project, its none
+// item, for reader on database, under the meaning scan's settings and the forced walk's, which offer
+// the planner every graph that could serve its order, with rewrite applied to the statement where it
+// is not nil.
+func twinPlan(t *testing.T, database *store.Store, w *vectorArmWorld, reader model.Viewer, rewrite func(string) string) string {
 	t.Helper()
 	ctx := context.Background()
 	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: reader}
-	statement := parameters.kinds.statements().vectors.meaningEvery
+	item, settings := w.meaningItemOf(t, parameters, &meaningVectorCommentArm, meaningNoneItem, "")
 	if rewrite != nil {
-		statement = rewrite(statement)
+		item.SQL = rewrite(item.SQL)
 	}
-	reach := meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked}, noProject: true}
-	arguments := presentVectorFormArguments(t, ctx, database, parameters, queryVector(), w.embedder.Identity(), reach)
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(searchScanSettings(searchMeaningScan, searchStatementBound), forcedWalkSettings...) {
+	for _, setting := range append(settings, "set local enable_sort = off", "set local enable_bitmapscan = off") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rows, err := tx.Query(ctx, "explain (analyze, costs off, timing off) "+statement, arguments...)
+	rows, err := tx.Query(ctx, "explain (analyze, costs off, timing off) "+item.SQL, item.Args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +185,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			twin := storetest.Twin(t, w.database)
 			asOfWrite(t, w.handler, http.MethodDelete, "/api/v1/comments/"+hidden, nil, "alice")
 			seedExec(t, twin, "delete the comment's row in the twin", `delete from comments where id = $1::uuid`, hidden)
-			subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, row.project, walked, false, nil), twinRead(t, twin, w, reader, row.project, walked, false, nil)
+			subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, row.project, nil), twinRead(t, twin, w, reader, row.project, nil)
 			if row.windows == 1 && !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
 				t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
 			}
@@ -195,7 +194,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			}
 			seedExec(t, w.database, "control: leave one hidden copy in the subject's graph", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
 				values ($1, $2, $3, $4, $5, $6, $7::halfvec(1536))`, kept.project, kept.kind, kept.id, kept.owner, kept.author, kept.model, kept.embedding)
-			difference := twinDifference(twinRead(t, w.database, w, reader, row.project, walked, false, nil), twinAnswer,
+			difference := twinDifference(twinRead(t, w.database, w, reader, row.project, nil), twinAnswer,
 				twinCopies(t, w.database, walked), twinCopies(t, twin, walked))
 			if !strings.Contains(difference, "walked copies") || !strings.Contains(difference, kept.id) {
 				t.Errorf("control: with one hidden copy left in the graph the comparison answered %q, want it to name the copy %s", difference, kept.id)
@@ -221,7 +220,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from meaning_vectors where project_key = 'VTWD' and owner_id = $1`, added).Scan(&copies); err != nil || copies == 0 {
 			t.Fatalf("the added comment has %d copies in VTWD (%v), so this reads nothing", copies, err)
 		}
-		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", walked, false, nil), twinRead(t, twin, w, reader, "", walked, false, nil)
+		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", nil), twinRead(t, twin, w, reader, "", nil)
 		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
 			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
 		}
@@ -231,8 +230,8 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		// Control: the same reading as a reader of both projects, with both walked, reads the added
 		// comment, which the twin does not hold.
 		both := model.Viewer{Sees: []string{"VTWC", "VTWD"}}
-		if difference := twinDifference(twinRead(t, w.database, w, both, "", []string{"VTWC", "VTWD"}, false, nil),
-			twinRead(t, twin, w, both, "", []string{"VTWC", "VTWD"}, false, nil), "", ""); !strings.Contains(difference, "comment/"+added) {
+		if difference := twinDifference(twinRead(t, w.database, w, both, "", nil),
+			twinRead(t, twin, w, both, "", nil), "", ""); !strings.Contains(difference, "comment/"+added) {
 			t.Errorf("control: a reader of both projects reads %q of difference, want the added comment %s named", difference, added)
 		}
 	})
@@ -251,7 +250,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
 			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
 			   from generate_series(1, $4::int) g`, hidden, embed.Literal(angledVector(0.99, 5)), w.embedder.Identity(), windows)
-		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", walked, true, nil), twinRead(t, twin, w, reader, "", walked, true, nil)
+		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", nil), twinRead(t, twin, w, reader, "", nil)
 		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
 			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)
 		}
@@ -265,8 +264,11 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		// every place of the read first.
 		tests := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
 		drop := func(statement string) string {
+			if !strings.HasPrefix(statement, "/* meaning "+meaningItemMarker[meaningNoneItem]+" comment ") {
+				return statement
+			}
 			if count := strings.Count(statement, tests); count != 1 {
-				t.Fatalf("control: the statement holds the no-project read's access tests %d times, want 1", count)
+				t.Fatalf("control: the no-project item holds the read's access tests %d times, want 1", count)
 			}
 			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and c.artifact_id is not null and a.project_key is null", 1)
 		}
@@ -279,17 +281,17 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		// left out planted windows and made this control's outcome turn on the walk.
 		rebuildRetiredIndexes(t, w.database)
 		const shared = "using embeddings_cosine on embeddings"
-		if plan := twinPlan(t, w.database, w, reader, walked, nil); strings.Contains(plan, shared) {
+		if plan := twinPlan(t, w.database, w, reader, nil); strings.Contains(plan, shared) {
 			t.Errorf("the no-project read walks embeddings_cosine, the graph of every project's vectors:\n%s", plan)
 		}
 		exactOrder := "order by (e.embedding <=> $9::vector) + 0\n   " + searchWindowLimit
 		bare := func(statement string) string {
 			return inNoProjectRead(t, statement, &meaningVectorCommentArm, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit)
 		}
-		if plan := twinPlan(t, w.database, w, reader, walked, bare); !strings.Contains(plan, shared) {
+		if plan := twinPlan(t, w.database, w, reader, bare); !strings.Contains(plan, shared) {
 			t.Errorf("control: ordered by the bare distance the no-project read walks no embeddings_cosine, so the plan check reads nothing:\n%s", plan)
 		}
-		late := twinRead(t, w.database, w, reader, "", walked, true, drop)
+		late := twinRead(t, w.database, w, reader, "", drop)
 		var reachable int
 		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings e
 			join comments c on c.id = split_part(split_part(e.id, '#', 1), '/', 2)::uuid

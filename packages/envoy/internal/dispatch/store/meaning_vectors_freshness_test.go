@@ -24,7 +24,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+			if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 				t.Fatal(err)
 			}
 			readTID := func() string {
@@ -45,7 +45,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 				if _, err := tx.Exec(ctx, `set local enable_seqscan=off`); err != nil {
 					t.Fatal(err)
 				}
-				const candidates = `select kind,id from meaning_vectors where project_key='LABL'
+				const candidates = `select kind,id from meaning_vectors where project_key='LABL' and kind='issue'
 					order by embedding_prefix <=>
 					 ('[' || array_to_string(array_fill(0.01::real,array[1024]),',') || ']')::halfvec(1024) limit 10`
 				plan, err := tx.Query(ctx, `explain `+candidates)
@@ -58,7 +58,7 @@ func TestMeaningVectorStalenessDoesNotRewriteGraphRow(t *testing.T) {
 					if err := plan.Scan(&line); err != nil {
 						t.Fatal(err)
 					}
-					usesIndex = usesIndex || strings.Contains(line, "meaning_vectors_p_labl_hnsw")
+					usesIndex = usesIndex || strings.Contains(line, MeaningGraphName("meaning_vectors_p_labl", "issue"))
 				}
 				if err := plan.Err(); err != nil {
 					t.Fatal(err)

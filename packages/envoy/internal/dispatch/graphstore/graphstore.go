@@ -36,7 +36,7 @@ const (
 )
 
 // nodeStates and visibilities are the values each of the two attributes takes, held once:
-// NodeStates answers the first, and CheckAttributeValue holds a write to both.
+// NodeStates and Visibilities answer them, and CheckAttributeValue holds a write to both.
 var (
 	nodeStates   = [...]string{StateLive, StateGone, StateProposed, StateSettled, StateOvertaken}
 	visibilities = [...]string{VisibilityProject, VisibilityAuthor}
@@ -44,6 +44,9 @@ var (
 
 // NodeStates is every value the node state takes, a fresh slice for each caller.
 func NodeStates() []string { return slices.Clone(nodeStates[:]) }
+
+// Visibilities is every value the node visibility takes, a fresh slice for each caller.
+func Visibilities() []string { return slices.Clone(visibilities[:]) }
 
 // KindValue is the to_kind of an attribute tuple: its ToID holds the value itself rather than
 // an address.

@@ -148,19 +148,19 @@ type planCorpusStatement struct {
 // them for a search of projectAccessWord: of OPEN alone where they name one project, of the
 // projects severalProjects lists where they name several, and of every project where they name
 // none. The present's seven meaning forms (searchMeaningForms.forms) are read twice, each over the
-// scope it is written for: as written, and in their vector form (searchStatements.vectors, named
-// with planCorpusVectorsSuffix), which runMeaningSearch runs where its arms reach a searched
-// project, bound with the projects its arms walk as it binds them: each project the search reads
-// (meaningVectorReadProjects) whose partition has a graph, walked by both arms, and, for a search of
-// every project, the comment arm's read of the comments of no project.
+// scope it is written for: as written, and in their form that binds every arm's rows
+// (searchStatements.bound, named with planCorpusBoundSuffix), which runMeaningSearch runs once the
+// fill is done with the arms on, bound to the rows its meaning queue answered as it binds them
+// (presentQueueArguments): the fixture's server runs its queue with the arms on, walking every
+// project's graphs, each recorded resident.
 func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Viewer, severalProjects []string) []planCorpusStatement {
 	t.Helper()
 	identity := f.served.deps.Embedder.Identity()
 	statements := searchKinds(0).statements()
-	var graphed []string
-	if err := f.database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(p.key order by p.key), '{}') from projects p
-		where to_regclass('public.' || meaning_vectors_partition_name(p.key) || '_hnsw') is not null`).Scan(&graphed); err != nil {
-		t.Fatalf("read the projects whose partitions have a graph: %v", err)
+	if f.served.deps.MeaningVectors == nil {
+		f.served.deps.MeaningVectors = NewMeaningVectorResidency()
+		f.served.forceMeaningVectorWalk = true
+		markMeaningVectorGraphsResident(t, f.database)
 	}
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
@@ -183,53 +183,15 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		}
 		return planCorpusStatement{name: name, sql: sql, arguments: arguments}
 	}
-	// reach is what the vector forms' arms reach for a search of scope, as runMeaningSearch binds
-	// it: each project the search reads (meaningVectorReadProjects) whose partition has a graph,
-	// walked by both arms, and the comments of no project for a search that names no project.
-	reach := func(name string, scope func(*searchParameters)) (searchParameters, meaningVectorReach) {
+	// bound is the form of sql that binds every arm's rows, bound to the rows the meaning queue of a
+	// search of scope answered on the corpus, as runMeaningSearch binds them.
+	bound := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
 		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {
 			scope(&parameters)
 		}
-		var walked []string
-		read := meaningVectorReadProjects(parameters)
-		if read == nil {
-			read = graphed
-		}
-		for _, project := range read {
-			if slices.Contains(graphed, project) {
-				walked = append(walked, project)
-			}
-		}
-		if len(walked) == 0 {
-			t.Fatalf("%s walks no graph of the projects with one, %v, so its arms read nothing", name, graphed)
-		}
-		return parameters, meaningVectorReach{walked: map[int][]string{searchDocumentKind: walked, searchCommentKind: walked},
-			noProject: meaningVectorReadsNoProject(parameters)}
-	}
-	// A vector form binds the reach of the arms every statement holds and its own arms' reach as one
-	// (meaningVectorReach.with), as runMeaningSearch binds them.
-	vectors := func(name, sql string, scope func(*searchParameters)) planCorpusStatement {
-		parameters, reached := reach(name+planCorpusVectorsSuffix, scope)
-		return planCorpusStatement{name: name + planCorpusVectorsSuffix, sql: sql,
-			arguments: presentVectorFormArguments(t, t.Context(), f.database, parameters, queryVector(), identity, reached)}
-	}
-	// split is the vector form sql cut in two (searchMeaningSplit), as a search whose arms run
-	// beside its keyword read sends it: the arms' statement bound as runMeaningSearch binds it
-	// (searchMeaningSplit.armsArguments), and the page statement bound to the vector form's
-	// arguments and the answer the arms' statement gives on the corpus.
-	split := func(name, sql string, scope func(*searchParameters)) []planCorpusStatement {
-		cut, held := statements.splits[sql]
-		if !held {
-			t.Fatalf("the vector form %s has no split", name)
-		}
-		parameters, reached := reach(name, scope)
-		arms := planCorpusStatement{name: name + planCorpusArmsSuffix, sql: cut.arms,
-			arguments: cut.armsArguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), identity), reached)}
-		page := vectors(name, sql, scope)
-		page.name, page.sql = name+planCorpusPageSuffix, cut.page
-		page.arguments = append(page.arguments, planCorpusArmsAnswer(t, f, arms)...)
-		return []planCorpusStatement{arms, page}
+		return planCorpusStatement{name: name + planCorpusBoundSuffix, sql: sql,
+			arguments: presentQueueArguments(t, t.Context(), f.served, f.database, parameters, sql, queryVector(), identity)}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -336,9 +298,8 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	for _, form := range statements.forms() {
 		list = append(list, search(form.name, *form.text, scope(form), true, true))
 	}
-	for _, form := range statements.vectors.forms() {
-		list = append(list, vectors(form.name, *form.text, scope(form)))
-		list = append(list, split(form.name, *form.text, scope(form))...)
+	for _, form := range statements.bound.forms() {
+		list = append(list, bound(form.name, *form.text, scope(form)))
 	}
 	list = append(list,
 		match("OPEN"),
@@ -373,43 +334,9 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	return list
 }
 
-// planCorpusVectorsSuffix names the vector form of a meaning statement among planCorpusStatements,
-// and planCorpusArmsSuffix and planCorpusPageSuffix the two statements it is cut into for a search
-// whose arms run beside its keyword read (searchMeaningSplit).
-const (
-	planCorpusVectorsSuffix = "Vectors"
-	planCorpusArmsSuffix    = "Vectors arms"
-	planCorpusPageSuffix    = "Vectors page"
-)
-
-// readsVectorArms is whether the plan check's statement name is one whose plan runs the vector arms
-// and so must read a partition of meaning_vectors and never the graph of every project's vectors:
-// a vector form whole, or its arms' statement.
-func readsVectorArms(name string) bool {
-	return strings.HasSuffix(name, planCorpusVectorsSuffix) || strings.HasSuffix(name, planCorpusArmsSuffix)
-}
-
-// planCorpusArmsAnswer is what the page statement binds after the vector form's arguments: the
-// answer arms, an arms' statement, gives on the corpus, read as runMeaningArms reads it
-// (meaningArmsAnswer.scanTargets, pageArguments), in a REPEATABLE READ transaction under the
-// meaning scan's settings.
-func planCorpusArmsAnswer(t *testing.T, f projectAccessFixture, arms planCorpusStatement) []any {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := f.database.Pool.BeginTx(ctx, presentSearchTx)
-	if err != nil {
-		t.Fatalf("begin the read of %s: %v", arms.name, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, strings.Join(searchScanSettings(searchMeaningScan, searchStatementBound), "; ")); err != nil {
-		t.Fatalf("set the settings of %s: %v", arms.name, err)
-	}
-	answer := newMeaningArmsAnswer()
-	if err := tx.QueryRow(ctx, arms.sql, arms.arguments...).Scan(answer.scanTargets()...); err != nil {
-		t.Fatalf("read the answer of %s: %v", arms.name, err)
-	}
-	return answer.pageArguments()
-}
+// planCorpusBoundSuffix names the form of a meaning statement that binds every arm's rows among
+// planCorpusStatements.
+const planCorpusBoundSuffix = "Bound"
 
 // meaningVectorSharedGraph is the HNSW index of every project's vectors of every kind
 // (embeddings_cosine), which no vector form may read: a walk of it lets rows outside a reader's
@@ -574,20 +501,15 @@ type planCorpusNode struct {
 // buffers it read itself, beside each read run again at once (logPlanCorpusReads), so a failure
 // names the node and relation that took the buffers and whether a second run reads them too.
 //
-// The vector forms of the present's meaning statements (planCorpusVectorsSuffix) are held to the
-// same bounds, and each of their plans must read a partition of meaning_vectors, which the test
-// logs with the nodes that read one and their shared buffers (partitionReads), so a form whose arms
-// read nothing cannot pass for one whose arms keep their plan. So is each vector form cut in two for
-// a search whose arms run beside its keyword read (searchMeaningSplit): its arms' statement
-// (planCorpusArmsSuffix), which must read a partition too, and its page statement
-// (planCorpusPageSuffix), bound to the answer the arms' statement gives on the corpus.
+// The forms of the present's meaning statements that bind every arm's rows (planCorpusBoundSuffix)
+// are held to the same bounds, bound to the rows the meaning queue answered on the corpus, and none
+// of their plans may read the graph of every project's vectors.
 //
 // Three controls cover the check: the whole statement's bound alone must fail at 817 shared
 // buffers against 595; an unindexed lookup of issues planted in the one-project BM25 read must fail
-// the bound, with each run's log naming its node on issues that read most; and the same lookup
-// planted in the document arm's walk of the one-project vector form and of its arms' statement,
-// run for each window the walk reads, and in its page statement's read of each row of the document
-// arm's answer, must fail the bound too.
+// the bound, with each run's log naming its node on issues that read most; and an unindexed read of
+// events planted in the bound gate of the one-project form that binds the queue's rows must fail
+// the bound too.
 func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -651,12 +573,7 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 				bare := readPlanCorpusStatement(t, connection, statement.name+" without its access tests", statement, without, mode)
 				restrictedReads := readPlanCorpusStatement(t, connection, statement.name+" for bob", bob, bob.sql, mode)
 				readableReads := readPlanCorpusStatement(t, connection, statement.name+" narrowed to bob's projects", readable, readable.sql, mode)
-				if readsVectorArms(statement.name) {
-					nodes, buffers := with.partitionReads()
-					if nodes == 0 {
-						t.Errorf("%s, %s plan reads no partition of meaning_vectors, so its vector arms read nothing", statement.name, mode)
-					}
-					t.Logf("%s, %s plan: %d nodes read partitions of meaning_vectors, %d shared buffers of their own", statement.name, mode, nodes, buffers)
+				if strings.HasSuffix(statement.name, planCorpusBoundSuffix) {
 					for _, reads := range []planCorpusReads{with, restrictedReads} {
 						if line, walks := reads.readsIndex(meaningVectorSharedGraph); walks {
 							t.Errorf("%s, %s plan reads %s, the graph of every project's vectors: %s", statement.name, mode, meaningVectorSharedGraph, strings.TrimSpace(line))
@@ -706,55 +623,35 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 			requireBM25OwnerIndexes(tb, statement.name, control)
 		})
 	})
-	// The control of the vector forms: the same unindexed lookup of issues, planted in the document
-	// arm's walk of the one-project vector form, where it runs for each window the walk reads, must
-	// fail the bound against that form without its access tests; and so must the same lookup planted
-	// in the walk of that form's arms' statement. The page statement reads the arms' answer as bound
-	// rows, and the same lookup of issues planted in its read of the document rows passed the bound on
-	// this corpus (21,303 shared buffers against 22,093 without the access tests), so its control
-	// plants an unindexed read of events, a growing table the page reads none of, in its bound gate.
-	for _, suffix := range []string{planCorpusVectorsSuffix, planCorpusArmsSuffix, planCorpusPageSuffix} {
-		t.Run("meaningScoped"+suffix+" with an unindexed lookup planted in its arms", func(t *testing.T) {
-			i := slices.IndexFunc(checked, func(statement planCorpusStatement) bool {
-				return statement.name == "meaningScoped"+suffix
-			})
-			if i < 0 {
-				t.Fatalf("the plan check reads no meaningScoped%s", suffix)
-			}
-			scoped := checked[i]
-			planted := scoped
-			planted.name += " with an unindexed lookup planted in its arms"
-			if suffix == planCorpusPageSuffix {
-				t.Logf("%s binds the arms' answer: the gate %v, %d bytes of document rows and %d of comment rows", scoped.name,
-					scoped.arguments[len(scoped.arguments)-3], len(scoped.arguments[len(scoped.arguments)-2].(string)), len(scoped.arguments[len(scoped.arguments)-1].(string)))
-				gate := "\n),\nmeaning_document as ("
-				if held := strings.Count(scoped.sql, gate); held != 1 {
-					t.Fatalf("%s holds the end of its bound gate %d times, want 1", scoped.name, held)
-				}
-				planted.sql = strings.Replace(scoped.sql, gate,
-					"\n   where not exists (select from events plan_vector_control where plan_vector_control.payload::text = 'plan control' offset 0)"+gate, 1)
-			} else {
-				live := "a.kind = 'doc' and " + meaningVectorTestNeutral("a.project_key = v.project_key")
-				if held := strings.Count(scoped.sql, live); held != 2 {
-					t.Fatalf("%s holds the document arm's owner test %d times, want 2: its walk's and its exact read's", scoped.name, held)
-				}
-				planted.sql = inVectorWalk(t, scoped.sql, "document", live,
-					"not exists (select from issues plan_vector_control where plan_vector_control.title = a.name offset 0) and "+live)
-			}
-			with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
-			bare := readPlanCorpusStatement(t, connection, scoped.name+" without its access tests", scoped,
-				strings.ReplaceAll(scoped.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or "), "custom")
-			if nodes, _ := with.partitionReads(); readsVectorArms(scoped.name) && nodes == 0 {
-				t.Errorf("the control's plan reads no partition of meaning_vectors, so its lookup ran on no window the arm read")
-			}
-			if !requirePlanCorpusAccessBound(&planCorpusLog{TB: t}, planted.name, "custom", with, bare) {
-				t.Errorf("the control passed the bound: %d shared buffers, %d of them of issues and %d of events, and %d, %d and %d without the access tests and the lookup",
-					with.buffers, with.table["issues"], with.table["events"], bare.buffers, bare.table["issues"], bare.table["events"])
-			}
-			t.Logf("%s, custom plan: %d shared buffers, %d of issues, %d of events; %d, %d and %d without its access tests and the lookup",
-				planted.name, with.buffers, with.table["issues"], with.table["events"], bare.buffers, bare.table["issues"], bare.table["events"])
+	// The control of the forms that bind the queue's rows: the page reads the arms' rows as bound
+	// jsonb, so its control plants an unindexed read of events, a growing table the page reads none
+	// of, in its bound gate, which must fail the bound against the form without its access tests.
+	t.Run("meaningScoped"+planCorpusBoundSuffix+" with an unindexed read planted in its gate", func(t *testing.T) {
+		i := slices.IndexFunc(checked, func(statement planCorpusStatement) bool {
+			return statement.name == "meaningScoped"+planCorpusBoundSuffix
 		})
-	}
+		if i < 0 {
+			t.Fatalf("the plan check reads no meaningScoped%s", planCorpusBoundSuffix)
+		}
+		scoped := checked[i]
+		planted := scoped
+		planted.name += " with an unindexed read planted in its gate"
+		gate := "\n),\n" + meaningVectorIssueArm.name + " as ("
+		if held := strings.Count(scoped.sql, gate); held != 1 {
+			t.Fatalf("%s holds the end of its bound gate %d times, want 1", scoped.name, held)
+		}
+		planted.sql = strings.Replace(scoped.sql, gate,
+			"\n   where not exists (select from events plan_vector_control where plan_vector_control.payload::text = 'plan control' offset 0)"+gate, 1)
+		with := readPlanCorpusStatement(t, connection, planted.name, planted, planted.sql, "custom")
+		bare := readPlanCorpusStatement(t, connection, scoped.name+" without its access tests", scoped,
+			strings.ReplaceAll(scoped.sql, searchAccessTestMarker+"(", searchAccessTestMarker+"(true or "), "custom")
+		if !requirePlanCorpusAccessBound(&planCorpusLog{TB: t}, planted.name, "custom", with, bare) {
+			t.Errorf("the control passed the bound: %d shared buffers, %d of them of events, and %d and %d without the access tests and the read",
+				with.buffers, with.table["events"], bare.buffers, bare.table["events"])
+		}
+		t.Logf("%s, custom plan: %d shared buffers, %d of events; %d and %d without its access tests and the read",
+			planted.name, with.buffers, with.table["events"], bare.buffers, bare.table["events"])
+	})
 	// The control of the whole statement's bound alone, with the reads run 49608349533 took of
 	// pastKeywordWhole's custom plan: 817 shared buffers against 595, with no growing table over
 	// its own bound. The bound must answer that it failed, which is what logs the reads' nodes.
@@ -816,35 +713,32 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 		}
 	})
 	// The shared-graph check where the corpus cannot hide it: with sorts priced off (enable_sort =
-	// off), the planner takes any index that gives a read's order over a sort, so the every-project
-	// vector form's plan reads embeddings_cosine wherever one of its reads is ordered so that index
-	// can serve it, whatever this corpus's sizes make a sort cost. That graph is retired
-	// (store.RetiredIndexes), so no database a test opens holds it: the check builds it again, as a
-	// rollback's rebuild does, last, after every other check of this test has read its plans. Its
-	// control is the same form with the read of the comments of no project ordered by the bare
-	// distance, which must read embeddings_cosine, as the walk that index gives left out windows on
+	// off), the planner takes any index that gives a read's order over a sort, so the comment arm's
+	// read of the comments of no project, its none item of a search of every project, reads
+	// embeddings_cosine wherever its order lets that index serve it, whatever this corpus's sizes make
+	// a sort cost. That graph is retired (store.RetiredIndexes), so no database a test opens holds it:
+	// the check builds it again, as a rollback's rebuild does, last, after every other check of this
+	// test has read its plans. Its control is the same item ordered by the bare distance, which must
+	// read embeddings_cosine, as the walk that index gives left out windows on
 	// TestAHiddenRowChangesNoReadersMeaningResults's fixture.
 	t.Run("the shared-graph check with sorts priced off, and its control the no-project read's exact order taken away", func(t *testing.T) {
 		rebuildRetiredIndexes(t, f.database)
-		var every planCorpusStatement
-		for _, statement := range checked {
-			if statement.name == "meaningEvery"+planCorpusVectorsSuffix {
-				every = statement
-			}
-		}
-		if every.sql == "" {
-			t.Fatal("no meaningEveryVectors statement in the corpus")
-		}
+		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+		q := f.served.newMeaningQueue(parameters, []*meaningVectorArmKind{&meaningVectorCommentArm}, nil, true,
+			parameters.boundClock().Now().Add(searchStatementBound), f.served.deps.Embedder.Identity(), nil)
+		q.setVector(t.Context(), queryVector())
+		item := &meaningItem{kind: meaningNoneItem, arm: &meaningVectorCommentArm}
+		statement := q.statement(item)
+		none := planCorpusStatement{name: "the comment arm's read of no project", sql: statement.sql, arguments: q.itemArguments(statement, item),
+			scan: []string{"set local enable_sort = off"}}
 		exactOrder := "order by (e.embedding <=> $9::vector) + 0\n   " + searchWindowLimit
-		planted := inNoProjectRead(t, every.sql, &meaningVectorCommentArm, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit)
-		sortsOff := every
-		sortsOff.scan = append(slices.Clone(every.scan), "set local enable_sort = off")
+		planted := inNoProjectRead(t, none.sql, &meaningVectorCommentArm, exactOrder, "order by e.embedding <=> $9::vector\n   "+searchWindowLimit)
 		for _, mode := range []string{"generic", "custom"} {
-			if line, walks := readPlanCorpusStatement(t, connection, every.name+" with sorts priced off", sortsOff, every.sql, mode).readsIndex(meaningVectorSharedGraph); walks {
-				t.Errorf("with sorts priced off the %s plan of meaningEveryVectors reads %s, the graph of every project's vectors: %s", mode, meaningVectorSharedGraph, strings.TrimSpace(line))
+			if line, walks := readPlanCorpusStatement(t, connection, none.name+" with sorts priced off", none, none.sql, mode).readsIndex(meaningVectorSharedGraph); walks {
+				t.Errorf("with sorts priced off the %s plan of %s reads %s, the graph of every project's vectors: %s", mode, none.name, meaningVectorSharedGraph, strings.TrimSpace(line))
 			}
-			if _, walks := readPlanCorpusStatement(t, connection, every.name+" with the bare order and sorts priced off", sortsOff, planted, mode).readsIndex(meaningVectorSharedGraph); !walks {
-				t.Errorf("control: with the bare order and sorts priced off the %s plan of meaningEveryVectors reads no %s, so this check cannot see a read that walks it", mode, meaningVectorSharedGraph)
+			if _, walks := readPlanCorpusStatement(t, connection, none.name+" with the bare order and sorts priced off", none, planted, mode).readsIndex(meaningVectorSharedGraph); !walks {
+				t.Errorf("control: with the bare order and sorts priced off the %s plan of %s reads no %s, so this check cannot see a read that walks it", mode, none.name, meaningVectorSharedGraph)
 			}
 		}
 	})

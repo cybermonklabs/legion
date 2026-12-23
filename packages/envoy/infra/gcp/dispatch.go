@@ -147,6 +147,9 @@ type DispatchArgs struct {
 	NativeRemovalStep         bool               `pulumi:"nativeRemovalStep,optional"`
 	DatabaseGauge             *bool              `pulumi:"databaseGauge,optional"`
 	IndexUpkeepTables         []string           `pulumi:"indexUpkeepTables,optional"`
+	MeaningGraphBuildMemory   *string            `pulumi:"meaningGraphBuildMemory,optional"`
+	MeaningGraphBuildCpus     *int               `pulumi:"meaningGraphBuildCpus,optional"`
+	MeaningGraphBuildWorkers  *int               `pulumi:"meaningGraphBuildWorkers,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -518,6 +521,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 			return fmt.Sprintf("indexUpkeepTables[%d]", i), true
 		}
 	}
+	if args.MeaningGraphBuildMemory != nil && bus.HoldsSeed(*args.MeaningGraphBuildMemory) {
+		return "meaningGraphBuildMemory", true
+	}
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
@@ -593,6 +599,9 @@ type dispatchSettings struct {
 	nativeRemovalStep                           bool
 	databaseGauge                               bool
 	indexUpkeepTables                           []string
+	meaningGraphBuildMemory                     *string
+	meaningGraphBuildCPUs                       *int
+	meaningGraphBuildWorkers                    *int
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -880,6 +889,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"nativeRemovalStep", args.NativeRemovalStep},
 		{"databaseGauge", args.DatabaseGauge != nil},
 		{"indexUpkeepTables", len(args.IndexUpkeepTables) > 0},
+		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
+		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
+		{"meaningGraphBuildWorkers", args.MeaningGraphBuildWorkers != nil},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1827,6 +1839,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.nativeRemovalStep = args.NativeRemovalStep
 	s.databaseGauge = args.DatabaseGauge != nil && *args.DatabaseGauge
 	s.indexUpkeepTables = slices.Clone(args.IndexUpkeepTables)
+	s.meaningGraphBuildMemory, s.meaningGraphBuildCPUs, s.meaningGraphBuildWorkers = args.MeaningGraphBuildMemory, args.MeaningGraphBuildCpus, args.MeaningGraphBuildWorkers
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
 	}

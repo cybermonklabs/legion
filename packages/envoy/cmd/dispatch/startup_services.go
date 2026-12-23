@@ -191,12 +191,12 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
-	// The meaning vector partitions this process reads into shared buffers, which startStoreLoops
-	// prewarms (api.RunMeaningVectorPrewarm) and a search reads, where DISPATCH_MEANING_VECTOR_ARMS
-	// is on; off, there is none (appContextOptions).
-	if boot.MeaningVectorArms {
-		built.MeaningVectors = api.NewMeaningVectorResidency()
-	}
+	// The meaning vector residency this process prewarms (api.RunMeaningVectorPrewarm, which
+	// startStoreLoops starts once the fill is done) whatever DISPATCH_MEANING_VECTOR_ARMS says, so a
+	// deployment's graphs are recorded warm before it turns the arms on; a search is handed it only
+	// where the arms are on (appContextOptions).
+	built.MeaningVectors = api.NewMeaningVectorResidency()
+	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
 	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
 	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
 	// this process's evaluator judges by.

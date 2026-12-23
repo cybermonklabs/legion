@@ -98,16 +98,14 @@ func (startup *startupState) startStoreLoops() {
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()
 	}
-	// A search walks a large project's meaning vector graph only once a pass has read its partition
-	// into shared buffers: the first pass at start, bounded and logged, then every minute for graphs
-	// built or rebuilt since and after a server restart (api.MeaningVectorResidency). Until then
-	// the search skips that project's document and comment meaning arms and marks its answer
-	// meaning_partial; a project of at most store.MeaningVectorExactWindows copies of a kind is read
-	// exactly and needs no pass. A process with no embedder runs no meaning search, and one with
-	// DISPATCH_MEANING_VECTOR_ARMS off runs no vector arm (its residency is nil), so neither reads
-	// any of them. The copies, the hides' deletes and the sweep run either way.
-	if startup.embedder != nil && startup.built.MeaningVectors != nil {
-		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors)
+	// The prewarm reads each meaning vector graph and what a walk of it reads into shared buffers
+	// and records it warm (api.RunMeaningVectorPrewarm): it waits for the meaning_vectors fill to be
+	// done, whatever DISPATCH_MEANING_VECTOR_ARMS says, then runs a pass every minute, each going on
+	// from the last one's place, so a set larger than one pass is read over several. A search finds
+	// a graph built and not recorded cold. A process with no embedder runs no meaning search and
+	// prewarms nothing.
+	if startup.embedder != nil {
+		go api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors, boot.MeaningVectorPrewarm)
 	}
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
@@ -302,13 +300,14 @@ func (startup *startupState) startTextTreeFill() {
 }
 
 // startMeaningVectorIndexBuild starts the task that makes each project's meaning vector partition
-// and builds its HNSW index (api.RunMeaningVectorIndexBuild): a step-off boot with the store loops,
-// a step-on process in serve once its readiness gate has opened. Both are DDL and the task's own
-// work, which a step-on process starts only once it is ready.
+// and builds its HNSW graphs within boot's graph build budget (api.RunMeaningVectorIndexBuild): a
+// step-off boot with the store loops, a step-on process in serve once its readiness gate has
+// opened. Both are DDL and the task's own work, which a step-on process starts only once it is
+// ready.
 func (startup *startupState) startMeaningVectorIndexBuild() {
 	slog.Info(meaningVectorIndexBuildStartLine)
 	// Timer that stays.
-	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database)
+	go api.RunMeaningVectorIndexBuild(startup.ctx, startup.database, startup.boot.MeaningGraphBuild)
 }
 
 // startIndexUpkeep builds the process's one Upkeep (indexupkeep.New) from boot's index upkeep

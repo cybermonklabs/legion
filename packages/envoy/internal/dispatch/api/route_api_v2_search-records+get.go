@@ -33,7 +33,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"with none, as its answer's query.broadened says), the shape of its statement, fallback_reason (no_embedder, " +
 			"embed_timeout, embed_cancelled or embed_failed, the four ways it had no query embedding, or " +
 			"meaning_timeout, its meaning statement ended at its bound and the one keyword read after it ran, " +
-			"whether that read found hits or none; null where its meaning half did not fall back), the vector " +
+			"whether that read found hits or none; null where its meaning half did not fall back), degraded (the " +
+			"mark its answer carried: embedder_unavailable, meaning_timeout, indexes_building or meaning_partial; " +
+			"null where it carried none) and degraded_cause (the mark's cause: beside meaning_partial, graph_missing, " +
+			"graph_cold, reach_failed, graph_held or filter_budget, the first in that order where its meaning half " +
+			"met several; beside embedder_unavailable, slots_busy, no meaning slot came free, or embed_failed, no " +
+			"query embedding came back; null for any other mark and where it carried none), the vector " +
 			"set its meaning statement read (embedder and text_version, both null where it read none or fell " +
 			"back), each step that ran in the order it began {name, us, outcome}, the bm25_read step with path besides (wide, " +
 			"each kind's keyword candidates read from the index over every kind and scored by that scan, the first " +

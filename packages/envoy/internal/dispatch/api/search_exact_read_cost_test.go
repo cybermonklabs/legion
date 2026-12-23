@@ -188,7 +188,7 @@ func TestExactMeaningReadsCostOnASyntheticCorpus(t *testing.T) {
 	vector := asOfSyntheticQueryVector(exactReadCostQuery)
 	for _, project := range []string{largest, smallest} {
 		measure("the cross-project leg of a check of "+project, func() string {
-			results, err := served.relatedOtherProjects(withHeldViewer(ctx, everyProjectViewer), vector, project, deps.Embedder.Identity(), everyProjectViewer)
+			results, err := served.relatedOtherProjects(withHeldViewer(ctx, everyProjectViewer), vector, project, deps.Embedder.Identity(), everyProjectViewer, nil)
 			if err != nil {
 				return "error " + err.Error()
 			}

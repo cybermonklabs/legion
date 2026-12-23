@@ -1,15 +1,16 @@
 package store
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A server makes each project's partition and, once the fill is done and unpaused, builds each
-// partition's graph on its own (api.RunMeaningVectorIndexBuild). MeaningVectorWorkSettled reads
-// that work as owed until it is done, and reads a paused fill, which only an operator ends, as owing
-// nothing more.
+// partition's graphs on its own (api.RunMeaningVectorIndexBuild). MeaningVectorWorkSettled reads
+// that work as owed until every graph of every partition is built, and reads a paused fill, which
+// only an operator ends, as owing nothing more.
 func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -39,7 +40,7 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 	settled("the fill is paused", true)
 	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	settled("the fill is done and the graph is not built", false)
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	settled("every graph is built", true)
@@ -49,10 +50,12 @@ func TestMeaningVectorWorkSettledOwesEachPartitionAndGraphAServerWouldMake(t *te
 		t.Fatal(err)
 	}
 	settled("the new project's partition awaits its graph", false)
-	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || len(built) != 1 || built[0] != "meaning_vectors_p_late_hnsw" {
-		t.Fatalf("built %v (%v), want LATE's graph", built, err)
+	built, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{})
+	slices.Sort(built)
+	if err != nil || !slices.Equal(built, partitionGraphs("meaning_vectors_p_late")) {
+		t.Fatalf("built %v (%v), want LATE's graphs", built, err)
 	}
 	settled("every graph is built again", true)
-	exec(`drop index meaning_vectors_p_labl_hnsw`)
-	settled("LABL's graph is gone", false)
+	exec(`drop index ` + MeaningGraphName("meaning_vectors_p_labl", "comment"))
+	settled("LABL's comment graph is gone", false)
 }

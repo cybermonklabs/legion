@@ -285,7 +285,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 }
 
 // commentWithAWindow seeds a comment on LABL-1 with one window embedded at a vector whose first
-// axis is first, makes LABL's partition and builds its graph, then forgets the repairs the fixture
+// axis is first, makes LABL's partition and builds its graphs, then forgets the repairs the fixture
 // queued. It answers the comment's id and its window's id.
 func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window string) {
 	t.Helper()
@@ -300,7 +300,7 @@ func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window 
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.BuildMeaningVectorIndexes(ctx); err != nil {
+	if _, err := db.BuildMeaningVectorIndexes(ctx, GraphBuildBudget{}); err != nil {
 		t.Fatal(err)
 	}
 	execFixture(t, ctx, db, "forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
