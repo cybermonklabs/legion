@@ -12,8 +12,8 @@ let parsedStacks: readonly Record<string, string>[] | undefined;
 function refuseStacks(): never {
   throw new Error(
     `${stacksVariable} must hold this run's stacks as JSON: an array with one object per stack, ` +
-      "each mapping a variable name to its value. `globalSetup` writes it when it starts the " +
-      "pool (e2e/global-setup.ts); leave it unset to read the plain variable names."
+      "each mapping a variable name to its value. The browser harness sets it; leave it " +
+      "unset to read the plain variable names."
   );
 }
 
@@ -42,7 +42,7 @@ function stacks(env: NodeJS.ProcessEnv): readonly Record<string, string>[] | und
   return parsedStacks;
 }
 
-function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
+export function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
   const given = env.TEST_PARALLEL_INDEX ?? "";
   if (given === "") return 0;
   if (!/^(0|[1-9][0-9]*)$/.test(given)) {
