@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -47,7 +48,7 @@ func serializeSpec(name, recorder string) replayRowSpec {
 func (r *replayRow) awaitSerialized(what string, wait *replayIdentityWait) {
 	t := r.t()
 	t.Helper()
-	if !testwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(bootedReplayWait, 10*time.Millisecond, func() bool {
 		return wait.observed(t, r.b.pool) || r.recorded()
 	}) {
 		t.Fatalf("%s neither waited on #%d's identity lock nor committed", what, r.number)
@@ -136,7 +137,7 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 					wait.githubEventID = dequeue
 					lockTrace.arm(wait)
 					r.publishKind("dequeue", "")
-					testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the dequeue to wait on #"+r.key+"'s identity lock", func() bool {
+					envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the dequeue to wait on #"+r.key+"'s identity lock", func() bool {
 						return wait.observed(t, r.b.pool)
 					})
 					keys.free()

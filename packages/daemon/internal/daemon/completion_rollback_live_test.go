@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -223,7 +224,7 @@ func proveCompletionRollbackTrace(t *testing.T, backend runtime.Backend, input *
 			reviewerToken := r.token(claim.RoleReviewer)
 			// Native pacing precedes registration; a queued launch can outlast its registration bound.
 			// Pacing, then the default registration deadline of 120 s × 3 (config/keytable.go).
-			if !testwait.Holds(testwait.Remaining(t, testwait.Span(15*time.Minute)), time.Second, func() bool {
+			if !envoytestwait.Holds(testwait.Remaining(t, testwait.Span(15*time.Minute)), time.Second, func() bool {
 				select {
 				case <-r.twoTree.exited:
 					t.Fatalf("r-served-next-start: R exited before launching %s\n%s", reviewerToken, r.twoTree.logs.String())

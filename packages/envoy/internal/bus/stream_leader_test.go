@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // createdBucketSendWait is the JetStream wait of the row below: the known-session bucket's, the
@@ -315,7 +316,7 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 	}
 	read := createTries{Tries: 1}
 	testwait.Until(t, "the other start's create to go out, without which this row holds nothing (the last read is how many tries were made and the last ended one's error)", func() (createTries, bool) {
-		_, err := creates.NextMsg(testwait.Poll)
+		_, err := creates.NextMsg(envoytestwait.Poll)
 		if err == nil {
 			return read, true
 		}

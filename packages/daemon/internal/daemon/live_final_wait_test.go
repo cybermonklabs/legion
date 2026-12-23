@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -63,7 +64,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the wait for the held final", walk.waits())
-		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+		if !envoytestwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
 			t.Fatal("the fact armed no bound while waiting for the final")
 		}
 		walk.clock.advance(streamDrainBound)
@@ -178,7 +179,7 @@ func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {
 			done <- result{reads, pending}
 		}()
 		testwait.Receive(t, "the planner's read to start", started)
-		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+		if !envoytestwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
 			t.Fatalf("%d bounds armed while the read waits, want one", readBoundsArmed(walk.clock))
 		}
 		walk.clock.advance(streamDrainBound)

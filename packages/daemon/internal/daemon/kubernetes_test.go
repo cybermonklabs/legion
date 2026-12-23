@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -414,7 +415,7 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	var version int
 	var ended error
 	returned := false
-	testwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
+	envoytestwait.Holds(2*time.Minute, 250*time.Millisecond, func() bool {
 		if version, _ = reader.SchemaVersion(context.Background()); version == newest {
 			return true
 		}
@@ -1323,7 +1324,7 @@ func TestTheNatsSeedReachesTheSandboxRuntimeAsTheProvidersSecrets(t *testing.T) 
 func awaitHealthz(t *testing.T, cfg config.Config, done chan error) {
 	t.Helper()
 	var err error
-	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		var response *http.Response
 		response, err = pollClient.Get("http://127.0.0.1:" + strconv.Itoa(cfg.Port) + "/healthz")
 		if err == nil {
@@ -1504,7 +1505,7 @@ func TestNewSecretsLoginLogsInWithTheDaemonsToken(t *testing.T) {
 	if enroller == nil || client == nil {
 		t.Fatal("want an enroller and a client")
 	}
-	if !testwait.Holds(2*time.Second, time.Millisecond, func() bool {
+	if !envoytestwait.Holds(2*time.Second, time.Millisecond, func() bool {
 		return strings.Contains(logged.String(), "agent-secrets: logged in with the daemon's ServiceAccount token") && client.LoginStatus().State == "issued"
 	}) {
 		t.Fatalf("log = %s, state %q; want the token login logged and issued", logged.String(), client.LoginStatus().State)
@@ -1553,7 +1554,7 @@ func TestTheBrokerEnrollerSendsTheClaim(t *testing.T) {
 		URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets", TokenExpirySeconds: 3600,
 	}
 	enroller, _, client := newSecretsLogin(cfg, quietLogger())
-	if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return client.LoginStatus().State == "issued" }) {
+	if !envoytestwait.Holds(5*time.Second, time.Millisecond, func() bool { return client.LoginStatus().State == "issued" }) {
 		t.Fatalf("login state %q, want issued", client.LoginStatus().State)
 	}
 	const claim = "legion-acme-acme-12-planner"

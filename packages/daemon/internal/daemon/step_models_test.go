@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -70,7 +71,7 @@ func TestAStepRecordCountsTheCallsOfItsAgent(t *testing.T) {
 		if _, after := clock.armed(streamDrainBound); after <= before {
 			t.Fatalf("the planner's completion armed no bound for its read of the planner's calls: %d bounds armed before it, %d after", before, after)
 		}
-		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
+		if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 			live, total := clock.armed(streamDrainBound)
 			t.Fatalf("%d of the %d bounds armed for a read stay armed, want each stopped once its reads returned, with none fired", live, total)
 		}
@@ -156,7 +157,7 @@ func TestAStepRecordSaysWhenItDoesNotKnow(t *testing.T) {
 		implementer.take()
 		implementer.disconnect()
 		stopTheTask(r)
-		if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
+		if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 			t.Fatalf("%d bounds of a read stay armed after the stop, want none: a read of %s with no connection waits on no bound", readBoundsArmed(clock), implementer.token)
 		}
 		if read := r.waitEmptyRead(implementer.token, "no connection"); read.Waited != 0 {
@@ -577,7 +578,7 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		t.Cleanup(walk.sup.finals.begin(ended))
 		returned := walk.reads()
 		testwait.Receive(t, "the planner's read", read)
-		if !testwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
+		if !envoytestwait.Holds(5*time.Second, time.Millisecond, func() bool { return readBoundsArmed(walk.clock) == 1 }) {
 			t.Fatalf("%d bounds armed while the fact waits for the write and the read, want one", readBoundsArmed(walk.clock))
 		}
 		walk.clock.advance(streamDrainBound)
@@ -862,11 +863,11 @@ func completeAtTheBound(r *stepRecordsRig, clock *heldClock, c *stepClaimant, wo
 	t.Helper()
 	req.Report = r.report(c.session, word)
 	req.GrantID = c.grant()
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) == 0 }) {
 		t.Fatalf("a bound of an earlier read stays armed before the %s's completion", c.role)
 	}
 	answered := postAside(r, "/legion/v1/handoff/complete", req)
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) > 0 }) {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) > 0 }) {
 		t.Fatalf("the %s's completion armed no bound for its read of the %s's calls within %s", c.role, c.role, stepRecordsWait)
 	}
 	select {

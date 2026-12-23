@@ -37,9 +37,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const msArmEnv = "LEGION_E2E_MODE_SWITCH_ARM"

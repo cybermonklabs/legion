@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // postRoleClaim is handler's answer to POST /v1/roles/set of role by sessionID, outright or soft,
@@ -518,7 +519,7 @@ func (h *heardFrames) all() []string {
 // reports whether it did. It is the old form, whose bound is its caller's; awaitEach has none of
 // its own. Callers not yet moved to awaitEach still use this; it goes with its last caller.
 func (h *heardFrames) await(within time.Duration, eventIDs ...string) bool {
-	return testwait.Holds(within, 20*time.Millisecond, func() bool {
+	return envoytestwait.Holds(within, 20*time.Millisecond, func() bool {
 		for _, eventID := range eventIDs {
 			if h.count(eventID) == 0 {
 				return false

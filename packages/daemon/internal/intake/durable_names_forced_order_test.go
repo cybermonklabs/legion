@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/testnatsinprocess"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -329,7 +330,7 @@ func awaitGroups(t *testing.T, when string, stream jetstream.Stream, clustered b
 		return
 	}
 	var why string
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), envoytestwait.Poll, func() bool {
 		why = groupsNotReady(stream, replicas)
 		return why == ""
 	}) {

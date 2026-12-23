@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // A store whose open found its bucket missing opens it as soon as the listener says a read found
@@ -33,7 +34,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 		t.Fatalf("control: the store did not find its bucket missing (opened %t, missing %t), so this test says nothing", known.Opened(), known.bucketMissing.Load())
 	}
 	bustest.ProvisionURL(t, uri, 1)
-	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
+	if envoytestwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("control: the store opened the created bucket on its own, inside its retry's hour, so this test says nothing about BucketPresent")
 	}
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_before_present"}, nil); err != nil {
@@ -41,7 +42,7 @@ func TestAStoreWhoseBucketWasMissingOpensWhenToldItIsThere(t *testing.T) {
 	}
 
 	known.BucketPresent(context.Background())
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("the store did not open its bucket within 10 s of BucketPresent, with the bucket there")
 	}
 	if _, ok := known.Get("ses_before_present"); ok {
@@ -69,7 +70,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 		t.Fatalf("open the known-session store: %v", err)
 	}
 	t.Cleanup(known.StopWatch)
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatal("the store never opened its provisioned bucket")
 	}
 	ended := func() bool { w := known.watch(); return w != nil && w.Err() != nil }
@@ -81,7 +82,7 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, ended) {
+	if !envoytestwait.Holds(30*time.Second, 50*time.Millisecond, ended) {
 		t.Fatal("the store's watcher never ended after its bucket was deleted")
 	}
 	config, _ := bus.CopiedBucketConfig(bus.KnownSessionBucket, 1)
@@ -89,14 +90,14 @@ func TestAnOpenStoreFollowsItsBucketCreatedAgainWithNoWord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the bucket, as `envoy-infra buckets` would: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !ended() }) {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { return !ended() }) {
 		t.Fatal("the open store's watcher did not follow its bucket created again, with no word from the listener")
 	}
 	record := `{"session_id":"ses_written_elsewhere","last_seen":` + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
 	if _, err := kv.Put("ses_written_elsewhere", []byte(record)); err != nil {
 		t.Fatalf("write a record through another connection: %v", err)
 	}
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, func() bool { _, ok := known.cached("ses_written_elsewhere"); return ok }) {
 		t.Fatal("the store's copy did not take a record written to the bucket created again")
 	}
 	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_own_write"}, nil); err != nil {

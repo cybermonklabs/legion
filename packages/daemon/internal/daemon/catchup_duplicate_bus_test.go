@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -103,7 +104,7 @@ func TestBootRetriesTheCatchUpAttemptsOwnBoundWithoutRepeatingFinishedRoots(t *t
 		if saw.err == nil && (!marked || saw.completion == "") {
 			saw.err = fmt.Errorf("A's answer marked = %t, completion = %q before B's held read", marked, saw.completion)
 		}
-		found := testwait.Holds(remaining, testwait.Poll, func() bool {
+		found := envoytestwait.Holds(remaining, envoytestwait.Poll, func() bool {
 			lines := r.lines(transientLine, map[string]any{"probe": probe})
 			if len(lines) > 0 {
 				saw.line = lines[0]

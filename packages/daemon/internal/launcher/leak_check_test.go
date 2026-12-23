@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -754,7 +755,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 	}
 	passed = func() bool {
 		from := sent.Load()
-		return testwait.Holds(reaperBound(t), time.Millisecond, func() bool { return sent.Load() >= from+4 })
+		return envoytestwait.Holds(reaperBound(t), time.Millisecond, func() bool { return sent.Load() >= from+4 })
 	}
 	return stop, passed
 }
@@ -765,7 +766,7 @@ func relentlessReaper(t *testing.T, managers []*manager, guard *pidGuard) (stop 
 // in a row gives up at the same moment, 30 s before that deadline, however many there are, and the
 // failure and the row's cleanups still run before Go's alarm.
 func reaperBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
+	return envoytestwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)
 }
 
 // metTheReaper is start with the race between PID 1's reaper and a command's own wait run to its
@@ -798,7 +799,7 @@ func metTheReaper(t *testing.T, start procgroup.Starter, passed func() bool) pro
 			return errors.Is(err, os.ErrNotExist) || zombie(pid)
 		}
 		began := time.Now()
-		if !testwait.Holds(reaperBound(t), time.Millisecond, ended) {
+		if !envoytestwait.Holds(reaperBound(t), time.Millisecond, ended) {
 			t.Errorf("the command %d (%s) had not exited %s after it started, at the end of reaperBound", pid, strings.Join(cmd.Args, " "), time.Since(began).Round(time.Millisecond))
 			return done, nil
 		}
@@ -845,7 +846,7 @@ func TestTheLeakCheckInstallsVerificationIsHeldFromThePodsReaperWhileItRuns(t *t
 		// The check is let go on every path, so the install the test waits on below ends.
 		defer func() { _ = os.WriteFile(release, nil, 0o600) }()
 		var pid int
-		if !testwait.Holds(bound, 10*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(bound, 10*time.Millisecond, func() bool {
 			body, err := os.ReadFile(pidFile)
 			n, convErr := strconv.Atoi(strings.TrimSpace(string(body)))
 			pid = n
@@ -946,7 +947,7 @@ func TestLeakCheckInstallPIDOneHelper(t *testing.T) {
 		select {
 		case err := <-got:
 			return err
-		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan+15*time.Second, 15*time.Second)):
+		case <-time.After(envoytestwait.Bounded(t, testwait.DefaultSpan+15*time.Second, 15*time.Second)):
 			t.Fatalf("%s had not returned %s after it began, 15 s after reaperBound's end: its start waits on the guard's lock, which a reaper pass that never ends holds, or the install is slow", what, time.Since(began).Round(time.Millisecond))
 			return nil
 		}

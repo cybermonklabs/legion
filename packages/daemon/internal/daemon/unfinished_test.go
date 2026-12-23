@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -313,7 +314,7 @@ func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, err
 	}
 	var last error
 	var acked *shim
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
 		conn, err := net.Dial(network, target)
 		if err != nil {
 			last = err

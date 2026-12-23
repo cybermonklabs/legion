@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -102,7 +103,7 @@ func cancelWhileCommitting(t *testing.T, done <-chan error, cancel context.Cance
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("the write did not return after its cancel")
 		return nil
 	}
@@ -414,7 +415,7 @@ func TestAHeldReleaseWhoseCommitOutcomeIsUnknownReleasesOnceTheStoreAnswers(t *t
 		t.Fatalf("the retry once the store answers = %+v, %v; want a duplicate: the release committed", result, err)
 	}
 
-	testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
+	envoytestwait.WithinPolling(t, envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll,
 		"the hold to clear once the store says the release committed", func() bool { return !admission.Held() })
 	if lines := releaseLogLines(logged, slotTakenMessage); len(lines) != 1 || !strings.Contains(lines[0], "issue=LEGION-HELD") {
 		t.Fatalf("slot taken lines = %q, want one naming LEGION-HELD: the release admits the root it held, once", lines)

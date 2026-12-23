@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -263,7 +264,7 @@ func (r *reasonRun) startWrapper() {
 		t.Cleanup(func() {
 			reasonWrite(t, filepath.Join(r.shared, "finished"), []byte("finished\n"))
 			acknowledged := func() bool { _, err := os.Stat(filepath.Join(r.shared, "wrapper-stopped")); return err == nil }
-			testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return acknowledged() || ended() != nil })
+			envoytestwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return acknowledged() || ended() != nil })
 			if !acknowledged() {
 				if why := ended(); why != nil {
 					t.Errorf("local wrapper did not acknowledge finished: %v", why)
@@ -398,7 +399,7 @@ github_apps:
 			// Until the wrapper confirms the stop, nothing here may t.Fatal: that would run the later
 			// cleanups, which drop what the daemon may still use. An unconfirmed stop ends the driver.
 			err := os.WriteFile(filepath.Join(caseDir, "stop"), []byte("stop\n"), 0600)
-			if err != nil || !testwait.Holds(40*time.Second, 20*time.Millisecond, func() bool { _, err := os.Stat(filepath.Join(caseDir, "stopped")); return err == nil }) {
+			if err != nil || !envoytestwait.Holds(40*time.Second, 20*time.Millisecond, func() bool { _, err := os.Stat(filepath.Join(caseDir, "stopped")); return err == nil }) {
 				why := "the wrapper did not acknowledge stopped"
 				if err != nil {
 					why = "the stop request failed: " + err.Error()
@@ -436,7 +437,7 @@ github_apps:
 	reasonWrite(t, filepath.Join(r.shared, "active-case"), []byte(caseDir+"\n"))
 	reasonOutput(t, filepath.Join(caseDir, "started"), r.wrapperEnded)
 	var why string
-	if !testwait.Holds(90*time.Second, 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(90*time.Second, 50*time.Millisecond, func() bool {
 		if data, err := os.ReadFile(filepath.Join(caseDir, "stopped")); err == nil {
 			t.Fatalf("daemon stopped before readiness: %s", data)
 		}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // childTest is the test a child run of this package's test binary runs, and childCaseVar names,
@@ -206,7 +208,7 @@ func sendAfter(span time.Duration, value int) <-chan int {
 	ch := make(chan int, 1)
 	came := after(span)
 	go func() {
-		Holds(span+childBound, Poll, came)
+		shared.Holds(span+childBound, shared.Poll, came)
 		ch <- value
 	}()
 	return ch
@@ -216,7 +218,7 @@ func sendAfter(span time.Duration, value int) <-chan int {
 // rather than one of the waits these tests are about.
 func waitPast(t *testing.T, span time.Duration) {
 	t.Helper()
-	WithinPolling(t, span+childBound, Poll, span.String()+" to pass", after(span))
+	shared.WithinPolling(t, span+childBound, shared.Poll, span.String()+" to pass", after(span))
 }
 
 // slowFacts runs Eventually, Until, Receive, Returns and a call under Context, each on a fact that
@@ -294,7 +296,7 @@ func runChild(t *testing.T, name string) childRun {
 	if !ok {
 		t.Fatalf("no child case is named %q", name)
 	}
-	bound := Bounded(t, childBound, Margin)
+	bound := shared.Bounded(t, childBound, Margin)
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+childTest+"$", "-test.v", "-test.timeout="+c.timeout)

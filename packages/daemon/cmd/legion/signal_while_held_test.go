@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -73,7 +74,7 @@ func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, wh
 		}
 	})
 	var pid int
-	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the stand-in to hold "+what, func() bool {
+	envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "the stand-in to hold "+what, func() bool {
 		var running bool
 		pid, running = ghroutetest.RecordedHelper(pidFile, seconds)
 		return running
@@ -100,7 +101,7 @@ func signalWhileHeld(t *testing.T, command *exec.Cmd, name, pidFile, seconds, wh
 	if out := readRecord(t, printed.Name()); out != "" {
 		t.Errorf("%s after signal %d (%v) to its group while %s was held printed %q; want nothing", name, int(sig), sig, what, out)
 	}
-	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
+	envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll,
 		fmt.Sprintf("the stand-in (pid %d) holding %s to end after signal %d (%v) to %s's group: want its process group stopped", pid, what, int(sig), sig, name),
 		func() bool { return !ghroutetest.HelperRunning(pid, seconds) })
 }

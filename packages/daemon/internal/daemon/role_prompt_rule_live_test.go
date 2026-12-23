@@ -86,6 +86,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -800,7 +801,7 @@ func (r *rolePromptRuleLive) startComposition(home, file string) launchedPrompt 
 	path := "/proc/" + strconv.Itoa(pid) + "/cmdline"
 	var read launchedPrompt
 	r.await("a readable, nonempty "+path+" carrying the prompt for "+file+" (output: "+logPath+")",
-		testwait.Bounded(t, paneReady, 30*time.Second), func() bool {
+		envoytestwait.Bounded(t, paneReady, 30*time.Second), func() bool {
 			checkExit()
 			raw, err := os.ReadFile(path)
 			checkExit()

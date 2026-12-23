@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -555,7 +556,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 					MergeSHA: "0bada55e0bada55e0bada55e0bada55e0bada55e"}, engine)
 				applyFact(t, pool, "outbox", "read:"+root, intake.CloseChecksRead{Issue: root, Generation: 1, ReadAt: time.Now().Add(time.Second),
 					Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root}}}, engine)
-				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the first read after the merge to open "+root+"'s production check", func() bool {
+				envoytestwait.WithinPolling(t, productionLookWait, envoytestwait.Poll, "the first read after the merge to open "+root+"'s production check", func() bool {
 					var open bool
 					if err := pool.QueryRow(context.Background(),
 						`select exists (select 1 from production_checks where issue = $1)`, root).Scan(&open); err != nil {
@@ -567,12 +568,12 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 					t.Fatalf("the check the merge opened is %+v, want look 1 open for the %s, the role the project checks production with", check, claim.RoleTester)
 				}
 
-				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the first look of "+root+"'s production check to launch "+string(tester)+" again", func() bool {
+				envoytestwait.WithinPolling(t, productionLookWait, envoytestwait.Poll, "the first look of "+root+"'s production check to launch "+string(tester)+" again", func() bool {
 					return len(launchesOf(rt, kept.Token)) > before
 				})
 				startedAgain(t, cfg, rt, kept, before, "the first look of the production check the merge opened")
 
-				testwait.WithinPolling(t, productionLookWait, testwait.Poll, "the look's task to reach "+string(tester), func() bool {
+				envoytestwait.WithinPolling(t, productionLookWait, envoytestwait.Poll, "the look's task to reach "+string(tester), func() bool {
 					pending := storedClaim(t, cfg, tester).Pending
 					return pending != nil && pending.CheckLook.Look == 1
 				})

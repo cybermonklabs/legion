@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -93,7 +94,7 @@ func (w *replayIdentityWait) observed(t *testing.T, pool *store.Pool) bool {
 
 func (w *replayIdentityWait) awaitWait(t *testing.T, pool *store.Pool) error {
 	var err error
-	if !testwait.Holds(recorderHoldBound, 10*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(recorderHoldBound, 10*time.Millisecond, func() bool {
 		var queued bool
 		queued, err = w.waiting(t, pool)
 		return queued || err != nil
@@ -231,12 +232,12 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		r.pull.failPermission(http.StatusInternalServerError)
 		end := r.triggerRead("link read")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's author's permission", func() bool {
+		envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "the recorder's read of the kept review's author's permission", func() bool {
 			_, permission := r.pull.reads()
 			return permission > 0
 		})
 		r.awaitMark("github", r.publishKind("synchronize", ""))
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's author's permission, or a recording", func() bool {
+		envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "a second failed read of the kept review's author's permission, or a recording", func() bool {
 			_, permission := r.pull.reads()
 			return permission > 1 || r.recorded()
 		})
@@ -287,7 +288,7 @@ func replayNamedSubtests(t *testing.T) {
 		}
 		r.pull.failPermission(http.StatusInternalServerError)
 		opened := r.publishKind("opened", "")
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's author's permission, or a recording", func() bool {
+		envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "two failed reads of the kept review's author's permission, or a recording", func() bool {
 			_, permission := r.pull.reads()
 			return permission > 1 || r.recorded()
 		})
@@ -371,7 +372,7 @@ func replayNamedSubtests(t *testing.T) {
 			t.Fatalf("%s after the first recording = %+v, want #%d recorded and the kept dequeue's merge-queue read", r.key, got, r.number)
 		}
 		r.linkTo(3, false)
-		testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "#"+r.key+"'s row deleted with its link", func() bool { return !r.recorded() })
+		envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, "#"+r.key+"'s row deleted with its link", func() bool { return !r.recorded() })
 		r.pull.touch()
 		r.linkTo(4, true)
 		r.awaitRecorded("#" + r.key + " recorded again by the second link read")
@@ -457,7 +458,7 @@ func replayNamedSubtests(t *testing.T) {
 		r.pull.moveTold(r.moved)
 		b.stop()
 		b.boot(nil)
-		testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "#"+r.key+" at the head the start's read follows", func() bool {
+		envoytestwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "#"+r.key+" at the head the start's read follows", func() bool {
 			return r.record().Head == "moved"
 		})
 		r.settle()

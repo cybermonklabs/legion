@@ -36,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -214,7 +215,7 @@ func (l *experimentLive) variantOnSteps() {
 		{issue: l.drawnA[0], line: "Experiment planning: variant a."},
 	} {
 		var printed, out string
-		if !testwait.Holds(testwait.Bounded(l.t, time.Minute, 5*time.Second), 500*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(envoytestwait.Bounded(l.t, time.Minute, 5*time.Second), 500*time.Millisecond, func() bool {
 			ran, code := shell.bun(nil, dispatchCLI(l.root), "steps", "--issue", want.issue.Key)
 			printed = string(ran.stdout)
 			out = printed + string(ran.stderr)

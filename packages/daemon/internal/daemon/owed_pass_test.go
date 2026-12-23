@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -874,7 +875,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	// The fake clock stands at the rest the timer computed: a pass armed later never fires, so a
 	// bounded real wait tells an owed pass at the rest from one delayed past it.
 	var owedPass map[string]any
-	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the owed pass by the rest the timer computed", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the owed pass by the rest the timer computed", func() bool {
 		lines := linesOf(t, logged, loadPassMsg)
 		if len(lines) < 2 {
 			return false
@@ -897,7 +898,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	if committed, bound := began.Add(took), confirmedAt.Add(due.rest+took); committed.After(bound) {
 		t.Fatalf("the owed pass committed at %s, after the rest %s and its duration %s from the confirmation at %s", committed, due.rest, took, confirmedAt)
 	}
-	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the root to wait on the person once the owed pass committed", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the root to wait on the person once the owed pass committed", func() bool {
 		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
 	})
 }

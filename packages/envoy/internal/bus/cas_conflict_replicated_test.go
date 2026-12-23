@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // replicatedConflict is the code a write that loses to a write of its key still being replicated
@@ -286,7 +287,7 @@ func firstWrite(t *testing.T, client *Client, what, subject string, data []byte,
 			select {
 			case <-ctx.Done():
 				return fmt.Errorf("%w: the send was refused as moved (%w), and no read-back of the subject answered: %w", ctx.Err(), err, readErr)
-			case <-time.After(testwait.Poll):
+			case <-time.After(envoytestwait.Poll):
 			}
 		}
 	}); err != nil {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -149,7 +150,7 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 		}
 		select {
 		case <-ticked:
-		case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
+		case <-time.After(envoytestwait.Bounded(t, 30*time.Second, time.Second)):
 			t.Fatalf("the tick over row %d did not end once the delete committed", row.ID)
 		}
 	}

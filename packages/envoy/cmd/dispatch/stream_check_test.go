@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // Both binds are blocked in the first row: even a process that tries to listen and then exits
@@ -294,7 +295,7 @@ func waitForStreamHealthAndMetric(t *testing.T, p *dispatchProcess, missing []st
 	t.Helper()
 	line := fmt.Sprintf("envoy_dispatch_nats_stream_missing{stream=%q} %d\n", bus.Stream, gauge)
 	var last string
-	if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
 		status, health := p.health(t)
 		if status != http.StatusOK || !health.OK || health.NATS == nil || !*health.NATS || health.MissingStreams == nil || !slices.Equal(*health.MissingStreams, missing) {
 			last = fmt.Sprintf("/healthz: %d %+v", status, health)
@@ -345,7 +346,7 @@ func waitForStreamCheckBackoff(t *testing.T, database *store.Store, issue, cause
 func waitForStreamCheckSettlement(t *testing.T, database *store.Store, issue, kind string) streamCheckEvent {
 	t.Helper()
 	var row streamCheckEvent
-	testwait.WithinPolling(t, retry.MaxDelay+15*time.Second, 100*time.Millisecond, kind+" to settle as published", func() bool {
+	envoytestwait.WithinPolling(t, retry.MaxDelay+15*time.Second, 100*time.Millisecond, kind+" to settle as published", func() bool {
 		row = readStreamCheckEvent(t, database, issue, kind)
 		return row.published != nil
 	})

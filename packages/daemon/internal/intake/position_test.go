@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"golang.org/x/sync/errgroup"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -203,7 +204,7 @@ func TestDispatchPositionIsNotIdleWhileTheStoreHoldsAMessageTheConsumerHasNotCou
 // read when the read starts.
 func rowRead(t *testing.T) func() (context.Context, context.CancelFunc) {
 	return func() (context.Context, context.CancelFunc) {
-		return context.WithTimeout(context.Background(), testwait.Bounded(t, time.Minute, time.Second))
+		return context.WithTimeout(context.Background(), envoytestwait.Bounded(t, time.Minute, time.Second))
 	}
 }
 

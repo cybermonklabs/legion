@@ -87,6 +87,7 @@ import (
 
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -1641,7 +1642,7 @@ func (l *roleProfileLeg) deleteSandboxes(ctx context.Context, issue string) erro
 		selector += ",legion.dev/issue=" + issue
 	}
 	options := metav1.ListOptions{LabelSelector: selector}
-	bound := testwait.Bounded(r.t, 3*time.Minute, 5*time.Second)
+	bound := envoytestwait.Bounded(r.t, 3*time.Minute, 5*time.Second)
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	if err := l.keepKubernetesEvidence(ctx, issue, options); err != nil {
@@ -1650,7 +1651,7 @@ func (l *roleProfileLeg) deleteSandboxes(ctx context.Context, issue string) erro
 	deadline, _ := ctx.Deadline()
 	foreground := metav1.DeletePropagationForeground
 	var cleanupErr error
-	gone := testwait.Holds(time.Until(deadline), time.Second, func() bool {
+	gone := envoytestwait.Holds(time.Until(deadline), time.Second, func() bool {
 		if cleanupErr = ctx.Err(); cleanupErr != nil {
 			return true
 		}

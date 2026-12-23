@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -346,7 +347,7 @@ func TestAPodStartsItsRolesOneLoadAtATime(t *testing.T) {
 		// wrote before it waited at the gate (supervise's launchTries).
 		launched := func() bool { return pair.waiting.View().Claim.Generation > 1 }
 		testwait.Eventually(t, "the start row to launch the tester", launched)
-		testwait.WithinPolling(t, podStopBound, testwait.Poll, "the suspend row behind the start row to act within a second", func() bool {
+		envoytestwait.WithinPolling(t, podStopBound, envoytestwait.Poll, "the suspend row behind the start row to act within a second", func() bool {
 			return pair.waiting.View().Claim.State == supervise.StateSuspended
 		})
 		if done := testwait.Receive(t, "the lane's drain", drained); !done {

@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // provenSessionsRun is one run of the proof that a project's proven sessions reach from the

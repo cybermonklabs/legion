@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // streamBackup is what a backup of a stream holds: jsm.go v0.5.0's two files, backup.json's config
@@ -435,10 +436,10 @@ func restoreAttempt(t *testing.T, r *operatorRig, o *operatorConn, b streamBacku
 	if err == nil {
 		return nil
 	}
-	testwait.WithinPolling(t, stallWait, 100*time.Millisecond, "the server ending the cut restore of "+b.stream+" as stalled", func() bool {
+	envoytestwait.WithinPolling(t, stallWait, 100*time.Millisecond, "the server ending the cut restore of "+b.stream+" as stalled", func() bool {
 		return r.stalledRestores(b.stream) > stalled
 	})
-	testwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the connection after the cut", o.IsConnected)
+	envoytestwait.WithinPolling(t, 15*time.Second, 50*time.Millisecond, "the connection after the cut", o.IsConnected)
 	return err
 }
 
@@ -694,7 +695,7 @@ func TestTheBarrierIsAStream(t *testing.T) {
 // 5 s, and a timeout, an error answer or a list without the stream is asked again.
 func requireStreamListed(t *testing.T, conn *nats.Conn, stream string) {
 	t.Helper()
-	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" listed by STREAM.NAMES", func() bool {
+	envoytestwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" listed by STREAM.NAMES", func() bool {
 		msg, err := conn.Request("$JS.API.STREAM.NAMES", nil, 5*time.Second)
 		if err != nil {
 			return false
@@ -719,7 +720,7 @@ const streamGoneWait = 2 * time.Minute
 // again until streamGoneWait.
 func requireStreamGone(t *testing.T, js nats.JetStreamContext, stream string) {
 	t.Helper()
-	testwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
+	envoytestwait.WithinPolling(t, streamGoneWait, 200*time.Millisecond, stream+" answered as not found", func() bool {
 		_, err := js.StreamInfo(stream, nats.MaxWait(5*time.Second))
 		return errors.Is(err, nats.ErrStreamNotFound)
 	})

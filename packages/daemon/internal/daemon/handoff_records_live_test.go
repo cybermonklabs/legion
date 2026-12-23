@@ -56,6 +56,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1148,8 +1149,8 @@ func (c *handoffClaimant) endTurn() {
 	if since.IsZero() {
 		return
 	}
-	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
-	testwait.WithinPolling(c.r.t, bound, testwait.Poll, "the daemon to record the start of "+string(c.token)+"'s turn", func() bool {
+	bound := envoytestwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	envoytestwait.WithinPolling(c.r.t, bound, envoytestwait.Poll, "the daemon to record the start of "+string(c.token)+"'s turn", func() bool {
 		return c.r.turnStartRecorded(c.token, since)
 	})
 	if err := c.r.d.reportActivity(c.token, c.session, c.secret, claim.BackgroundWork{}); err != nil {
@@ -1169,7 +1170,7 @@ func (c *handoffClaimant) endTurn() {
 // the bound it waited.
 func (c *handoffClaimant) awaitPrompt(want ...string) shimwire.Prompt {
 	c.r.t.Helper()
-	bound := testwait.Bounded(c.r.t, 2*time.Minute, time.Second)
+	bound := envoytestwait.Bounded(c.r.t, 2*time.Minute, time.Second)
 	deadline := time.After(bound)
 	for {
 		select {

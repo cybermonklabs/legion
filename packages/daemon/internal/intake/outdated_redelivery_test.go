@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -233,7 +234,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 			last = sent.Sequence
 		}
 		var info *jetstream.ConsumerInfo
-		if !testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 			info, err = consumer.Info(testwait.Context(t))
 			return err == nil && info.AckFloor.Stream >= last && info.NumAckPending == 0
 		}) {

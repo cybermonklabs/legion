@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1659,7 +1660,7 @@ const idleRigPoll = idleRigTick
 // idleRigEventually and idleRigUntil are this wait, each at the pace its callers need.
 func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition func() bool) {
 	t.Helper()
-	testwait.WithinPolling(t, testwait.Remaining(t), pace, what, condition)
+	envoytestwait.WithinPolling(t, testwait.Remaining(t), pace, what, condition)
 }
 
 // idleRigEventually waits for condition at the rig's pace, failing with what it waited for.

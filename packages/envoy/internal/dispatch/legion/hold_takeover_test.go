@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // TestATakeOverDuringAHeldReadThatTimesOutKeepsTheFloorAboutElevenMinutes: R3 bounds the time a
@@ -1612,7 +1613,7 @@ func TestMessagesPastTheCapDuringAnOwedGapReadHoldOneMessageOfTheWindow(t *testi
 	}, func() string {
 		return fmt.Sprintf("control: the owed gap read did not land at 40: INFRA's cursor is %s", cursorOf(t, rig.database, "INFRA"))
 	})
-	if !testwait.Holds(20*time.Second, 25*time.Millisecond, func() bool { return rig.consumerInfo().NumAckPending == 1 }) {
+	if !envoytestwait.Holds(20*time.Second, 25*time.Millisecond, func() bool { return rig.consumerInfo().NumAckPending == 1 }) {
 		t.Errorf("INFRA holds %d messages of the window after the read at 40, want the first message past the cap alone", rig.consumerInfo().NumAckPending)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); !slices.Equal(c.readReasons, []string{ReadReasonGap}) || c.readHolder == nil ||

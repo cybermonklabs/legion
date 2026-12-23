@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // A listener built without the refill rig's -X flags (this test's binary, and every release build)
@@ -2698,7 +2699,7 @@ func awaitPushBound(t *testing.T, client *bus.Client, consumer string, want bool
 // asserts, so it keeps its own (the quiet windows).
 func waitFor(t *testing.T, desc string, cond func() bool) {
 	t.Helper()
-	testwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
+	envoytestwait.WithinPolling(t, listenerWaitBound(t), 50*time.Millisecond, desc, cond)
 }
 
 // listenerWaitBound is how long a wait of this package gives a thing that must happen: a minute,
@@ -2713,7 +2714,7 @@ func waitFor(t *testing.T, desc string, cond func() bool) {
 // that never reached two, go test's 40-minute timeout then panicked the binary, and the 1,400
 // rows behind it never ran at all (build cluster run listener-waits-20261124T212815Z, head-1).
 func listenerWaitBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, time.Minute, time.Second)
+	return envoytestwait.Bounded(t, time.Minute, time.Second)
 }
 
 // bindOutcome is what a bindListenerDurable run in a goroutine returned.

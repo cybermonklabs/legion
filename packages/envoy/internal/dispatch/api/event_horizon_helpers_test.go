@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // appendOutOfOrder appends two events through broker so they commit out of id order: tx A
@@ -121,7 +122,7 @@ func endHold(t *testing.T, end func()) (release func()) {
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		poll := time.NewTicker(testwait.Poll)
+		poll := time.NewTicker(envoytestwait.Poll)
 		defer poll.Stop()
 		for {
 			select {

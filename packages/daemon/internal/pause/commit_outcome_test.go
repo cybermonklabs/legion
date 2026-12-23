@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -156,7 +157,7 @@ func TestAPauseWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.pauseWork(t), each(0), "before the store answers")
 		r.fault.Refuse(false)
-		testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
+		envoytestwait.WithinPolling(t, envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll,
 			"the pause's line once the store says it committed", func() bool {
 				return len(lines(t, r.log, "pause: the project is paused")) == 1
 			})
@@ -346,7 +347,7 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		}
 		wantCounts(t, r.resumeWork(t), eachResume(0), "before the store answers")
 		r.fault.Refuse(false)
-		testwait.WithinPolling(t, testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll,
+		envoytestwait.WithinPolling(t, envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll,
 			"the resume's lines once the store says it committed", func() bool {
 				return len(lines(t, r.log, "pause: the project is resumed")) == 1 && len(lines(t, r.log, HeldRowReleasedMessage)) == 2
 			})

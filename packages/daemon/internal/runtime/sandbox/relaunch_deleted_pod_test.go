@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,7 +80,7 @@ func TestARelaunchTakesNoPodThatTheAPIServerDeletedAndThePodStoreStillHolds(t *t
 		switch body := string(patch.GetPatch()); {
 		case modePatched(t, body, modeSuspended) && suspended.CompareAndSwap(false, true):
 			handled, object, err := apply(a)
-			if !testwait.Holds(bound, testwait.Poll, func() bool { return g.pod(name) == nil }) {
+			if !envoytestwait.Holds(bound, envoytestwait.Poll, func() bool { return g.pod(name) == nil }) {
 				t.Errorf("the controller stand-in did not delete the pod %s of the suspended Sandbox", name)
 			}
 			return handled, object, err

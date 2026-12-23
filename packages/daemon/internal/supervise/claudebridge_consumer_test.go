@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -162,7 +163,7 @@ func (r *bridgeConsumerRig) release(t *testing.T) {
 
 func (r *bridgeConsumerRig) waitLogged(t *testing.T, text string) {
 	t.Helper()
-	if !testwait.Holds(helperWait(t), 5*time.Millisecond, func() bool { return strings.Contains(r.h.logs.String(), text) }) {
+	if !envoytestwait.Holds(helperWait(t), 5*time.Millisecond, func() bool { return strings.Contains(r.h.logs.String(), text) }) {
 		t.Fatalf("bridge did not log %q:\n%s", text, r.h.logs.String())
 	}
 }

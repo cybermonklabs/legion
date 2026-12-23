@@ -33,6 +33,7 @@ import (
 
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -709,7 +710,7 @@ func TestRunStopsAtOnceWhileItWaitsToOpenItsStore(t *testing.T) {
 
 	var ended error
 	returned := false
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(10*time.Second, envoytestwait.Poll, func() bool {
 		select {
 		case ended = <-done:
 			returned = true

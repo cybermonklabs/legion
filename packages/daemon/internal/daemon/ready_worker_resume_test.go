@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -639,7 +640,7 @@ func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
 	tester := rig.worker(claim.RoleTester)
 	tester.take()
 	tester.endTurn()
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's completed task to retire", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's completed task to retire", func() bool {
 		held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
 		return err == nil && found && held.Pending == nil && held.State == supervise.StateIdle
 	})
@@ -653,13 +654,13 @@ func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
 		t.Fatalf("resume the tester = %d %s", status, body)
 	}
 	var launch runtime.SpawnSpec
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's new launch", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's new launch", func() bool {
 		launch = lastLaunch(t, rig.rt, tester.token)
 		return launch.Generation > previous.Generation
 	})
 	tester.attach(launch)
 	eventID := fmt.Sprintf("supervise:%s:%d:%s", tester.token, launch.Generation, supervise.StateReady)
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the new ready fact and its outbox work", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the new ready fact and its outbox work", func() bool {
 		var applied bool
 		err := rig.st.Pool().QueryRow(context.Background(), "select exists (select 1 from processed_events where source = $1 and event_id = $2)", "supervise", eventID).Scan(&applied)
 		return err == nil && applied && rig.unfinishedRows(record.OutboxKindSupervise) == 0

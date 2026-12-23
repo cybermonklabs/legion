@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
@@ -101,7 +102,7 @@ func (r *commitRig) transact(ctx context.Context, write func(context.Context, pg
 // returned waits for the run transact started, failing the test rather than hanging it.
 func returned(t *testing.T, done <-chan transacted) transacted {
 	t.Helper()
-	bound := testwait.Bounded(t, time.Minute, time.Second)
+	bound := envoytestwait.Bounded(t, time.Minute, time.Second)
 	select {
 	case got := <-done:
 		return got
@@ -281,7 +282,7 @@ func TestAHookThatPanicsOnTheWatchersGoroutineIsLoggedAndTheRestRun(t *testing.T
 	}
 	rig.fault.Refuse(false)
 
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the watcher runs the hook after the one that panicked", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, envoytestwait.Poll, "the watcher runs the hook after the one that panicked", func() bool {
 		return rig.hooks.Load() == 1
 	})
 	if n := logged(log, watchedHookPanic, "transaction="+xid+" ", `panic="a hook that panics"`); n != 1 {

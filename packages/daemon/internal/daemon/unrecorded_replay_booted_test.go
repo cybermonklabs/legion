@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -401,7 +402,7 @@ func (b *replayBoot) boot(tune func(*overrides)) {
 	before := b.bootMarks()
 	b.gh.booting()
 	started := b.start(tune)
-	testwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
+	envoytestwait.WithinPolling(b.t, bootedReplayWait, 10*time.Millisecond, "the boot fact of this boot", func() bool { return b.bootMarks() > before })
 	b.mu.Lock()
 	rows := slices.Clone(b.rows)
 	b.mu.Unlock()
@@ -523,7 +524,7 @@ func tailLines(text string, n int) string {
 // awaitMark waits, failing t, for the processed_events mark of source's eventID, a LIKE pattern.
 func (b *replayBoot) awaitMark(t *testing.T, source, eventID string) {
 	t.Helper()
-	testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, fmt.Sprintf("the mark of %s %s", source, eventID), func() bool {
+	envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, fmt.Sprintf("the mark of %s %s", source, eventID), func() bool {
 		return b.marked(t, source, eventID)
 	})
 }
@@ -987,7 +988,7 @@ func (r *replayRow) recorded() bool {
 func (r *replayRow) awaitRecorded(what string) {
 	t := r.t()
 	t.Helper()
-	testwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, what, r.recorded)
+	envoytestwait.WithinPolling(t, bootedReplayWait, 10*time.Millisecond, what, r.recorded)
 }
 
 // replayReadKinds are the outbox rows that read GitHub for a fact (a link's read, a branch read, a
@@ -1003,7 +1004,7 @@ func (r *replayRow) settle() {
 	t := r.t()
 	t.Helper()
 	r.awaitPublished()
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the reads of "+r.key+" to end", func() bool {
+	envoytestwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the reads of "+r.key+" to end", func() bool {
 		var queued int
 		if err := r.b.pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = any($2)`, r.key, replayReadKinds).Scan(&queued); err != nil {
 			t.Fatalf("count the reads queued for %s: %v", r.key, err)
@@ -1551,7 +1552,7 @@ type replayAgent struct {
 func (r *replayRow) connectImplementer() {
 	t := r.t()
 	t.Helper()
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "a launch of "+r.key+"'s implementer", func() bool {
+	envoytestwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "a launch of "+r.key+"'s implementer", func() bool {
 		for _, call := range r.b.rt.Calls() {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == r.implementer {
 				return true
@@ -1564,7 +1565,7 @@ func (r *replayRow) connectImplementer() {
 	address := r.b.built.address
 	r.b.built.mu.Unlock()
 	agent := dialCutoverAgent(t, address, launch.BootToken, nil)
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
+	envoytestwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
 		return r.b.d.claim(r.implementer).State == string(supervise.StateShimConnected)
 	})
 	held := r.b.d.claim(r.implementer)
@@ -1588,7 +1589,7 @@ func (r *replayRow) connectImplementer() {
 		t.Fatalf("ready %s's implementer = %d %s", r.key, status, body)
 	}
 	r.agent = &replayAgent{cutoverAgent: agent, session: session, secret: registered.Secret}
-	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
+	envoytestwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, r.key+"'s implementer to hold its implementing task", func() bool {
 		return len(agent.told()) > 0
 	})
 }

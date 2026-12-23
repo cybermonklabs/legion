@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -222,7 +223,7 @@ func (r *personHandoverRig) outboxCount(key string, kind record.OutboxKind) int 
 func (r *personHandoverRig) waitPendingBasisSeeds(key, after string) {
 	r.t.Helper()
 	var seeds int
-	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(r.t), envoytestwait.Poll, func() bool {
 		seeds = r.outboxCount(key, record.OutboxKindPendingBasisSeed)
 		return seeds == 0
 	}) {
@@ -1734,7 +1735,7 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	ctx, cancel := replyContext(r.t)
 	defer cancel()
 	var readErr error
-	held := testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+	held := envoytestwait.Holds(time.Until(giveUp), envoytestwait.Poll, func() bool {
 		var shown *record.Issue
 		readErr = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -1764,7 +1765,7 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	case <-time.After(time.Until(giveUp)):
 		return fmt.Errorf("OTHR's daemon took no controller tick before %s, when the test's own wait gives up", giveUp.Format(time.RFC3339Nano))
 	}
-	if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(time.Until(giveUp), envoytestwait.Poll, func() bool {
 		now, err := ticked()
 		readErr = err
 		return err == nil && now > applied

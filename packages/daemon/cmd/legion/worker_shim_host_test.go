@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -1370,7 +1371,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			Env:        map[string]string{"HOME": home, "OMP_PROFILE": "gate", "PATH": os.Getenv("PATH")},
 			WorkDir:    paneDir(t, row, "panes", 0o777),
 			Invocation: shellprefix.Word(omp),
-			Timeout:    testwait.Bounded(t, 30*time.Second, time.Minute),
+			Timeout:    envoytestwait.Bounded(t, 30*time.Second, time.Minute),
 			Contract:   theGatesContract,
 		}
 		var kept keptRecords
@@ -1443,7 +1444,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		// The lease is the pane user's own, in a `.codegraph` only that user enters, so it is read
 		// as that user.
 		lease := filepath.Join(workspaceDir, ".codegraph", "legion-warm.lock")
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+		envoytestwait.WithinPolling(t, envoytestwait.Bounded(t, 30*time.Second, time.Minute), envoytestwait.Poll,
 			"the detached build to read the index's state and begin it", func() bool {
 				return slices.Equal(logLines(t, calls), []string{"status --json", "init"})
 			})
@@ -1459,7 +1460,7 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 		if err := os.WriteFile(release, nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
-		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+		envoytestwait.WithinPolling(t, envoytestwait.Bounded(t, 30*time.Second, time.Minute), envoytestwait.Poll,
 			"the build to end and let its lease go", func() bool { return !thePaneUserFinds(t, host, lease) })
 	})
 

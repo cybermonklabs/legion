@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -224,7 +225,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		}
 		done <- err
 	}()
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
 		var found bool
 		err := db.QueryRow(context.Background(), "select exists(select 1 from request_keys where idempotency_key=$1 and status is null and leased_at is not null)", key).Scan(&found)
 		return err == nil && found

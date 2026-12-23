@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/envoy/testwait"
 )
 
 // testGhChildEnv names, to this package's test binary run as `legion` (TestMain), environment

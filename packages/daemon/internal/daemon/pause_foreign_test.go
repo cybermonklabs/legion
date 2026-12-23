@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -54,7 +55,7 @@ func TestAPauseStopsAndHoldsAClaimOfAnotherProjectsIssue(t *testing.T) {
 	// The pause succeeds, and stops that claim as it stops the project's own architect.
 	r.pauseProject()
 	r.awaitState(r.token(X, claim.RoleArchitect), supervise.StateSuspended, "the pause stops the project's own idle architect")
-	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		return r.claim(foreign).State == supervise.StateSuspended
 	}) {
 		c := r.claim(foreign)

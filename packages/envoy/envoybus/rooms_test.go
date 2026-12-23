@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const (
@@ -383,7 +384,7 @@ func (l roomLoad) pace(t *testing.T, data []byte, last int) {
 	t.Helper()
 	for n := 2; n <= last; n++ {
 		sendNumbers(t, l.pub, data, n, n)
-		testwait.WithinPolling(t, 5*time.Second, time.Millisecond, fmt.Sprintf("message %d to be handled, queued or queue-dropped", n), func() bool {
+		envoytestwait.WithinPolling(t, 5*time.Second, time.Millisecond, fmt.Sprintf("message %d to be handled, queued or queue-dropped", n), func() bool {
 			return int(l.handled.Load())+l.sub.Retained().QueueMessages+int(l.sub.Dropped().Queue) == n
 		})
 	}

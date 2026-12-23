@@ -59,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // Image is one of the NATS server images Envoy's test containers run, beside HubImage and
@@ -1151,7 +1152,7 @@ func left(t testing.TB) time.Duration { return boundOf(t).left() }
 func until[T any](t testing.TB, end waitEnd, what string, read func() (T, bool)) T {
 	t.Helper()
 	var value T
-	if !testwait.Holds(end.left(), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(end.left(), envoytestwait.Poll, func() bool {
 		var holds bool
 		value, holds = read()
 		return holds

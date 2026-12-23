@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -118,7 +119,7 @@ func TestAnEarlierOpenReadDoesNotHideTheMergersLaterReport(t *testing.T) {
 	if status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to merge", Commit: stepRecordsHead}); status != http.StatusOK {
 		t.Fatalf("the merger's earlier handoff answered %d %s, want 200", status, body)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "a GitHub read that still sees the pull request open", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "a GitHub read that still sees the pull request open", func() bool {
 		var pr *record.PullRequest
 		if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // knownBucketGrant is the publish grant a NATS user needs to open the known-session bucket,
@@ -50,7 +51,7 @@ func TestAKnownBucketOpenWhileNATSReconnectsFailsByName(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	srv.Stop(t)
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
+	if !envoytestwait.Holds(10*time.Second, 10*time.Millisecond, func() bool { return client.Conn.Status() == nats.RECONNECTING }) {
 		t.Fatalf("the connection reads %v 10s after its server stopped, want RECONNECTING", client.Conn.Status())
 	}
 

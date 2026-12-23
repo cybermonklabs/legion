@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // A signal that interrupts the receive while the server has not sent yet is no failure: the wrapper
@@ -30,7 +31,7 @@ import (
 func TestASignalDuringTheReceiveIsNoFailure(t *testing.T) {
 	requireThreadRecord(t)
 	name, accepted := serveOnce(t)
-	r := startReceive(t, name, testwait.Bounded(t, time.Hour, time.Second))
+	r := startReceive(t, name, envoytestwait.Bounded(t, time.Hour, time.Second))
 	var conn *net.UnixConn
 	select {
 	case c, ok := <-accepted:
@@ -94,7 +95,7 @@ func TestASignalledReceiveEndsAtItsBound(t *testing.T) {
 	// The kernel completes each connection in the listener's backlog, so a receive waits on a
 	// connection the server holds and never writes to, accepted or not.
 	name, _ := serveOnce(t)
-	giveUp := time.Now().Add(testwait.Bounded(t, time.Minute, time.Second))
+	giveUp := time.Now().Add(envoytestwait.Bounded(t, time.Minute, time.Second))
 	for receives := 1; ; receives++ {
 		last = &signalledReceive{}
 		signalReceive(t, last, name, bound, giveUp)
@@ -142,7 +143,7 @@ func signalReceive(t *testing.T, s *signalledReceive, name string, bound time.Du
 	}
 	s.r = startReceive(t, name, bound)
 	after := -1
-	s.ended = testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+	s.ended = envoytestwait.Holds(time.Until(giveUp), envoytestwait.Poll, func() bool {
 		if s.r.ended() {
 			return true
 		}

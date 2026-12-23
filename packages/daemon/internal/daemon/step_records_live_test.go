@@ -40,12 +40,12 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // actualLaunchProfiles proves that held and refused tries do not add launch rows and every

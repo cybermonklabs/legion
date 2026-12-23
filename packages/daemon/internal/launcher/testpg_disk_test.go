@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -505,7 +506,7 @@ func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
 	})
 	checked := r.checkInBackground(t, pgDiskUnder)
 	var changed string
-	if testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
+	if envoytestwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
 		select {
 		case <-checked:
 			changed = "the check returned"
@@ -548,10 +549,10 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 	release := pgDiskHolder(t, holder)
 	defer release()
 	checked := r.checkInBackground(t, pgDiskUnder)
-	testwait.WithinPolling(t, 2*time.Minute, 100*time.Millisecond, "the reset to stop the server", func() bool { return !r.listening() })
+	envoytestwait.WithinPolling(t, 2*time.Minute, 100*time.Millisecond, "the reset to stop the server", func() bool { return !r.listening() })
 	aside := filepath.Join(r.dir, testPGSetAsideName)
 	var moved string
-	if testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
+	if envoytestwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
 		select {
 		case <-checked:
 			moved = "the check returned"
@@ -630,7 +631,7 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 	if err := syscall.Kill(postmaster, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
+	envoytestwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "every process of the killed server to leave the data directory", func() bool {
 		return !r.listening() && len(processesIn(t, data)) == 0
 	})
 	pid, release := r.foreignHolder(t)
@@ -682,7 +683,7 @@ func (r *pgDiskRig) foreignHolder(t *testing.T) (pid int, release func()) {
 	release = pgDiskHolder(t, holder)
 	proc := fmt.Sprintf("/proc/%d", holder.Process.Pid)
 	var read string
-	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(time.Minute, 100*time.Millisecond, func() bool {
 		cwd, cwdErr := os.Readlink(proc + "/cwd")
 		mnt, mntErr := os.Readlink(proc + "/ns/mnt")
 		read = fmt.Sprintf("cwd %q (%v), ns/mnt %q (%v)", cwd, cwdErr, mnt, mntErr)
@@ -910,7 +911,7 @@ func TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyClu
 	// process the kill missed would go on for the initdb's ten minutes. One that is left is killed
 	// here, so a failing run leaves nothing of its own behind.
 	var left map[int]string
-	if !testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		left = r.running(t)
 		return len(left) == 0
 	}) {

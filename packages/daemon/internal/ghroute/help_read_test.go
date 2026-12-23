@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -76,7 +77,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		t.Cleanup(func() { helpTimeout = timeout })
 		deadline := testwait.NewPassedDeadline()
 		answered, _ := read(t, deadline, gh)
-		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "gh to start", func() bool {
+		envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "gh to start", func() bool {
 			_, running := ghroutetest.RecordedHelper(ghPid, ghSeconds)
 			return running
 		})
@@ -116,7 +117,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		ghroutetest.KillRecordedHelper(t, ghPid, ghSeconds)
 		answered, stop := read(t, context.Background(), gh)
 		var pid int
-		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "gh to record the helper it starts", func() bool {
+		envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "gh to record the helper it starts", func() bool {
 			var running bool
 			pid, running = ghroutetest.RecordedHelper(helperPid, helperSeconds)
 			return running
@@ -128,7 +129,7 @@ func TestAHelpReadThatTimesOutStopsWhatGhStarted(t *testing.T) {
 		}
 		// The group's stop is SIGTERM, then SIGKILL after procgroup.StopGrace; the helper, a
 		// sleep, ends on the SIGTERM.
-		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
+		envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll,
 			fmt.Sprintf("gh's helper (pid %d) to end once the help read was stopped: want the stop to reach gh's whole process group", pid),
 			func() bool { return !ghroutetest.HelperRunning(pid, helperSeconds) })
 	})

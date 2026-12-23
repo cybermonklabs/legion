@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -166,7 +167,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 			// A slow setup may not have started the bridge yet. Keep the cleanup armed
 			// until it does or setup fails. startClaudeBridge's Wait reaps the killed
 			// bridge and its cleanup joins that Wait before this probe exits.
-			tick := time.NewTicker(testwait.Poll)
+			tick := time.NewTicker(envoytestwait.Poll)
 			defer tick.Stop()
 			for !killBridge() {
 				select {

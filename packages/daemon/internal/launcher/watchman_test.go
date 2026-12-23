@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -188,7 +189,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	const snapshotKept = "; jj in the workspace now reads only what watchman says changed"
 	primed := func(times int) {
 		t.Helper()
-		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 			lines := log.String()
 			return strings.Count(lines, "launcher: watchman: serving at "+sock) >= times && strings.Count(lines, snapshotKept) >= times
 		}) {
@@ -284,7 +285,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 		t.Fatal(err)
 	}
 	var listed []byte
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		listed, err = os.ReadFile(saw)
 		return err == nil
 	}) {
@@ -303,7 +304,7 @@ func TestThePodsWatchmanPrimesTheWorkspaceAndRunsWhereNoRolesFilesAre(t *testing
 	// one serves there is no socket, and an edit planted meanwhile is read by a role's jj walking the
 	// tree, then by the next watchman's jj.
 	client("", "shutdown-server")
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		lines := log.String()
 		return strings.Contains(lines, "launcher: watchman: watchman ended (exit status 0)") && strings.Contains(lines, "launcher: watchman: its init ended")
 	}) {

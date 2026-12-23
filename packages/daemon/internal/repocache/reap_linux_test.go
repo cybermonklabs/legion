@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func TestReapExitedReapsOrphans(t *testing.T) {
 		}
 
 		// Observe the released orphan's zombie state before the single reap pass.
-		poll := time.NewTicker(testwait.Poll)
+		poll := time.NewTicker(envoytestwait.Poll)
 		defer poll.Stop()
 		for {
 			if ctx.Err() != nil {

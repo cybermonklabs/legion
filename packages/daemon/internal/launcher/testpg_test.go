@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -113,7 +114,7 @@ func TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking(t *testing.
 	// The second call comes on the ticker, every 20 ms; how soon it comes is not the claim, so the
 	// wait is for it under the test's hang guard.
 	var again []byte
-	if !testwait.Holds(waitBound(t), 5*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(waitBound(t), 5*time.Millisecond, func() bool {
 		var err error
 		again, err = os.ReadFile(calls)
 		return err == nil && strings.Count(string(again), "ensure ") > 1

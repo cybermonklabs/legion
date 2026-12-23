@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // With the hold row unknown, the operator is admitted with released's grant, its user expiring at
@@ -41,7 +42,7 @@ func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
 
 	err := r.listen()
 	require.ErrorIs(t, err, nats.ErrAuthorization, "a listener was admitted while the hold was unknown")
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the listener's refusal counted hold_unknown", func() bool {
+	envoytestwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the listener's refusal counted hold_unknown", func() bool {
 		return refusedFor(t, r.registry, labelHoldUnknown) == 1
 	})
 }
@@ -90,7 +91,7 @@ func TestAFailedReadRefusesOrdinaryClientsAtOnce(t *testing.T) {
 	r.hold.set(holdAnswer{err: fmt.Errorf("natshold: read the hold row: %w", context.DeadlineExceeded)})
 	err := r.listen()
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the listener %s was admitted on a replica whose read failed after prepare", listenerAccount)
-	testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the listener's refusal counted hold_unknown", func() bool {
+	envoytestwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the listener's refusal counted hold_unknown", func() bool {
 		return refusedFor(t, r.registry, labelHoldUnknown) == 1
 	})
 	require.Equal(t, 1, r.decisions.count(listenerName))

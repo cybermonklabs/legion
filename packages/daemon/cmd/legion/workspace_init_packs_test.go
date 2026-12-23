@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/repocache/fakegcs"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -139,7 +140,7 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	bounded, boundedCancel := context.WithTimeout(context.Background(), wait)
 	t.Cleanup(boundedCancel)
 	address := ""
-	if !testwait.Holds(wait, 10*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(wait, 10*time.Millisecond, func() bool {
 		for _, line := range strings.Split(stdout.String(), "\n") {
 			if found, ok := strings.CutPrefix(line, "workspace-init cache: serving acme/widgets on "); ok {
 				address = found
@@ -156,7 +157,7 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 	}
 	var status int
 	var body []byte
-	if !testwait.Holds(wait, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(wait, 20*time.Millisecond, func() bool {
 		status, _, body = cacheGet(t, bounded, cache.base+path, bearer)
 		return status == http.StatusOK && (bucket || bytes.Contains(body, []byte(`"ready":true`)))
 	}) {

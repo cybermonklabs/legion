@@ -21,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -148,7 +149,7 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 	}
 	implementer.endTurn()
 	var stands string
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave implementing", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, r.key+" to leave implementing", func() bool {
 		stands = string(r.d.state().Issues[r.key].Phase)
 		return stands != string(phase.Implementing)
 	})
@@ -184,7 +185,7 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 func (r *ownerStepsRig) waitBoots(count int) {
 	r.t.Helper()
 	var applied int
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("%d boots of the daemon to apply their facts", count), func() bool {
 		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'daemon' and event_id like $1`,
 			"boot:"+r.cfg.Project+":%").Scan(&applied); err != nil {
 			r.t.Fatalf("count the boots applied: %v", err)
@@ -268,7 +269,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 	}
 	tester.endTurn()
 	var last api.OperatorClaim
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the step_stop of "+r.key+"'s tester", func() bool {
 		last = r.d.claim(tester.token)
 		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})
@@ -886,7 +887,7 @@ func (r *ownerStepsRig) finishChildChangeWithQueuedRead(child string, row int64,
 	}
 	released := time.Now().UTC().Truncate(time.Microsecond)
 	r.heldOutbox.releaseRow(row)
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the original queued close read to execute and apply its real reply", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, envoytestwait.Poll, "the original queued close read to execute and apply its real reply", func() bool {
 		var applied bool
 		if err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from processed_events
 			where source = 'outbox' and event_id like $1)`, fmt.Sprintf("close-read:%s:%d:%%", child, row)).Scan(&applied); err != nil {
@@ -1038,7 +1039,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 	client := dispatch.New(r.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(r.dispatch.token, nil))
 	r.heldOutbox.releaseKind(child, record.OutboxKindDispatchStatus)
 	var echo intake.DispatchIssue
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, envoytestwait.Poll, "the creation's real delayed todo echo to be consumed after gate opening", func() bool {
 		for _, event := range issueFactsOf(loggedEventsAfter(t, client, child, promoted.issue.LastDispatchSeq)) {
 			if event.Status == "todo" {
 				echo = event
@@ -1051,7 +1052,7 @@ func (r *ownerStepsRig) createRunningChildChange(held bool) (string, int64, int6
 		t.Fatalf("the delayed creation echo = %+v, want Dispatch's daemon actor with no session", echo)
 	}
 	r.runningChildIdentity(child, promoted, starts, "after delayed creation todo echo")
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, envoytestwait.Poll, "the creation's status work and reassertion echoes to settle", func() bool {
 		shown, err := client.IssueRow(context.Background(), child)
 		if err != nil {
 			t.Fatal(err)
@@ -1162,7 +1163,7 @@ func (r *ownerStepsRig) seedMergedChildForChange() (string, int64) {
 		t.Fatalf("seed the merged verifying child: %v", err)
 	}
 	// Verifying uses Dispatch's testing status. Observe the real board before arming its hold.
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the merged child's verifying status in Dispatch and the record", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, envoytestwait.Poll, "the merged child's verifying status in Dispatch and the record", func() bool {
 		var shown struct {
 			Status string `json:"status"`
 		}

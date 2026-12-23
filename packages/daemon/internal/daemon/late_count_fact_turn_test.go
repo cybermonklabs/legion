@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -232,7 +233,7 @@ func TestALateFinalCountsAnEndThatCommitsAfterTheFinal(t *testing.T) {
 		s.countLateFinal(key)
 		close(done)
 	}()
-	if !testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
 		// The production count's backend queues on the barrier the ending transaction holds, so
 		// pg_blocking_pids names factPID for it (never a database-wide waiter count).
 		var waiting bool

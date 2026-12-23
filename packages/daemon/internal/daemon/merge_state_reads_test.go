@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -673,7 +674,7 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
 	var running, waiting int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		running, waiting = ladders(rig.w)
 		return running == 0 && waiting == 0 || rig.reads.Load() > reads
 	}) {

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // sessionConsumerRig is a listener's /v1 routes and durable handler over the in-process server,
@@ -1013,7 +1014,7 @@ func roleClaimOverMissingRecord(t *testing.T, holdFirst bool) {
 	}
 	// The relay stops for the bare record: its hand-over line is written once the run has returned.
 	stopped, _ := relayHandOverLines(relayCancelNotOurs)
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		return len(linesIn(rig.harness.logs.String(), stopped, map[string]any{"session_id": sessionID, "reason": relayCancelNotOurs.String()})) > 0
 	}) {
 		t.Errorf("the relay of %s did not stop for the bare record within 5 s", sessionID)

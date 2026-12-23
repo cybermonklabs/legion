@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -56,7 +57,7 @@ func TestAClaimWriteWhoseCommitReplyIsLostWakesItsRoleHolders(t *testing.T) {
 		if err != nil {
 			t.Errorf("the claim write whose commit landed = %v, want nil", err)
 		}
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("the claim write did not return after its cancel")
 	}
 	mu.Lock()

@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -89,7 +90,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 			r.fails("own-turn-at-the-model", "no turn whose messages carry %q reached the model within %s", message, paneReady+2*time.Minute)
 		}
 		var held api.OperatorClaim
-		if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
 			held, _ = r.heldClaim(tester)
 			return held.State == string(supervise.StateWorking) && held.LastTurnStart != nil
 		}) {
@@ -118,11 +119,11 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		if answer := call.awaitResult(r.t, 3*time.Minute); answer.isError {
 			r.fails("handoff-taken", "the implementer's handoff_complete was refused: %s", answer.text)
 		}
-		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool { return r.issue(issue).Phase == phase.Testing }) {
+		if !envoytestwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool { return r.issue(issue).Phase == phase.Testing }) {
 			r.fails("testing-opened", "%s is in %s, want testing", issue, r.issue(issue).Phase)
 		}
 		var held api.OperatorClaim
-		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
 			held, _ = r.heldClaim(tester)
 			return held.Pending != nil && held.Pending.Phase == phase.Testing
 		}) {
@@ -137,7 +138,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		// session read after that turn began, and the task's text is not in it yet.
 		var transcript []byte
 		var readErr error
-		if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
 			transcript, readErr = os.ReadFile(held.SessionFile)
 			return readErr == nil && strings.Contains(string(transcript), message)
 		}) {
@@ -149,7 +150,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		// The implementer's turn ends before the tester's does, so no hold of the working copy the
 		// two share decides when the task goes.
 		var implementerHeld api.OperatorClaim
-		if !testwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(3*time.Minute, 100*time.Millisecond, func() bool {
 			var found bool
 			implementerHeld, found = r.heldClaim(implementer)
 			return !found || implementerHeld.State != string(supervise.StateWorking)
@@ -204,7 +205,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 				sent.Sub(drop.at).Round(time.Millisecond), sweep)
 		}
 		var held api.OperatorClaim
-		if !testwait.Holds(probe, 50*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(probe, 50*time.Millisecond, func() bool {
 			held, _ = r.heldClaim(tester)
 			return held.Pending != nil && held.Pending.ID == queued.ID && held.Pending.ConfirmedAt != nil
 		}) {
@@ -212,7 +213,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		r.note("the tester's pending task is %s, the id testing's task was queued with, delivered at %s and confirmed at %s",
 			held.Pending.ID, missedEndFromRecorded(held.Pending.DeliveredAt, drop.at), missedEndFromRecorded(held.Pending.ConfirmedAt, drop.at))
-		if !testwait.Holds(probe, 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(probe, 100*time.Millisecond, func() bool {
 			data, err := os.ReadFile(held.SessionFile)
 			return err == nil && strings.Contains(string(data), missedEndTaskText)
 		}) {
@@ -234,7 +235,7 @@ func TestAPhaseTaskHeldByAMissedTurnEndReachesItsWorkerLive(t *testing.T) {
 		}
 		r.note("the relay carried no agent_end of the tester between the dropped end and the task's turn")
 		model.task.release()
-		if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool { return len(r.relay.endsCarried(tester)) > 0 }) {
+		if !envoytestwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool { return len(r.relay.endsCarried(tester)) > 0 }) {
 			r.fails("ends-recorded", "the task's turn was let go, and the relay recorded no agent_end of the tester within 2m0s: the record no-end-read reads saw nothing")
 		}
 		r.note("the relay recorded the tester's next agent_end at %s, so the record no-end-read reads sees a carried end", missedEndFrom(r.relay.endsCarried(tester)[0], drop.at))

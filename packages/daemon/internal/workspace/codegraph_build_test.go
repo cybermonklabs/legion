@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -174,7 +175,7 @@ init)
 	c.Advance(codegraphMemoryPoll)
 	select {
 	case <-returned:
-	case <-time.After(testwait.Bounded(t, 20*time.Second, 5*time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, 20*time.Second, 5*time.Second)):
 		t.Fatalf("the warm-up was still building after the first read past its build's 64 MiB under a 16 MiB cap; stderr so far:\n%s", captured())
 	}
 	testwait.Eventually(t, "the build and the sleep in its group to have ended", func() bool {

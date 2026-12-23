@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -443,7 +444,7 @@ func TestReadOutputEndsWhenItsContextEndsAfterTheChildExited(t *testing.T) {
 			if err != nil {
 				return fmt.Errorf("the child's process id %q: %w", line, err)
 			}
-			if !testwait.Holds(reap, testwait.Poll, func() bool { return syscall.Kill(pid, 0) != nil }) {
+			if !envoytestwait.Holds(reap, envoytestwait.Poll, func() bool { return syscall.Kill(pid, 0) != nil }) {
 				return fmt.Errorf("the child, process %d, was not reaped within %s", pid, reap)
 			}
 			cancel()
@@ -542,7 +543,7 @@ func TestAListingReadEndsWithItsBoundThoughAnEscapedProcessHoldsThePipe(t *testi
 		}
 		teardown, stopTeardown := testwait.TeardownContext(t)
 		defer stopTeardown()
-		ticker := time.NewTicker(testwait.Poll)
+		ticker := time.NewTicker(envoytestwait.Poll)
 		defer ticker.Stop()
 		for holderIsOurs() {
 			select {

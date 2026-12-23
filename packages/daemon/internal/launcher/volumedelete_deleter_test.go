@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -551,7 +552,7 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string, orderNames 
 			_ = os.Mkdir(filepath.Join(filling, fmt.Sprintf("d%07d", n)), 0o755)
 		}
 	}()
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the writer to have created names in the directory", func() bool {
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the writer to have created names in the directory", func() bool {
 		names, err := os.ReadDir(filling)
 		return err == nil && len(names) >= 100
 	})
@@ -938,7 +939,7 @@ func holdOpen(t *testing.T, dir string) {
 	})
 	// ExtraFiles[0] is the child's descriptor 3.
 	fd := filepath.Join("/proc", strconv.Itoa(holder.Process.Pid), "fd", "3")
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fd+" to name "+dir, func() bool {
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, fd+" to name "+dir, func() bool {
 		target, err := os.Readlink(fd)
 		return err == nil && target == dir
 	})
@@ -967,7 +968,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	// The end of the requests, which the deleter answers by exiting: it then waits, a zombie,
 	// for whoever reaps it.
 	_ = remover.requests.Close()
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, fmt.Sprintf("the deleter %d to exit", pid), func() bool { return zombie(pid) })
 
 	// Both sends below wait under the test's hang guard, for a pass that never ends; it is read
 	// before the reaper starts, since waitBound fails t when no time is left.

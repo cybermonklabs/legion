@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -94,7 +95,7 @@ func TestTheLauncherCommandServesEveryRoleOfARolesDirectory(t *testing.T) {
 			t.Fatalf("role %s hello = %#v, want its own token, the sandbox and POD_UID's pod", role, hello)
 		}
 	}
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "tester: launcher: connected") && strings.Contains(stderr.String(), "reviewer: launcher: connected")
 	}) {
 		t.Fatalf("the launcher logged %q, want each role's acknowledged hello behind its role's name", stderr.String())
@@ -771,7 +772,7 @@ func TestTheLauncherCommandWritesNoURLCredentials(t *testing.T) {
 			// a launcher a loaded machine makes slow passes and one that never gets there fails by
 			// name before the test binary's deadline.
 			if tc.until != "" {
-				if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
+				if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool { return strings.Contains(stderr.String(), tc.until) }) {
 					t.Fatalf("the launcher logged %q, want %q", stderr.String(), tc.until)
 				}
 				cancel()
@@ -822,7 +823,7 @@ func TestTheLauncherCommandWritesNoPartOfAUserinfoCutBeforeItsAt(t *testing.T) {
 	// The log is waited for with testwait.Remaining and the exit with testwait.Receive, so a
 	// launcher a loaded machine makes slow passes and one that never gets there fails by name
 	// before the test binary's deadline.
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		return strings.Contains(stderr.String(), "launcher: daemon connection:")
 	}) {
 		t.Fatalf("the launcher logged %q, want its failed daemon connection", stderr.String())

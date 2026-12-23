@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -140,7 +141,7 @@ func (g *reasonGate) arm(t *testing.T) {
 func (g *reasonGate) next(t *testing.T) *reasonExchange {
 	t.Helper()
 	var x *reasonExchange
-	if !testwait.Holds(6*time.Second, 5*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(6*time.Second, 5*time.Millisecond, func() bool {
 		select {
 		case x = <-g.pending:
 			return true
@@ -185,7 +186,7 @@ func (g *reasonGate) check(t *testing.T) {
 func (g *reasonGate) release(t *testing.T, x *reasonExchange) {
 	t.Helper()
 	x.open()
-	if !testwait.Holds(8*time.Second, 5*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(8*time.Second, 5*time.Millisecond, func() bool {
 		select {
 		case <-x.done:
 			return true

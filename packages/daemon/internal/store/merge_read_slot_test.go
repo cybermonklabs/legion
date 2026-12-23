@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -122,8 +123,8 @@ func takeWhenFree(t *testing.T, ctx context.Context, reader *Pool) (*MergeReadSl
 	t.Helper()
 	var slot *MergeReadSlot
 	var err error
-	bound := testwait.Bounded(t, 10*time.Second, time.Second)
-	if testwait.Holds(bound, testwait.Poll, func() bool {
+	bound := envoytestwait.Bounded(t, 10*time.Second, time.Second)
+	if envoytestwait.Holds(bound, envoytestwait.Poll, func() bool {
 		var ok bool
 		slot, ok, err = reader.TakeMergeReadSlot(ctx)
 		return err != nil || ok

@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -208,7 +209,7 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		sweep := fmt.Sprintf("reconcile orphans with grace %s", orphanGrace)
 		want := []string{boot, cachePass, sweep, cachePass, sweep, cachePass}
 		var calls []string
-		if !testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(2*time.Second, 10*time.Millisecond, func() bool {
 			calls = rt.noted()
 			return len(calls) >= len(want)
 		}) {
@@ -284,7 +285,7 @@ func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T
 		}
 		const cutShort = "reconcile orphans: the repository cache pass ran out of its bound"
 		var line string
-		if !testwait.Holds(interval, 10*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(interval, 10*time.Millisecond, func() bool {
 			line = logLine(logs.String(), cutShort)
 			return line != ""
 		}) {

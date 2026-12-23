@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -52,7 +53,7 @@ func TestSuspendOfAPodWhoseLauncherNeverConnectedReturnsAtOnce(t *testing.T) {
 			// a loaded runner cannot eat, and Bounded keeps this test's failure before its binary
 			// deadline on an explicitly short invocation.
 			g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), inInit(status)}, withoutController(),
-				withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+				withMeasuredBootTimeout(envoytestwait.Bounded(t, time.Minute, time.Second)))
 			loc := sandboxLocator(workerToken, recorded)
 			if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
 				t.Fatal(err)
@@ -118,7 +119,7 @@ func movedStreamRig(t *testing.T) (*rig, runtime.Locator) {
 	pod.Spec.Containers = []corev1.Container{{Name: "roles", Image: testImage, Command: []string{"/opt/legion/bin/legion", "launcher", connectFlag, movedStreamURL}}}
 	// BootTimeout is these rows' measured bound, as in the init-container row above.
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), pod}, withoutController(),
-		withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+		withMeasuredBootTimeout(envoytestwait.Bounded(t, time.Minute, time.Second)))
 	loc := rolesLocator(workerToken, recorded)
 	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
 		t.Fatal(err)
@@ -198,7 +199,7 @@ func TestSuspendOfAConnectedLauncherStillWaitsForTheStop(t *testing.T) {
 			go func() { answered <- g.r.Suspend(context.WithoutCancel(g.ctx), loc) }()
 			g.eventually("the stop to reach the launcher", func() bool { return stopsSent(g, workerToken) == 1 })
 			// The launcher holds its answer; Suspend must hold too, for as long as it does.
-			if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(answered) > 0 }) {
+			if envoytestwait.Holds(envoytestwait.Bounded(t, 300*time.Millisecond, time.Second), envoytestwait.Poll, func() bool { return len(answered) > 0 }) {
 				t.Fatalf("Suspend returned %v before the launcher answered its stop", <-answered)
 			}
 			release()

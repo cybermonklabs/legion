@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/poolguard"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/commitfixture"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -490,7 +491,7 @@ func TestACommitWhoseOutcomeIsKnownRunsNoUncertaintyHook(t *testing.T) {
 		// Judge the hook on the attempt whose first status read answers. A cut
 		// transaction whose outcome is unknown can have committed its probe.
 		testwait.Eventually(t, row.name+" to return a known outcome", func() bool {
-			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), testwait.Bounded(t, time.Minute, testwait.Margin))
+			ctx, stop := context.WithTimeout(poolguard.WithTransactionTracking(t.Context()), envoytestwait.Bounded(t, time.Minute, testwait.Margin))
 			defer stop()
 			probeID++
 			var attemptUnsure atomic.Int32

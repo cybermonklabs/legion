@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // The self-health monitor's tick opens a known-session store whose bucket was missing as soon as a
@@ -57,7 +58,7 @@ func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket, as `envoy-infra buckets` would: %v", err)
 	}
-	if testwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
+	if envoytestwait.Holds(2*time.Second, 50*time.Millisecond, known.Opened) {
 		t.Fatalf("control: the store opened the created bucket on its own %s after its open, so this test says nothing about the tick", time.Since(opened).Round(time.Second))
 	}
 

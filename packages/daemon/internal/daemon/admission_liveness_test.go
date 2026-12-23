@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -355,7 +356,7 @@ func (r *livenessRig) parked(loop string, wake chan struct{}, held func() bool) 
 		case wake <- struct{}{}:
 		default:
 		}
-		if !testwait.Holds(testwait.Remaining(r.t), 100*time.Microsecond, func() bool { return len(wake) == 0 || held() }) {
+		if !envoytestwait.Holds(testwait.Remaining(r.t), 100*time.Microsecond, func() bool { return len(wake) == 0 || held() }) {
 			r.fail("%s took no wake", loop)
 		}
 		if held() {
@@ -655,7 +656,7 @@ func TestARankReadTheMachineHoldsBackIsAnsweredAtItsMoment(t *testing.T) {
 	r := newLivenessRig(t, 1, latency, latency, func(b *livenessBoard) {
 		b.afterStart = func(ctx context.Context) {
 			for b.holding() && ctx.Err() == nil {
-				time.Sleep(testwait.Poll)
+				time.Sleep(envoytestwait.Poll)
 			}
 		}
 	})

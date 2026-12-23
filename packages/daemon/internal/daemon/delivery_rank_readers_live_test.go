@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // These steps read the same public projects through Dispatch, the daemons, the merge window,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -776,7 +777,7 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	r.dispatchRowsDone(key)
 	r.quiet(key)
 	passes := r.owedPasses
-	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(30*time.Second, envoytestwait.Poll, func() bool {
 		passes.mu.Lock()
 		defer passes.mu.Unlock()
 		return passes.owed <= passes.paid

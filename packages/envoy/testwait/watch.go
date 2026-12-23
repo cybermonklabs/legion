@@ -17,7 +17,7 @@ import (
 // under the span.
 const spanGrace = time.Second
 
-// Bound is one bound an internal testwait package handed to a wait. End is the moment it ends, and
+// Bound is one bound a testwait package handed to a wait. End is the moment it ends, and
 // its caller supplies it. With Span true, a caller's own span (Bounded), the watch's cleanup
 // diagnoses a failed test under the bound only where the test had not failed before the span was
 // taken and the cleanup runs within spanGrace of End. With Span false (a deadline bound), neither

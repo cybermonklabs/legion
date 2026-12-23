@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -166,7 +167,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 	testwait.Eventually(t, "the stop's first write to be refused", func() bool { return count(logs, stopFailed) > 0 })
 	letOut := woke.Add(40 * time.Minute)
 	p.wakeLetOut(token, issue, role, letOut)
-	if testwait.Holds(250*time.Millisecond, testwait.Poll, func() bool { return len(resumeClockWrites(t, pool)) > 0 }) {
+	if envoytestwait.Holds(250*time.Millisecond, envoytestwait.Poll, func() bool { return len(resumeClockWrites(t, pool)) > 0 }) {
 		t.Fatalf("writes of the stuck clock landed while its stop was refused: %v; want none: the stop is made again until it lands, and the start waits for it",
 			resumeClockWrites(t, pool))
 	}

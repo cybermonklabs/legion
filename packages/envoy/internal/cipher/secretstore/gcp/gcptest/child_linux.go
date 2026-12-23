@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const gcloudChildFile = "AGENT_SECRETS_TEST_GCLOUD_CHILD"
@@ -136,7 +137,7 @@ func (c GcloudChild) ours(t *testing.T, pid int) (bool, error) {
 	}
 	var answer bool
 	var readErr error
-	testwait.Holds(testwait.UntilGiveUp(t), testwait.Poll, func() bool {
+	envoytestwait.Holds(testwait.UntilGiveUp(t), envoytestwait.Poll, func() bool {
 		environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
 		switch {
 		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH):
@@ -215,7 +216,7 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 	})
 	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
 	defer giveUp.Stop()
-	poll := time.NewTicker(testwait.Poll)
+	poll := time.NewTicker(envoytestwait.Poll)
 	defer poll.Stop()
 	for seen := false; !seen; {
 		select {

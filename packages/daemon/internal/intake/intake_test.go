@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
@@ -2197,7 +2198,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 	// Without the turn the burst takes every connection of the pool, each waiting on the lock; with
 	// it, only the fact inside its handler holds one. The read goes once the pool is full or a second
 	// has passed, whichever is first, so it never runs ahead of a burst that would starve it.
-	testwait.Holds(time.Second, testwait.Poll, func() bool { return raw.Stat().AcquiredConns() == raw.Config().MaxConns })
+	envoytestwait.Holds(time.Second, envoytestwait.Poll, func() bool { return raw.Stat().AcquiredConns() == raw.Config().MaxConns })
 	read, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	var one int
@@ -2645,7 +2646,7 @@ func TestARateLimitedPermissionReadWaitsTheTimeGitHubNames(t *testing.T) {
 			defer stop()
 
 			publish(t, js, "notifications.github.sjawhar.legion.pr.42.review", capturedGitHubEnvelope(t, "review.json"))
-			testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the review applied once its read passed", func() bool {
+			envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "the review applied once its read passed", func() bool {
 				return writeCount(t, pool) == 1
 			})
 			mu.Lock()

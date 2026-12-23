@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const (
@@ -51,7 +52,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		process, github := startWindowOffRun(t, true)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+		if !envoytestwait.Holds(15*time.Second, envoytestwait.Poll, func() bool {
 			got := github.requests(true)
 			return slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
 		}) {
@@ -155,14 +156,14 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		}
 		return info.PushBound, info.AckFloor.Stream
 	}
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(10*time.Second, envoytestwait.Poll, func() bool {
 		bound, _ := consumer()
 		return bound
 	}) {
 		t.Fatalf("Dispatch never bound its delivery intake:\n%s", process.Output.String())
 	}
 	sequence := publishWindowOffPullRequest(t, publisher)
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(10*time.Second, envoytestwait.Poll, func() bool {
 		_, acknowledged := consumer()
 		return acknowledged >= sequence
 	}) {

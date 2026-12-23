@@ -27,6 +27,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -122,7 +123,7 @@ func (r *conflictLive) loggedFor(message, issue string) []loggedRecord {
 func (r *conflictLive) awaitLogged(message, issue string, bound time.Duration) loggedRecord {
 	r.t.Helper()
 	var lines []loggedRecord
-	testwait.WithinPolling(r.t, bound, 100*time.Millisecond, fmt.Sprintf("the daemon's line %q for %s", message, issue), func() bool {
+	envoytestwait.WithinPolling(r.t, bound, 100*time.Millisecond, fmt.Sprintf("the daemon's line %q for %s", message, issue), func() bool {
 		lines = r.loggedFor(message, issue)
 		return len(lines) > 0
 	})
@@ -170,7 +171,7 @@ func (r *conflictLive) awaitHeard(role claim.Role, count int, bound time.Duratio
 	r.t.Helper()
 	topic := r.roleTopic(r.key, role)
 	var heard []listenerPublish
-	testwait.WithinPolling(r.t, bound, testwait.Poll, fmt.Sprintf("%d message(s) on the %s's role topic %s since the baseline", count, role, topic), func() bool {
+	envoytestwait.WithinPolling(r.t, bound, envoytestwait.Poll, fmt.Sprintf("%d message(s) on the %s's role topic %s since the baseline", count, role, topic), func() bool {
 		heard = r.notices.acceptedOn(topic)
 		return len(heard) >= r.heard[role]+count
 	})

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -332,7 +333,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the second commit after the holder's = %v, want it committed: it waited for a commit, which ends", err)
 		}
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatalf("the second commit did not end once the holder committed")
 	}
 	rows = committed()

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const copiedAsksDocument = "Context\n\n" +
@@ -435,7 +436,7 @@ func openAsksUnder(t *testing.T, service *Service, blockID string) []string {
 func requireOneOpenAskOn(t *testing.T, service *Service, blockID, document string) {
 	t.Helper()
 	var open []string
-	if testwait.Holds(roomWait(t), 20*time.Millisecond, func() bool {
+	if envoytestwait.Holds(roomWait(t), 20*time.Millisecond, func() bool {
 		open = openAsksUnder(t, service, blockID)
 		return len(open) == 1 && open[0] == document
 	}) {

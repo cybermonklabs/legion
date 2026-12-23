@@ -26,6 +26,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -108,7 +109,7 @@ func (r *ownerStepsRig) checkOpened() bool {
 func (r *ownerStepsRig) lookOpens(c *stepClaimant) (time.Time, string) {
 	t := r.t
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the merge to open "+r.key+"'s production check", r.checkOpened)
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the merge to open "+r.key+"'s production check", r.checkOpened)
 	if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); check.Role != claim.RoleTester || check.Looks != 1 || !check.LookOpen || !check.Open() {
 		t.Fatalf("the check the merge of %s opened is %+v, want look 1 open for the tester", r.key, check)
 	}
@@ -186,10 +187,10 @@ func (r *ownerStepsRig) reportLook(c *stepClaimant, opened time.Time, lookID str
 		t.Fatalf("the tester's report on %s's look = %d %s, want 200", r.key, status, body)
 	}
 	c.endTurn()
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the report to end "+r.key+"'s production check", func() bool {
 		return !readProductionCheck(t, r.st.Pool(), r.records, r.key).Open()
 	})
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the read after the check's close to close "+r.key, func() bool {
 		return string(r.d.state().Issues[r.key].Phase) == string(phase.Done)
 	})
 }
@@ -490,10 +491,10 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			// real supervisor emit ClaimFailedOf with this look's opening.
 			r.rt.ScriptProbeOf(tester.token, fake.ProbeResult{Kind: runtime.Gone})
 			tester.closeConn()
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the checking claim to fail", func() bool {
 				return r.d.claim(tester.token).State == string(supervise.StateFailed)
 			})
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "claim-failure look attribution", func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "claim-failure look attribution", func() bool {
 				check := readProductionCheck(t, r.st.Pool(), r.records, r.key)
 				return !check.LookOpen && check.FailedLooks == 1
 			})
@@ -512,7 +513,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 				and (payload->>'look')::int = 3`, r.key); err != nil {
 				t.Fatal(err)
 			}
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the current look's timeout", func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the current look's timeout", func() bool {
 				return !readProductionCheck(t, r.st.Pool(), r.records, r.key).LookOpen
 			})
 			// A timed-out current look still reports until a later look replaces it.
@@ -600,7 +601,7 @@ func TestAProductionReasonRequiresAFreshAssessment(t *testing.T) {
 			// The operator's view of the claim withholds the look id (api's withheldTask), so the
 			// claim's stored task is where it is read.
 			current := readProductionCheck(t, r.st.Pool(), r.records, r.key).CurrentLookID()
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look and carried failure's text", func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the claim's stored task to name the current look and carried failure's text", func() bool {
 				var task string
 				if err := r.st.Pool().QueryRow(t.Context(), `select task from pending_task_deliveries where claim_token = $1`,
 					string(tester.token)).Scan(&task); err != nil {
@@ -782,12 +783,12 @@ func TestAReassessmentDoesNotOwnItsTestersLaterPhaseFailure(t *testing.T) {
 		where issue = $1 and kind = 'check_wake'`, r.key); err != nil {
 		t.Fatal(err)
 	}
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the assessment wake to open its next look", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the assessment wake to open its next look", func() bool {
 		return readProductionCheck(t, r.st.Pool(), r.records, r.key).Looks == 2
 	})
 	// Observe the start's attempted delivery or a new process, not a delay in which it might
 	// simply not have run yet. A faulty retry is then an immediate state assertion failure.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the reassessment start to be attempted", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the reassessment start to be attempted", func() bool {
 		var attempted bool
 		if err := r.st.Pool().QueryRow(t.Context(), `select exists(select 1 from outbox
 			where issue = $1 and kind = 'supervise' and (payload->>'checkLook')::int = 2 and attempts > 0)`, r.key).Scan(&attempted); err != nil {
@@ -846,7 +847,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			// Drain in-flight work before arming the issue-row hold, so no leased outbox
 			// reader can take the report's response barrier. Held rows are deferred unleased.
 			pauseOutbox.Store(true)
-			testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the report's outbox readers to be unleased", func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the report's outbox readers to be unleased", func() bool {
 				var unleased bool
 				if err := r.st.Pool().QueryRow(t.Context(), `select not exists
 					(select 1 from outbox where issue = $1 and lease_until > now())`, r.key).Scan(&unleased); err != nil {
@@ -900,7 +901,7 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			if whileOpen {
 				checks.awaitResultFact(concurrent)
 			} else {
-				testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the concurrent result's first delivery to be deferred", func() bool {
+				envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the concurrent result's first delivery to be deferred", func() bool {
 					return deferred.count() == 1
 				})
 			}
@@ -1066,7 +1067,7 @@ func (g *productionEventGate) deferResult(t *testing.T, checks *doneByChecksRig,
 	before := g.count()
 	g.arm(check, verdict)
 	result := checks.recordCheck(check, verdict, doneByChecksMergeCommit)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the first delivery of "+result+" to be deferred", func() bool {
 		return g.count() == before+1
 	})
 	return result
@@ -1241,7 +1242,7 @@ func replayProductionEvent(t *testing.T, checks *doneByChecksRig, event doneByCh
 	checks.publishEnvelope("notifications.dispatch.issue."+checks.key+"."+event.Type, "dispatch", id, string(stored[0]))
 	at := checks.awaitProcessed("dispatch", id)
 	if applied[id] {
-		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the consumer to deduplicate "+id, func() bool {
+		envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the consumer to deduplicate "+id, func() bool {
 			return duplicates() > before
 		})
 	}

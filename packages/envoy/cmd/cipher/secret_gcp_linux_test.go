@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // gcloudSignalAt is the variable that makes TestGcloudSignInSignalHelper interrupt itself at one
@@ -211,7 +212,7 @@ func TestGcloudSignInSignalHelper(t *testing.T) {
 				return
 			}
 			for child.Pid() == 0 {
-				time.Sleep(testwait.Poll)
+				time.Sleep(envoytestwait.Poll)
 			}
 			runtime.LockOSThread()
 			_ = syscall.Tgkill(os.Getpid(), syscall.Gettid(), syscall.SIGINT)

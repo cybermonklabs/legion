@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // The cap on a document's queued conditional edits holds across envoy-dispatch processes (plan D9,
@@ -234,7 +235,7 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 	// a correct run never queues a second, so a loaded machine only shortens what the window sees
 	// and cannot fail it.
 	waiting := 0
-	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
+	envoytestwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
 		count, err := storetest.LockWaiters(context.Background(), holder)
 		if err != nil {
 			t.Fatal(err)

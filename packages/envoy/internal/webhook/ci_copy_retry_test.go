@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const copyRetryRawTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
@@ -170,7 +171,7 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 	}
 	expire := func(msg *nats.RawStreamMsg, ttl time.Duration) {
 		t.Helper()
-		testwait.WithinPolling(t, ttl+2*time.Second, 10*time.Millisecond, msg.Subject+" to expire", func() bool {
+		envoytestwait.WithinPolling(t, ttl+2*time.Second, 10*time.Millisecond, msg.Subject+" to expire", func() bool {
 			_, err := rig.js.GetMsg(bus.Stream, msg.Sequence, testnats.MaxWait(t))
 			if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 				t.Fatal(err)
@@ -208,7 +209,7 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 		t.Fatalf("want the original raw copy and receipt, got %q", rig.notificationSubjects(t))
 	}
 	raw, receipt := original[0], original[1]
-	testwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the raw copy to expire before restarting the broker", func() bool {
+	envoytestwait.WithinPolling(t, 5*time.Second, 10*time.Millisecond, "the raw copy to expire before restarting the broker", func() bool {
 		_, err := rig.js.GetMsg(bus.Stream, raw.Sequence, testnats.MaxWait(t))
 		return errors.Is(err, nats.ErrMsgNotFound)
 	})

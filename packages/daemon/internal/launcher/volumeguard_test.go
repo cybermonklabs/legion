@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -970,7 +971,7 @@ func TestThePodsProcessesAreVisibleThroughEveryProcEntry(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("the four processes were not ready under the test's hang guard\n%s", output.String())
 		}
-		time.Sleep(testwait.Poll)
+		time.Sleep(envoytestwait.Poll)
 	}
 
 	used := readUsedPaths("/proc", []string{dir}, os.Getpid())

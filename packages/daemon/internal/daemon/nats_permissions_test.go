@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -587,7 +588,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 		t.Fatalf("read the %s consumer: %v", name, err)
 	}
 	var waiting uint64
-	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		info, err := consumer.Info(requests)
 		if err != nil {
 			t.Fatalf("read the %s consumer's info: %v", name, err)

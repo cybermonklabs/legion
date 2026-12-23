@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -152,7 +153,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			// Other daemon transactions can be waiting on locks at the same time. End only
 			// the outbox delete waiting on the row this test holds, before releasing the row.
 			blocker := int32(holder.Conn().PgConn().PID())
-			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the blocked outbox delete's backend to end", func() bool {
+			envoytestwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the blocked outbox delete's backend to end", func() bool {
 				var ended bool
 				err := pool.QueryRow(t.Context(), `select pg_terminate_backend(pid, 1000)
 					from pg_stat_activity
@@ -171,7 +172,7 @@ func TestAGatewayClassRowRunAgainAfterItsFinishFailedWritesTheCurrentRecord(t *t
 			if err := holder.Rollback(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			testwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the row's finish to fail on its ended connection", func() bool {
+			envoytestwait.WithinPolling(t, gatewayClassFinishBudget, 10*time.Millisecond, "the row's finish to fail on its ended connection", func() bool {
 				for _, line := range loggedMessages(t, logs.String(), "outbox row finish not recorded; it runs again when its lease expires") {
 					if line["row"] == float64(row) {
 						return true

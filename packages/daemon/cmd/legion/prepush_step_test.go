@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -439,7 +440,7 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 			t.Fatal(err)
 		}
 		signal := filepath.Join(record, "signal")
-		if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return readRecord(t, signal) == "TERM\n" }) {
+		if !envoytestwait.Holds(10*time.Second, envoytestwait.Poll, func() bool { return readRecord(t, signal) == "TERM\n" }) {
 			t.Errorf("the push step had %q, not TERM, 10 s after the command got a SIGTERM: want the command to pass the signal on", readRecord(t, signal))
 		}
 		if err := os.WriteFile(filepath.Join(record, "release"), nil, 0o600); err != nil {

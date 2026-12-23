@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -145,7 +146,7 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 	merger := r.tokenOf(issue, claim.RoleMerger)
 	launched := len(launchesOf(r.rt, merger))
 	r.accept()
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+string(merger)+" at the sign-off of "+issue, func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the start of "+string(merger)+" at the sign-off of "+issue, func() bool {
 		return len(launchesOf(r.rt, merger)) > launched
 	})
 	implementer := r.worker(claim.RoleImplementer)
@@ -345,7 +346,7 @@ func (r *retroLineRig) comesBack(issue *inFlightIssue, role claim.Role, launched
 	t := r.t
 	t.Helper()
 	token := r.tokenOf(issue.key, role)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a launch of %s past its %d", token, launched), func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("a launch of %s past its %d", token, launched), func() bool {
 		return len(launchesOf(r.rt, token)) > launched
 	})
 	c, ok := r.claims[token]

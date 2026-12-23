@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -775,7 +776,7 @@ func (s *microVMStage) proc() error {
 	ready := func() bool {
 		return presence(filepath.Join(control, "a.ready")) == "present" && presence(filepath.Join(control, "b.ready")) == "present"
 	}
-	testwait.Holds(time.Until(s.plan.Deadline), testwait.Poll, func() bool {
+	envoytestwait.Holds(time.Until(s.plan.Deadline), envoytestwait.Poll, func() bool {
 		for _, role := range roles {
 			select {
 			case <-role.ended:

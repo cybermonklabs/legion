@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -187,7 +188,7 @@ func prepareAsDelivered(t *testing.T, w *workflowRuntime, fact intake.DispatchIs
 	t.Helper()
 	var prepared intake.DispatchIssue
 	var err error
-	testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	envoytestwait.Holds(10*time.Second, envoytestwait.Poll, func() bool {
 		prepared, err = w.prepareRepository(context.Background(), fact)
 		var later *intake.RetryLater
 		return !errors.As(err, &later)
@@ -762,7 +763,7 @@ func TestABootListingsRootOnARepositoryWhoseReadFailedIsAdmittedOnceItIsServed(t
 // within is whether condition holds within bound, polled every 10 ms: a bounded wait for a test
 // whose old behaviour never meets the condition.
 func within(bound time.Duration, condition func() bool) bool {
-	return testwait.Holds(bound, testwait.Poll, condition)
+	return envoytestwait.Holds(bound, envoytestwait.Poll, condition)
 }
 
 // A live admission event of an issue on a repository whose installation read failed is
@@ -1534,7 +1535,7 @@ func TestARecoveryListedBeforeGitHubAnswersRecordsTheIssueWhereItResolvesAfter(t
 	listing.armed.Store(true)
 	select {
 	case <-listing.held:
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatalf("no recovery listed %s on zeta/tools while GitHub failed for it", key)
 	}
 	// The project's default moves to acme/widgets, and GitHub answers for zeta/tools, both after

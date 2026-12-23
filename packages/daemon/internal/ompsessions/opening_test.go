@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -353,7 +354,7 @@ func completedOpening(jsonlog []byte, database string, pid uint32, work string) 
 func readOwnedLog(t *testing.T, server leftServer, mark string) []byte {
 	t.Helper()
 	var body []byte
-	if !testwait.Holds(leftBound, 10*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(leftBound, 10*time.Millisecond, func() bool {
 		var err error
 		body, err = os.ReadFile(server.log)
 		return err == nil && strings.HasSuffix(string(body), "\n") && strings.Contains(string(body), mark)

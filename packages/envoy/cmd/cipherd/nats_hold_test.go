@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // calloutSeedEnv writes the auth service's three seeds of keys to files of t's own and answers
@@ -256,7 +257,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 
 	t.Log("--- the listener is admitted by the first decision after the row verifies")
 	var lastErr error
-	if !testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
 		conn, err := connectListener()
 		if err != nil {
 			lastErr = err

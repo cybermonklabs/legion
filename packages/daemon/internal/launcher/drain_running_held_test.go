@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -69,7 +70,7 @@ func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
 			waitHeld := end.own(held)
 			// Wait for the held child's own child before testing the drain; setup is not timed.
 			children := fmt.Sprintf("/proc/%d/task/%d/children", pid, pid)
-			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child's own child to start", func() bool {
+			envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the held child's own child to start", func() bool {
 				body, err := os.ReadFile(children)
 				return err == nil && strings.TrimSpace(string(body)) != ""
 			})
@@ -111,7 +112,7 @@ exit 5`, "sh", started, finished, released)
 			t.Fatal(err)
 		}
 		waitHeld := end.own(held)
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "PID 1 to adopt the held child's group member", func() bool {
 			body, err := os.ReadFile(started)
 			if err != nil {
 				return false
@@ -199,7 +200,7 @@ exit 5`, "sh", started, finished, released)
 			t.Fatal(err)
 		}
 		waitLeft := end.own(left)
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the left process to ignore SIGTERM", func() bool {
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the left process to ignore SIGTERM", func() bool {
 			_, err := os.Stat(ignoring)
 			return err == nil
 		})
@@ -302,7 +303,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			waitHeld := end.own(held)
 			var orphan int
 			// Both exits must be in place before the pass; setup is not timed.
-			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
+			envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the held child to exit and PID 1 to adopt its orphan", func() bool {
 				body, err := os.ReadFile(orphanFile)
 				if err != nil {
 					return false
@@ -314,7 +315,7 @@ func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
 			if err := os.WriteFile(released, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the orphan PID 1 adopted to exit", func() bool { return zombie(orphan) })
+			envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the orphan PID 1 adopted to exit", func() bool { return zombie(orphan) })
 			if err := tc.pass(guard); err != nil {
 				t.Fatal(err)
 			}
@@ -365,7 +366,7 @@ func endPIDOne(t *testing.T) *pidOneEnd {
 		}
 		deadline, _ := bound.Deadline()
 		var err error
-		if !testwait.Holds(time.Until(deadline), testwait.Poll, func() bool {
+		if !envoytestwait.Holds(time.Until(deadline), envoytestwait.Poll, func() bool {
 			var left bool
 			left, err = reapNamespace()
 			return err == nil && !left

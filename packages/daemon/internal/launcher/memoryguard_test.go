@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -1349,7 +1350,7 @@ func (f *fleet) dropConnection(role string) {
 	ended := func() int { return strings.Count(f.stderr.String(), role+": launcher: daemon connection: ") }
 	before := ended()
 	_ = f.role(role).conn.Close()
-	if !testwait.Holds(testwait.Remaining(f.t), testwait.Poll, func() bool { return ended() > before }) {
+	if !envoytestwait.Holds(testwait.Remaining(f.t), envoytestwait.Poll, func() bool { return ended() > before }) {
 		f.t.Fatalf("the launcher never saw the %s's connection end; its log: %s", role, f.stderr.String())
 	}
 }
@@ -1763,7 +1764,7 @@ func (g *rig) dropConnection() {
 	ended := func() int { return strings.Count(g.stderr.String(), "launcher: daemon connection: ") }
 	before := ended()
 	_ = g.roleConn.conn.Close()
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool { return ended() > before }) {
+	if !envoytestwait.Holds(waitBound(g.t), envoytestwait.Poll, func() bool { return ended() > before }) {
 		g.t.Fatalf("the launcher never saw its connection end; its log: %s", g.stderr.String())
 	}
 }
@@ -3724,7 +3725,7 @@ func TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod(t *testing.T) {
 			rig := useGuardPod(t, pod, nil)
 			m, log := controllerManager()
 			serveControllerGuard(t, m, &pidGuard{})
-			if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(log, "off ")) > 0 }) {
+			if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool { return len(guardLines(log, "off ")) > 0 }) {
 				t.Fatalf("the guard wrote no off line; its log:\n%s", log.String())
 			}
 			if lines := guardLines(log, ""); len(lines) != 1 || !strings.HasPrefix(lines[0], "launcher: memory guard: "+tc.reason) {
@@ -4133,7 +4134,7 @@ func TestControllerPodMemoryGuardTurnsOffOnAPanicInItsLoopAndTheLauncherServesOn
 	// rig.tick waits for, so the test lets it take this one reading alone.
 	w := rig.pending
 	w.fire <- rig.clock.advance(w.d)
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(g.stderr, "off ")) > 0 }) {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool { return len(guardLines(g.stderr, "off ")) > 0 }) {
 		t.Fatalf("the guard wrote no off line after its Observe panicked; the launcher's log:\n%s", g.stderr.String())
 	}
 	want := "launcher: memory guard: off reason=panic: a test's Observe panics at "

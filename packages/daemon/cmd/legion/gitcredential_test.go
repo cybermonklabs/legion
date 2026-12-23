@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -1172,7 +1173,7 @@ func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
 		stop()
 		got := testwait.Receive(t, "legion git-credential get to answer once its context ended", answered)
 		answersNothingForTheFork(t, got.code, got.stdout, got.stderr, root, "outside-author/sample-project", "stopped by a cancel")
-		testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll,
+		envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll,
 			fmt.Sprintf("the fake GitHub's sleep, PID %d, to end once the helper answered: want the read's end to stop curl's whole process group", pid),
 			func() bool { return !ghroutetest.HelperRunning(pid, sleepSeconds) })
 	})

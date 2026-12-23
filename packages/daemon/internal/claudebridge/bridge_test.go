@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -984,7 +985,7 @@ func (r *rig) recorded() string {
 // waitFor waits for holds under waitBound, failing with what it waited for.
 func (r *rig) waitFor(what string, holds func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(waitBound(r.t), 5*time.Millisecond, holds) {
+	if !envoytestwait.Holds(waitBound(r.t), 5*time.Millisecond, holds) {
 		r.t.Fatalf("waited for %s, which did not come before its testwait bound expired; the bridge logged:\n%s\nClaude Code recorded:\n%s", what, r.log, r.recorded())
 	}
 }
@@ -1769,7 +1770,7 @@ func TestTheBridgeEndsWithAnInboxClientConnected(t *testing.T) {
 			select {
 			case <-watched:
 				return
-			case <-time.After(testwait.Poll):
+			case <-time.After(envoytestwait.Poll):
 			}
 			found, ok := heldOnTheWallClock(allStacks())
 			switch {
@@ -1891,7 +1892,7 @@ func waitBound(t *testing.T) time.Duration {
 // opens the gate before it closes. A span taken at the rig's start could close the gate before a
 // later wait gives up.
 func gateWait(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 1<<60, deadlineMargin)
+	return envoytestwait.Bounded(t, 1<<60, deadlineMargin)
 }
 
 // inboxPathOf is the inbox Claude Code was told, as the fake recorded it.

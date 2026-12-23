@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -284,7 +285,7 @@ func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-entered:
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatalf("%s never reached the handler", what)
 	}
 }

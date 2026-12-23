@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -755,7 +756,7 @@ func TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup(t *testing.T) {
 		_ = os.WriteFile(held, nil, 0o644)
 		killPIDFile(t, child)
 	})
-	within := testwait.Bounded(t, answerBudget, cutRunMargin)
+	within := envoytestwait.Bounded(t, answerBudget, cutRunMargin)
 	until := time.Now().Add(within)
 	gate := pluginGate{env: map[string]string{"PATH": os.Getenv("PATH")}, workDir: t.TempDir(), timeout: answerBudget}
 	type watched struct{ passed, leaderEnded bool }
@@ -764,13 +765,13 @@ func TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup(t *testing.T) {
 		attempt, pass, cancel := testwait.StandInDeadline(ctx)
 		go func() {
 			var w watched
-			if w.passed = testwait.Holds(time.Until(until), testwait.Poll, func() bool { return pidIn(leader) > 0 && pidIn(child) > 0 }); w.passed {
+			if w.passed = envoytestwait.Holds(time.Until(until), envoytestwait.Poll, func() bool { return pidIn(leader) > 0 && pidIn(child) > 0 }); w.passed {
 				pass(context.DeadlineExceeded)
 				// The leader is the run's own child, which the run reaps once it has ended, so kill
 				// answers ESRCH for it from then on: no /proc read, which this goroutine could not
 				// fail the test on.
 				pid := pidIn(leader)
-				w.leaderEnded = testwait.Holds(time.Until(until), testwait.Poll, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
+				w.leaderEnded = envoytestwait.Holds(time.Until(until), envoytestwait.Poll, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) })
 			}
 			// Written whether or not the leader ended: a leader no stop reached exits on it.
 			if err := os.WriteFile(release, nil, 0o644); err != nil {
@@ -795,7 +796,7 @@ func TestABudgetThatPassesWhileTheProbeRunsStopsItsWholeGroup(t *testing.T) {
 			r.exit, r.stderr, r.elapsed, w.leaderEnded)
 	}
 	pid := pidIn(child)
-	if !testwait.Holds(time.Until(until), testwait.Poll, func() bool { return processEnded(t, pid) }) {
+	if !envoytestwait.Holds(time.Until(until), envoytestwait.Poll, func() bool { return processEnded(t, pid) }) {
 		t.Errorf("the child the probe left in its group (PID %d) still ran at the end of the row's %s bound, after the run's kill: the budget's stop did not reach the group", pid, within)
 	}
 }
@@ -1245,7 +1246,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			stopped := make(chan bool, 1)
-			bound := testwait.Bounded(t, answerBudget, cutRunMargin)
+			bound := envoytestwait.Bounded(t, answerBudget, cutRunMargin)
 			switch {
 			case testCase.before:
 				cancel()
@@ -1253,7 +1254,7 @@ func TestRunGatesThePluginUnderThePaneEnvironmentBeforeItBoots(t *testing.T) {
 			case testCase.want == "":
 				go func() {
 					defer cancel()
-					stopped <- testwait.Holds(bound, testwait.Poll, func() bool {
+					stopped <- envoytestwait.Holds(bound, envoytestwait.Poll, func() bool {
 						_, err := os.Stat(filepath.Join(f.dir, "hanging.1"))
 						return err == nil
 					})

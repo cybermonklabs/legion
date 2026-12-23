@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // openKnown opens the known-session store on the package's shared NATS server, with a clock the
@@ -505,7 +506,7 @@ const knownBackLine = "the known-session cache is back"
 // awaitKnown waits for what to hold, failing the test when it has not within the wait.
 func awaitKnown(t *testing.T, within time.Duration, what string, holds func() bool) {
 	t.Helper()
-	if !testwait.Holds(within, 10*time.Millisecond, holds) {
+	if !envoytestwait.Holds(within, 10*time.Millisecond, holds) {
 		t.Fatalf("%s within %s", what, within)
 	}
 }

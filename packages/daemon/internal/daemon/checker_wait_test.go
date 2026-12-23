@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/listenerwire"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -631,7 +632,7 @@ var idleRigCapRefusalLines = []string{
 // seen, unless the process has yet to flush it.
 func idleRigCapRefused(t *testing.T, r *idleWakeRig, session, event string) bool {
 	t.Helper()
-	return testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
+	return envoytestwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), envoytestwait.Poll, func() bool {
 		data, err := os.ReadFile(r.listener.logs)
 		if err != nil {
 			t.Fatalf("read the rig listener's log: %v", err)
@@ -700,7 +701,7 @@ func idleRigAgentWakeOf(t *testing.T, wakes *nats.Subscription, session string, 
 	t.Helper()
 	key := "legion.wake.agent." + session + "." + item.DedupeKey
 	var event listenerwire.Envelope
-	came := testwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), testwait.Poll, func() bool {
+	came := envoytestwait.Holds(min(idleRigHoldBound, testwait.Remaining(t)), envoytestwait.Poll, func() bool {
 		msg, err := wakes.NextMsg(100 * time.Millisecond)
 		if err != nil {
 			return false

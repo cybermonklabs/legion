@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -53,7 +54,7 @@ func (b *rankBoardRig) block(project string) rankStoredBlock {
 func (r *rankProject) stored(what string, want func(rankStoredBlock) bool) rankStoredBlock {
 	r.t.Helper()
 	var got rankStoredBlock
-	if !testwait.Holds(testwait.Bounded(r.t, 25*time.Second, 5*time.Second), 100*time.Millisecond, func() bool { got = r.board.block(r.cfg.Project); return want(got) }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(r.t, 25*time.Second, 5*time.Second), 100*time.Millisecond, func() bool { got = r.board.block(r.cfg.Project); return want(got) }) {
 		r.t.Fatalf("%s: Dispatch stored %s", what, rankBlockText(got))
 	}
 	r.board.note("%s: Dispatch stored %s", what, rankBlockText(got))

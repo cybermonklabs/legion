@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -93,7 +94,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 	r.step("step2-the-technical-review-requests-a-forward-merge-before-the-approval", func() {
 		r.github.conflicts(true)
 		r.publishBasePush()
-		bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
+		bound := envoytestwait.Bounded(t, conflictSecondReadBound, time.Second)
 		first := r.awaitLogged(conflictFirstReadLine, r.key, bound)
 		second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
 		r.awaitLogged(conflictNoMergeLine, r.key, bound)
@@ -107,7 +108,7 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		if status != http.StatusOK {
 			t.Fatalf("reviewer's technical completion = %d %+v, want 200", status, failure)
 		}
-		bound = testwait.Bounded(t, time.Minute, time.Second)
+		bound = envoytestwait.Bounded(t, time.Minute, time.Second)
 		asked := r.awaitLogged(conflictAskedLine, r.key, bound)
 		if asked.Attrs["phase"] != string(phase.Reviewing) || asked.Attrs["why"] != string(record.ConflictCheckNotGreen) {
 			t.Fatalf("the conflict asked %+v, want reviewing with its required check not green", asked.Attrs)

@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // A person's Rewrite and Define on the server: a stand-in model that rewrites and defines, a fake
@@ -129,7 +130,7 @@ var lastTenthOfADay = time.Date(2026, time.October, 20, 23, 59, 59, 900_000_000,
 // never holds.
 func pollUntil(t *testing.T, within time.Duration, what string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(within, 10*time.Millisecond, condition) {
+	if !envoytestwait.Holds(within, 10*time.Millisecond, condition) {
 		t.Fatalf("%s: not within %s", what, within)
 	}
 }

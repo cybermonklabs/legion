@@ -5,9 +5,9 @@
 // a condition that can say what it read; Context gives a call that takes a context the same
 // bound, Remaining gives it as a duration, Receive waits for one receive from a channel, and
 // Returns waits for a call that takes no context, such as a Wait, to return.
-// WithinPolling takes a bound and a pace of its own; Holds answers rather than fails, for a caller
-// whose failure text is its own; Bounded is the clamp alone, for a wait that holds the rest
-// itself; and ReceiveWithin is a receive whose bound is the thing under test.
+// ReceiveWithin is a receive whose bound is the thing under test. The waits whose bound or pace
+// is the caller's own (WithinPolling, Holds and Bounded) are public testwait's, which tests of
+// both modules call.
 //
 // Eventually, Until, Context, Remaining, Receive and Returns each end at the end of their span or
 // at the test binary's deadline less their margin, whichever comes first. The span runs from the
@@ -40,7 +40,7 @@
 // wait gave up, the dump Go's alarm would print had the wait not given up before it: the waiting
 // goroutine's, then those its test started, those whose creator is no longer running and the test
 // binary's own, up to a bound; the goroutines other running tests started are counted, not printed
-// (shared.Fail). WithinPolling and ReceiveWithin fail with their own text and print none. A wait
+// (shared.Fail). ReceiveWithin fails with its own text and prints none. A wait
 // with a failure text of its own that takes its bound from Remaining or Context gets the same
 // stacks: the watch's cleanup reads and prints them when the test has failed after that bound ended
 // by the time that cleanup runs, however long after the bound's end (shared.Watch). Cleanups run
@@ -55,7 +55,7 @@
 // began, and names the longest completed testwait wait recorded so far. Where no give-up of the
 // binary has printed the goroutine stacks yet, they follow that line. Under a -timeout of 30 s or
 // less every Eventually, Until, Context and Remaining begins after its end; Receive's margin is then
-// a quarter of the -timeout (marginOf), so it still waits, and Bounded's span is the caller's.
+// a quarter of the -timeout (marginOf), so it still waits.
 package testwait
 
 import (
@@ -69,10 +69,6 @@ import (
 
 	shared "github.com/sjawhar/envoy/testwait"
 )
-
-// Poll is pace, the package's own, for a caller that asks a condition in a loop of its own. One
-// value, so the package's waits and those loops cannot come to ask at two paces.
-const Poll = pace
 
 // Margin is how long before the test binary's deadline Eventually, Until, Context and Remaining
 // end at the latest: the time the failing test's cleanups and the failure itself have to run in
@@ -139,60 +135,9 @@ func Context(t testing.TB, spans ...Span) context.Context {
 	return ctx
 }
 
-// Bounded is bound, or what is left of the test binary's own deadline less spare when that is
-// sooner, so a -timeout smaller than bound still reports the wait rather than the binary's panic.
-// It is for a wait whose bound or spare is its own: a bound shorter than DefaultSpan, or a spare
-// other than the package's margin, which Eventually, Until, Context, Remaining, Receive and Returns
-// always leave. The bound it gives is watched (shared.Watch).
-func Bounded(t *testing.T, bound, spare time.Duration) time.Duration {
-	if testDeadline, ok := t.Deadline(); ok {
-		if left := time.Until(testDeadline) - spare; left < bound {
-			shared.Watch(t, shared.Bound{Function: "Bounded", End: testDeadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Caller: packagePrefix})
-			return left
-		}
-	}
-	now := time.Now()
-	shared.Watch(t, shared.Bound{Function: "Bounded", Began: now, End: now.Add(bound), Span: true, EndDescription: ownSpan(bound), Caller: packagePrefix})
-	return bound
-}
-
 // ownSpan is the EndDescription of a wait or a bound that its own span ends.
 func ownSpan(span time.Duration) string {
 	return "the wait's own span of " + span.String()
-}
-
-// WithinPolling waits for condition under the caller's own bound and its own pace, with no
-// clamp to the test binary's deadline, failing the test with what it waited for when the bound
-// passes: a wait whose span is the thing under test says how long it means to wait.
-func WithinPolling(t *testing.T, bound, poll time.Duration, what string, condition func() bool) {
-	t.Helper()
-	if waitUntil(time.Now().Add(bound), poll, condition) {
-		return
-	}
-	t.Fatalf("timed out waiting for %s", what)
-}
-
-// Holds reports whether condition held before bound passed, and fails nothing itself: a caller
-// that keeps a failure text of its own, prints what it read when it gave up, or carries on
-// either way takes the answer rather than the test. The caller gives the pace as well, because
-// a question that costs something — a database read, a walk of /proc — or that is itself an
-// attempt must not be asked a hundred times a second; Poll is this package's own.
-func Holds(bound, poll time.Duration, condition func() bool) bool {
-	return waitUntil(time.Now().Add(bound), poll, condition)
-}
-
-// waitUntil asks condition every poll until it holds or deadline passes, reporting which. It
-// asks once more after the deadline, so a condition that came true during the last sleep is not
-// reported false: the alternative loses a race against the thing it waits for, and the cost is
-// one more question on the path where the wait has already failed.
-func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bool {
-	for time.Now().Before(deadline) {
-		if condition() {
-			return true
-		}
-		time.Sleep(poll)
-	}
-	return condition()
 }
 
 // marginCap is the most Receive gives up before the test binary's deadline: margin, the time the

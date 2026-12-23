@@ -23,6 +23,7 @@ import (
 	"unsafe"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -1042,7 +1043,7 @@ func reportDetached(readings []detachedReading, subreaper string, deadline time.
 	var scans int
 	var longest time.Duration
 	began := time.Now()
-	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	envoytestwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
 		scan := time.Now()
 		found, unreadable = leftBehind(readings)
 		if subreaper == "" {
@@ -1490,7 +1491,7 @@ func TestRoleInitAgentHelper(t *testing.T) {
 		say("detached-start", err.Error())
 	} else {
 		var reported []string
-		if !testwait.Holds(time.Until(plan.Deadline), 10*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(time.Until(plan.Deadline), 10*time.Millisecond, func() bool {
 			reported, _ = filepath.Glob(trapped + "*")
 			return len(reported) > 0
 		}) {
@@ -2386,8 +2387,8 @@ func TestARoleWhoseShimExitsSignalsItsNamespaceBeforeItKills(t *testing.T) {
 		leaves bool
 		bound  time.Duration
 	}{
-		{"a descendant that stays is signalled before it is killed", false, testwait.Bounded(t, roleDrainStaysBound, time.Minute).Truncate(time.Millisecond)},
-		{"a descendant that leaves ends the wait with the namespace", true, testwait.Bounded(t, 2*time.Minute, time.Minute).Truncate(time.Millisecond)},
+		{"a descendant that stays is signalled before it is killed", false, envoytestwait.Bounded(t, roleDrainStaysBound, time.Minute).Truncate(time.Millisecond)},
+		{"a descendant that leaves ends the wait with the namespace", true, envoytestwait.Bounded(t, 2*time.Minute, time.Minute).Truncate(time.Millisecond)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			report, output := roleDrainReport(t, roleDrainPlan{Dir: mount, Leaves: tc.leaves, Bound: tc.bound})

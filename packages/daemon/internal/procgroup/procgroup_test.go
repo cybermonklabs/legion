@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -484,7 +485,7 @@ hold:
 		select {
 		case <-c.done:
 			break hold
-		case <-time.After(testwait.Poll):
+		case <-time.After(envoytestwait.Poll):
 		}
 	}
 	c.elapsed.Add(int64(d))
@@ -661,7 +662,7 @@ func TestAForkedHelperOfAStoppedCommandIsStoppedToo(t *testing.T) {
 		child.stop()
 		err := child.wait(t, StopGrace+WaitDelay+loadSlack)
 
-		if !testwait.Holds(loadSlack, testwait.Poll, func() bool { return !runningUnder(t, helper, marker) }) {
+		if !envoytestwait.Holds(loadSlack, envoytestwait.Poll, func() bool { return !runningUnder(t, helper, marker) }) {
 			t.Errorf("the helper (pid %d) was still running %s after the run ended: the stop reached the leader alone (Run = %v)", helper, loadSlack, err)
 		}
 	})
@@ -679,7 +680,7 @@ func TestAForkedHelperOfAStoppedCommandIsStoppedToo(t *testing.T) {
 		if _, statErr := os.Stat(marker); statErr != nil {
 			t.Errorf("the helper recorded no SIGTERM (%v): the group's SIGTERM must reach a forked helper too, not only the group's SIGKILL (Run = %v)", statErr, err)
 		}
-		if !testwait.Holds(loadSlack, testwait.Poll, func() bool { return !runningUnder(t, helper, marker) }) {
+		if !envoytestwait.Holds(loadSlack, envoytestwait.Poll, func() bool { return !runningUnder(t, helper, marker) }) {
 			t.Errorf("the helper (pid %d) was still running %s after the run ended (Run = %v)", helper, loadSlack, err)
 		}
 	})

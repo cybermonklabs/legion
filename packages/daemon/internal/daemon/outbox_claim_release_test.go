@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -687,7 +688,7 @@ func testReleaseClaimLane(t *testing.T) {
 	// the wait above saw, so the count is waited for rather than read once: read once, it can run
 	// between the two and find a delivered row still there.
 	var left int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		left = outboxRowsOf(t, pool, claimIssue)
 		return left == 1
 	}) {

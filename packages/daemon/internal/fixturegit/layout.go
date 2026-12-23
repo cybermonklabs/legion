@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -749,7 +750,7 @@ func Returns(t *testing.T, fifo, what string, stop, call func()) {
 		}
 		stop()
 		go giveBothEndsUntil(fifo, done)
-		bound := testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
+		bound := envoytestwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 		select {
 		case <-done:
 		case <-time.After(bound):

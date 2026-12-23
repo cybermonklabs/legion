@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -107,7 +108,7 @@ func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 
 	// Wait for the outbox to queue the implementing task behind the implementer's running retro
 	// turn, and verify the implementing task has NOT been sent while that turn still runs.
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
 		p := r.d.claim(implementer.token).Pending
 		return p != nil && p.Phase == phase.Implementing && p.DeliveredAt == nil
 	})

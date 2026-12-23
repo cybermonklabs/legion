@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -116,7 +117,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	close(release)
 	var status int
 	var body []byte
-	if !testwait.Holds(testwait.Bounded(t, readyzBound, time.Second), 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, readyzBound, time.Second), 20*time.Millisecond, func() bool {
 		status, body = readyz(t, d)
 		return status == http.StatusOK
 	}) {
@@ -173,7 +174,7 @@ const readyzBound = 10 * time.Second
 // spends it, and a read the route holds on the daemon's pool fails the test by its error.
 func readyz(t *testing.T, d *daemon) (int, []byte) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, readyzBound, time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), envoytestwait.Bounded(t, readyzBound, time.Second))
 	defer cancel()
 	return d.requestUnder(ctx, http.MethodGet, "/readyz", nil, false)
 }

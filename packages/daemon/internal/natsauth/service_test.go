@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/testnatscallout"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -734,7 +735,7 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 
 	renewed := testnkeys.ServiceToken(daemonAccount, time.Now().Add(55*time.Minute))
 	writeToken(t, file, renewed)
-	testwait.WithinPolling(t, keeperBound, 100*time.Millisecond, "the keeper's probe and its reconnect presenting the renewed token", func() bool {
+	envoytestwait.WithinPolling(t, keeperBound, 100*time.Millisecond, "the keeper's probe and its reconnect presenting the renewed token", func() bool {
 		return presentations(hub.Tokens(), renewed) >= 2 && conn.IsConnected()
 	})
 
@@ -760,7 +761,7 @@ func TestEveryConnectionOfAServiceTokenConnectionPresentsTheTokenThroughTheAuthS
 	// The server moves a closing connection to its closed list on a goroutine of its own, so the
 	// inventory is read until it lists a connection for each token given, or a while has passed.
 	var decided map[uint64]hubConnection
-	testwait.Holds(connectTimeout, 50*time.Millisecond, func() bool {
+	envoytestwait.Holds(connectTimeout, 50*time.Millisecond, func() bool {
 		decided = decidedConnections(t, hub)
 		return len(decided) >= len(given)
 	})

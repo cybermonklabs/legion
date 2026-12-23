@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -2368,7 +2369,7 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
+			case <-time.After(envoytestwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
 				_ = command.Process.Kill()
 				<-done
 			}

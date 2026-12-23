@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1225,7 +1226,7 @@ const helperBound = 30 * time.Second
 // helperWait is helperBound, or what is left of the test binary's deadline less a second where
 // that is sooner (testwait.Bounded), so a short -timeout still reports the wait.
 func helperWait(t *testing.T) time.Duration {
-	return testwait.Bounded(t, helperBound, time.Second)
+	return envoytestwait.Bounded(t, helperBound, time.Second)
 }
 
 // settle waits within helperWait for every decision of m in flight to end (Machine.Wait).

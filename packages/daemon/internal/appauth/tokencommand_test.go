@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
@@ -1178,7 +1179,7 @@ func TestTokenModeAWaiterOutlivesTheInitiatorsDeadline(t *testing.T) {
 		initiator <- err
 	}()
 	// The initiator's mint is pending (Manager.lease) once its command runs.
-	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the initiator's token_command to start", func() bool {
+	envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "the initiator's token_command to start", func() bool {
 		data, _ := os.ReadFile(runs)
 		return strings.Count(string(data), "run") == 1
 	})
@@ -1224,7 +1225,7 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 	if _, err := tokens.Token(endedContext(), Implement, "acme"); !errors.Is(err, ErrCommandPending) {
 		t.Fatalf("Token = %v, want ErrCommandPending", err)
 	}
-	testwait.WithinPolling(t, testwait.Remaining(t), testwait.Poll, "the token_command to run", func() bool {
+	envoytestwait.WithinPolling(t, testwait.Remaining(t), envoytestwait.Poll, "the token_command to run", func() bool {
 		pid, _ := os.ReadFile(pidFile)
 		return strings.TrimSpace(string(pid)) != ""
 	})

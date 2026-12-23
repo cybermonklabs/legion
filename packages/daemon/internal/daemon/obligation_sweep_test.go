@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
@@ -235,7 +236,7 @@ func TestADueWorkPointTellsTheOwnerInARunningDaemon(t *testing.T) {
 	point := implementerWorkPoint(r.stepRecordsRig)
 	r.passTo(point.due.Add(time.Second))
 
-	if !testwait.Holds(obligationSweepWait, 100*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
+	if !envoytestwait.Holds(obligationSweepWait, 100*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
 		t.Fatalf("no owner notice for %+v within %s of the daemon's clock passing its work point (%s): the running daemon's outbox runs no due point on the daemon's clock",
 			point.ref, obligationSweepWait, point.due)
 	}
@@ -308,7 +309,7 @@ func TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance(t *testing.T) {
 	if notices := r.ownerNotices(); len(notices) != 0 {
 		t.Fatalf("owner notices a second before the work point of %+v (%s) = %+v, want none", point.ref, point.due, notices)
 	}
-	if !testwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
+	if !envoytestwait.Holds(time.Until(point.due.Add(runnerAllowance)), 50*time.Millisecond, func() bool { return len(r.ownerNotices()) > 0 }) {
 		t.Fatalf("no owner notice for %+v by %s, the runner's allowance of %s past its work point (%s): the running daemon delivers no point when it comes due",
 			point.ref, point.due.Add(runnerAllowance), runnerAllowance, point.due)
 	}

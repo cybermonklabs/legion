@@ -52,6 +52,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/hosttool"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -724,7 +725,7 @@ func TestAStandInSettlesOnlyOnceEverySubagentHasReported(t *testing.T) {
 			go func() { settled <- completing.awaitQuiet(t.Context(), partner) }()
 			// awaitQuiet polls every 100 ms. Five polls with the report still to come must leave the
 			// completion held.
-			if testwait.Holds(500*time.Millisecond, 50*time.Millisecond, func() bool { return len(settled) > 0 }) {
+			if envoytestwait.Holds(500*time.Millisecond, 50*time.Millisecond, func() bool { return len(settled) > 0 }) {
 				t.Fatal("awaitQuiet answered while one subagent of its partner had not reported")
 			}
 			// The report arrives in a request of the agent's own conversation, which
@@ -1749,7 +1750,7 @@ func (r *stepModelsLive) settleIssue(issue *stepModelsIssue, token claim.Token) 
 	pane := r.panes[other]
 	// The question reads the stand-in's own fields alone, so it is asked at the stand-in's own
 	// 100 ms (awaitQuiet).
-	if !testwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool { return pane.settled(stepModelsAnswerDelay) }) {
+	if !envoytestwait.Holds(stepModelsWait, 100*time.Millisecond, func() bool { return pane.settled(stepModelsAnswerDelay) }) {
 		r.fails("the completion's hold", "timed out after %s waiting for %s's stand-in to settle before %s's step completes: %s",
 			stepModelsWait, other, token, pane.where())
 	}
@@ -1784,7 +1785,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	var state string
 	// Each question reads the operator's claim listing from the daemon's store, so it is asked at
 	// the 50 ms the driver's other waits on the claims take (liveAgentProof.await).
-	settled := testwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
+	settled := envoytestwait.Holds(stepModelsWait, 50*time.Millisecond, func() bool {
 		held := r.claim(event.token)
 		r.seen[event.token] = held
 		state = held.State
@@ -1834,7 +1835,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 		}
 		return true
 	}
-	if !testwait.Holds(stepModelsWait, 2*time.Second, read) {
+	if !envoytestwait.Holds(stepModelsWait, 2*time.Second, read) {
 		r.fails("the read of the records", "`dispatch steps --issue %s` did not hold its %d records, each ended, within %s: %v\n%s",
 			issue.key, want, stepModelsWait, issue.readErr, issue.printed)
 	}

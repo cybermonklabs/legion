@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -65,7 +66,7 @@ func TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch(t *testing
 
 	before := len(r.rt.launchesOf(token))
 	r.resumeProject()
-	if !testwait.Holds(testwait.Bounded(t, 20*time.Second, time.Second), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, 20*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		if len(r.rt.launchesOf(token)) > before {
 			return true
 		}
@@ -181,7 +182,7 @@ func TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld
 
 			owedBefore, idleBefore := len(r.rt.launchesOf(owed)), len(r.rt.launchesOf(idle))
 			r.resumeProject()
-			if !testwait.Holds(testwait.Bounded(t, 20*time.Second, time.Second), testwait.Poll, func() bool {
+			if !envoytestwait.Holds(envoytestwait.Bounded(t, 20*time.Second, time.Second), envoytestwait.Poll, func() bool {
 				if len(r.rt.launchesOf(owed)) > owedBefore {
 					return true
 				}
@@ -306,7 +307,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			r.boot()
 
 			pause := r.pauseProject()
-			testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop every worker", func() bool {
+			envoytestwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop every worker", func() bool {
 				return r.count(`select count(*) from claims where project = $1 and role = 'implementer' and state = 'suspended' and suspended_by = 'released'`,
 					r.project) == others+1
 			})
@@ -356,7 +357,7 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 			// The wakes are read from the daemon's machines (pacedLaunches), not the state, at each
 			// ask of these waits and at each turn of the pacing: runPacing checks once that the state
 			// names the same.
-			testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every other worker's launch to reserve its turn", func() bool {
+			envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every other worker's launch to reserve its turn", func() bool {
 				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others
 			})
 			if got := r.count(`select count(*) from project_pause_pod_holds where issue = $1 and ended_why = 'resumed'`, P); got != 1 {
@@ -366,13 +367,13 @@ func TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch(t *testing
 				t.Fatalf("let P's row's lease lapse: %v", err)
 			}
 			// The outbox's sweep, every pauseRigOutboxSweep of the wall clock, wakes P's lane.
-			testwait.WithinPolling(t, 2*time.Minute, 200*time.Millisecond, "P's worker's launch to reserve the last turn", func() bool {
+			envoytestwait.WithinPolling(t, 2*time.Minute, 200*time.Millisecond, "P's worker's launch to reserve the last turn", func() bool {
 				return len(r.rt.launches())-before+len(r.pacedLaunches()) == others+1
 			})
 			if tc.hook {
 				r.applyFact("listener", "wake-1", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(worker(P)),
 					At: r.clock.Now(), Report: "report-1"})
-				testwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "the message to move P's worker's launch behind every other worker's", func() bool {
+				envoytestwait.WithinPolling(t, time.Minute, 100*time.Millisecond, "the message to move P's worker's launch behind every other worker's", func() bool {
 					waiting := r.pacedLaunches()
 					last := slices.MaxFunc(waiting, func(a, b api.WakeWaiting) int { return a.DueAt.Compare(b.DueAt) })
 					return len(waiting) > 1 && last.Claim == worker(P)
@@ -707,7 +708,7 @@ func TestTheResumedSpawnOfAnotherProjectsRootArchitectTouchesNoRowOfThatProjectA
 
 	launches := len(r.rt.launchesOf(token))
 	r.resumeProject()
-	if !testwait.Holds(testwait.Bounded(t, 20*time.Second, time.Second), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, 20*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		if len(r.rt.launchesOf(token)) > launches {
 			return true
 		}
@@ -807,7 +808,7 @@ func TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject(t
 			r.awaitState(token, supervise.StateSuspended, "the held stop runs at the agent's ready")
 			launches := len(r.rt.launchesOf(token))
 			r.resumeProject()
-			if !testwait.Holds(testwait.Bounded(t, 20*time.Second, time.Second), testwait.Poll, func() bool {
+			if !envoytestwait.Holds(envoytestwait.Bounded(t, 20*time.Second, time.Second), envoytestwait.Poll, func() bool {
 				if len(r.rt.launchesOf(token)) > launches {
 					return true
 				}

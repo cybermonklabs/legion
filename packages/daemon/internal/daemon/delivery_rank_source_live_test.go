@@ -9,8 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // rankSourceWant describes the complete blocked_by explanation of one requested key.

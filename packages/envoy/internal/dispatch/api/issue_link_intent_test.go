@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // linkWindow is the merge window of S (#401, crediting high, the highest of three issues on the
@@ -253,7 +254,7 @@ func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) 
 		answered <- response
 	}()
 	committed := func() bool { return linkedFrom(t, x.h, linkURL(401)) == x.low && windowLinkReadOwed(t, x.h, 401) }
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, committed) {
+	if !envoytestwait.Holds(10*time.Second, 50*time.Millisecond, committed) {
 		t.Fatalf("while a head write holds #401's row: the link is from %q (want %s) and the window owes a read of #401: %t (want true)",
 			linkedFrom(t, x.h, linkURL(401)), x.low, windowLinkReadOwed(t, x.h, 401))
 	}

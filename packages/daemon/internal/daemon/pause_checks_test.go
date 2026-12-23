@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -335,7 +336,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	r.parkRelaunch(worker(parked))
 
 	r.pauseProject()
-	testwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
+	envoytestwait.WithinPolling(t, 3*time.Minute, 100*time.Millisecond, "the pause to stop all 101 roles", func() bool {
 		return r.count(`select count(*) from claims where project = $1 and state = 'suspended' and suspended_by = 'released'`, r.project) == roles
 	})
 	for n := 1; n <= woken; n++ {
@@ -367,7 +368,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 
 	// Every held row runs, and the pacing gives each launch its turn: the burst lets one out, and
 	// the state names every other.
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
 	// No role is named stranded before ten minutes after the pacing let its launch out: read at the
@@ -532,7 +533,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	delivered := 0
 	for _, n := range noticed {
 		token := worker(n)
-		testwait.WithinPolling(t, 4*time.Minute, 200*time.Millisecond, fmt.Sprintf("role %d's held notice to be delivered", n), func() bool {
+		envoytestwait.WithinPolling(t, 4*time.Minute, 200*time.Millisecond, fmt.Sprintf("role %d's held notice to be delivered", n), func() bool {
 			return len(r.envoy.publishedTo(token)) > 0
 		})
 		notice := r.envoy.publishedTo(token)[0]

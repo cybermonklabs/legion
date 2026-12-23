@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // withoutSearchIndexes is a store at the head whose search indexes are dropped, as a database
@@ -1064,7 +1065,7 @@ func TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid(t *testing.
 	// The writer holds the build for a second more, ten of the database's connection check
 	// intervals, so a check the build's session left on ends the backend here. With no write to the
 	// client and no check, Postgres cannot see the close, and the backend waits on.
-	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(testwait.Poll) {
+	for watched := time.Now(); time.Since(watched) < time.Second; time.Sleep(envoytestwait.Poll) {
 		if backendState(t, store, pid) == "" {
 			t.Fatalf("the killed build's backend %d ended while the build waited for the writer, so Postgres saw its client's close; want it to wait on. The child's output:\n%s", pid, output.String())
 		}

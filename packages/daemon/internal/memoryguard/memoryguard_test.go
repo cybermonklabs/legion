@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
@@ -6162,7 +6163,7 @@ func TestMemoryGuardTurnsOffAtTheReadingAfterItsScanPanicked(t *testing.T) {
 	pod.setAnon(3600 * mib)
 	w := h.pending
 	w.fire <- h.clock.advance(w.d)
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
 		t.Fatalf("the guard wrote no off line after its scan panicked; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	want := "launcher: memory guard: off reason=panic in the scan for the largest process: a test's scan panics at "
@@ -6215,7 +6216,7 @@ func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 		select {
 		case w := <-h.clock.waits:
 			return w
-		case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+		case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 			t.Fatalf("the guard never waited for its next reading; the log:\n%s", strings.Join(h.log.all(), "\n"))
 		}
 		return fakeWait{}
@@ -6223,7 +6224,7 @@ func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 	first := next()
 	select {
 	case <-held:
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatalf("the first reading's scan read no smaps; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	pod.setAnon(1200 * mib)
@@ -6234,7 +6235,7 @@ func TestMemoryGuardKeepsAScanPanicUntilTheLoopTakesIt(t *testing.T) {
 		t.Fatalf("the scans read %d smaps by the second reading's end, want 1: the held scan's alone, since its slot stays busy until the loop takes it", n)
 	}
 	second.fire <- h.clock.advance(second.d)
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool {
 		return len(h.log.with("off ")) > 0 || len(h.clock.waits) > 0
 	}) {
 		t.Fatalf("the guard neither turned off nor waited for another reading; the log:\n%s", strings.Join(h.log.all(), "\n"))
@@ -6397,7 +6398,7 @@ func TestMemoryGuardClosesTheHandlesOfTheWaitBeforeAnEarlyKillOnceOnAPanic(t *te
 			panicking.Store(true)
 			w := h.pending
 			w.fire <- h.clock.advance(w.d)
-			if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
+			if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
 				t.Fatalf("the guard wrote no off line after the panic; the log:\n%s", strings.Join(h.log.all(), "\n"))
 			}
 			h.stop()
@@ -6438,7 +6439,7 @@ func TestMemoryGuardClosesTheHandlesOfTheWaitBeforeAnEarlyKillOnceOnAPanicInALat
 	pod.setAnon(3850 * mib)
 	w := h.pending
 	w.fire <- h.clock.advance(w.d)
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
 		t.Fatalf("the guard wrote no off line after the panic; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	h.stop()
@@ -8592,7 +8593,7 @@ func TestMemoryGuardAsksForNoReadingAfterAPanicInItsLoop(t *testing.T) {
 	pod.setAnon(3600 * mib)
 	w := h.pending
 	w.fire <- h.clock.advance(w.d)
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.log.with("off ")) > 0 }) {
 		t.Fatalf("the guard wrote no off line after the panic in its loop; the log:\n%s", strings.Join(h.log.all(), "\n"))
 	}
 	seen := readings.Load()

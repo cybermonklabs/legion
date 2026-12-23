@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // The repository and workflow of the merge-group cancel's process tests, and the two GitHub Apps
@@ -424,7 +425,7 @@ func (h *groupCancelHarness) awaitRequests(t *testing.T, what string, keep func(
 // answers rather than fails, so a missing line reaches checkLogs' assertions, which name it.
 func (h *groupCancelHarness) awaitOutcomeLogs(t *testing.T, want map[groupCancelEvent]map[string]string) {
 	t.Helper()
-	testwait.Holds(testwait.Bounded(t, time.Minute, testwait.Margin), testwait.Poll, func() bool {
+	envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, testwait.Margin), envoytestwait.Poll, func() bool {
 		logged := map[string]bool{}
 		for _, name := range groupCancelProcesses {
 			for _, line := range groupCancelLines(h.processes[name].Output.String(), "dispatch: merge group cancel outcome") {

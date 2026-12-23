@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -313,7 +314,7 @@ func neverModified(string) (*fileWatch, error) {
 // answers them: a wake names a kill on the watch's goroutine, at no scan the test lets it take.
 func (h *guestHarness) awaitKills(n int) []Kill {
 	h.t.Helper()
-	if !testwait.Holds(testwait.Bounded(h.t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.reported()) >= n }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(h.t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.reported()) >= n }) {
 		h.t.Fatalf("the sink took %+v in 5 seconds, want %d kills; the log:\n%s", h.reported(), n, h.logged())
 	}
 	return h.reported()
@@ -494,7 +495,7 @@ func TestGuestTurnsOffOnAPanicInAScanAndRunsOnUntilItsContextEnds(t *testing.T) 
 	panicking.Store(true)
 	w := h.pending
 	w.fire <- h.clock.advance(w.d)
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
 		t.Fatalf("the watch wrote no off line after its classifier panicked; the log:\n%s", h.logged())
 	}
 	want := "launcher: guest memory: off reason=panic: a test's classifier panics at "
@@ -523,7 +524,7 @@ func TestGuestStopsItsWakeAtOnceOnAPanicInItsFirstScan(t *testing.T) {
 		return &fileWatch{modified: make(chan struct{}), stop: func() { stops.Add(1) }}, nil
 	}
 	h.start()
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), time.Millisecond, func() bool { return len(h.lines("off ")) > 0 }) {
 		t.Fatalf("the watch wrote no off line after its first scan panicked; the log:\n%s", h.logged())
 	}
 	want := "launcher: guest memory: off reason=panic: a test's classifier panics at "
@@ -533,7 +534,7 @@ func TestGuestStopsItsWakeAtOnceOnAPanicInItsFirstScan(t *testing.T) {
 	if off := h.lines("wake off"); len(off) != 0 {
 		t.Fatalf("the watch logged %q, want its wake started before its first scan", off)
 	}
-	if !testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return stops.Load() > 0 }) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return stops.Load() > 0 }) {
 		t.Fatalf("the watch's wake still ran 5 seconds after its first scan panicked, want it stopped at once; the log:\n%s", h.logged())
 	}
 	h.stop()
@@ -2375,7 +2376,7 @@ func TestGuestWhoseWakeCannotStartOrEndsLogsWhyOnceAndNamesTheKillAtTheNextScan(
 				// The watch's reader sets why it ended before it closes the channel.
 				wakes.err = tc.end
 				close(modified)
-				if !testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.lines("wake off")) > 0 }) {
+				if !envoytestwait.Holds(envoytestwait.Bounded(t, 5*time.Second, time.Second), time.Millisecond, func() bool { return len(h.lines("wake off")) > 0 }) {
 					t.Fatalf("the watch logged no wake off line in 5 seconds after its watch ended; the log:\n%s", h.logged())
 				}
 			}
@@ -2402,7 +2403,7 @@ func TestGuestWhoseWakeCannotStartOrEndsLogsWhyOnceAndNamesTheKillAtTheNextScan(
 // file's error. A file that is not there has no watch.
 func TestWatchModifiedTakesAWriteInPlaceAndEndsWhenTheFileGoesOrItIsStopped(t *testing.T) {
 	requireInotify(t)
-	bound := testwait.Bounded(t, 5*time.Second, time.Second)
+	bound := envoytestwait.Bounded(t, 5*time.Second, time.Second)
 	closed := func(w *fileWatch, after string, why error) {
 		t.Helper()
 		deadline := time.After(bound)

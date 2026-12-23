@@ -96,6 +96,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -1041,7 +1042,7 @@ func WaitForNoClientSessions(t testing.TB, databaseURL string) error {
 	testCtx := testwait.Context(t)
 	ctx, cancel := context.WithTimeout(testCtx, 5*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(testwait.Poll)
+	ticker := time.NewTicker(envoytestwait.Poll)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		sessions, err := templateSessions(ctx, admin, config.Database)

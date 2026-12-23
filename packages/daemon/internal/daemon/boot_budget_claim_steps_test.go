@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -235,7 +236,7 @@ func requireBeganAfterLetGo(t *testing.T, first, second letGoWrite) {
 func awaitStarted(t *testing.T, done <-chan error, logs *syncBuffer) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	tick := time.NewTicker(testwait.Poll)
+	tick := time.NewTicker(envoytestwait.Poll)
 	defer tick.Stop()
 	for logLine(logs.String(), "legion daemon started") == "" {
 		select {

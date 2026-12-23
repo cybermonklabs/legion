@@ -11,6 +11,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -231,7 +232,7 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 				g.holdStart = hold
 				g.commandsMu.Unlock()
 				go func() { _, err := g.r.Spawn(g.ctx, spec); launched <- err }()
-				testwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "generation 2's start", func() bool {
+				envoytestwait.WithinPolling(t, 10*time.Second, 5*time.Millisecond, "generation 2's start", func() bool {
 					return slices.ContainsFunc(g.sent(spec.Claim), func(frame shimwire.Frame) bool {
 						start, ok := frame.(shimwire.LauncherStart)
 						return ok && start.Generation == spec.Generation

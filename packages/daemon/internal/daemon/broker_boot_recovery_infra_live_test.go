@@ -36,6 +36,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -686,7 +687,7 @@ func newBootInfrastructure(t *testing.T, dir string, traffic *bootTraffic, diagn
 	diagnostics.registerTransport(transport)
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport, Timeout: 2 * time.Second}
-	if !testwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(time.Minute, 50*time.Millisecond, func() bool {
 		for range 2 {
 			returned := &atomic.Bool{}
 			ctx := context.WithValue(context.Background(), bootDiagnosticCallKey{}, bootDiagnosticCall{caller: "readiness", returned: returned})

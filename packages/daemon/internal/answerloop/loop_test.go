@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -225,7 +226,7 @@ func answersAtTheBound(t *testing.T, bound int) {
 	go func() { r.loop.Run(ctx); close(done) }()
 	defer func() { cancel(); testwait.Receive(t, "the loop's Run to end", done) }()
 	// Past the bound has failed already, at the answer's start; the wait ends there too.
-	atTheBound := testwait.Holds(testwait.Bounded(t, 5*time.Second, time.Second), testwait.Poll, func() bool {
+	atTheBound := envoytestwait.Holds(envoytestwait.Bounded(t, 5*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return inFlight > bound || inFlight == bound && left != ""

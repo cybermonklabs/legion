@@ -52,6 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 const (
@@ -599,7 +600,7 @@ func TestAProbeOfASocketSessionReadsConnected(t *testing.T) {
 	}
 	<-client.closed
 	var state string
-	if !testwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(listenerWaitBound(t), 200*time.Millisecond, func() bool {
 		state = send()
 		return state == sessionStateStopped
 	}) {

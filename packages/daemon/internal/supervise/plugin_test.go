@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -341,7 +342,7 @@ func TestAStaleRegistrationsRelaunchStopsTheProcessOnlyOnceTheRefusalIsWritten(t
 	if refusal := testwait.Receive(t, "the early answer", answered); !errors.Is(refusal, claim.StalePluginContract(1, 24)) {
 		t.Fatalf("the early answer = %v, want the stale-plugin refusal naming 1 and 24", refusal)
 	}
-	if testwait.Holds(testwait.Bounded(t, 300*time.Millisecond, time.Second), testwait.Poll, func() bool { return len(stops) > 0 }) {
+	if envoytestwait.Holds(envoytestwait.Bounded(t, 300*time.Millisecond, time.Second), envoytestwait.Poll, func() bool { return len(stops) > 0 }) {
 		t.Fatalf("the relaunch stopped %+v before the refusal was written out", <-stops)
 	}
 	written()

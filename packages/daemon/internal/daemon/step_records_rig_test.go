@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/steprecord"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -701,7 +702,7 @@ func (r *stepRecordsRig) walkTodaysLine() {
 // issue into its retro.
 func keepTodaysLine(t *testing.T, st *store.Store, issue string) {
 	t.Helper()
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the row of run_retros the start of "+issue+"'s run writes", func() bool {
 		tag, err := st.Pool().Exec(context.Background(), `update run_retros set retro_beside_merge = false
 			where issue = $1 and generation = (select generation from issues where key = $1)`, issue)
 		if err != nil {
@@ -848,7 +849,7 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 		t.Fatalf("the architect's sign-off of %s = %d %s, want 200", issue, status, body)
 	}
 	var into phase.Phase
-	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, issue+" to leave accepting at its sign-off", func() bool {
 		into = r.d.state().Issues[issue].Phase
 		return into != "" && into != phase.Accepting
 	})
@@ -887,7 +888,7 @@ func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
 	var last string
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got, ok := r.d.state().Issues[issue]
 		last = string(got.Phase)
 		return ok && slices.Contains(want, got.Phase)
@@ -915,7 +916,7 @@ func (r *stepRecordsRig) tokenOf(issue string, role claim.Role) claim.Token {
 // awaitLaunch waits for the running daemon to launch token's claim.
 func (r *stepRecordsRig) awaitLaunch(token claim.Token) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of "+string(token), func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of "+string(token), func() bool {
 		for _, call := range r.rt.Calls() {
 			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == token {
 				return true
@@ -1125,7 +1126,7 @@ func (r *stepRecordsRig) waitStepsOf(issue, what string, hold func(stepRecordsRe
 func waitRead[T any](r *stepRecordsRig, what, where string, interval time.Duration, read func() (T, error), hold func(T) error) {
 	r.t.Helper()
 	var last error
-	if !testwait.Holds(stepRecordsWait, interval, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, interval, func() bool {
 		got, err := read()
 		if err != nil {
 			last = err
@@ -1711,7 +1712,7 @@ func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame)
 func (c *stepClaimant) turnAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt, beforeEnd func()) {
 	mark := c.r.logs.Len()
 	reply(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) || c.cutShort(sh, d) }) {
 		c.r.t.Errorf("the daemon logged no start of %s's turn on delivery %s within %s of its agent_start", c.token, prompt.DeliveryID, stepRecordsWait)
 	}
 	c.reportActivity(d, sh, claim.BackgroundWork{})
@@ -1775,7 +1776,7 @@ func (c *stepClaimant) awaitAlone(n int) {
 	var worked []string
 	var unapplied string
 	var open bool
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		c.mu.Lock()
 		worked, open = slices.Clone(c.alone), c.aloneTurns.open() != nil
 		c.mu.Unlock()
@@ -1876,7 +1877,7 @@ func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		applied, err = c.r.confirmations.read(c.token, prompt.DeliveryID)
 		return applied > before
 	}) {
@@ -1926,7 +1927,7 @@ func (c *stepClaimant) receiveWithin(bound time.Duration, relaunched func(*stepC
 	t := c.r.t
 	t.Helper()
 	var prompt shimwire.Prompt
-	told := testwait.Holds(bound, 50*time.Millisecond, func() bool {
+	told := envoytestwait.Holds(bound, 50*time.Millisecond, func() bool {
 		select {
 		case prompt = <-c.prompts:
 			return true
@@ -1988,7 +1989,7 @@ func (c *stepClaimant) ownTurnStarted() {
 	if mark < 0 {
 		return
 	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) }) {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return c.startLoggedSince(mark) }) {
 		c.r.t.Fatalf("the daemon logged no start of %s's own turn within %s of its agent_start", c.token, stepRecordsWait)
 	}
 }
@@ -2004,7 +2005,7 @@ func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
 	var published string
 	var stored supervise.ClaimState
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		published, stored = c.r.d.claim(c.token).State, storedClaimState(c.r.t, c.r.st.Pool(), c.token)
 		return published == string(state) && stored == state
 	}) {
@@ -2177,7 +2178,7 @@ func (c *stepClaimant) exit(final bool) {
 	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
 	c.exited.Store(true)
-	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
 		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before
 		})
@@ -2200,7 +2201,7 @@ func (c *stepClaimant) disconnect() {
 	t := c.r.t
 	t.Helper()
 	c.closeConn()
-	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the daemon's drop of the connection of "+string(c.token), func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the daemon's drop of the connection of "+string(c.token), func() bool {
 		return !c.r.built.connected(c.token)
 	})
 }

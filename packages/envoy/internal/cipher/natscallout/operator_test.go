@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // startReplica runs one auth service replica against cluster's members with keys' seeds, admitting
@@ -196,7 +197,7 @@ func (l *decisionLog) latest(name string) decided {
 // after waits for a decision admitting name past the first n, and returns the latest.
 func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 	t.Helper()
-	testwait.WithinPolling(t, 15*time.Second, 20*time.Millisecond, "a decision admitting "+name, func() bool { return l.count(name) > n })
+	envoytestwait.WithinPolling(t, 15*time.Second, 20*time.Millisecond, "a decision admitting "+name, func() bool { return l.count(name) > n })
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.byName[name][len(l.byName[name])-1]
@@ -273,7 +274,7 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	t.Cleanup(nc.Close)
 	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
 	require.NoError(t, err)
-	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
+	envoytestwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
 		_, err := js.AccountInfo()
 		return err == nil
 	})

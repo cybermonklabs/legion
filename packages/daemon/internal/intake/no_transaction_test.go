@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -231,7 +232,7 @@ func waitAcknowledged(t *testing.T, stream jetstream.Stream, consumer string, la
 	bound := testwait.Remaining(t)
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
-	testwait.WithinPolling(t, bound, testwait.Poll, consumer+" acknowledged every message", func() bool {
+	envoytestwait.WithinPolling(t, bound, envoytestwait.Poll, consumer+" acknowledged every message", func() bool {
 		item, err := stream.Consumer(ctx, consumer)
 		if err != nil {
 			return false

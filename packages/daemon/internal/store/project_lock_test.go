@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -272,7 +273,7 @@ func TestARefusedTakeOfAProjectClosesItsSession(t *testing.T) {
 		t.Errorf("class hold counts %d sessions after the refused take, want the holder's one", inUse)
 	}
 	name := "legion LEGION boot - pid 5151 host refused.example"
-	testwait.WithinPolling(t, letGoBound, testwait.Poll, "the refused take's backend to end", func() bool {
+	envoytestwait.WithinPolling(t, letGoBound, envoytestwait.Poll, "the refused take's backend to end", func() bool {
 		var left int
 		if err := observer.QueryRow(context.Background(),
 			"select count(*) from pg_stat_activity where application_name = $1", name).Scan(&left); err != nil {
@@ -355,7 +356,7 @@ func TestAProjectIsFreeOnceItsHolderLetsGo(t *testing.T) {
 				}
 				return
 			}
-			testwait.WithinPolling(t, letGoBound, 100*time.Millisecond, "a take of "+row.project+" after its holder let go", take)
+			envoytestwait.WithinPolling(t, letGoBound, 100*time.Millisecond, "a take of "+row.project+" after its holder let go", take)
 		})
 	}
 }
@@ -782,7 +783,7 @@ func TestACheckOfASessionThatStopsAnsweringReturnsWithinItsBound(t *testing.T) {
 	// does not reach it. It ends at the Terminate of the closed connection, which pgx sends once its
 	// cancel request, which the silent proxy holds, gives up, or else at
 	// idle_in_transaction_session_timeout (30 s, the pool's), whichever comes first.
-	testwait.WithinPolling(t, 35*time.Second, 100*time.Millisecond, "the silenced session's backend to end",
+	envoytestwait.WithinPolling(t, 35*time.Second, 100*time.Millisecond, "the silenced session's backend to end",
 		func() bool { return !backendAlive(t, observer, before) })
 	outcome, err := check(t, hold)
 	if err != nil {

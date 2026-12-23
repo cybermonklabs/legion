@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -160,9 +161,9 @@ func (w *rankWindow) rollTo(branch *scratchDispatch) {
 	w.board.note("the earlier process stopped")
 	key := rankReconcileLease + "/" + strconv.FormatInt(rankReconcilePeriod.Nanoseconds(), 10)
 	asked := time.Now()
-	periodBound := testwait.Bounded(w.t, rankReconcilePeriod+time.Minute, 5*time.Second)
+	periodBound := envoytestwait.Bounded(w.t, rankReconcilePeriod+time.Minute, 5*time.Second)
 	var passes string
-	if !testwait.Holds(periodBound, time.Second, func() bool {
+	if !envoytestwait.Holds(periodBound, time.Second, func() bool {
 		var rows int
 		var served bool
 		if err := w.board.pool.QueryRow(w.t.Context(), `select count(*),
@@ -185,10 +186,10 @@ func (w *rankWindow) rollTo(branch *scratchDispatch) {
 		w.t.Fatal(err)
 	}
 	repos := w.turnOn(branch)
-	readBound := testwait.Bounded(w.t, rankWindowWait, 5*time.Second)
+	readBound := envoytestwait.Bounded(w.t, rankWindowWait, 5*time.Second)
 	var read bool
 	var rows string
-	if !testwait.Holds(readBound, 250*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(readBound, 250*time.Millisecond, func() bool {
 		if err := w.board.pool.QueryRow(w.t.Context(), `select count(*) filter (where reviews_read and read_at >= $3) = $2,
 				coalesce(string_agg(format('%s reviews_read %s read_at %s', repo, reviews_read, read_at), '; ' order by repo), 'no row')
 			from merge_window_repositories where repo = any($1)`, repos, len(repos), on).Scan(&read, &rows); err != nil {
@@ -282,7 +283,7 @@ func (w *rankWindow) startWorker() string {
 		}
 	})
 	url := "http://" + address
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
 		resp, err := pollClient.Get(url + "/livez")
 		if err != nil {
 			return false
@@ -417,7 +418,7 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 		return got
 	}
 	var got map[int]rankVerdict
-	if !testwait.Holds(rankWindowWait, 200*time.Millisecond, func() bool { got = read(); return want(got) }) {
+	if !envoytestwait.Holds(rankWindowWait, 200*time.Millisecond, func() bool { got = read(); return want(got) }) {
 		w.t.Fatalf("waited %s for %s: the window posted %s", rankWindowWait, what, rankVerdictsText(got))
 	}
 	w.board.note("%s: the window posted %s", what, rankVerdictsText(got))
@@ -450,7 +451,7 @@ func (w *rankWindow) judgeAgain() int64 {
 	if _, err := w.board.pool.Exec(w.t.Context(), `select pg_notify('dispatch_merge_window', '')`); err != nil {
 		w.t.Fatal(err)
 	}
-	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "a new completed window judgement after the edit", func() bool {
+	envoytestwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "a new completed window judgement after the edit", func() bool {
 		var complete bool
 		if err := w.board.pool.QueryRow(w.t.Context(), `select completed <> '' and pending = ''
 			from merge_window_passes where repo = $1`, w.repo).Scan(&complete); err != nil {
@@ -470,7 +471,7 @@ func (w *rankWindow) botJudgesAgain() {
 	w.t.Helper()
 	issued := w.judgeAgain()
 	var judged int64
-	testwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
+	envoytestwait.WithinPolling(w.t, rankWindowWait, 50*time.Millisecond, "the merge bot's judgement of a pass after the edit", func() bool {
 		if err := w.board.pool.QueryRow(w.t.Context(), `select coalesce(max(judgement), 0) from merge_bot_judgements
 			where repo = $1`, w.repo).Scan(&judged); err != nil {
 			w.t.Fatal(err)

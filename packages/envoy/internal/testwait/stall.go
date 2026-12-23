@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	shared "github.com/sjawhar/envoy/testwait"
 )
 
 // The waits a row reads as true or false rather than failing the test itself, so the caller can
@@ -28,7 +30,7 @@ const CleanupShare = Margin / 3
 // of the wait's own: Bounded answers what is left before that moment when it is sooner, and the
 // day itself where there is no deadline (-timeout 0). It is negative once that moment has passed.
 func UntilGiveUp(t *testing.T) time.Duration {
-	return Bounded(t, 24*time.Hour, Margin)
+	return shared.Bounded(t, 24*time.Hour, Margin)
 }
 
 // NoteGaveUp writes to stderr, at once, that a wait of t gave up at the binary's deadline less
@@ -41,7 +43,7 @@ func NoteGaveUp(t *testing.T) {
 }
 
 func HeldBeforeGiveUp(t *testing.T, condition func() bool) bool {
-	if Holds(UntilGiveUp(t), Poll, condition) {
+	if shared.Holds(UntilGiveUp(t), shared.Poll, condition) {
 		return true
 	}
 	NoteGaveUp(t)

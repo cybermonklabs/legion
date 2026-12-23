@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // lastSeqOf is project's cursor's last_seq, 0 for none.
@@ -83,7 +84,7 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 
 	published := time.Now()
 	rig.publish("QUICK", change(11, "QUICK-1", moved("phase", "implementing")))
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
+	if !envoytestwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
 		t.Errorf("QUICK's message was not applied within %s of its publish while fifteen projects were in slow reads: the window is full: %+v",
 			usual, rig.consumerInfo())
 	} else {
@@ -430,7 +431,7 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	// them.
 	var window int
 	var delivered, stored uint64
-	if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
 		info := rig.consumerInfo()
 		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.storedSeq()
 		return info.NumPending == 0 && delivered >= stored && window == stateMaxWaiting+1

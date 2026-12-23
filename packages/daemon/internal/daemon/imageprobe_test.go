@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
@@ -236,7 +237,7 @@ func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int
 		return
 	}
 	gate.retry.Attempts = attempts
-	until := time.Now().Add(testwait.Bounded(t, answerBudget, cutRunMargin))
+	until := time.Now().Add(envoytestwait.Bounded(t, answerBudget, cutRunMargin))
 	var started, missed atomic.Int32
 	gate.expire = func(ctx context.Context) (context.Context, context.CancelFunc) {
 		attempt, pass, cancel := testwait.StandInDeadline(ctx)
@@ -246,7 +247,7 @@ func hangsUnderFacts(t *testing.T, gate *pluginGate, plan []string, attempts int
 			return err == nil
 		}
 		go func() {
-			ended := testwait.Holds(time.Until(until), testwait.Poll, func() bool { return attempt.Err() != nil || hung() })
+			ended := envoytestwait.Holds(time.Until(until), envoytestwait.Poll, func() bool { return attempt.Err() != nil || hung() })
 			switch {
 			case hung():
 				pass(context.DeadlineExceeded)

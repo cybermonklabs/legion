@@ -71,6 +71,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -372,7 +373,7 @@ func (s *fullCheckoutStep) void(format string, args ...any) {
 // passed, naming what did not happen and the last read.
 func (s *fullCheckoutStep) await(bound time.Duration, what string, met func() (bool, string)) string {
 	var read string
-	if !testwait.Holds(bound, 2*time.Second, func() bool {
+	if !envoytestwait.Holds(bound, 2*time.Second, func() bool {
 		var done bool
 		done, read = met()
 		return done

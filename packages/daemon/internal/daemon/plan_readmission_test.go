@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -181,7 +182,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 			// so the gate stays approved and needs no new opening, and the change is the one next
 			// change of the root.
 			var stands api.Issue
-			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+			if !envoytestwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 				stands = r.d.state().Issues[root]
 				return stands.Generation == 2 && (stands.Phase == phase.AwaitingChildren || stands.Phase == phase.Admitted)
 			}) {
@@ -200,7 +201,7 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 
 			// The linger's close of the tree suspended the architect, and the change's promotion resumes
 			// it in its own session, whose pane comes up in that launch (reattach).
-			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
+			envoytestwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
 			r.reattach(r.worker(claim.RoleArchitect))
@@ -313,7 +314,7 @@ func stepRoles(steps []record.PlanStep) string {
 func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the end of the linger of "+r.key, func() bool {
 		var applied int
 		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from processed_events where source = 'outbox' and event_id = $1`,
 			event).Scan(&applied); err != nil {
@@ -334,7 +335,7 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 // retired claim, and would refuse the hello of its pane.
 func (r *stepRecordsRig) waitTreeCleaned() {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
 		var cleaned bool
 		if err := r.st.Pool().QueryRow(context.Background(), `select exists (select 1 from tree_lifecycles
 			where project = $1 and tree = $2 and cleanup_confirmed_at is not null)`, r.project, r.key).Scan(&cleaned); err != nil {
@@ -365,7 +366,7 @@ func (r *stepRecordsRig) todoAgain() {
 func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
-	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		last = r.d.state().Issues[issue]
 		return last.Generation == generation && last.Phase == want
 	}) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -54,7 +55,7 @@ func TestTheDaemonRecordsAFailedStartAgainstTheStepsLiveObligation(t *testing.T)
 	// The machine records the failure before it tries the launch again, so the row stands by the
 	// second spawn; the bound only allows for a first write the store did not take.
 	var recorded string
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the refused spawn recorded against the implementer step's live obligation", func() bool {
+	envoytestwait.WithinPolling(t, stepRecordsWait, envoytestwait.Poll, "the refused spawn recorded against the implementer step's live obligation", func() bool {
 		err := r.st.Pool().QueryRow(context.Background(), `select s.last_error from core_start_errors s
 			join core_live_obligations o on o.core = 'workflow' and o.project = s.project and o.issue = s.issue
 				and o.generation = s.generation and o.episode = s.owed_effect

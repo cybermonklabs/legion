@@ -70,6 +70,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -330,7 +331,7 @@ func (r *retroLive) fail(format string, args ...any) {
 // until waits up to bound for cond to hold, and ends the step with what it waited for otherwise.
 func (r *retroLive) until(what string, bound time.Duration, cond func() bool) {
 	r.t.Helper()
-	if !testwait.Holds(bound, retroPoll, cond) {
+	if !envoytestwait.Holds(bound, retroPoll, cond) {
 		r.fail("%s: not within %s", what, bound)
 	}
 }
@@ -721,7 +722,7 @@ func (r *retroLive) todoDropsHeldTask() {
 	r.waitStatus(c, "done")
 	r.requireRetroStarted(c, 0)
 	var held *api.DeliveryView
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		held = r.d.claim(implementer.token).Pending
 		return held != nil && held.ConfirmedAt == nil && retroTaskText(held.Task, true)
 	}) {
@@ -885,7 +886,7 @@ func (r *retroLive) todoEndsLingeringTreesLastRetro() {
 	r.backlogThenTodo(c, r.tree, r.links.of(c), true)
 	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
 	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
-	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
+	stopped := envoytestwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
 	held := r.d.claim(token)
 	after := r.retrosEndedRows(r.tree)
 	r.note("read back: after the todo, T's architect stands %s (suspended by %q); %d linger_close row(s) with retrosEnded of %s", held.State, held.SuspendedBy, after, r.tree)
@@ -1015,7 +1016,7 @@ func (r *retroLive) pastLingerTodoReservesCleanup() {
 	})
 	r.passHourAfterRetros(root)
 	r.note("read back: %d linger_close row(s) with retrosEnded of %s queued; the hour after the end made to pass and the row brought due", rows, root)
-	reserved := testwait.Holds(retroWait*3, retroPoll, func() bool { s, _ := r.treeCleanup(root); return s })
+	reserved := envoytestwait.Holds(retroWait*3, retroPoll, func() bool { s, _ := r.treeCleanup(root); return s })
 	started, epoch = r.treeCleanup(root)
 	var closes int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&closes); err != nil {
@@ -1268,7 +1269,7 @@ func (a *retroAgent) turnAlone(prompt shimwire.Prompt, beforeEnd func()) {
 // returns false if the test ends the connection. It reads the store, whose read returns its error,
 // since an architect's prompt turn (turnAlone) waits here on a goroutine that is not the test's.
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		if a.connectionEnded() {
 			return true
 		}
@@ -1696,7 +1697,7 @@ func (r *retroLive) startsPlanning(key string) {
 func (r *retroLive) waitIssue(what, key string, want func(api.Issue) bool) {
 	r.t.Helper()
 	var last api.Issue
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		issue, ok := r.d.state().Issues[key]
 		last = issue
 		return ok && want(issue)
@@ -1961,7 +1962,7 @@ func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, s
 	token := r.token(issue, claim.RoleImplementer)
 	var found *retroAgent
 	var task shimwire.Prompt
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		if launches := launchesSince(r.rt, token, 0); len(launches) > mark.launches {
 			r.mu.Lock()
 			current := r.agents[token]
@@ -2135,7 +2136,7 @@ type retroRowWant struct {
 func (r *retroLive) awaitRetroRow(issue string, from int, want retroRowWant) {
 	r.t.Helper()
 	var last []map[string]any
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		rows := r.retroRows(issue)
 		if len(rows) > from {
 			last = rows[from:]
@@ -2161,7 +2162,7 @@ func (r *retroLive) awaitRetroRow(issue string, from int, want retroRowWant) {
 func (r *retroLive) requireRetroStarted(issue string, from int) {
 	r.t.Helper()
 	var rows []map[string]any
-	if !testwait.Holds(retroWait, retroPoll, func() bool {
+	if !envoytestwait.Holds(retroWait, retroPoll, func() bool {
 		if rows = r.retroRows(issue); len(rows) <= from {
 			return false
 		}

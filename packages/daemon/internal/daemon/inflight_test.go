@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -834,7 +835,7 @@ exec sleep 600`},
 // awaitLog waits up to bound for log to hold want, failing the test with what it does hold.
 func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, why string) {
 	t.Helper()
-	if !testwait.Holds(bound, testwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
+	if !envoytestwait.Holds(bound, envoytestwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
 		t.Fatalf("%s: no %q within %s; the log holds:\n%s", why, want, bound, log)
 	}
 }

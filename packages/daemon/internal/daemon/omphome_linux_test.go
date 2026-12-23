@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -75,7 +76,7 @@ func runOwnedOmpProof(t *testing.T, proof func(string)) {
 	// output. That end bounds the wait for the supervisor below, as the launcher's re-entered
 	// children are bounded (launcher's reentry): a bound of this test's own would kill the proof
 	// before its report.
-	remaining := testwait.Bounded(t, ompProofSpan, testwait.Margin)
+	remaining := envoytestwait.Bounded(t, ompProofSpan, testwait.Margin)
 	if remaining <= 0 {
 		t.Fatal("the proof deadline expired before the supervisor started")
 	}

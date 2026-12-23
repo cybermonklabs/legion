@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -439,7 +440,7 @@ func (h *helperRun) noSpin() error {
 		fmt.Printf("status=%v\n", waited)
 	}
 	var after int
-	passed := testwait.Holds(h.share(), testwait.Poll, func() bool {
+	passed := envoytestwait.Holds(h.share(), envoytestwait.Poll, func() bool {
 		after, _ = h.counts(pid)
 		return after > held
 	})
@@ -484,7 +485,7 @@ func (h *helperRun) retry() error {
 	// No producer remains: the forwarder has joined, and guarded already made its one Done.
 	// Each successful forward and that Done wake exactly one pass, even if both were queued
 	// while an earlier pass was running. The unmoved fake cannot add a retry pass here.
-	drained := testwait.Holds(h.share(), testwait.Poll, func() bool {
+	drained := envoytestwait.Holds(h.share(), envoytestwait.Poll, func() bool {
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return h.eventPasses == forwarded+1
@@ -542,7 +543,7 @@ func forwardChildSignals(exits chan<- os.Signal) func() int {
 
 // awaitPasses waits, bounded, for the reaper to have made n passes.
 func (h *helperRun) awaitPasses(n int) bool {
-	return testwait.Holds(h.share(), testwait.Poll, func() bool {
+	return envoytestwait.Holds(h.share(), envoytestwait.Poll, func() bool {
 		passes, _ := h.counts(0)
 		return passes >= n
 	})
@@ -553,7 +554,7 @@ func (h *helperRun) awaitPasses(n int) bool {
 // pass's report is ready.
 func (h *helperRun) awaitReaps(pid, n int) int {
 	var reaps int
-	testwait.Holds(h.share(), testwait.Poll, func() bool {
+	envoytestwait.Holds(h.share(), envoytestwait.Poll, func() bool {
 		_, reaps = h.counts(pid)
 		return reaps >= n
 	})

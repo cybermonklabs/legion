@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // intakeRig is one test's intake: its database, the NATS client that publishes as the daemon's
@@ -878,7 +879,7 @@ func (r *intakeRig) quietBy(end time.Time) (rigState, bool) {
 // pace (testwait.Poll) where none comes.
 func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bool {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, deadline, testwait.Margin)
+	bound := envoytestwait.Bounded(r.t, deadline, testwait.Margin)
 	end := time.Now().Add(bound)
 	var jumped time.Duration
 	held := false
@@ -906,7 +907,7 @@ func (r *intakeRig) runUntil(cond func() bool, jumps, deadline time.Duration) bo
 		jumped += by
 		return false
 	}
-	testwait.HoldsOnChange(bound, testwait.Poll, step, r.changes.next)
+	testwait.HoldsOnChange(bound, envoytestwait.Poll, step, r.changes.next)
 	return held
 }
 

@@ -29,6 +29,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -282,7 +283,7 @@ func tokenFile(t *testing.T, token string) string {
 // callers whose claim is "well before a refusal's minute" still read below that minute.
 func eventually(t *testing.T, fn func() bool, msg string) {
 	t.Helper()
-	if !testwait.Holds(30*time.Second, time.Millisecond, fn) {
+	if !envoytestwait.Holds(30*time.Second, time.Millisecond, fn) {
 		t.Fatalf("timed out waiting: %s", msg)
 	}
 }

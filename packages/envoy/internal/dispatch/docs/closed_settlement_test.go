@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // A closed issue's document settles as an open one's does (settleRoomWithin), whatever armed its
@@ -253,7 +254,7 @@ func (f closedSettlementFixture) storedText() string {
 // (settlementState) when it gives up.
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
+	if !envoytestwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
 		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
 	}
 }

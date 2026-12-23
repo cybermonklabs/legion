@@ -57,6 +57,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -190,9 +191,9 @@ func (r *leftSessionClaimsLive) fails(assertion, format string, args ...any) {
 // what read last saw.
 func (r *leftSessionClaimsLive) within(assertion, what string, read func() (string, bool)) {
 	r.t.Helper()
-	bound := testwait.Bounded(r.t, leftClaimsWait, time.Second)
+	bound := envoytestwait.Bounded(r.t, leftClaimsWait, time.Second)
 	last := ""
-	if testwait.Holds(bound, 250*time.Millisecond, func() bool {
+	if envoytestwait.Holds(bound, 250*time.Millisecond, func() bool {
 		var held bool
 		last, held = read()
 		return held

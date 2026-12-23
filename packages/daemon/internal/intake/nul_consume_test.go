@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -180,7 +181,7 @@ func acknowledgedOnce(t *testing.T, stream jetstream.Stream, consumer string, se
 	}
 	started := time.Now()
 	var info *jetstream.ConsumerInfo
-	ended := testwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
+	ended := envoytestwait.Holds(testwait.Remaining(t), 50*time.Millisecond, func() bool {
 		info, err = item.Info(requests)
 		return err == nil && ((info.AckFloor.Stream >= seq && info.NumAckPending == 0) || info.Delivered.Consumer > 1)
 	})

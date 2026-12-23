@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -558,7 +559,7 @@ func TestADeliveryWakeWaitsForATakeoverOfItsClaimAndTakesNothing(t *testing.T) {
 		wake, err := st.TakeDeliveryWake(ctx, "legion", rootIssue, releasedToken, claim.RoleImplementer, 1, time.Now().UTC(), 0)
 		done <- taken{wake, err}
 	}()
-	if !testwait.Holds(20*time.Second, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(20*time.Second, 20*time.Millisecond, func() bool {
 		var waiting bool
 		err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_stat_activity
 			where $1 = any(pg_blocking_pids(pid)))`, holder).Scan(&waiting)

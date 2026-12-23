@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -78,7 +79,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 			r.envoy.hold(worker)
 		}
 	}, func(api.State) {})
-	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
+	envoytestwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
 	time.Sleep(time.Second)
@@ -179,12 +180,12 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 		}
 	}, func(api.State) {})
 	atReady := attempts()
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the row's next attempt after the role's ready, its topic not yet claimed", func() bool {
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the row's next attempt after the role's ready, its topic not yet claimed", func() bool {
 		n := attempts()
 		return n == -1 || n > atReady
 	})
 	r.envoy.hold(worker)
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
 		t.Fatalf("the held role message reached the role %d times once its row ran between the role's ready and its role claim, want once with its body", len(sent))
@@ -240,7 +241,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 			r.envoy.hold(worker)
 		}
 	}, func(api.State) {})
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
 		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
@@ -305,7 +306,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	if cancelled := stopsEnded(string(store.PauseStopCancelled)); cancelled != 1 {
 		t.Fatalf("the second resume cancelled %d stops of the implementer, want the second pause's one open stop", cancelled)
 	}
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's attempt after the second resume, the implementer not ready yet", func() bool {
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's attempt after the second resume, the implementer not ready yet", func() bool {
 		n := attempts()
 		return n == -1 || n > held
 	})
@@ -315,7 +316,7 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopI
 	}
 	r.ready(worker)
 	r.envoy.hold(worker)
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
+	envoytestwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
 	time.Sleep(time.Second)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
 		t.Fatalf("the held role message reached the role %d times across a second pause whose stop its resume cancelled, want once with its body", len(sent))

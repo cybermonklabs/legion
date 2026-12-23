@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -88,7 +89,7 @@ func endsUnderTheFactLock(t *testing.T, pool *store.Pool, pass func()) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, 30*time.Second, time.Second)):
 		_ = fact.Rollback(context.Background())
 		testwait.Receive(t, "the pass to end once the fact lock is let go", done)
 		t.Fatal("the pass did not end while another transaction held the fact lock")

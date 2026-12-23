@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -327,7 +328,7 @@ func start(t *testing.T, opts Options) *running {
 			t.Error("Serve did not end with its context")
 		}
 	})
-	if !testwait.Holds(testTimeout, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testTimeout, envoytestwait.Poll, func() bool {
 		for _, line := range log.all() {
 			if address, ok := strings.CutPrefix(line, "serving "+opts.Repo.String()+" on "); ok {
 				c.url = "http://" + address
@@ -359,7 +360,7 @@ func (c *running) waitFor(t *testing.T, what string, done func(int, Health) bool
 	t.Helper()
 	var status int
 	var health Health
-	if !testwait.Holds(testTimeout, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(testTimeout, 20*time.Millisecond, func() bool {
 		status, health = c.health(t)
 		return done(status, health)
 	}) {
@@ -816,7 +817,7 @@ func TestAFailedFetchKeepsTheCacheReady(t *testing.T) {
 	}
 	release()
 
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		return logged(c.log.all(), "fetch failed; serving the clone as it was: ")
 	}) {
 		t.Fatalf("no failed fetch was logged: %q", c.log.all())
@@ -1355,7 +1356,7 @@ func TestAFailedRepackLeavesNoPartialPack(t *testing.T) {
 	removal := func(path string) string {
 		return "removed the partial pack " + filepath.Base(path) + ", which a killed git left"
 	}
-	settled := testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	settled := envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		lines := c.log.all()
 		for _, path := range partials {
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || !logged(lines, removal(path)) {
@@ -2669,7 +2670,7 @@ func TestCacheInvalidatesItsMarkerWhenRenarrowingFails(t *testing.T) {
 		c.handler().ServeHTTP(recorder, request)
 		queued <- recorder.Code
 	}()
-	if !testwait.Holds(testTimeout, testwait.Poll, func() bool { return c.inFlight.Load() == 1 }) {
+	if !envoytestwait.Holds(testTimeout, envoytestwait.Poll, func() bool { return c.inFlight.Load() == 1 }) {
 		t.Fatal("the tar request never queued behind the stream bound")
 	}
 	run.instead("repack", func(context.Context, workspace.Command) (workspace.Result, error) {
@@ -2722,7 +2723,7 @@ func TestCacheKeepsAnUnnarrowableOldVolumeUnavailable(t *testing.T) {
 
 	c := start(t, opts)
 	testwait.Receive(t, "the failed narrowing repack", repack)
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		return logged(c.log.all(), "cache remains unavailable: ")
 	}) {
 		t.Fatalf("the failed narrowing did not name why the cache stayed unavailable: %q", c.log.all())

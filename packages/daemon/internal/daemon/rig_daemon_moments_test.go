@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -262,7 +263,7 @@ func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string 
 	outOfTurn := func(state supervise.ClaimState) bool {
 		return state == supervise.StateReady || state == supervise.StateIdle
 	}
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
 		published, stored = r.d.claim(old.token).State, storedClaimState(r.t, r.st.Pool(), old.token)
 		return outOfTurn(supervise.ClaimState(published)) && outOfTurn(stored)
 	}) {
@@ -333,7 +334,7 @@ func (r *rigDaemon) moveMomentIssue(issue, status, wantStatus string, want phase
 		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": status}, http.StatusOK, &changed)
 	}
 	// Wait for Dispatch's event to be consumed; writing the board alone does not move Legion.
-	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, fmt.Sprintf("Dispatch %s seq %d applied to %s", status, changed.LastSeq, issue), func() bool {
 		row := r.issueRow(issue)
 		return row.LastDispatchSeq >= changed.LastSeq && row.Status == wantStatus && row.Phase == want
 	})
@@ -519,7 +520,7 @@ func (r *rigDaemon) wantChildCommentAfterMove(issue string) {
 	}
 	// Dispatch sends mentions after answering the POST. Let the scratch server record the
 	// attempt before cleanup interrupts it.
-	testwait.WithinPolling(r.t, stepRecordsWait, 200*time.Millisecond, "Dispatch to record the child's mention delivery", func() bool {
+	envoytestwait.WithinPolling(r.t, stepRecordsWait, 200*time.Millisecond, "Dispatch to record the child's mention delivery", func() bool {
 		_, found, err := r.eventOf(issue, func(event doneByChecksEvent) bool {
 			if event.Type != "comment.delivery" {
 				return false

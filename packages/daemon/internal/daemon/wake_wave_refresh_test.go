@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -301,7 +302,7 @@ func awaitFullGate(t *testing.T, d *daemon) bool {
 	// bound read a gate the pass had not finished filling and reported a run that never filled
 	// one, which left assertions 2 and 5 unread and failed the case at its end for a fault of
 	// the wait rather than of the lane.
-	return testwait.Holds(testwait.Bounded(t, 30*time.Second, time.Second), testwait.Poll, func() bool {
+	return envoytestwait.Holds(envoytestwait.Bounded(t, 30*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		return len(refreshWakesWaiting(t, d)) == testWakeRate
 	})
 }
@@ -533,7 +534,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		// bounded and its failure is no failure of its own: a lane that cannot fill the gate is
 		// what the drain assertion is there to report.
 		if left > testWakeRate {
-			testwait.Holds(3*refreshWaveSweep+time.Second, testwait.Poll, func() bool {
+			envoytestwait.Holds(3*refreshWaveSweep+time.Second, envoytestwait.Poll, func() bool {
 				return len(refreshWakesWaiting(t, d)) >= testWakeRate
 			})
 		}

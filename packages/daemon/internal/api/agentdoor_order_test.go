@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -87,7 +88,7 @@ func TestAControllersNamedClaimSuspensionCancelsItsStart(t *testing.T) {
 		}
 	}
 	_, launchDone := m.HandleStart(h.ctx, supervise.RequestSpawn{Claim: token})
-	bound := func() time.Duration { return testwait.Bounded(t, 30*time.Second, time.Second) }
+	bound := func() time.Duration { return envoytestwait.Bounded(t, 30*time.Second, time.Second) }
 	var suspensionDone chan struct{}
 	t.Cleanup(func() {
 		close(release)

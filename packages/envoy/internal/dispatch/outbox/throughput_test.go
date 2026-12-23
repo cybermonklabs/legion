@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // busyPoolSize is the shared pool's size in the busy case. A full pool is what the case needs, of
@@ -539,7 +540,7 @@ func runProxyClock(t *testing.T, c proxyChunkClock) {
 			default:
 			}
 			if !fireNext(c.Fake) {
-				testwait.Within(c.armed, testwait.Poll)
+				testwait.Within(c.armed, envoytestwait.Poll)
 			}
 		}
 	}()

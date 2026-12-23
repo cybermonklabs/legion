@@ -93,6 +93,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -431,7 +432,7 @@ func (r *heldMergeCloseLive) passingCheckClosesIt() {
 	}
 	var got api.Issue
 	var written []string
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		got, written = r.issue(c.key), r.board.statusWritesOf(c.key)
 		return got.Phase == phase.Done && got.Status == record.DoneStatus && len(written) > 0 && written[len(written)-1] == record.DoneStatus
 	}) {
@@ -463,7 +464,7 @@ func (r *heldMergeCloseLive) checkWithNoPassKeepsItWaiting() {
 	}
 	named := "`" + c.check + "`"
 	var uploads []string
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		uploads = r.board.closeWaitsOf(c.key)
 		return len(uploads) > 0 && strings.Contains(uploads[len(uploads)-1], named)
 	}) {
@@ -539,7 +540,7 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	if got := r.issue(c.key); got.Phase != phase.Verifying {
 		r.fails("g-verifying", "after its architect's done %s, want verifying", describeChild(c, got))
 	}
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool { return r.board.statusWriteRefused(c.key) }) {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool { return r.board.statusWriteRefused(c.key) }) {
 		r.fails("g-refusal-made", "within %s of its architect's done the daemon posted no status write of %s for the board to refuse", heldMergeCloseWait, c.key)
 	}
 	r.note("read back: the board refused the daemon's first status write of %s after the done, 409 ISSUE_CHANGED", c.key)
@@ -596,7 +597,7 @@ func (r *heldMergeCloseLive) doneOnARunningChildIsSetBack() {
 	before := len(r.board.statusWritesOf(c.key))
 	r.architectsDone(c)
 	var written []string
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		written = r.board.statusWritesOf(c.key)
 		return len(written) > before
 	}) || written[before] != "in_progress" {
@@ -647,7 +648,7 @@ func (r *heldMergeCloseLive) publishPull(c *heldMergeChild, action string) {
 func (r *heldMergeCloseLive) awaitPullRequest(c *heldMergeChild, state record.PullRequestState) {
 	r.t.Helper()
 	var got api.Issue
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		got = r.issue(c.key)
 		return got.PullRequest != nil && got.PullRequest.Number == c.number && got.PullRequest.State == string(state)
 	}) {
@@ -733,7 +734,7 @@ func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, acto
 // bounded by heldMergeCloseWait, so a scenario whose daemon never applies an event fails alone.
 func (r *heldMergeCloseLive) processed(source, eventID, what string) {
 	r.t.Helper()
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		var taken bool
 		if err := r.st.Pool().QueryRow(context.Background(),
 			"select exists(select 1 from processed_events where source = $1 and event_id = $2)", source, eventID).Scan(&taken); err != nil {
@@ -751,7 +752,7 @@ func (r *heldMergeCloseLive) processed(source, eventID, what string) {
 func (r *heldMergeCloseLive) statusRowsRan(c *heldMergeChild) {
 	r.t.Helper()
 	var waiting int
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
+	if !envoytestwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
 		if err := r.st.Pool().QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = $2",
 			c.key, string(record.OutboxKindDispatchStatus)).Scan(&waiting); err != nil {
 			r.t.Fatalf("read the status rows of %s: %v", c.key, err)

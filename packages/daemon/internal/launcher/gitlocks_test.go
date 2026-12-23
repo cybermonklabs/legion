@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -374,7 +375,7 @@ func waitBound(t *testing.T) time.Duration {
 // after its row gave up at waitBound thus has a span of its own, and where the deadline less 30 s
 // ended waitBound the cleanup still has 20 s to see its own wait out before the binary's alarm.
 func cleanupBound(t *testing.T) time.Duration {
-	return testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
+	return envoytestwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)
 }
 
 // through lets one of the sweep's holder reads past both gates and answers once it has read every
@@ -600,7 +601,7 @@ func roleNamespaceHolder(t *testing.T, dir, lock string) int {
 		_ = process.status.Close()
 	})
 	var holder int
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the role's shim to open "+lock, func() bool {
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the role's shim to open "+lock, func() bool {
 		if !strings.Contains(out.String(), "holding") {
 			return false
 		}
@@ -979,7 +980,7 @@ func TestTheSweepStopsWithTheContainerContextBeforeRunReturns(t *testing.T) {
 		t.Cleanup(func() { gitLockServed = previous })
 		f := newFleet(t, 2*time.Second, "tester")
 		running := c.lock("refs/heads/running.lock", "stale", time.Hour)
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the sweep's clock to remove "+running, func() bool { return swept(running) })
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the sweep's clock to remove "+running, func() bool { return swept(running) })
 
 		f.cancel()
 		select {
@@ -1137,7 +1138,7 @@ func TestTheSweepRunsAgainOnItsClockForTheLifeOfThePod(t *testing.T) {
 	for _, name := range []string{"index.lock", "refs/heads/one.lock", "refs/heads/two.lock"} {
 		path := c.lock(name, "stale", time.Hour)
 		line := "removed the git lock " + strconv.Quote(path) + ","
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the clock pass that removes "+path, func() bool {
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the clock pass that removes "+path, func() bool {
 			return strings.Contains(log.String(), line)
 		})
 		if !swept(path) {
@@ -1667,7 +1668,7 @@ func TestAClockPassRemovesALockWhileAnotherGitRunsInTheContainer(t *testing.T) {
 	var comm []byte
 	var state string
 	var listed, exited bool
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		comm, err = os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "comm"))
 		state, _, _, listed = statStateParentAndGroup("/proc", pid)
 		exited = listed && liveTask("/proc", pid, state) == 0

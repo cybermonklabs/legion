@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -72,7 +73,7 @@ func podHarness(t *testing.T, phaseWorker claim.Role) *harness {
 // reads it only then.
 func (h *harness) postsReturned() {
 	h.t.Helper()
-	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "every grant decision the pod gate posted to return", func() bool {
+	envoytestwait.WithinPolling(h.t, helperWait(h.t), envoytestwait.Poll, "every grant decision the pod gate posted to return", func() bool {
 		return h.clock.waitingPosts() == 0
 	})
 }
@@ -187,7 +188,7 @@ func (h *harness) podHolder() claim.Token {
 // was asked for earlier, and r's claim is launching, as the try wrote it before it parked.
 func (h *harness) wantWaitsForPod(r *podRole, before int) {
 	h.t.Helper()
-	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, string(r.token)+"'s start to wait for its pod or to start", func() bool {
+	envoytestwait.WithinPolling(h.t, helperWait(h.t), envoytestwait.Poll, string(r.token)+"'s start to wait for its pod or to start", func() bool {
 		return slices.Contains(h.podWaiting(), r.token) || h.starts(r.token) > before
 	})
 	if h.starts(r.token) > before {
@@ -214,7 +215,7 @@ func (h *harness) parks(r *podRole, ev Event, before int) {
 // holds in the runtime is read at the door instead (podDoor.at).
 func (h *harness) wantGrantedStart(r *podRole, n int) {
 	h.t.Helper()
-	testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
+	envoytestwait.WithinPolling(h.t, helperWait(h.t), envoytestwait.Poll, fmt.Sprintf("%s's start %d, once the gate granted it", r.token, n), func() bool {
 		return h.starts(r.token) >= n
 	})
 	h.settle(r.m)
@@ -239,7 +240,7 @@ func (h *harness) wantStartOrder(holder *podRole, order ...waitingStart) {
 			before[w.r.token] = h.starts(w.r.token)
 		}
 		h.loadEnds(holder)
-		testwait.WithinPolling(h.t, helperWait(h.t), testwait.Poll, "the next start into the pod", func() bool {
+		envoytestwait.WithinPolling(h.t, helperWait(h.t), envoytestwait.Poll, "the next start into the pod", func() bool {
 			for token, n := range before {
 				if h.starts(token) > n {
 					return true

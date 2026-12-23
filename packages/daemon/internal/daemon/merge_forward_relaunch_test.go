@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -661,10 +662,10 @@ func TestAReadyThatComesWhileAnAsksRowEndsAtAFailedClaimSendsTheAsk(t *testing.T
 	held := &endHeld{Store: runner.records}
 	runner.records = held
 	readied := make(chan error, 1)
-	bound := testwait.Bounded(t, 30*time.Second, time.Second)
+	bound := envoytestwait.Bounded(t, 30*time.Second, time.Second)
 	held.before = func() {
 		go func() { readied <- relaunched(t, machine) }()
-		if !testwait.Holds(bound, 10*time.Millisecond, func() bool { return len(readied) > 0 || factLockWaitedOn(pool) }) {
+		if !envoytestwait.Holds(bound, 10*time.Millisecond, func() bool { return len(readied) > 0 || factLockWaitedOn(pool) }) {
 			t.Errorf("within %s of the relaunch its ready was neither applied nor waiting on the fact lock", bound)
 		}
 	}

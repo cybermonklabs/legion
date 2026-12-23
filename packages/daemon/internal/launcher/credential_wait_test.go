@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -35,7 +36,7 @@ func TestALauncherStartsAChildOnlyOnceItsGhFilesHoldTheStartsCredential(t *testi
 	// Not parallel: it writes the package variable credentialPoll, which every start's wait reads;
 	// its cases run beside each other.
 	saved := credentialPoll
-	credentialPoll = testwait.Poll
+	credentialPoll = envoytestwait.Poll
 	t.Cleanup(func() { credentialPoll = saved })
 
 	t.Run("a start whose context ends first", func(t *testing.T) {

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -108,7 +109,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		}
 	}
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), envoytestwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
 	defer cancel()
 	command := exec.CommandContext(ctx, "sudo", args...)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }

@@ -30,6 +30,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -1456,7 +1457,7 @@ func (v *issueVolume) holdsNoToken(t *testing.T, when string) {
 func walkUntilComplete(bound time.Duration, walkOnce func() *tokenWalk) *tokenWalk {
 	var last *tokenWalk
 	walks := 0
-	complete := testwait.Holds(bound, testwait.Poll, func() bool {
+	complete := envoytestwait.Holds(bound, envoytestwait.Poll, func() bool {
 		last, walks = walkOnce(), walks+1
 		return last.err != nil || len(last.found) > 0 || len(last.gone) == 0
 	})

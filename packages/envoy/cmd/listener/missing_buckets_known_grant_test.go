@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // The monitor leaves the known-session bucket to the store while a grant prevents it from
@@ -342,7 +343,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if wait := bus.CopiedBucketGrantWait(conn, bus.KnownSessionBucket); wait != backoff-reconnectAt {
 		t.Fatalf("the reconnect left %s of grant backoff, want %s", wait, backoff-reconnectAt)
 	}
-	if testwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != 1 }) {
+	if envoytestwait.Holds(100*time.Millisecond, time.Millisecond, func() bool { return refused() != 1 }) {
 		t.Fatalf("refused reads after reconnect at 5m = %d, want 1 across both connections", refused())
 	}
 	t.Logf("5m: reconnected inside grant backoff; %d refused read across all connections (0 on reconnect)", refused())

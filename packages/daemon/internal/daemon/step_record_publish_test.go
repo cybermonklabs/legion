@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -915,7 +916,7 @@ func TestAStepRecordHoldsNoStatusWrite(t *testing.T) {
 		return slices.Equal(client.statusWrites(), []string{"icebox"})
 	})
 	var left int
-	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		left = outboxRowsOf(t, pool, claimIssue)
 		return left == 1
 	}) {

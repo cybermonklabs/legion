@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // read_rule_model_test.go is a seeded random test of the read rule of the Legion state intake
@@ -764,7 +765,7 @@ func (m *readRuleModel) run() {
 // runner. The rig's clock does not move meanwhile, and nothing moves it until the next step does,
 // so the checks after settle read the state the step left.
 func (m *readRuleModel) settle() {
-	testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
+	envoytestwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
 	testwait.Until(m.t, "the rig to be quiet once the step's messages reached the intake", m.rig.quiet)
 }
 
@@ -919,7 +920,7 @@ func (m *readRuleModel) burstStep() {
 		holder := m.rig.lastStreamSeq() + 1
 		withheld := m.rig.withholdOf(holder)
 		m.publish(s, false, m.commit(s, 1)...)
-		testwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
+		envoytestwait.Holds(3*time.Second, 20*time.Millisecond, func() bool {
 			parked := m.rig.parked()
 			if _, out := parked[holder]; out || held.fake.served() > before {
 				return true
@@ -935,7 +936,7 @@ func (m *readRuleModel) burstStep() {
 	default:
 		m.write(held)
 	}
-	testwait.Holds(3*time.Second, 20*time.Millisecond, decided)
+	envoytestwait.Holds(3*time.Second, 20*time.Millisecond, decided)
 	began := held.fake.served() > before
 	s := m.setting.store
 	for range fill {
@@ -944,7 +945,7 @@ func (m *readRuleModel) burstStep() {
 	// The fill waits on the runner behind the read, unless no read began or it has ended already (a
 	// stalled read ends at the stall), so that nothing holds the runner. Either way every message
 	// of the fill is delivered before the clock moves (intakeRig.storedSeq).
-	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
+	envoytestwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
 		info := m.rig.consumerInfo()
 		return info.NumPending == 0 && info.Delivered.Stream >= m.rig.storedSeq() &&
 			(!began || !m.rig.intake.readsNow("INFRA") || info.NumAckPending >= stateMaxWaiting)
@@ -957,7 +958,7 @@ func (m *readRuleModel) burstStep() {
 		}
 		m.publish(store, false, m.commit(store, 1)...)
 	}
-	testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
+	envoytestwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return m.rig.consumerInfo().NumPending == 0 })
 	testwait.Until(m.t, "every message past the cap to be judged before the held answer goes", func() (string, bool) {
 		return m.rig.judgedOrWaiting("INFRA")
 	})

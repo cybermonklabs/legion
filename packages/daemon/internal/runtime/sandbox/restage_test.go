@@ -10,6 +10,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -202,7 +203,7 @@ func TestAStopFirstRelaunchOfARoleOnAMovedStreamIsRefusedItsStopAndReplacesThePo
 	t.Parallel()
 	// BootTimeout is the bound the refusal is measured against: the refusal makes no wait, while a
 	// stop waiting for a launcher that never connects takes a boot timeout and the termination grace.
-	g := newRig(t, nil, withMeasuredBootTimeout(testwait.Bounded(t, time.Minute, time.Second)))
+	g := newRig(t, nil, withMeasuredBootTimeout(envoytestwait.Bounded(t, time.Minute, time.Second)))
 	tester := workerSpec(t)
 	testerLoc := g.spawn(tester)
 	r2 := secondRuntime(t, g, moveStream)()

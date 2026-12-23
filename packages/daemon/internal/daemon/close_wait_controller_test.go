@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -446,7 +447,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 		// The bound is the rig's for the running daemon. The failure names the hold last read,
 		// so a run that never records verifying shows the rule's actual answer for the pod.
 		var hold *api.PodHoldView
-		if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+		if !envoytestwait.Holds(stepRecordsWait, envoytestwait.Poll, func() bool {
 			hold = r.d.state().Issues[m].PodHold
 			return outboxWrites(t, pool, m, record.OutboxKindIssueRelease) > 0 ||
 				hold != nil && hold.Reason == workflow.IdleHoldVerifying.String() && !hold.At.Before(at)
@@ -475,7 +476,7 @@ func mergedIssueWaitsForCheck(t *testing.T, production claim.Role, unowned, open
 	}
 	// Day 3's own rows run on the outbox's wall clock once due. Let every row due now finish, so
 	// that what they write is in the last reading.
-	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+	if !envoytestwait.Holds(stepRecordsWait, envoytestwait.Poll, func() bool {
 		var due int
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and next_at <= now()`, m).Scan(&due); err != nil {
 			t.Fatal(err)

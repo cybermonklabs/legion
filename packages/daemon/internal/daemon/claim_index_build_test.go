@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -318,7 +319,7 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 	r.t.Helper()
 	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
 	defer cancel()
-	return testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+	return envoytestwait.Holds(envoytestwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
 			r.t.Fatal(err)
@@ -378,7 +379,7 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Cleanup(transport.CloseIdleConnections)
 	d := &daemon{t: t, cfg: r.cfg, base: r.cfg.DaemonURL, transport: transport, client: &http.Client{Transport: transport, Timeout: time.Second}}
 	var builder int32
-	waiting := testwait.Holds(testwait.Bounded(t, 30*time.Second, 10*time.Second), 20*time.Millisecond, func() bool {
+	waiting := envoytestwait.Holds(envoytestwait.Bounded(t, 30*time.Second, 10*time.Second), 20*time.Millisecond, func() bool {
 		err := r.observer.QueryRow(r.ctx, `select pid from pg_stat_activity where datname = current_database()
 			and $1::int = any(pg_blocking_pids(pid)) order by pid limit 1`, holder).Scan(&builder)
 		if errors.Is(err, pgx.ErrNoRows) {

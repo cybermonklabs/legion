@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -280,7 +281,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 							nudge(batch.wake)
 						}
 						w.mergeStateMu.Unlock()
-						if !testwait.Holds(10*time.Second, time.Millisecond, func() bool { return !batched(w) }) {
+						if !envoytestwait.Holds(10*time.Second, time.Millisecond, func() bool { return !batched(w) }) {
 							t.Errorf("the base's batch did not end after its follow read the issue")
 						}
 					}
@@ -290,7 +291,7 @@ func TestABasePushDuringAClimbsFirstReadKeepsItsRead(t *testing.T) {
 				case read < push:
 					return cleanPull
 				case read == push:
-					if !testwait.Holds(10*time.Second, time.Millisecond, func() bool { return !climbing(w) }) {
+					if !envoytestwait.Holds(10*time.Second, time.Millisecond, func() bool { return !climbing(w) }) {
 						t.Errorf("the climb did not end before the push's read")
 					}
 				}

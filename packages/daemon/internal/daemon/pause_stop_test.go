@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -827,7 +828,7 @@ func TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule(t *testing.T) 
 
 	r.mustStop(stopped, supervise.PauseStop{Pause: held.ID})
 
-	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll, func() bool {
 		return len(resumesOf(rt, stopped.Token)) == 1
 	}) {
 		c := machine.Claim()

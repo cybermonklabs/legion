@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
@@ -775,7 +776,7 @@ func (r *leftRun) record(sent []sentTo, backends ...uint32) {
 // gone reports whether every one of pids left pg_stat_activity within leftBound.
 func (r *leftRun) gone(t *testing.T, pids ...uint32) bool {
 	t.Helper()
-	return testwait.Holds(leftBound, 20*time.Millisecond, func() bool {
+	return envoytestwait.Holds(leftBound, 20*time.Millisecond, func() bool {
 		for _, pid := range pids {
 			if alive(t, r.watcher, pid) {
 				return false
@@ -1411,7 +1412,7 @@ func (r *leftRun) markedLog(t *testing.T) []byte {
 		t.Fatalf("write the log's mark: %v", err)
 	}
 	var jsonlog []byte
-	if !testwait.Holds(leftBound, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(leftBound, 100*time.Millisecond, func() bool {
 		var err error
 		jsonlog, err = os.ReadFile(r.server.log)
 		return err == nil && bytes.Contains(jsonlog, []byte(mark))

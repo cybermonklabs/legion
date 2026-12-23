@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -242,7 +243,7 @@ func (l *idleRigListener) stored(path string, body map[string]any) (int, string)
 	l.t.Helper()
 	var status int
 	var answer string
-	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+	envoytestwait.Holds(testwait.Remaining(l.t), envoytestwait.Poll, func() bool {
 		status, answer = l.call(path, body)
 		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
 	})

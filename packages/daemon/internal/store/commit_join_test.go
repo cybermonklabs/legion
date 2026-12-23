@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/poolguard"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -511,7 +512,7 @@ func TestAJoinedHookWaitsForItsOuterOutcome(t *testing.T) {
 	}
 	rig.wantHooks(t, 0)
 	rig.fault.Refuse(false)
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the joined hook to run once the store says the outer committed", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, envoytestwait.Poll, "the joined hook to run once the store says the outer committed", func() bool {
 		return rig.hooks.Load() == 1
 	})
 	time.Sleep(2 * time.Second)
@@ -575,7 +576,7 @@ func TestAJoinedWritesUncertaintyHooksFollowItsSavepoint(t *testing.T) {
 	}
 
 	rig.fault.Refuse(false)
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the commit hooks to run once the store says the transaction committed", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, envoytestwait.Poll, "the commit hooks to run once the store says the transaction committed", func() bool {
 		return len(committed.order()) == 3
 	})
 	if got := committed.order(); !slices.Equal(got, []string{"A", "B", "D"}) {

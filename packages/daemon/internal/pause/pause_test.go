@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -988,7 +989,7 @@ func TestARefreshWaitsForAPauseUnderWay(t *testing.T) {
 		refreshErr = r.svc.Refresh(ctx)
 		refreshed.Store(true)
 	}()
-	if testwait.Holds(200*time.Millisecond, testwait.Poll, refreshed.Load) {
+	if envoytestwait.Holds(200*time.Millisecond, envoytestwait.Poll, refreshed.Load) {
 		t.Fatal("Refresh returned while the pause's after-commit steps still ran")
 	}
 	release()

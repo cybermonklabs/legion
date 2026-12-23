@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -871,7 +872,7 @@ func TestAClaimIndexBuildThatFailsClosesItsConnection(t *testing.T) {
 			if inUse := st.PG().ClassCounts()[pg.ClassHold].InUse; inUse != 0 {
 				t.Errorf("class hold counts %d connections after the failed build, want none", inUse)
 			}
-			testwait.WithinPolling(t, letGoBound, testwait.Poll, "the failed build's backend to end", func() bool {
+			envoytestwait.WithinPolling(t, letGoBound, envoytestwait.Poll, "the failed build's backend to end", func() bool {
 				return slices.Equal(backends(), before)
 			})
 		})

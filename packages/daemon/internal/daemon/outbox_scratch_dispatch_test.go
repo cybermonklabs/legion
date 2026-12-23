@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/testnatsstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -274,7 +275,7 @@ func TestTheDaemonClientNamesItselfToScratchDispatch(t *testing.T) {
 	// with testwait.Remaining as its one bound.
 	path := "/api/v2/issues/" + issue
 	var line string
-	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
 		line = accessLogLine(served.String(), http.MethodGet, path)
 		return line != ""
 	}) {
@@ -762,7 +763,7 @@ func (d *scratchDispatch) start() {
 	exited := make(chan error, 1)
 	go func() { exited <- command.Wait() }()
 	d.command, d.exited, d.output = command, exited, output
-	if !testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
 		select {
 		case err := <-exited:
 			d.command = nil

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -417,7 +418,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 		t.Fatalf("read the %s consumer: %v", name, err)
 	}
 	var waiting uint64
-	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+	if envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 		count, err := ConsumerWaiting(requests, consumer)
 		if err != nil {
 			t.Fatal(err)

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -154,7 +155,7 @@ func TestAnswerEndsWhereOMPDoesNotExitOnceItsOutputEnded(t *testing.T) {
 		report := filepath.Join(t.TempDir(), "report")
 		e := peerEngine(t, "hangs", 2*time.Minute, report)
 		replies := startPeerAnswer(t, e)
-		testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, `the peer to report "closed"`, func() bool {
+		envoytestwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, `the peer to report "closed"`, func() bool {
 			raw, err := os.ReadFile(report)
 			return err == nil && string(raw) == "closed"
 		})

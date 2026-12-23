@@ -24,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -648,7 +649,7 @@ func TestTheGatewayClassFollowsEachPriorityChangeBooted(t *testing.T) {
 			pinned = len(writes) > before && slices.ContainsFunc(writes[before:], func(write timedWrite) bool { return write.target.SandboxUID != "" })
 			return controller, pinned
 		}
-		if !testwait.Holds(testwait.Bounded(t, time.Until(bound), 30*time.Second), 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Until(bound), 30*time.Second), 100*time.Millisecond, func() bool {
 			controller, pinned := landed()
 			return controller && pinned
 		}) {

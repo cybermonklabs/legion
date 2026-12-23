@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // publishedLine is the github published line of a push of sharedDelivery on topic, from the App
@@ -81,7 +82,7 @@ func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 		handler.ServeHTTP(rec, req)
 		answered <- rec.Code
 	}()
-	testwait.WithinPolling(t, 5*time.Second, time.Millisecond, "the publish to reach the stream before its answer",
+	envoytestwait.WithinPolling(t, 5*time.Second, time.Millisecond, "the publish to reach the stream before its answer",
 		func() bool { return reconnecting.Connection().Stats().OutMsgs > before && stored() == 1 })
 	if err := reconnecting.Connection().ForceReconnect(); err != nil {
 		t.Fatalf("force reconnect: %v", err)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 	watch := &Watch{Path: path}
 	bound := testwait.Remaining(t)
 	giveUp := time.After(bound)
-	poll := time.NewTicker(testwait.Poll)
+	poll := time.NewTicker(envoytestwait.Poll)
 	defer poll.Stop()
 	for seen := false; !seen; {
 		select {
@@ -51,7 +52,7 @@ func TestAWatchSeesAPlainOpenOfItsFifoAndLetsItGoOn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the plain open the watch answered ended with %v, want it to go on and close", err)
 		}
-	case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
 		t.Fatal("the plain open the watch answered still waits: the watch's own open for writing did not let it go on")
 	}
 }

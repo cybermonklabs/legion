@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -90,7 +91,7 @@ func waitApplied(t *testing.T, done <-chan applied) applied {
 	select {
 	case got := <-done:
 		return got
-	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("ApplyFact did not return")
 		return applied{}
 	}
@@ -267,7 +268,7 @@ func TestAFactWhoseOutcomeIsUnknownRunsItsUncertaintyHooksBeforeItHandsItsTurnOn
 	if !heldTurn.Load() {
 		t.Fatal("the fact's uncertainty hook ran after the fact handed its turn on, want it run while the fact holds the turn")
 	}
-	taking, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
+	taking, cancel := context.WithTimeout(context.Background(), envoytestwait.Bounded(t, 10*time.Second, time.Second))
 	defer cancel()
 	release, err := pool.FactGate(taking, true)
 	if err != nil {

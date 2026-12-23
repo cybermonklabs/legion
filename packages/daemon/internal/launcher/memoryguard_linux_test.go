@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -640,7 +641,7 @@ func scanUntilCredited(rig *guardRig, reading, step, mark uint64, pid int) (uint
 		rig.tick()
 		at = rig.clock.Now()
 		// The scan runs on a goroutine of its own and asks the classifier when it starts.
-		testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.classifiedWith(pid) > before })
+		envoytestwait.Holds(time.Second, envoytestwait.Poll, func() bool { return rig.classifiedWith(pid) > before })
 	}
 	rig.tick()
 	return reading, at
@@ -698,7 +699,7 @@ func argumentParts(args []string) []string {
 func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
 	t.Helper()
 	var body []byte
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		var err error
 		body, err = os.ReadFile(filepath.Join(dir, "pids"))
 		return err == nil

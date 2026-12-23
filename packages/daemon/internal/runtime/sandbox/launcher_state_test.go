@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -231,7 +232,7 @@ func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testi
 	if err := writer.WriteFrame(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 4}}); err != nil {
 		t.Fatalf("write the state frame after the reports: %v", err)
 	}
-	if !testwait.Holds(5*time.Second, 5*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(5*time.Second, 5*time.Millisecond, func() bool {
 		state, connected := launchers.state(workerToken, "pod")
 		return connected && state.Child != nil && state.Child.Generation == 4
 	}) {

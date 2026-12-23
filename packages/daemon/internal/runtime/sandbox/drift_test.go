@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -68,7 +69,7 @@ func driftReasonsOf(t *testing.T, g *rig, r *Runtime, loc runtime.Locator) runti
 		}
 		return len(differs) == 0
 	}
-	if !testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), testwait.Poll, synced) {
+	if !envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), envoytestwait.Poll, synced) {
 		t.Fatalf("PodDrift %s: the stores did not hold the trackers' objects named %s: %s of the store and of the tracker differ",
 			loc.Claim, name, strings.Join(differs, " and "))
 	}

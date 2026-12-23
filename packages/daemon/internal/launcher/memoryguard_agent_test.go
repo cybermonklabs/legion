@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -269,7 +270,7 @@ func TestMemoryGuardSendsAnAgentKillReportOnlyOnAConnectionWhoseAcknowledgementC
 		ended := func() int { return strings.Count(stderr.String(), "tester: launcher: daemon connection: ") }
 		before := ended()
 		_ = conn.conn.Close()
-		if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool { return ended() > before }) {
+		if !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool { return ended() > before }) {
 			t.Fatalf("the launcher never saw the tester's connection end; its log: %s", stderr.String())
 		}
 		m.queueMemoryKill(report)
@@ -379,7 +380,7 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 func (r *guardRig) baseStay() {
 	r.t.Helper()
 	r.pod.setAnon(2800 * guardMiB)
-	if !testwait.Holds(testwait.Remaining(r.t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(testwait.Remaining(r.t), envoytestwait.Poll, func() bool {
 		r.tick()
 		return strings.Contains(r.log(), "launcher: memory guard: processes trigger=band ")
 	}) {

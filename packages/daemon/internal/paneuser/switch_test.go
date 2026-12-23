@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -139,7 +140,7 @@ func TestHostStopsAtItsContext(t *testing.T) {
 			switch len(lines) {
 			case 1:
 				stop()
-				if !testwait.Holds(time.Until(giveUp), testwait.Poll, func() bool {
+				if !envoytestwait.Holds(time.Until(giveUp), envoytestwait.Poll, func() bool {
 					_, err := os.Stat(stopped)
 					return err == nil
 				}) {

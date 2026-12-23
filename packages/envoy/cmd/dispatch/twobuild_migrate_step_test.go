@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 //nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
@@ -296,7 +297,7 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 		t.Fatalf("ask %s's node was not written in the floor's open of the ask: node=%+v opened=%+v", ask, node, opened)
 	}
 	const backfill = `msg="dispatch: decisions step stated rows written before this release on the store" kind=asks rows=1 `
-	testwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
+	envoytestwait.WithinPolling(t, 2*docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the candidate's decisions tick to state ask "+ask, func() bool {
 		output := b.b.Output.String()
 		return len(completeLines(output, backfill)) > 0 &&
 			len(askBatchWriteLines(output, ask, "writeAskBatch")) > 0 && markedAsk(t, b.database, ask)
@@ -569,7 +570,7 @@ func requireStatingTick(t *testing.T, output, backfill, ask string) time.Time {
 func waitForAskTickFinished(t *testing.T, p *dispatchProcess, started time.Time) string {
 	t.Helper()
 	var output string
-	testwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's complete evidence", func() bool {
+	envoytestwait.WithinPolling(t, docs.BlockIndexReconcileInterval, 25*time.Millisecond, "the stating tick's complete evidence", func() bool {
 		output = p.Output.String()
 		for _, line := range completeLines(output, finishedDecisionTickLine) {
 			if decisionStepLogTime(t, line, "tick_started").Equal(started) {

@@ -37,9 +37,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The pass lines' fact names of the kinds the rig drives (admit's PassReport.Fact, the fact's Go

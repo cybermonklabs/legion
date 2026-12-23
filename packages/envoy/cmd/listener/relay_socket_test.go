@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // Row 1, in one process: a message to S is stored, the owning replica relays it, the socket's
@@ -569,7 +570,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			// finishes. The TCP close was already observed above within the row's bound.
 			held.release()
 			<-closed
-			if !testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
+			if !envoytestwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
 				t.Fatalf("the socket was still held after the close and the gate's release")
 			}
 		})
@@ -616,7 +617,7 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	held.waitHeld(t, "the socket's data write to wait at the gate")
 	blocked := time.Now()
 	within := relaySocketWriteWait + relaySocketCloseGrace + time.Second
-	if !testwait.Holds(within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
+	if !envoytestwait.Holds(within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 }) {
 		t.Fatalf("the socket was still open %s after its write blocked, want it dropped within %s of the write's deadline", time.Since(blocked).Round(time.Millisecond), relaySocketCloseGrace)
 	}
 	t.Logf("the socket was dropped %s after its write blocked", time.Since(blocked).Round(time.Millisecond))
@@ -820,7 +821,7 @@ func TestARelaySocketStaysOpenWhenTheNATSClientDropsAFrameAheadOfItsQueue(t *tes
 	defer unlock()
 	flood(t, rig.owner.url, session, sent)
 	var kept, dropped int
-	accounted := testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+	accounted := envoytestwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
 		kept, _, _ = sub.Pending()
 		dropped, _ = sub.Dropped()
 		return kept+dropped == sent
@@ -941,7 +942,7 @@ func TestARelaySocketPastTheListenersCapIsRefused503(t *testing.T) {
 	if err := first.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
 		t.Fatalf("close the first socket: %v", err)
 	}
-	if !testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { return rig.holds("ses_edge_cap_a") == 0 }) {
+	if !envoytestwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { return rig.holds("ses_edge_cap_a") == 0 }) {
 		t.Fatal("the replica still holds the first socket the time this package gives a wait after its client closed it")
 	}
 	rig.openWith(t, third, token)

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
@@ -339,7 +340,7 @@ func published(t *testing.T, marker string) (int, string) {
 	t.Helper()
 	var pid int
 	var rest string
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		body, err := os.ReadFile(marker)
 		if err != nil {
 			return false
@@ -372,7 +373,7 @@ func publishedAll(t *testing.T, marker string) observed {
 // rather than a reaping init — the probe pod runs `sleep` — every ended descendant the launcher
 // killed is a zombie until the container exits.
 func gone(t *testing.T, pid int) bool {
-	return testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	return envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) || zombie(pid)
 	})
 }
@@ -601,7 +602,7 @@ func (g *rig) told(generation uint64, expansion string, env []string, resume str
 		g.t.Fatalf("start of generation %d = %#v", generation, got)
 	}
 	var said string
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(g.t), envoytestwait.Poll, func() bool {
 		body, err := os.ReadFile(told)
 		if err != nil {
 			return false
@@ -810,7 +811,7 @@ func (g *roleConn) awaitExit(generation uint64) shimwire.LauncherExit {
 func (f *fleet) waitForRoleFile(path string) string {
 	f.t.Helper()
 	var said string
-	if !testwait.Holds(waitBound(f.t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(f.t), envoytestwait.Poll, func() bool {
 		body, err := os.ReadFile(path)
 		if err != nil || len(body) == 0 {
 			return false
@@ -927,7 +928,7 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	}
 	since := beatAt(running)
 	var beat string
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		beat = f.waitForRoleFile(f.roleTmp("reviewer", "beat"))
 		return time.Duration(beatAt(beat)-since) >= 500*time.Millisecond
 	}) {
@@ -1020,7 +1021,7 @@ while :; do /bin/sleep 600 & wait; done
 	}
 
 	f.cancel()
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "both roles to be in their SIGTERM handlers at the same time", func() bool {
 		for _, role := range roles {
 			if _, err := os.Stat(f.roleTmp(role, "termed")); err != nil {
 				return false
@@ -1324,7 +1325,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	signals <- syscall.SIGCHLD
 	// A reaped process is gone from the process table; a zombie still takes signal 0. The wait is
 	// for that fact under the test's hang guard: when the reaper's pass runs is not the claim.
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool {
 		return errors.Is(syscall.Kill(orphan.Process.Pid, 0), syscall.ESRCH)
 	}) {
 		t.Fatal("the reaper left the orphan unreaped")
@@ -1344,7 +1345,7 @@ func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 // shell that exits is not what any reap case reads.
 func awaitZombie(t *testing.T, pid int) {
 	t.Helper()
-	testwait.WithinPolling(t, waitBound(t), testwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
+	envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, fmt.Sprintf("process %d to exit", pid), func() bool { return zombie(pid) })
 }
 
 // reapedByAnother is whether err is a child's own wait answering that another wait of the process
@@ -1966,7 +1967,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 		before := upstreamDials()
 
 		g.cancel()
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the child to take the container's SIGTERM", func() bool {
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the child to take the container's SIGTERM", func() bool {
 			_, err := os.Stat(termed)
 			return err == nil
 		})
@@ -1975,7 +1976,7 @@ func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t
 			t.Fatalf("the session socket refused a dial while its child lived through the stop: %v", err)
 		}
 		defer conn.Close()
-		testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the proxy to dial the upstream for the connection made during the stop", func() bool {
+		envoytestwait.WithinPolling(t, waitBound(t), envoytestwait.Poll, "the proxy to dial the upstream for the connection made during the stop", func() bool {
 			return upstreamDials() > before
 		})
 		if err := syscall.Kill(pid, 0); err != nil {

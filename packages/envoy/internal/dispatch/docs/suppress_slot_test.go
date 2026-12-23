@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // Two writers queue suppression slots in one order, and their updates reach the room's worker in
@@ -101,7 +102,7 @@ func TestABrowsersUpdateWaitsOnTheFirstSlotAndTakesNone(t *testing.T) {
 	service.finishSuppressedPersistence(second, secondUpdate)
 	// A call that waited on the second slot, or on any slot, goes by once it is finished; one that
 	// waits on the first does not.
-	if testwait.Holds(200*time.Millisecond, testwait.Poll, func() bool { return len(consumed) > 0 }) {
+	if envoytestwait.Holds(200*time.Millisecond, envoytestwait.Poll, func() bool { return len(consumed) > 0 }) {
 		t.Fatalf("the browser's update went by (took a slot: %t) once the second slot was finished, before the first", <-consumed)
 	}
 	service.finishSuppressedPersistence(first, firstUpdate)

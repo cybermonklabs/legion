@@ -25,6 +25,7 @@ import (
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
@@ -825,7 +826,7 @@ func TestASiblingReadBetweenAMigratingLaunchsDeleteAndCreateIsDisplaced(t *testi
 			// The launch has seen the delete through and has yet to send its create. The probe's own
 			// confirming read comes through this hook too, so it is marked first.
 			probed.Store(true)
-			storeHeldIt = !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+			storeHeldIt = !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 				s, _ := g.r.storedSandbox(name)
 				return s == nil
 			})
@@ -879,7 +880,7 @@ func TestAGapReadOfARoleOfAnotherPodThanTheReplacementEndedIsNotDisplaced(t *tes
 				return
 			}
 			probed.Store(true)
-			storeHeldIt = !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+			storeHeldIt = !envoytestwait.Holds(testwait.Remaining(t), envoytestwait.Poll, func() bool {
 				s, _ := g.r.storedSandbox(name)
 				return s == nil
 			})

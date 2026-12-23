@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -52,7 +53,7 @@ func idleRigWakeJustReleased(t *testing.T, rig *idleWakeRig) {
 		session string
 	}{{agent, agentSession}, {role, roleSession}, {routed, routedSession}}
 	var stopped map[string]bool
-	testwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
+	envoytestwait.Holds(testwait.Remaining(t), idleRigPoll, func() bool {
 		stopped = map[string]bool{}
 		for _, entry := range rig.loggedEntries(idleRigStopLine) {
 			stopped[fmt.Sprint(entry["session"])] = true

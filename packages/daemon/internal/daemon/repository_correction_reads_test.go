@@ -32,6 +32,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -363,7 +364,7 @@ func TestACorrectionGitHubDidNotAnswerIsFollowedOnceGitHubAnswers(t *testing.T) 
 
 			tc.correct(t, w, client)
 			read := installs.reads(implement)
-			if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), testwait.Poll, func() bool { return installs.reads(implement) >= read+2 }) {
+			if !envoytestwait.Holds(envoytestwait.Bounded(t, 10*time.Second, time.Second), envoytestwait.Poll, func() bool { return installs.reads(implement) >= read+2 }) {
 				t.Errorf("%s's implement App was read %d times in all, %d of them after the correction, want the follow to read it again "+
 					"on its backoff while GitHub does not answer", strangerRepo, installs.reads(implement), installs.reads(implement)-read)
 			}
@@ -475,14 +476,14 @@ func TestAnAskOfAnIssueAFollowIsOwedForWaitsTheFollowsClock(t *testing.T) {
 	if follows := w.followRequested.Load() - asked; follows != 1 {
 		t.Fatalf("the second ask of %s counted %d follows, want one", owed, follows)
 	}
-	if testwait.Holds(2*time.Second, testwait.Poll, func() bool { return installs.reads(implement) > read }) {
+	if envoytestwait.Holds(2*time.Second, envoytestwait.Poll, func() bool { return installs.reads(implement) > read }) {
 		t.Fatalf("the second ask of %s started a pass at once (%d reads of %s after it), want none before the follow's clock",
 			owed, installs.reads(implement)-read, strangerRepo)
 	}
 
 	// The wait ends well inside the clock's 30 s, so the pass it sees is the ask's own.
 	w.requestFollowOf(added)
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "a pass at once for "+added+", which no pass owed", func() bool {
+	envoytestwait.WithinPolling(t, 10*time.Second, envoytestwait.Poll, "a pass at once for "+added+", which no pass owed", func() bool {
 		return installs.reads(implement) > read
 	})
 }
@@ -587,7 +588,7 @@ func TestAFollowReadsARepositoryOnceForEveryIssueItMovesOntoIt(t *testing.T) {
 
 	w.requestFollow()
 	follows := w.followRequested.Load()
-	applied := testwait.Holds(testwait.Bounded(t, time.Minute, time.Second), testwait.Poll, func() bool { return w.followApplied.Load() >= follows })
+	applied := envoytestwait.Holds(envoytestwait.Bounded(t, time.Minute, time.Second), envoytestwait.Poll, func() bool { return w.followApplied.Load() >= follows })
 	for _, role := range []string{"implement " + strangerRepo, "review " + strangerRepo} {
 		if reads := installs.reads(role); reads != 1 {
 			t.Errorf("the follow made %d reads of %q for %d issues, want one: every issue of the pass takes the first one's", reads, role, len(keys))

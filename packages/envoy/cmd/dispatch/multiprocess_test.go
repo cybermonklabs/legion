@@ -94,6 +94,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testnatsstream"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // start starts both processes on the pair's database and NATS, each on a port held for it from the
@@ -1029,7 +1030,7 @@ func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
 		}
 		var a, b healthReport
 		var errA, errB error
-		if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+		if !envoytestwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
 			a, errA = pair.a.readHealthReport()
 			b, errB = pair.b.readHealthReport()
 			return matches(a, errA) && matches(b, errB)
@@ -9398,7 +9399,7 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	url := databaseURLOf(t, database)
 	// What a wait for a process to take the hold gets, read as it starts: the binary's deadline
 	// less 30 s for the row's cleanups, a day where the binary has none.
-	patience := func() time.Duration { return testwait.Bounded(t, 24*time.Hour, 30*time.Second) }
+	patience := func() time.Duration { return envoytestwait.Bounded(t, 24*time.Hour, 30*time.Second) }
 
 	step := keywordFillStepper(t, database)
 	first := startDispatchProcessWith(t, url, dispatchOptions{SigningKey: multiprocessSigningKey})

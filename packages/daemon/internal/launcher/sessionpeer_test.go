@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -810,7 +811,7 @@ func TestSessionPeerStandInHelper(t *testing.T) {
 	if err := child.Start(); err != nil {
 		fail(err)
 	}
-	if !testwait.Holds(guard, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(guard, 20*time.Millisecond, func() bool {
 		_, err := os.Stat(filepath.Join("/tmp", peerChildSaw))
 		return err == nil
 	}) {
@@ -945,7 +946,7 @@ func (g *peerGeneration) roleTmp(name string) string {
 func (g *peerGeneration) said(name string) string {
 	g.t.Helper()
 	var said string
-	if !testwait.Holds(waitBound(g.t), testwait.Poll, func() bool {
+	if !envoytestwait.Holds(waitBound(g.t), envoytestwait.Poll, func() bool {
 		body, err := os.ReadFile(g.roleTmp(name))
 		said = string(body)
 		return err == nil
@@ -1037,7 +1038,7 @@ func (g *peerGeneration) requireAgentAdmittedAndChildRefused() (*memoryguard.Tab
 	child := table.Children(agent.PID)[0]
 	want := fmt.Sprintf("sessionproxy: refused a connection to %s from pid %d (%q): pid %d is not the agent of generation 1, which is pid %d",
 		testInstance, child.PID, child.Name, child.PID, agent.PID)
-	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return strings.Contains(g.log.String(), want) }) {
+	if !envoytestwait.Holds(waitBound(t), envoytestwait.Poll, func() bool { return strings.Contains(g.log.String(), want) }) {
 		t.Fatalf("the launcher's log holds no line %q: %s", want, g.log.String())
 	}
 	if refusals := strings.Count(g.log.String(), "refused a connection"); refusals != 1 {

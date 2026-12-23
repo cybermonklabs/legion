@@ -1,8 +1,8 @@
 // Package testwait holds the one wait Envoy's tests share, packages/envoy/infra's among them
 // (that module imports Envoy's packages through its replace). The daemon's tests have a wait of
 // their own, packages/daemon/internal/testwait, since Go's internal rule keeps the daemon's module
-// from importing this one. That package is not a copy of this one: its waits take a bound of
-// their own (WithinPolling, Bounded).
+// from importing this one. That package is not a copy of this one: its ReceiveWithin takes a
+// bound of its own.
 //
 // A test that drives real processes, a real database or a real socket waits for something it
 // cannot make happen on its own: a delivery, the transaction that answers it, a line in a log. Such
@@ -26,10 +26,9 @@
 //
 // The pace at which a condition is asked is the package's own (10 ms), and no wait here takes one;
 // UntilChanged asks at each change its reading's source signals, not at a pace.
-// legacy.go is the exception to this and to the bound above: UntilPolling, WithinPolling, Holds
-// and Bounded take a pace, a bound or both from their caller, for callers not yet moved off them,
-// and HoldsOnChange, Holds for a condition whose source signals its changes, takes a pace and a
-// bound from its caller too.
+// legacy.go is the exception to this and to the bound above: UntilPolling takes a pace from its
+// caller, and HoldsOnChange, Holds for a condition whose source signals its changes, takes a pace
+// and a bound from its caller too.
 //
 // A wait that gives up writes "testwait: <test>: gave up waiting for <what> 30s before the test
 // binary's deadline; last read: <reading>" to stderr at once, then fails the test with the same

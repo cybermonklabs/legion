@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -159,7 +160,7 @@ func returnsWithoutAWriter(t *testing.T, fifo func() string, what string, run fu
 	t.Helper()
 	done := make(chan error, 1)
 	go func() { done <- run() }()
-	limit := testwait.Bounded(t, 2*time.Minute, time.Minute)
+	limit := envoytestwait.Bounded(t, 2*time.Minute, time.Minute)
 	timer := time.NewTimer(limit)
 	defer timer.Stop()
 	select {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -39,7 +40,7 @@ func startLeftWithin[T any](t *testing.T, what string, wait func() T) T {
 	t.Helper()
 	done := make(chan T, 1)
 	go func() { done <- wait() }()
-	return testwait.ReceiveWithin(t, testwait.Bounded(t, startLeftBound, time.Second), what, "the claim's machine has not ended its decision", done)
+	return testwait.ReceiveWithin(t, envoytestwait.Bounded(t, startLeftBound, time.Second), what, "the claim's machine has not ended its decision", done)
 }
 
 // The outbox judges a start on its own read of the issue, which the workflow's move of the issue

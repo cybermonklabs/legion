@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"golang.org/x/sys/unix"
 )
@@ -679,14 +680,14 @@ func raceSwaps(t *testing.T, victim, target string, enough, tries int, at time.T
 	t.Helper()
 	sub := filepath.Join(victim, "sub")
 	landed, trials := 0, 0
-	deadline := time.Now().Add(testwait.Bounded(t, 2*time.Minute, 10*time.Second))
+	deadline := time.Now().Add(envoytestwait.Bounded(t, 2*time.Minute, 10*time.Second))
 	for landed < enough && trials < tries && time.Now().Before(deadline) {
 		trials++
 		buildRacedEntry(t, victim, sub, at)
 		swapped := make(chan bool, 1)
 		// The racer's 30 s is part of the claim, not a hang guard: it is how long the racer keeps
 		// swapping (waitBound).
-		go raceTheSwap(sub, target, time.Now().Add(testwait.Bounded(t, 30*time.Second, time.Second)), swapped)
+		go raceTheSwap(sub, target, time.Now().Add(envoytestwait.Bounded(t, 30*time.Second, time.Second)), swapped)
 		if trial(trials, swapped) {
 			landed++
 		}

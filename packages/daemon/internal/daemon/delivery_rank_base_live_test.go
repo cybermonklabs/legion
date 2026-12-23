@@ -25,6 +25,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testexec"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -262,7 +263,7 @@ github_apps:
 		})
 	}
 	t.Cleanup(stop)
-	if !testwait.Holds(35*time.Second, 50*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(35*time.Second, 50*time.Millisecond, func() bool {
 		select {
 		case <-exited:
 			t.Fatalf("archived daemon %s exited: %v\n%s", build.legion, exit, logs.String())
@@ -488,7 +489,7 @@ func (p *deliveryRankProof) upgrade() {
 		p.t.Fatal(err)
 	}
 	var before *jetstream.ConsumerInfo
-	testwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "base durable to acknowledge a Dispatch event", func() bool {
+	envoytestwait.WithinPolling(p.t, 15*time.Second, 50*time.Millisecond, "base durable to acknowledge a Dispatch event", func() bool {
 		before, err = consumer.Info(p.t.Context())
 		return err == nil && before.AckFloor.Consumer > 0 && before.NumAckPending == 0
 	})

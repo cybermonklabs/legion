@@ -44,6 +44,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/hosttool"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -1392,7 +1393,7 @@ func (r *loadRig) boot() {
 	r.mu.Unlock()
 	t.Cleanup(r.stop)
 	started := time.Now()
-	if !testwait.Holds(10*time.Minute, 100*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(10*time.Minute, 100*time.Millisecond, func() bool {
 		select {
 		case <-exited:
 			t.Fatalf("the daemon exited at its boot: %s", cmd.ProcessState)
@@ -1517,7 +1518,7 @@ func (r *loadRig) readLog() loadLog {
 // it last read and whether it held.
 func (r *loadRig) awaitLog(bound time.Duration, holds func(loadLog) bool) (loadLog, bool) {
 	var log loadLog
-	held := testwait.Holds(bound, 250*time.Millisecond, func() bool {
+	held := envoytestwait.Holds(bound, 250*time.Millisecond, func() bool {
 		log = r.readLog()
 		return holds(log)
 	})
@@ -1997,7 +1998,7 @@ func (c loadCompletionTiming) startLatency() string {
 func (r *loadRig) standin(token claim.Token) standinReport {
 	r.t.Helper()
 	var report standinReport
-	if !testwait.Holds(5*time.Minute, 500*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(5*time.Minute, 500*time.Millisecond, func() bool {
 		r.eachReport(func(found standinReport) {
 			r.mu.Lock()
 			r.reports[found.ClaimToken] = found
@@ -2309,7 +2310,7 @@ func (r *loadRig) processedAt(source, eventID string) (time.Time, bool) {
 // still left in one query a sweep, and answers when the last was seen (zero where one never came).
 func (r *loadRig) awaitProcessed(source string, bound time.Duration, eventIDs ...string) time.Time {
 	left := slices.Clone(eventIDs)
-	if !testwait.Holds(bound, 20*time.Millisecond, func() bool {
+	if !envoytestwait.Holds(bound, 20*time.Millisecond, func() bool {
 		rows, err := r.pool.Query(r.t.Context(), "select event_id from processed_events where source = $1 and event_id = any($2)", source, left)
 		if err != nil {
 			r.t.Fatalf("read the processed %s events: %v", source, err)
@@ -2409,7 +2410,7 @@ func (r *loadRig) stopNATS() bool {
 	if err != nil || process.Signal(syscall.SIGTERM) != nil {
 		return false
 	}
-	gone := testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return process.Signal(syscall.Signal(0)) != nil })
+	gone := envoytestwait.Holds(30*time.Second, 100*time.Millisecond, func() bool { return process.Signal(syscall.Signal(0)) != nil })
 	r.note("sent SIGTERM to the nats-server (pid %d) at %s; gone within 30 s: %t", r.in.natsPID, time.Now().UTC().Format(time.RFC3339), gone)
 	return true
 }

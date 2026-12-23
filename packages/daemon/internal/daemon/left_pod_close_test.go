@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -643,7 +644,7 @@ func TestTwoRunsOfALeftPodCloseCheckAfterALostLeaseDoNotDeadlock(t *testing.T) {
 		if !errors.Is(err, record.ErrOutboxLeaseLost) {
 			t.Errorf("the run whose lease was lost = %v, want %v", err, record.ErrOutboxLeaseLost)
 		}
-	case <-time.After(testwait.Bounded(t, 30*time.Second, time.Second)):
+	case <-time.After(envoytestwait.Bounded(t, 30*time.Second, time.Second)):
 		t.Fatal("the run whose lease was lost did not end once the lane committed")
 	}
 	if !rig.declined(t) {

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -128,7 +129,7 @@ func TestAScopeThatMovesWhileItsKeysAreTakenRaises(t *testing.T) {
 		treelock.HeldOf(scoped).End()
 		done <- err
 	}()
-	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the tree key request to wait", func() bool {
+	envoytestwait.WithinPolling(t, 2*time.Second, envoytestwait.Poll, "the tree key request to wait", func() bool {
 		var waiting bool
 		err := holder.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and locktype = 'advisory' and classid = 1208003 and not granted)`, pid).Scan(&waiting)
 		return err == nil && waiting
@@ -260,7 +261,7 @@ func TestTwoProjectsShareNoBarrierButExclusivesStillExclude(t *testing.T) {
 	defer treelock.HeldOf(c).End()
 	done := make(chan error, 1)
 	go func() { done <- treelock.Take(c, second, treelock.Exclusive()) }()
-	testwait.WithinPolling(t, 2*time.Second, testwait.Poll, "the second project's exclusive to wait", func() bool {
+	envoytestwait.WithinPolling(t, 2*time.Second, envoytestwait.Poll, "the second project's exclusive to wait", func() bool {
 		var waiting bool
 		err := first.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and locktype = 'advisory' and not granted)`, pid).Scan(&waiting)
 		return err == nil && waiting

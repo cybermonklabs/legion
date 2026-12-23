@@ -12,20 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	envoytestwait "github.com/sjawhar/envoy/testwait"
 )
 
 // beforeTheDeadline is how long this file's waits may take: what is left of the test binary's
 // deadline, less a second (testwait.Bounded of a day). So how long a loaded host takes to end a
 // flight decides no verdict here, and a wait whose event never comes still fails, naming it.
 func beforeTheDeadline(t *testing.T) time.Duration {
-	return testwait.Bounded(t, 24*time.Hour, time.Second)
+	return envoytestwait.Bounded(t, 24*time.Hour, time.Second)
 }
 
 // receiveBeforeTheDeadline is the next value of ch, or of its close, within beforeTheDeadline.
 func receiveBeforeTheDeadline[T any](t *testing.T, what string, ch <-chan T) T {
 	t.Helper()
 	var got T
-	testwait.WithinPolling(t, beforeTheDeadline(t), testwait.Poll, what, func() bool {
+	envoytestwait.WithinPolling(t, beforeTheDeadline(t), envoytestwait.Poll, what, func() bool {
 		select {
 		case got = <-ch:
 			return true
@@ -243,7 +244,7 @@ func TestARefuserOfOneSourceIsNeverAnsweredAnotherSourcesFlight(t *testing.T) {
 	if answer := receiveBeforeTheDeadline(t, "the first caller's answer", first); answer.err != nil {
 		t.Fatalf("the first caller: %v", answer.err)
 	}
-	testwait.WithinPolling(t, beforeTheDeadline(t), testwait.Poll, "the refusal of the first flight",
+	envoytestwait.WithinPolling(t, beforeTheDeadline(t), envoytestwait.Poll, "the refusal of the first flight",
 		func() bool { return rig.refusals.Load() >= 1 })
 
 	other := make(chan syncAnswer, 1)
