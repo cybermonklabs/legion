@@ -629,9 +629,9 @@ func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 			t.Fatalf("the reviewer's ready read the phases rows %d times, want once", reads)
 		}
 		starts := superviseRowsOf(t, pool, "LEGION-208", "start")
-		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Entry != 2 || !starts[0].RoundNamed ||
-			!strings.HasSuffix(starts[0].Task, " Resume the existing phase work."+reviewedPartOf("reviewed")) {
-			t.Fatalf("the reviewer's ready queued the starts %+v, want its phase's resume task at entry 2, naming the round from its row", starts)
+		if len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].Phase != phase.Reviewing ||
+			starts[0].Entry != 2 || !starts[0].RoundNamed || !strings.HasSuffix(starts[0].Task, reviewedPartOf("reviewed")) {
+			t.Fatalf("the reviewer's ready queued the starts %+v, want its reviewing task at entry 2, naming the round from its row", starts)
 		}
 	})
 	for _, tc := range []struct {
