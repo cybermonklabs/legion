@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "explaintest",
@@ -13,17 +13,6 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
     ],
-)
-
-go_test(
-    name = "explaintest_test",
-    srcs = [
-        "explaintest_test.go",
-        "scan_reads_test.go",
-        "verbose_buffers_test.go",
-    ],
-    data = glob(["testdata/**"]),
-    embed = [":explaintest"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

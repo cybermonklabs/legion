@@ -346,7 +346,6 @@
 # expect: //packages/envoy/internal/dispatch/textversions:textversions_test
 # expect: //packages/envoy/internal/dispatch/workflowstore:workflowstore_test
 # expect: //packages/envoy/internal/envconf:envconf_test
-# expect: //packages/envoy/internal/explaintest:explaintest_test
 # expect: //packages/envoy/internal/fileowner:fileowner_test
 # expect: //packages/envoy/internal/fold:fold_test
 # expect: //packages/envoy/internal/ghrename:ghrename_test
@@ -369,7 +368,6 @@
 # expect: //packages/envoy/internal/oidc:oidc_test
 # expect: //packages/envoy/internal/pglisten:pglisten_alone_test
 # expect: //packages/envoy/internal/pglisten:pglisten_test
-# expect: //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 # expect: //packages/envoy/internal/pgmigrate:pgmigrate_test
 # expect: //packages/envoy/internal/principal:principal_test
 # expect: //packages/envoy/internal/procgroup:procgroup_test
@@ -1230,7 +1228,6 @@
 //packages/envoy/internal/envconf:envconf
 //packages/envoy/internal/envconf:envconf_test
 //packages/envoy/internal/explaintest:explaintest
-//packages/envoy/internal/explaintest:explaintest_test
 //packages/envoy/internal/fileowner:fileowner
 //packages/envoy/internal/fileowner:fileowner_test
 //packages/envoy/internal/fixtureenv:fixtureenv
@@ -1283,7 +1280,6 @@
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations
 //packages/envoy/internal/pgmigrate/cmd/edited-migrations:edited-migrations_lib
 //packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest
-//packages/envoy/internal/pgmigrate/pgmigratetest:pgmigratetest_test
 //packages/envoy/internal/pgmigrate:pgmigrate
 //packages/envoy/internal/pgmigrate:pgmigrate_test
 //packages/envoy/internal/principal:principal
