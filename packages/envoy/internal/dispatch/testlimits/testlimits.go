@@ -29,7 +29,7 @@ const ConnectionsPerTestProcess = 131
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
 // budget scales, the test hooks' listener included. cmd/dispatch's minBudget computes it from the
 // pools' declarations, and TestDeclaredPurposePoolsSumToConnectionsPerProcess holds the two equal.
-const MinBudget = 24
+const MinBudget = 25
 
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share

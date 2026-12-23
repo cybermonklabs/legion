@@ -877,6 +877,46 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
 		refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "2s"}, "DISPATCH_TEST_HOOKS=1 required")
 	},
+	"DISPATCH_TEST_DELIVERY_COMMIT": func(t *testing.T) {
+		// Its reader is the seam main hands the router (api.Deps.BeforeDeliveryCommit), which
+		// every write that makes a delivery runs before it commits.
+		seamOf := func(t *testing.T, values map[string]string) func(context.Context, string, string) error {
+			t.Helper()
+			return appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).BeforeDeliveryCommit
+		}
+		for _, mode := range []string{"hold", "rollback"} {
+			values := map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": mode}
+			if boot := resolveWith(t, values); boot.DeliveryCommit != mode {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: DeliveryCommit = %q", mode, boot.DeliveryCommit)
+			}
+			if seamOf(t, values) == nil {
+				t.Errorf("DISPATCH_TEST_DELIVERY_COMMIT=%s: the router takes no seam, so every delivery write would commit", mode)
+			}
+		}
+		unset := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
+		if boot := resolveWith(t, unset); boot.DeliveryCommit != "" {
+			t.Errorf("unset: DeliveryCommit = %q", boot.DeliveryCommit)
+		}
+		if seamOf(t, unset) != nil {
+			t.Error("unset: the router takes a seam, want every delivery write committing")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "1"},
+			`DISPATCH_TEST_DELIVERY_COMMIT="1" (expected hold, rollback or unset)`)
+		refusedWith(t, map[string]string{"DISPATCH_TEST_DELIVERY_COMMIT": "hold"},
+			"DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_DELIVERY_COMMIT")
+		// The rollback fails the write it is given, so that write rolls back.
+		rollback := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "rollback"})
+		if err := rollback(context.Background(), "comment", "c-1"); err == nil {
+			t.Error("rollback: the seam answered no error, so the write would commit")
+		}
+		// The hold returns once the request ends, with the request's own error.
+		hold := seamOf(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_DELIVERY_COMMIT": "hold"})
+		ended, endRequest := context.WithCancel(context.Background())
+		endRequest()
+		if err := hold(ended, "comment", "c-2"); err != context.Canceled {
+			t.Errorf("hold: the seam of an ended request answered %v, want the request's own error", err)
+		}
+	},
 	"DISPATCH_TEST_POOL_BUDGET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.PoolBudget != 0 {
 			t.Errorf("DISPATCH_TEST_POOL_BUDGET unset: PoolBudget = %d, want 0 (production's pool sizes)", boot.PoolBudget)
@@ -902,7 +942,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for value, want := range map[string]store.Budget{strconv.Itoa(least): scaled, "": {}} {
 			opened, budget, err := openServerStore(context.Background(), resolveWith(t, map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_BUDGET": value, "DATABASE_URL": databaseURL,
-			}), store.NewHistoryGate())
+			}), store.NewHistoryGate(), nil)
 			if err != nil {
 				t.Fatalf("DISPATCH_TEST_POOL_BUDGET=%q: open the database: %v", value, err)
 			}
@@ -949,7 +989,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		omitted, omittedBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DATABASE_URL": databaseURL,
-		}), store.NewHistoryGate())
+		}), store.NewHistoryGate(), nil)
 		if err != nil {
 			t.Fatalf("openServerStore without DISPATCH_TEST_POOL_IDLE: %v", err)
 		}
@@ -967,7 +1007,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 
 		idleOnly, idleOnlyBudget, err := openServerStore(ctx, resolveWith(t, map[string]string{
 			"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_POOL_IDLE": "15s", "DATABASE_URL": databaseURL,
-		}), store.NewHistoryGate())
+		}), store.NewHistoryGate(), nil)
 		if err != nil {
 			t.Fatalf("openServerStore with DISPATCH_TEST_POOL_IDLE=15s: %v", err)
 		}
@@ -994,7 +1034,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			"DISPATCH_TEST_POOL_BUDGET": strconv.Itoa(least),
 			"DISPATCH_TEST_POOL_IDLE":   shortIdle.String(),
 			"DATABASE_URL":              databaseURL,
-		}), store.NewHistoryGate())
+		}), store.NewHistoryGate(), nil)
 		if err != nil {
 			t.Fatalf("openServerStore with budget and idle: %v", err)
 		}

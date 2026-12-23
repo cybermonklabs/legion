@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,9 +49,9 @@ const (
 
 // writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
 // database of its own and the document service beside it (docs.New), with a stand-in Envoy
-// listener, and the rows its drives leave for the drives after them. The document service settles
-// nothing on a timer of its own (Settle is an hour): the one settlement a drive runs, it asks for
-// (docs.Service.SettleNow).
+// listener, the outbox's relay of the delivery intents the API's writes commit, and the rows its
+// drives leave for the drives after them. The document service settles nothing on a timer of its
+// own (Settle is an hour): the one settlement a drive runs, it asks for (docs.Service.SettleNow).
 type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
@@ -178,8 +179,28 @@ func newWritersRig(t *testing.T) *writersRig {
 	mux := http.NewServeMux()
 	// t.Context, the server's lifetime, ends before the cleanups run, so Wait returns once the
 	// deliveries and handlers it started have ended, before the database closes under them; the
-	// held send is let go first, so none of them waits on the test.
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	// held send is let go first, so none of them waits on the test, and the relay stops before
+	// Wait.
+	background := api.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	// The relay of the delivery intents the drives' writes commit (dispatch://INFRA-7343): the
+	// outbox's relay-only loop, the one cmd/dispatch runs where NATS is off, which sends each
+	// intent through the stand-in listener and settles it (api.Background.RelayIntent) and
+	// publishes no event. So the tuples a drive appends are its writes' and their relay's settle,
+	// and no batch of an event's is recorded in another drive's window.
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	relayed := make(chan struct{})
+	go func() {
+		defer close(relayed)
+		outbox.New(outbox.Deps{
+			Store: rig.database, Broker: broker, Listen: storetest.Listener(t, rig.database.Pool),
+			Intents: background.RelayIntent,
+		}).Run(relayCtx)
+	}()
+	t.Cleanup(func() {
+		stopRelay()
+		testwait.Receive(t, "the relay to stop once its context ended", relayed)
+	})
 	t.Cleanup(rig.release)
 	rig.handler = mux
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)

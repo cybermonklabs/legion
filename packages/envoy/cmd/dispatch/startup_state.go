@@ -29,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -92,12 +91,15 @@ type startupState struct {
 	// The purpose pools the process declares beside the shared pool (openDatabase), each opened at
 	// its first use: the health probe's, the listener pool every LISTEN and dedicated connection is
 	// dialled from (listenDial, store.Dedicated), the event horizon's and the lease pool. The
-	// events outbox's is declared where the outbox is built (startOutbox), and shutdown closes them
-	// all (processPools).
+	// delivery relay's and the events outbox's are opened before the outbox is built
+	// (openOutboxPools), the relay's served through relayRoute, the shared pool's route to it, and
+	// shutdown closes them all (processPools).
 	health             *store.HealthProbe
 	listen             *store.PurposePool
 	horizon            *store.PurposePool
 	leasePool          *store.PurposePool
+	relayPurpose       *store.PurposePool
+	relayRoute         *store.Route
 	outboxPurpose      *store.PurposePool
 	listenDial         func(ctx context.Context) (*pgx.Conn, error)
 	mergeWindow        []string
@@ -126,17 +128,19 @@ type startupState struct {
 	serviceTokens   *oidc.VerifierSet
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
-	answersLatency  *sessionanswers.Latency
-	built           routes.AppContextOptions
-	met             *metrics.Registry
+	// githubRatePublications counts the github_rate messages the process publishes
+	// (githubRatePass).
+	githubRatePublications *metrics.Counter
+	answersLatency         *sessionanswers.Latency
+	built                  routes.AppContextOptions
+	met                    *metrics.Registry
 
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
 
-	outboxPublisher   *outbox.Outbox
-	outboxStopped     chan struct{}
-	postSystemMessage atomic.Pointer[func(context.Context, model.Actor, model.SystemMessage) (string, error)]
+	outboxPublisher *outbox.Outbox
+	outboxStopped   chan struct{}
 
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
@@ -157,7 +161,10 @@ type startupState struct {
 	waitCounts  func()
 	// waitCancel waits for the merge-group cancel's worker to stop (startGitHubLoops); only a
 	// cancelled ctx stops it.
-	waitCancel       func()
+	waitCancel func()
+	// stopGitHubRate stops the rate publisher and waits for its final flush, which ends by the
+	// serving exit deadline, before NATS closes.
+	stopGitHubRate   func()
 	exitAfterIntakes func()
 	announcer        *startup.Announcer
 	background       api.Background

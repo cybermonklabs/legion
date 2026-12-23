@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/lanestest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -180,7 +181,7 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	h.Pass()
 	first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	before := h.GitHub.Attempts()
-	if err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Settle(2, x.q, "ci-ok")

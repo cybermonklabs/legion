@@ -108,6 +108,8 @@ const pool = "the pool itself: its statement methods are what the rule looks for
 
 const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and its transaction at a cut is read-only"
 
+const routed = "a route under the pool: it sends the pool's call on to another pool unchanged, and the rule reads each statement at the pool's call site"
+
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
 // of the request's.
 var Stops = []Exception{
@@ -127,6 +129,14 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Exec"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Query"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.QueryRow"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.SendBatch"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.CopyFrom"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.Begin"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.BeginTx"}, Reason: routed},
+	{Function: Function{"internal/dispatch/store/route.go", "routed.BeginRead"}, Reason: routed},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -202,22 +212,23 @@ var WritingSQLFunctions = []string{
 }
 
 // Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make, and the mention sender's lane worker, which a keyed comment or
-// delivery route starts through the sender's own duty.Work.
+// writes those routes make - the post, its attempt row and the delivery intent each commits
+// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
+// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
-	{"internal/dispatch/api/comment_delivery.go", "server.deliverResolvedCommentMention"},
-	{"internal/dispatch/api/comment_delivery.go", "server.recordCommentDeliveryResolution"},
+	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "server.commitRetryIntent"},
+	{"internal/dispatch/api/delivery_intents.go", "insertDeliveryIntentTx"},
 	{"internal/dispatch/api/messages.go", "server.createStoredMessage"},
 	{"internal/dispatch/api/message_delivery.go", "server.recordPendingMessageDelivery"},
 	{"internal/dispatch/architecture/importer.go", "Importer.touch"},
-	{"internal/dispatch/api/comment_mention_sender.go", "mentionSender.serve"},
 }
 
 // ReadsThroughAPool are reached functions that read through a bare pool statement, which the
 // rule must see.
 var ReadsThroughAPool = []Function{
-	{"internal/dispatch/api/message_delivery.go", "server.messageDeliveryRoute"},
+	{"internal/dispatch/api/comment_delivery.go", "server.retryCommentMention"},
 }
 
 // ReadsThroughAnInterface are reached functions that send a statement through an interface that

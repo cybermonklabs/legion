@@ -63,7 +63,7 @@ func TestOperatingLimitsPrintsEveryDeclaredLimit(t *testing.T) {
 		{"internal/dispatch/githubapp/ratelimit", false, []string{"2 * GraphQLLanePoolSize"}},
 		{"internal/dispatch/docs", false, []string{"RoomsPoolSize", "RoomAppendsPoolSize", "CompactionPoolSize"}},
 		{"internal/dispatch/duty", false, []string{"LeasePoolSize"}},
-		{"internal/dispatch/outbox", false, []string{"PoolSize"}},
+		{"internal/dispatch/outbox", false, []string{"PoolSize", "RelayPoolSize"}},
 		{"internal/dispatch/texttreefill", false, []string{"PoolSize"}},
 		{"internal/dispatch/events", false, []string{"HorizonPoolSize"}},
 		{"internal/dispatch/processes", false, []string{"RegistryPoolSize"}},

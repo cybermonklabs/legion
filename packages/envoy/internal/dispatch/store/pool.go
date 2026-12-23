@@ -192,7 +192,7 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	beforeCommit, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	beforeCommit := beforeCommitOf(ctx)
 	if !poolguard.Tracked(ctx) && beforeCommit == nil {
 		return tx, nil
 	}
@@ -216,11 +216,13 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
-// seconds for one. The shared pool keeps 55 of those 64 connections: 8 are the two GitHub GraphQL
+// seconds for one. The shared pool keeps 51 of those 64 connections: 8 are the two GitHub GraphQL
 // lanes' pools, which package ratelimit declares (ratelimit.GraphQLLanePoolSize), so the session
-// that holds a GraphQL read's slot is a lane's, never one a request waits for; and 1 is the health
-// probe's retirement allowance (HealthRetirementAllowance), so a process holds a retiring health
-// backend beside its replacement without opening more in all.
+// that holds a GraphQL read's slot is a lane's, never one a request waits for; 4 are the delivery
+// relay's pool, which package outbox declares (outbox.RelayPoolSize), so a relay's statements
+// queue behind no request; and 1 is the health probe's retirement allowance
+// (HealthRetirementAllowance), so a process holds a retiring health backend beside its
+// replacement without opening more in all.
 // The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
@@ -230,7 +232,7 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 // slots, so raising a pool or the pod count is checked against it: read SHOW max_connections on
 // the instance before raising either. A new purpose pool, or a new permanent caller of the
 // listener pool (Hijack, Dedicated), goes into testlimits.ConnectionsPerProcess with it.
-const SharedPoolSize = 55
+const SharedPoolSize = 51
 
 // ErrPoolClosed is a connection asked for after the pool was released.
 var ErrPoolClosed = errors.New("connection pool is closed")
@@ -260,6 +262,10 @@ type Purpose struct {
 	// every statement of the pool to, such as texttreefill.StatementTimeout. None of them reaches
 	// the shared pool or another purpose pool.
 	Settings map[string]string
+	// KeepOpen opens every connection of the pool as the pool opens, and keeps them open
+	// (pgxpool's MinConns at its size), for a pool whose first statement of a burst must not wait
+	// for a dial; the rest build each connection on demand.
+	KeepOpen bool
 	// noAcquirePing turns off the ping pgxpool sends on a connection that sat idle before it hands
 	// it out (pgxpool.Config.ShouldPing), so a taken connection goes to its caller as it is. The
 	// health probe's pool alone sets it (NewHealthProbe): pgxpool destroys a connection whose ping
@@ -314,8 +320,12 @@ func (p *PurposePool) Open() (*pgxpool.Pool, error) {
 	config.MaxConns = p.spec.Size
 	// Both minimums, not just MinConns: a floor inherited from the shared pool's DSN would be
 	// a target these pools cannot reach - pool_min_idle_conns=2 on a one-connection health
-	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period.
+	// pool - which pgxpool re-attempts, and puddle refuses as full, every health-check period. A
+	// pool that keeps every connection open takes its own size, which it can always reach.
 	config.MinConns = 0
+	if p.spec.KeepOpen {
+		config.MinConns = config.MaxConns
+	}
 	config.MinIdleConns = 0
 	if p.spec.ApplicationName != "" || len(p.spec.Settings) > 0 {
 		if config.ConnConfig.RuntimeParams == nil {
@@ -915,24 +925,65 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.conn.BeginTx(ctx, options)
 }
 
-// BeforeCommit is a step every transaction a request opens takes just before its COMMIT, inside
-// that transaction, so what it writes commits with the request's own write or not at all. An
-// error from it rolls the transaction back, and Commit returns that error.
+// BeforeCommit is a step a transaction takes just before COMMIT, inside that transaction.
+// An error rolls the transaction back, and Commit returns that error.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 type beforeCommitKey struct{}
+type beforeRequestWriteCommitKey struct{}
+
+// beforeCommitOf is the step begin installs on a transaction opened under ctx: its request-write
+// steps, in installation order, then its ordinary steps, in installation order.
+func beforeCommitOf(ctx context.Context) BeforeCommit {
+	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return chainBeforeCommit(requestWrite, ordinary)
+}
+
+func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
+	if first == nil {
+		return then
+	}
+	if then == nil {
+		return first
+	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		if err := first(ctx, tx); err != nil {
+			return err
+		}
+		return then(ctx, tx)
+	}
+}
+
+// WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
+// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
+// independent side effect must use WithoutRequestWriteCommit to omit them without removing
+// ordinary steps.
+func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
+}
+
+// WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
+func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+}
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
 // or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
 // Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
-// A transaction already failed when its caller commits it skips the step: pgx answers that commit
-// with its own rollback error, as it would without one.
+// A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
+// a layer that installs its step inside another's keeps both. A transaction already failed when
+// its caller commits it skips the steps: pgx answers that commit with its own rollback error, as
+// it would without one.
 func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	step = chainBeforeCommit(earlier, step)
 	return context.WithValue(ctx, beforeCommitKey{}, step)
 }
 
-// WithoutBeforeCommit returns ctx with the step taken off, for a transaction of a request's that
-// writes none of the request's own work: the document rooms' conditional-edit queue takes its
+// WithoutBeforeCommit returns ctx with both request-write and ordinary steps taken off, for a
+// transaction that writes none of the request's own work: the document rooms' conditional-edit queue takes its
 // bookkeeping transaction this way (docs.Service.admitConditionalEdit), since it commits before
 // the request's write and a crash between the two must leave the key for the repeat to run rather
 // than answer it KEY_COMMITTED for a write nobody made. The writing check's events log opens the
@@ -940,7 +991,7 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // of the request's write and no part of that write, so its transaction must not take the step
 // that marks the request's key committed.
 func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
 // trackedTx clears the caller's mark however the transaction ends, and takes the caller's

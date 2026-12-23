@@ -248,7 +248,7 @@ func (g *readinessGate) poll(ctx context.Context, pool *store.Pool, health *stor
 // keep it off the boot goroutine so a signal can still drain the starting HTTP server at once. The
 // store it answers binds its reads at a cut by histories (openServerStore), with the budget its
 // pools open at.
-func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.HistoryGate) (*store.Store, store.Budget) {
+func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget) {
 	type openedStore struct {
 		database *store.Store
 		budget   store.Budget
@@ -257,7 +257,7 @@ func openStepDatabase(ctx context.Context, boot bootConfig, histories *store.His
 	// Per-process worker.
 	go func() {
 		for ctx.Err() == nil {
-			database, budget, err := openServerStore(ctx, boot, histories)
+			database, budget, err := openServerStore(ctx, boot, histories, route)
 			if err == nil {
 				select {
 				case opened <- openedStore{database, budget}:

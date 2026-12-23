@@ -48,7 +48,7 @@ func TestAPastTimeReadAnswersTheSameBeforeDuringAndAfterTheHistoryFill(t *testin
 	gate := store.NewHistoryGate()
 	database := storetest.OpenWith(t, asof.WithCutDecorator(gate))
 	statements := &markedStatements{}
-	rig := newAsOfRigOn(t, storetest.TracedStore(t, database, statements))
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, database, statements), testServerOptions{})
 	rig.statements = statements
 	setHistoryTriggers(t, database, "disable")
 	world := seedAsOfWorld(t, rig.handler, rig.database)

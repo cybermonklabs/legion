@@ -330,12 +330,12 @@ func init() {
 				},
 			},
 			{
-				name: "a dated attempt's envelope and resolve error are the row's",
+				name: "a dated attempt's envelope, resolve error and requester are the row's",
 				seed: withReceipt, cut: postsCut("10:30:00"),
-				read: `select concat_ws('|', coalesce(envelope_id, '-'), coalesce(resolve_error, '-')) from comment_deliveries where comment_id = $1`, args: []any{postA},
+				read: `select concat_ws('|', coalesce(envelope_id, '-'), coalesce(resolve_error, '-'), coalesce(requested_by->>'id', '-')) from comment_deliveries where comment_id = $1`, args: []any{postA},
 				variants: []historyRuleVariant{
-					{name: "as settled", vary: nothing, want: "envelope-1|-"},
-					{name: "changed with no event", vary: set(`update comment_deliveries set envelope_id = 'envelope-9', resolve_error = 'gone' where comment_id = $1`, postA), want: "envelope-9|gone"},
+					{name: "as settled", vary: nothing, want: "envelope-1|-|-"},
+					{name: "changed with no event", vary: set(`update comment_deliveries set envelope_id = 'envelope-9', resolve_error = 'gone', requested_by = '{"kind":"user","id":"bob"}' where comment_id = $1`, postA), want: "envelope-9|gone|bob"},
 				},
 			},
 			{

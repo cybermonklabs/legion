@@ -24,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -2541,7 +2542,7 @@ func (r *ciSettlementRig) limitedReconciler(t *testing.T, client *githubapp.Clie
 	t.Helper()
 	reconciler := r.reconciler(t, client, wrap)
 	reconciler.Limits = ratelimit.New(r.database.Pool, nil)
-	if err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour); err != nil {
+	if _, err := reconciler.Limits.Record(t.Context(), githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record an App-wide rate limit: %v", err)
 	}
 	return reconciler

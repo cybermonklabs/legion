@@ -107,7 +107,7 @@ func newHealthProbe(base *store.Pool) *store.HealthProbe {
 // the one listed first takes it, the bulk GraphQL lane before the targeted one.
 var budgetedPools = []store.Purpose{
 	store.SharedPurpose, docs.RoomsPurpose, docs.RoomAppendsPurpose, leasePurpose, outbox.PoolPurpose,
-	docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
+	outbox.RelayPurpose, docs.CompactionPurpose, texttreefill.PoolPurpose, events.HorizonPurpose,
 	ratelimit.BulkGraphQLPurpose, ratelimit.TargetedGraphQLPurpose,
 }
 
@@ -144,15 +144,21 @@ func connectionsPerProcess() int {
 // openServerStore opens the server's database (store.Open) under the cut decorator, so every
 // handler and every callee it hands this store's pool to (the API, the document service, the
 // session answers, the display trees) reads at a request's cut through it (asof.Decorate), with
-// histories, the history fills this process has read done; the subcommands' stores serve no
-// request and open undecorated. It applies any test-only pool options
+// histories, the history fills this process has read done, and under route beneath it, which sends
+// a relay's calls to the delivery relay's pool once the boot serves one (outbox.NewRelayRoute); a
+// nil route sends every call to the shared pool. The subcommands' stores serve no request and open
+// undecorated. It applies any test-only pool options
 // boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithBudget), whose scaled pool sizes it logs so a
 // test can read them and answers for the pools the process declares (store.Budget.Of), and
 // DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it answers the zero
 // Budget and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
 // else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate) (*store.Store, store.Budget, error) {
-	opts := []store.OpenOption{asof.WithCutDecorator(histories)}
+func openServerStore(ctx context.Context, boot bootConfig, histories *store.HistoryGate, route *store.Route) (*store.Store, store.Budget, error) {
+	var opts []store.OpenOption
+	if route != nil {
+		opts = append(opts, store.WithDecorator(route.Decorate))
+	}
+	opts = append(opts, asof.WithCutDecorator(histories))
 	var budget store.Budget
 	if boot.PoolBudget > 0 {
 		var err error
@@ -200,10 +206,11 @@ func (startup *startupState) openDatabase() {
 	// history fill: each starts them in the background as it starts its store loops
 	// (startStoreLoops), before it serves its application routes.
 	startup.histories = store.NewHistoryGate()
+	startup.relayRoute = outbox.NewRelayRoute()
 	var database *store.Store
 	var budget store.Budget
 	if boot.MigrateStep {
-		database, budget = openStepDatabase(ctx, boot, startup.histories)
+		database, budget = openStepDatabase(ctx, boot, startup.histories, startup.relayRoute)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -216,7 +223,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, budget, err = openServerStore(ctx, boot, startup.histories)
+		database, budget, err = openServerStore(ctx, boot, startup.histories, startup.relayRoute)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
