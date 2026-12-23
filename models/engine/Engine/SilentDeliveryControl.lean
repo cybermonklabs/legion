@@ -141,6 +141,53 @@ theorem deliveredSilenceReplacementRemoved (merge : OpaqueMerge.State) :
   cases moved
   exact (by assumption : False)
 
+private def elapsed (merge : OpaqueMerge.State) : State := ticked (ticked (ticked (delivered merge)))
+
+private def fenced (merge : OpaqueMerge.State) : State :=
+  let s := elapsed merge
+  let control : NativeDrain.Control := { phase := .draining .a2 .a1, epoch := 1 }
+  { s with
+    fleet := NativeDrain.reflect s.fleet 0 row .a2 1
+    native := { s.native with drain := s.native.drain.setControl 0 control } }
+
+private theorem fences (merge : OpaqueMerge.State) :
+    Step {} (elapsed merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) :=
+  .drain (elapsed merge) rfl
+    (.fence _ _ 0 row .a2 .a1 rfl (show OpaqueModeDrain.Process.running ≠ .crashed by decide)
+      rfl rfl rfl (by decide))
+    (by intro _ absent; cases absent) (Or.inr (Or.inr (by intro absent; cases absent)))
+
+private theorem fencedCurrent (merge : OpaqueMerge.State) : (fenced merge).fleet.current key :=
+  ⟨{ row with modeEpoch := 1 }, rfl, rfl, Or.inl rfl⟩
+
+/-- The old rule still ends the delivered reader after a real fence of that
+issue's old mode epoch. The same obligation and nudge remain in Dispatch. -/
+theorem oldRuleReplacesAfterFence (merge : OpaqueMerge.State) :
+    ∃ first second out,
+      Step {} (before merge) .daemon (.dutyInput (.work 4) 8) (delivered merge) ∧
+      Step {} (delivered merge) .daemon (.fleet .tick) first ∧
+      Step {} first .daemon (.fleet .tick) second ∧
+      Step {} second .daemon (.fleet .tick) (elapsed merge) ∧
+      Step {} (elapsed merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) ∧
+      Step {} (fenced merge) .daemon (.replaceSilent 4 8) out ∧
+      (NativeDuties.world out.fleet).dispatch.obligations 4 = some owed ∧
+      (NativeDuties.world out.fleet).daemon.nudged 4 = some 5 ∧
+      (NativeDuties.world out.fleet).daemon.attempts 8 = some ⟨key, .architect, .ended⟩ := by
+  have replaced : Step {} (fenced merge) .daemon (.replaceSilent 4 8) _ :=
+    .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (fencedCurrent merge) ⟨rfl, rfl⟩ rfl (waitingOnNoPerson merge)
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+  exact ⟨_, _, _, intake merge, tick _ rfl rfl rfl, tick _ rfl rfl rfl, tick _ rfl rfl rfl,
+    fences merge, replaced, rfl, rfl, rfl⟩
+
+theorem replacementRejectsFencedMode (merge : OpaqueMerge.State) (out : State) :
+    ¬ Step {} (fenced merge) .daemon (.replaceSilent 4 8) out := by
+  intro invalid
+  cases invalid
+  contradiction
+
+#print axioms oldRuleReplacesAfterFence
+#print axioms replacementRejectsFencedMode
+
 #print axioms deliveredSilenceReplacementRemoved
 
 #print axioms deliveredSilenceCanReplace
