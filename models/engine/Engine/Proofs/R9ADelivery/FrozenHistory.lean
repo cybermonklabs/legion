@@ -1,6 +1,7 @@
 import Engine.Proofs.R9BSilent.TypedWindow
 import Engine.Proofs.R9ADelivery.DrainAlignment
 import Engine.Proofs.R9ADelivery.SwitchExit
+import Engine.Proofs.R9BSilent.DrainNudgeFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -130,5 +131,63 @@ theorem lateSourceHasNoFrozenSnapshotOrProposal (r : Runner Original) (boot : Bo
     exact (Option.noConfusion (noSnapshot.symm.trans present))
 
 #print axioms lateSourceHasNoFrozenSnapshotOrProposal
+
+/-- In a drain, an existing source keeps its complete debt, including
+an absent or present nudge, until the selected installation. -/
+theorem sourceDebtStaysInsideDrain (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {first last : Nat}
+    {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt} {owner target : Mode}
+    (saved : NativeDutyDrain.source (timed (r.state first)) duty.native = some debt)
+    (sameKey : debt.key = key) (later : first ≤ last)
+    (draining : ∀ k, first ≤ k → k < last → IssueDrainPhase (r.state k) key.issue owner target) :
+    NativeDutyDrain.source (timed (r.state last)) duty.native = some debt := by
+  cases duty with
+  | parent id =>
+    change ((fleet (r.state first)).engine.owed id).map _ = some debt at saved
+    cases h : (fleet (r.state first)).engine.owed id with
+    | none => rw [h] at saved; cases saved
+    | some row =>
+      change ((fleet (r.state last)).engine.owed id).map _ = some debt
+      rw [parentDutySourcePersists r first last id row h later]
+      rwa [h] at saved
+  | refusal id =>
+    change ((timed (r.state first)).refusalDuties id).map _ = some debt at saved
+    cases h : (timed (r.state first)).refusalDuties id with
+    | none => rw [h] at saved; cases saved
+    | some row =>
+      change ((timed (r.state last)).refusalDuties id).map _ = some debt
+      rw [refusalDutySourcePersists r boot first last id row h later]
+      rwa [h] at saved
+  | work id =>
+    change ((world (r.state first)).dispatch.obligations id).map _ = some debt at saved
+    cases h : (world (r.state first)).dispatch.obligations id with
+    | none => rw [h] at saved; cases saved
+    | some row =>
+      rw [h] at saved
+      have rowKey := (congrArg NativeDutyDrain.Debt.key (Option.some.inj saved)).trans sameKey
+      have through (offset : Nat) (upper : first + offset ≤ last) :
+          (world (r.state (first + offset))).dispatch.obligations id = some row ∧
+          (world (r.state (first + offset))).daemon.nudged id = (world (r.state first)).daemon.nudged id := by
+        induction offset with
+        | zero => exact ⟨h, rfl⟩
+        | succ offset ih =>
+          obtain ⟨before, clock⟩ := ih (by omega)
+          have phase := draining (first + offset) (by omega) (by omega)
+          have phaseAtRow : IssueDrainPhase (r.state (first + offset)) row.key.issue owner target :=
+            (congrArg EscalationKey.issue rowKey).symm ▸ phase
+          exact ⟨R9A.workDeadlineStable r (first + offset) id row before,
+            (R9BSilent.frozenWorkNudgeStays r (first + offset) id row owner target limits
+              ((r.configurationIsImmutable (first + offset)).trans configured) before phaseAtRow).trans clock⟩
+      obtain ⟨offset, eq⟩ := Nat.exists_eq_add_of_le later
+      obtain ⟨retained, nudge⟩ := through offset (by omega)
+      rw [eq]
+      change ((world (r.state (first + offset))).dispatch.obligations id).map _ = some debt
+      rw [retained]
+      change some (⟨row.key, row.since, row.deadline, (world (r.state (first + offset))).daemon.nudged id⟩ :
+        NativeDutyDrain.Debt) = some debt
+      rw [nudge]
+      exact saved
+
+#print axioms sourceDebtStaysInsideDrain
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

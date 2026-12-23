@@ -139,7 +139,7 @@ theorem fenceWritesTypedCut (r : Runner Original) {fence issue old : Nat}
       (before.native.drain.ledger before.fleet issue).epoch (some none) = _
     rw [phase, modeEpoch]
     have beforeConfig : before.native.limits = some limits := configured
-    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig] <;> rfl
   · have step := r.nativeStepAt fence _ taken (by intro _ h; cases h)
     have uniform : r.policy fence = Original := by simp [Runner.policy]
     rw [uniform] at step
@@ -148,7 +148,7 @@ theorem fenceWritesTypedCut (r : Runner Original) {fence issue old : Nat}
     change Original.afterDutyDrain before issue before.mode.phase before.mode.epoch (some none) = _
     rw [← agree.1, ← agree.2.1, phase, modeEpoch]
     have beforeConfig : before.native.limits = some limits := configured
-    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig]
+    simp [RuleRunner.Rules.afterDutyDrain, beforeConfig] <;> rfl
 
 #print axioms fenceWritesTypedCut
 
@@ -211,9 +211,9 @@ private theorem conclusionWritesExactDuties (r : Runner Original) {whereAt issue
     simp [RuleRunner.Rules.afterAttachedDutyDrain, RuleRunner.Rules.afterDutyDrain,
       ← agree.1, ← agree.2.1, phase, stamp, configured]
 
-private theorem nativeInstallKeepsSource {d d' : NativeDrain.State} {f g : TimedFleet.State} {p e}
+private theorem nativeControlKeepsSource {d d' : NativeDrain.State} {f g : TimedFleet.State} {p e}
     (step : NativeDrain.Step d f p e d' g)
-    (install : match e with | .finishSwitch .. | .abortSwitch .. => True | _ => False)
+    (control : match e with | .fence .. | .finishSwitch .. | .abortSwitch .. => True | _ => False)
     (duty : NativeDuties.Duty) : NativeDutyDrain.source g duty = NativeDutyDrain.source f duty := by
   cases step <;> try contradiction
   all_goals cases duty <;> rfl
@@ -233,12 +233,40 @@ theorem conclusionKeepsDutySource {rules : Rules} (r : Runner rules) {m issue ge
       NativeDutyDrain.source (timed (r.state m)) duty := by
   have label := cutover.2.1
   cases abort <;> rcases label with taken | ⟨_, taken⟩
-  · exact nativeInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
+  · exact nativeControlKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
   · exact attachedInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)) duty
-  · exact nativeInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
+  · exact nativeControlKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
   · exact attachedInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)) duty
 
 #print axioms conclusionKeepsDutySource
+
+/-- Closing the old generation's gate cannot itself author a new
+duty source. -/
+theorem fenceKeepsDutySource {rules : Rules} (r : Runner rules) {m issue epoch : Nat}
+    {owner target : OpaqueModeDrain.Mode}
+    (fence : IssueFenceAt r issue epoch m owner target) (duty : NativeDuties.Duty) :
+    NativeDutyDrain.source (timed (r.state (m + 1))) duty =
+      NativeDutyDrain.source (timed (r.state m)) duty := by
+  rcases fence.2.2 with taken | ⟨_, taken⟩
+  · exact nativeControlKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)).drainEffect trivial duty
+  · exact attachedInstallKeepsSource (r.nativeStepAt m _ taken (by intro _ h; cases h)) duty
+
+#print axioms fenceKeepsDutySource
+
+/-- Birth and either switch-control edge cannot share a cut. -/
+theorem dutyBirthIsNotControlEdge {rules : Rules} (r : Runner rules) {m : Nat} {duty : NativeDuties.Duty}
+    {debt : NativeDutyDrain.Debt}
+    (missing : NativeDutyDrain.source (timed (r.state m)) duty = none)
+    (born : NativeDutyDrain.source (timed (r.state (m + 1))) duty = some debt) :
+    (∀ issue epoch owner target, ¬ IssueFenceAt r issue epoch m owner target) ∧
+    (∀ issue epoch owner target abort, ¬ CutoverConclusion r m issue epoch owner target abort) := by
+  constructor
+  · intro _ _ _ _ fenced
+    exact Option.noConfusion (born.symm.trans ((fenceKeepsDutySource r fenced duty).trans missing))
+  · intro _ _ _ _ _ installed
+    exact Option.noConfusion (born.symm.trans ((conclusionKeepsDutySource r installed duty).trans missing))
+
+#print axioms dutyBirthIsNotControlEdge
 
 private theorem checkedNativeDutyDrain {s t : RuleRunner.State} {p i e}
     (step : RuleRunner.Step Original s p (.drain e) t) (boundAt : e.cutoverIssue = some i) :

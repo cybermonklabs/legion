@@ -3,6 +3,7 @@ import Engine.Proofs.R9.CutoverAttachedFrame
 import Engine.Proofs.R9ADelivery.SwitchExit
 import Engine.Proofs.R9ADelivery.CoveredTypedDuty
 import Engine.Proofs.R9ADelivery.FrozenHistory
+import Engine.Proofs.R9ADelivery.LateSource
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -311,5 +312,80 @@ theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary
     resolution source sameLegacyEra legacy
 
 #print axioms historicalCarryFromLastNativeHandoff
+
+/-- A fresh source born after the last native fence belongs to the
+legacy installation of that drain, even across a later A1-only abort. -/
+theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Boundary) (boot : Boots r)
+    {limits : Limits} (configured : (r.state 0).native.limits = some limits)
+    {n birth : Nat} {key : EscalationKey} {id : SessionId} {duty : DutyId} {debt : NativeDutyDrain.Debt}
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (legacyMode : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1)
+    (opened : DutyOpen (r.state n) key duty) (writer : r.owner birth = .dispatch)
+    (sameKey : debt.key = key)
+    (missing : NativeDutyDrain.source (timed (r.state birth)) duty.native = none)
+    (born : NativeDutyDrain.source (timed (r.state (birth + 1))) duty.native = some debt)
+    (bracket : ∀ fence settled old, fence < settled → settled < n →
+      IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
+      (∀ k, settled < k → k ≤ n →
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) →
+      fence ≤ birth ∧ birth ≤ settled)
+    (typedMissing : ∀ k old, (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none →
+      (r.state k).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none →
+      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
+    LegacyDutySource r n key duty := by
+  obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, installed, sameLegacyEra⟩ :=
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current legacyMode
+  have ⟨lower, upper⟩ := bracket fence settled old ordered earlier fenced cutover
+    (fun k lo hi => (sameLegacyEra k lo hi).2.2)
+  have notControl := dutyBirthIsNotControlEdge r missing born
+  have fromFence : fence < birth := by
+    rcases Nat.eq_or_lt_of_le lower with eq | lt
+    · subst birth
+      exact (notControl.1 _ _ _ _ fenced).elim
+    · exact lt
+  have byInstall : birth < settled := by
+    rcases Nat.eq_or_lt_of_le upper with eq | lt
+    · subst birth
+      exact (notControl.2 _ _ _ _ _ cutover).elim
+    · exact lt
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  have noSnapshot := lateSourceHasNoFrozenSnapshotOrProposal r boot configured (last := settled) fenced fromFence duty missing
+    (fun j lo hi => (draining j lo (Nat.le_of_lt hi)).2)
+  have noLegacyCut (k : Nat) (lo : fence < k) (hi : k ≤ settled) :
+      (r.state k).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none :=
+    a2DrainHasNoLegacyWorkerCut r boot configured fenced lo
+      (fun j h1 h2 => (draining j h1 (Nat.le_trans h2 hi)).2)
+      (fun j h1 h2 => by
+        obtain ⟨⟨row, found, _, stamp⟩, phase⟩ := draining j h1 (Nat.le_trans h2 hi)
+        obtain ⟨visible, seen, aligned⟩ := drainingUsesIssueEpoch r boot limits configured j key.issue .a2 .a1 phase
+        have same := Option.some.inj (seen.symm.trans found)
+        subst visible
+        exact aligned.symm.trans stamp) duty.native
+  have history (k : Nat) (lo : fence < k) (hi : k ≤ settled) :
+      (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.proposals (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
+      (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none := by
+    obtain ⟨snapshotMissing, noProposal⟩ := noSnapshot k lo hi
+    have empty := typedMissing k old snapshotMissing (noLegacyCut k lo hi)
+    exact ⟨snapshotMissing, noProposal, empty⟩
+  have preserved := sourceDebtStaysInsideDrain r boot configured (duty := duty) born sameKey (Nat.succ_le_of_lt byInstall)
+    (fun j lo hi => (draining j (by omega) (by omega)).2)
+  have legacy := (runningArchitectHasLegacyDecider r b boot configured n key id running current legacyMode).1
+  refine legacyLateSourceOfExactHistory r boot (cfg settled) fromFence byInstall earlier fenced before writer sameKey
+    missing born ?_ preserved cutover rfl installed ?_ (noLegacyCut settled ordered (Nat.le_refl _))
+    sameLegacyEra opened legacy
+  · intro k lo hi
+    obtain ⟨run, phase⟩ := draining k lo hi
+    obtain ⟨row, found, aligned⟩ := drainingUsesIssueEpoch r boot limits configured k key.issue .a2 .a1 phase
+    obtain ⟨⟨actual, seen, _, stamp⟩, _⟩ := run
+    have exactRow := Option.some.inj (seen.symm.trans found)
+    subst actual
+    obtain ⟨snapshotMissing, noProposal, noFinal, _⟩ := history k lo hi
+    exact ⟨run, phase, aligned.symm.trans stamp, snapshotMissing, noProposal, noFinal⟩
+  · exact (history settled ordered (Nat.le_refl _)).2.2.2
+
+#print axioms historicalLateSourceFromLastNativeHandoff
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
