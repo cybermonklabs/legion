@@ -32,7 +32,7 @@ import {
   uploadIssueFile,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
-import { goFile } from "./github-snippet-sources";
+import { goFile, linesOf } from "./github-snippet-sources";
 import {
   MARK_PRESSED_SINCE_SCRIPT,
   type MovesSeen,
@@ -322,8 +322,7 @@ export async function instrument(page: Page): Promise<void> {
       const allWordsOf = (element: Element) => (element.textContent ?? "").replace(/\s+/g, " ");
       const timingOf = (element: Element) =>
         element.getAttributeNode("elementtiming")?.value ?? null;
-      const wordsOf = (element: Element) =>
-        (element.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+      const wordsOf = (element: Element) => allWordsOf(element).trim();
       const state: CompletionState = {
         aimedMark: (marks, from, row) =>
           marks
@@ -671,7 +670,7 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
             connected: now.isConnected,
             element,
             first,
-            now: (now.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 200),
+            now: (now.textContent ?? "").replace(/\s+/g, " ").trim(),
           };
         }),
       };
@@ -1013,14 +1012,31 @@ export function expectCounted(judged: Judgement, kind: string, what: string): nu
   return Math.max(...ends);
 }
 
-/** Holds every shown element of `kind` to all its words at its first paint: each held, when it
- *  last went into the page, the words it holds at the mark, so its one entry shows all of them. */
-export function expectWholeHolders(judged: Judgement, kind: string, what: string): void {
+/** Holds every shown element of `kind` to all its words at its first paint. Each held, when it
+ *  last went into the page, the words it holds at the mark, so its one entry shows all of them;
+ *  and each that holds words holds at the mark the whole of one of `texts`, the words the row
+ *  seeded for the holders of `kind` as the page draws them. A holder that went in with part of
+ *  its words and gets the rest only after the mark holds that part at both reads, so only
+ *  `texts` refutes its first paint. */
+export function expectWholeHolders(
+  judged: Judgement,
+  kind: string,
+  texts: readonly string[],
+  what: string
+): void {
+  const shown = judged.shown.filter((element) => element.kinds.includes(kind));
   expect(
-    judged.shown
-      .filter((element) => element.kinds.includes(kind) && !element.whole)
+    shown
+      .filter((element) => !element.whole)
       .map((element) => `${element.tag} ${element.words.slice(0, 60)}`),
     `${what}: holders in view whose words changed after they went into the page`
+  ).toEqual([]);
+  const seeded = new Set(texts.map((text) => text.replace(/\s+/g, " ").trim()));
+  expect(
+    shown
+      .filter((element) => element.words !== "" && !seeded.has(element.words))
+      .map((element) => `${element.tag} ${element.words}`),
+    `${what}: holders in view whose words at the mark are not the whole of a text the row seeded`
   ).toEqual([]);
 }
 
@@ -1222,6 +1238,17 @@ export async function seedSnippet(from: number, to: number): Promise<string> {
   await createProject({ key: "SNIP", name: "Snippet source" });
   await putProjectDefaultRepository("SNIP", SNIPPET_REPO);
   return `https://github.com/${SNIPPET_REPO}/blob/${SNIPPET_COMMIT}/${SNIPPET_PATH}#L${from}-L${to}`;
+}
+
+/** The words a snippet of `seedSnippet(from, to)`'s link draws in its holders: its header's
+ *  repository and path, its lines and its commit, and the lines themselves. */
+export function snippetWords(from: number, to: number): string[] {
+  return [
+    `${SNIPPET_REPO}/${SNIPPET_PATH}`,
+    from === to ? `Line ${from}` : `Lines ${from} to ${to}`,
+    SNIPPET_COMMIT.slice(0, 7),
+    linesOf(from, to).join("\n"),
+  ];
 }
 
 /** A gate on every `GET` whose path is `path`: each waits until `release`, then goes on. `seen`

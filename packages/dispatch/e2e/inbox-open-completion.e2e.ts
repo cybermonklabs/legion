@@ -70,6 +70,7 @@ import {
   seedThread,
   setPageHidden,
   shownOf,
+  snippetWords,
   tapLiveSocket,
   threadTarget,
   watchGets,
@@ -86,6 +87,7 @@ import {
   replyRowId,
   seedAgentThread,
   seedMessageThread,
+  THREAD_SESSION,
 } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
 import { sql } from "./psql";
@@ -131,20 +133,28 @@ function specWith(quotes: readonly string[]): string {
   ].join("\n");
 }
 
+/** The cells of `wideTable(rows, columns, label)`, each row's words, its header row first. */
+function tableRows(rows: number, columns: number, label = "c"): string[][] {
+  return [
+    Array.from({ length: columns }, (_, column) => `${label}${column + 1}`),
+    ...Array.from({ length: rows }, (_, row) =>
+      Array.from({ length: columns }, (_, column) => `r${row + 1}c${column + 1}`)
+    ),
+  ];
+}
+
 /** A GFM table of `rows` rows of `columns` short cells: many nodes in few lines, so a body that
  *  holds it is drawn in slices and still stands in view. */
 function wideTable(rows: number, columns: number, label = "c"): string {
-  const line = (cells: string[]) => `| ${cells.join(" | ")} |`;
-  return [
-    line(Array.from({ length: columns }, (_, column) => `${label}${column + 1}`)),
-    line(Array.from({ length: columns }, () => "---")),
-    ...Array.from({ length: rows }, (_, row) =>
-      line(Array.from({ length: columns }, (_, column) => `r${row + 1}c${column + 1}`))
-    ),
-  ].join("\n");
+  const [header, ...body] = tableRows(rows, columns, label);
+  const line = (cells: readonly string[]) => `| ${cells.join(" | ")} |`;
+  return [line(header), line(header.map(() => "---")), ...body.map(line)].join("\n");
 }
 
-const MERMAID = ["```mermaid", "graph TD", "  Start[Start] --> Finish[Finish]", "```"].join("\n");
+/** The lines of a Mermaid diagram's source, which its code block holds before it draws. */
+const MERMAID_SOURCE = ["graph TD", "  Start[Start] --> Finish[Finish]"];
+
+const MERMAID = ["```mermaid", ...MERMAID_SOURCE, "```"].join("\n");
 
 /** A reply over the parse worker's threshold that formats into one short paragraph: the footer an
  *  agent appends is a comment, which draws nothing. */
@@ -280,10 +290,13 @@ test("a long body drawn in slices ends at the latest valid entry of its holders 
   page,
 }) => {
   const issue = await seedIssue();
-  const items = Array.from({ length: 400 }, (_, index) => `- Item ${index + 1} of the long body.`);
-  const long = await seedThread(issue, `The long body opens here.\n\n${items.join("\n")}`, [
-    { body: "A short reply under the long body." },
-  ]);
+  const opening = "The long body opens here.";
+  const items = Array.from({ length: 400 }, (_, index) => `Item ${index + 1} of the long body.`);
+  const long = await seedThread(
+    issue,
+    `${opening}\n\n${items.map((item) => `- ${item}`).join("\n")}`,
+    [{ body: "A short reply under the long body." }]
+  );
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   // The reply stays unread, so the open places it in view while the body's slices still attach:
   // what the placement or a later slice brings into view must be painted after it is in view.
@@ -308,7 +321,7 @@ test("a long body drawn in slices ends at the latest valid entry of its holders 
   ).toBe(false);
   expect(opened.insertedAfterMark, "holders of the long body put in after its mark").toBe(0);
   expectCounted(judged, "root", "the long body");
-  expectWholeHolders(judged, "root", "the long body");
+  expectWholeHolders(judged, "root", [opening, ...items], "the long body");
   expectTagsWrittenAtBuild(opened, "the long body");
 });
 
@@ -335,7 +348,7 @@ test("a slice that attaches inside the view after the in-view holders first pain
   );
   const judged = expectElementEnd(opened, "the table in view");
   expectLastSliceCounted(judged);
-  expectWholeHolders(judged, "root", "the table in view");
+  expectWholeHolders(judged, "root", tableRows(12, 240).flat(), "the table in view");
   expect(opened.insertedAfterMark, "holders of the table put in after its mark").toBe(0);
 });
 
@@ -370,9 +383,10 @@ test("a document thread whose placement moves its host before a body completes e
   const quotes = ["the first anchor stands here", "the second anchor stands here"];
   const issue = await seedIssue(specWith(quotes));
   const picture = await seedPicture(issue, "placed.png", 240, 160);
+  const words = ["Words before the picture.", "Words after the picture."];
   const placed = await seedThread(
     issue,
-    `Words before the picture.\n\n${picture.markdown}\n\nWords after the picture.`,
+    `${words[0]}\n\n${picture.markdown}\n\n${words[1]}`,
     [{ body: "The session's reply to the anchored thread." }],
     quotes[0]
   );
@@ -393,9 +407,7 @@ test("a document thread whose placement moves its host before a body completes e
   await leaveRow(page, target.row);
   const from = await aim(page, target);
   await selectRow(page, target.row);
-  await expect(pane.locator(`[data-inbox-pane-early] ${target.scope}`)).toContainText(
-    "Words before the picture."
-  );
+  await expect(pane.locator(`[data-inbox-pane-early] ${target.scope}`)).toContainText(words[0]);
   await paintedAfterInsertion(page, `${turnOf(placed.root)} p`);
   documentRead.release();
   const host = `[data-dispatch-thread-anchor] ${target.scope}`;
@@ -418,7 +430,7 @@ test("a document thread whose placement moves its host before a body completes e
   expect(endOf(judged.rule), "the end against the host's move").toBeGreaterThan(moved);
   expectCounted(judged, "root", "the placed thread");
   expectCounted(judged, "picture", "the placed thread");
-  expectWholeHolders(judged, "root", "the placed thread");
+  expectWholeHolders(judged, "root", words, "the placed thread");
 });
 
 // SLOW(>=2s): a document of two open decisions, one with a picture in its thread, opened A, B, A.
@@ -641,13 +653,15 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
   const link = await seedSnippet(10, 12);
   const picture = await seedPicture(issue, "drawn.png", 320, 200);
   const b = await seedThread(issue, "Thread B's root.", [{ body: "Thread B's reply." }], quotes[1]);
+  const code = 'func main() { fmt.Println("coloured") }';
   const parts = [
     picture.markdown,
     MERMAID,
     link,
-    ["```go", 'func main() { fmt.Println("coloured") }', "```"].join("\n"),
+    ["```go", code, "```"].join("\n"),
     `Words before dispatch://${issue}/comment/${b.root} and words after.`,
   ];
+  const opening = "Thread A's unread reply draws the same parts.";
   // An open places A's first unread reply at the column's top, so the root's parts stand above
   // the view and the reply's inside it.
   const a = await seedThread(
@@ -658,7 +672,7 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
       filler(14, "Thread A"),
       ...parts.slice(2),
     ].join("\n\n"),
-    [{ body: ["Thread A's unread reply draws the same parts.", ...parts].join("\n\n") }],
+    [{ body: [opening, ...parts].join("\n\n") }],
     quotes[0]
   );
   await awaitListed([a.root, b.root]);
@@ -679,7 +693,23 @@ test("a reselected body that holds a loaded picture, a drawn diagram, an expande
   const frames = await stopTurnFrames(page);
   const judged = expectElementEnd(reopened, "the reopen of A");
   expectCounted(judged, "reply", "the reopen of A");
-  expectWholeHolders(judged, "reply", "the reopen of A");
+  // The reply as the page draws it: a byline that names the session, the diagram's source and
+  // the disclosure that holds it once drawn, the snippet's header and lines, and the reference
+  // by the cited comment's name.
+  expectWholeHolders(
+    judged,
+    "reply",
+    [
+      THREAD_SESSION.title,
+      opening,
+      MERMAID_SOURCE.join("\n"),
+      "Mermaid source",
+      ...snippetWords(10, 12),
+      code,
+      `Words before ${issue} · comment by alice and words after.`,
+    ],
+    "the reopen of A"
+  );
   const press = judged.press ?? Number.NaN;
   const completion = reopened.mark?.decision?.moment ?? Number.NaN;
   expectNoFrameLost(frames, root, press, completion, "the reopen of A, its root");
@@ -694,9 +724,10 @@ test("a reselected body with a picture below the fold that never loaded still sw
   const quotes = ["the first anchor stands here", "the second anchor stands here"];
   const issue = await seedIssue(specWith(quotes));
   const picture = await seedPicture(issue, "never.png", 240, 160);
+  const opening = filler(30, "Thread A");
   const a = await seedThread(
     issue,
-    [filler(30, "Thread A"), picture.markdown].join("\n\n"),
+    [opening, picture.markdown].join("\n\n"),
     [{ body: "Thread A's reply." }],
     quotes[0]
   );
@@ -718,7 +749,7 @@ test("a reselected body with a picture below the fold that never loaded still sw
       "the reopen swapped in holders of a newer selection"
     ).toBeGreaterThan(generationOf(first.mark?.decision));
     expectCounted(judged, "root", "the reopen of A");
-    expectWholeHolders(judged, "root", "the reopen of A");
+    expectWholeHolders(judged, "root", opening.split("\n\n"), "the reopen of A");
     await expect
       .poll(() =>
         inboxPane(page)
@@ -774,9 +805,10 @@ test("an open whose first unread reply is below the fold ends on entries painted
   page,
 }) => {
   const issue = await seedIssue();
+  const newest = "The first unread reply, which the open places in view.";
   const thread = await seedThread(issue, "The root of a long thread.", [
     ...Array.from({ length: 10 }, (_, index) => ({ body: filler(5, `Read reply ${index + 1}`) })),
-    { body: "The first unread reply, which the open places in view." },
+    { body: newest },
   ]);
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await sql(
@@ -796,7 +828,12 @@ test("an open whose first unread reply is below the fold ends on entries painted
     "cannot decide: the open did not scroll to its first unread reply"
   ).toBeGreaterThan(0);
   expectCounted(judged, "unread", "the open at its first unread reply");
-  expectWholeHolders(judged, "unread", "the open at its first unread reply");
+  expectWholeHolders(
+    judged,
+    "unread",
+    [THREAD_SESSION.title, newest],
+    "the open at its first unread reply"
+  );
   expectNoneOutOfView(opened, "the open at its first unread reply");
 });
 
@@ -2078,7 +2115,12 @@ test("a paragraph that mixes words and a Dispatch reference with a cached name, 
     )
   );
   expectEndedOn(judged, "paragraph", "the last slice's paragraph");
-  expectWholeHolders(judged, "root", "the last slice's paragraph");
+  expectWholeHolders(
+    judged,
+    "root",
+    [...tableRows(3, 400).flat(), `Words before ${issue} · comment by alice and words after.`],
+    "the last slice's paragraph"
+  );
   expectNameAtFirstPaint(opened, "the last slice's paragraph");
 });
 
@@ -2155,7 +2197,7 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
     "the code block wraps its long line once the thread is placed in its document"
   ).toBe(false);
   expectCounted(judged, "code", "the open of A");
-  expectWholeHolders(judged, "code", "the open of A");
+  expectWholeHolders(judged, "code", [longLine], "the open of A");
 });
 
 // SLOW(>=2s): a thread with no document whose reply, by a session the registry names late, holds a long code line scrolled sideways while the open waits.
@@ -3150,11 +3192,8 @@ test("an issue message conversation's open ends at the latest valid entry of its
   page,
 }) => {
   const issue = await seedIssue();
-  const root = await seedMessageThread(
-    issue,
-    "A message alice wrote on the issue.",
-    "The session's reply to the message."
-  );
+  const message = "A message alice wrote on the issue.";
+  const root = await seedMessageThread(issue, message, "The session's reply to the message.");
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
   await awaitListed([root, other.root]);
   await readyPage(page);
@@ -3166,7 +3205,7 @@ test("an issue message conversation's open ends at the latest valid entry of its
   ).toBe(DISPATCH_TIMING_GET_ROUTES.issueMessage);
   const judged = expectElementEnd(opened, "the issue message conversation");
   expectCounted(judged, "root", "the issue message conversation");
-  expectWholeHolders(judged, "root", "the issue message conversation");
+  expectWholeHolders(judged, "root", [message], "the issue message conversation");
   expectTagsWrittenAtBuild(opened, "the issue message conversation");
 });
 
@@ -3175,8 +3214,9 @@ test("an Agent conversation's open ends at the latest valid entry of its turns i
   page,
 }) => {
   const issue = await seedIssue();
+  const question = "A question alice sent the session.";
   const root = await seedAgentThread({
-    body: "A question alice sent the session.",
+    body: question,
     replies: ["The session's answer to alice."],
   });
   const other = await seedThread(issue, "Another thread.", [{ body: "Its reply." }]);
@@ -3191,7 +3231,7 @@ test("an Agent conversation's open ends at the latest valid entry of its turns i
   ).toBe(DISPATCH_TIMING_GET_ROUTES.live);
   const judged = expectElementEnd(opened, "the Agent conversation");
   expectCounted(judged, "root", "the Agent conversation");
-  expectWholeHolders(judged, "root", "the Agent conversation");
+  expectWholeHolders(judged, "root", [question], "the Agent conversation");
   expectTagsWrittenAtBuild(opened, "the Agent conversation");
 });
 
