@@ -137,8 +137,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
   resume point is kept in `replay-<session id>.json` with the ledger below.
-  `packages/envoy/docs/architecture.md`, "Runtime shape" (its "Session consumers" item), states
-  the listener's side.
+  `sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side.
 - Nothing is fetched back: a message published while the session was not running, restarting or
   disconnected (NATS restarting, the connection dropped) waits in that consumer and is delivered
   when the session returns, the same way as any other, with a line saying when it was published
