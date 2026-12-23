@@ -251,6 +251,9 @@ interface InboxLine {
   /** The line is out of a Stop's reach (`lineUnreached`), so the bridge's cancel withdraws nothing
    *  of it. */
   unreached: boolean
+  /** The line's connection ended unanswered, and the bridge still holds it queued, so a Stop's
+   *  cancel that reaches it removes it and names it in the bridge's stopped answer. */
+  queued?: boolean
 }
 
 type ModAnswer<N extends ModCallName> = (args: ModCallArguments[N]) => Promise<ModCallResults[N]>
@@ -607,6 +610,7 @@ export class ClaudeOrderDriver implements HostDriver {
    *  (`#moveClock`). */
   #now = 1_760_000_000_000
   #stopping: Promise<void> | undefined
+  #stopsPressed = 0
   #stopFailure: unknown
   /** A directory takes the turn file's path, so no save renames a file over it
    *  (`stopSaveFails`). */
@@ -927,6 +931,8 @@ export class ClaudeOrderDriver implements HostDriver {
   /** The person's Stop of the running turn, answered on the agent stream once it settles. */
   stop(): Promise<void> {
     const process = this.#live
+    // By a second Stop a line the first one's cancel could not reach has come to the bridge.
+    if (this.#stopsPressed++ > 0) for (const line of process.lines) line.unreached = false
     const answering = this.#inPane ? this.#bridgeStop(process) : this.#tmuxStop(process)
     const stopping = answering
       .then(
@@ -971,7 +977,13 @@ export class ClaudeOrderDriver implements HostDriver {
     const marked = process.channel.markWaitingPersonMessages()
     const byBridge: string[] = []
     for (const line of process.lines) {
-      if (line.call.answered || line.unreached) continue
+      if (line.unreached) continue
+      if (line.queued === true) {
+        line.queued = false
+        byBridge.push(line.messageId)
+        continue
+      }
+      if (line.call.answered) continue
       line.call.answer({ outcome: "withdrawn", reason: BRIDGE_WITHDREW })
       byBridge.push(line.messageId)
     }
@@ -1037,6 +1049,7 @@ export class ClaudeOrderDriver implements HostDriver {
       line.call.fail(
         new InboxUnansweredError(line.messageId, new Error("the inbox connection ended")),
       )
+      line.queued = true
     } else {
       const prompt = process.mod.prompts.find((held) => !held.call.answered)
       if (prompt === undefined) throw new Error("The mod holds no prompt to answer late")
