@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math/big"
+	"net/http"
 	"os"
 	"slices"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,10 +28,25 @@ import (
 
 func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	t.Parallel()
+	replayFlowMembership(t, false)
+}
+
+func TestFlowCountsMatchReferenceQuery(t *testing.T) {
+	t.Parallel()
+	replayFlowMembership(t, true)
+}
+
+const flowOtherRepo = "acme/tools"
+
+func replayFlowMembership(t *testing.T, reference bool) {
+	t.Helper()
 	url := workflowNATS(t)
 	clock := newWaveClock()
 	fixture := loadFlowEnvelopes(t)
 	p := newFlowLive(t, url, "FP", "", clock)
+	p.limits, p.reference = true, reference
+	p.seedOtherRepository()
+	p.setFlowHolds(false)
 	initial := make([]int64, 0, 6)
 	for _, number := range []int{1, 2, 3, 4, 5, 6} {
 		p.move(number, "todo", 2)
@@ -42,6 +60,7 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 	}
 	p.wantInFlight("completed setup runs")
 	p.wantDelivered("completed setup runs", initial...)
+	p.setFlowHolds(true)
 	clock.advance(time.Minute)
 	for _, number := range []int{11, 12, 13, 14} {
 		p.move(number, "todo", 2)
@@ -138,7 +157,9 @@ func TestFlowMembershipThroughRunPaths(t *testing.T) {
 
 type flowLive struct {
 	liveProof
-	clock supervise.Clock
+	clock     supervise.Clock
+	limits    bool
+	reference bool
 }
 
 type flowEnvelope struct {
@@ -200,6 +221,7 @@ func newFlowLive(t *testing.T, natsURL, project, dsn string, clock *waveClock) *
 	cfg := workflowConfig(t, natsURL)
 	cfg.Project = project
 	cfg.Projects = map[string]config.Project{project: {}}
+	cfg.Projects[project] = config.Project{FlowTargetHours: map[string]*big.Rat{liveRepo: big.NewRat(171, 2)}}
 	if dsn != "" {
 		cfg.PostgresDSN = dsn
 	}
@@ -300,29 +322,83 @@ func (r *flowLive) runID(key string) int64 {
 
 func (r *flowLive) wantDelivered(step string, want ...int64) {
 	r.t.Helper()
+	flow := r.state().Admission.Flow
+	if flow == nil {
+		r.t.Fatalf("%s: state gave no flow reading", step)
+	}
 	now := r.clock.Now()
-	r.wantRuns(step, "delivered", want, `select id from flow_runs where project=$1 and delivery_repo=$2
-		and delivered_at > $3 and delivered_at <= $4 order by id`, r.cfg.Project, liveRepo, now.Add(-24*time.Hour), now)
+	_, delivered := flowLiveSets(flow, liveRepo, now)
+	r.wantRuns(step, "delivered", want, delivered)
+	if !r.limits {
+		return
+	}
+	wantLimit := max(1, len(want)*171/48)
+	seenA, seenB := false, false
+	for _, reading := range flow.Repositories {
+		switch reading.Repo {
+		case liveRepo:
+			seenA = true
+			if reading.Limit == nil || *reading.Limit != wantLimit {
+				r.t.Fatalf("%s: flow limit for %s got %+v, want %d after verifying membership", step, liveRepo, reading, wantLimit)
+			}
+		case flowOtherRepo:
+			seenB = true
+			if reading.Limit != nil || reading.TargetHours != nil {
+				r.t.Fatalf("%s: flow limit for %s got %+v, want off", step, flowOtherRepo, reading)
+			}
+		}
+	}
+	if !seenA || !seenB {
+		r.t.Fatalf("%s: got repositories %+v, want readings for %s and %s", step, flow.Repositories, liveRepo, flowOtherRepo)
+	}
+	if r.reference {
+		r.compareFlowReference(step, flow, now, liveRepo, new("85.5"))
+		r.compareFlowReference(step, flow, now, flowOtherRepo, nil)
+	}
 }
 
 func (r *flowLive) wantInFlight(step string, want ...int64) {
 	r.t.Helper()
-	r.wantRuns(step, "in-flight", want, `select r.id from flow_runs r join issues i on i.key=r.issue and i.project=r.project
-		where r.project=$1 and i.repo=$2 and r.ended_at is null order by r.id`, r.cfg.Project, liveRepo)
+	flow := r.state().Admission.Flow
+	if flow == nil {
+		r.t.Fatalf("%s: state gave no flow reading", step)
+	}
+	inFlight, _ := flowLiveSets(flow, liveRepo, r.clock.Now())
+	r.wantRuns(step, "in flight", want, inFlight)
 }
 
-func (r *flowLive) wantRuns(step, what string, want []int64, sql string, args ...any) {
+func (r *flowLive) wantRuns(step, what string, want, got []int64) {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(r.t.Context(), sql, args...)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	got, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		r.t.Fatalf("%s: %s run identities: got %v, want %v", step, what, got, want)
+	}
+}
+
+func (r *flowLive) setFlowHolds(holds bool) {
+	r.t.Helper()
+	status, body := r.d.request(http.MethodPost, api.OperatorFlowHoldsRoute,
+		api.OperatorFlowHoldsRequest{Holds: &holds, Reason: "exercise the project's live switch"}, true)
+	if status != http.StatusOK {
+		r.t.Fatalf("change flow holds to %t: got HTTP %d %s, want 200", holds, status, body)
+	}
+	flow := r.state().Admission.Flow
+	if flow == nil || flow.Holds != holds {
+		r.t.Fatalf("after change: got %+v, want holds=%t", flow, holds)
+	}
+}
+
+func (r *flowLive) seedOtherRepository() {
+	r.t.Helper()
+	if err := store.Transact(pg.InClass(r.t.Context(), pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		const key = "FP-77"
+		return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{Key: key, Tree: key, Title: key, Project: r.cfg.Project,
+			Repo: flowOtherRepo, GitHubRepo: flowOtherRepo, DefaultBranch: "main", Phase: phase.Admitted, Generation: 1,
+			Status: "todo", DispatchStatus: "todo"})
+	}); err != nil {
+		r.t.Fatal(err)
 	}
 }
