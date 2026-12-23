@@ -1,74 +1,42 @@
 /** @stack real two readers share one document's live room: one types while the other, with the
- *  editor focused, holds a selection, and each row reads what a remote character costs that
- *  reader */
-// What another reader's typing costs a reader who holds a selection over a whole document, with
-// the editor focused. On each remote change y-prosemirror's sync plugin asks its in-view
-// test, `_isDomSelectionInView`, whether the reader's selection is in the viewport. Unpatched,
-// that test measured the range from the anchor to the focus, so with Mod+A it laid out and
-// measured the whole document for each character; patched
+ *  editor focused, holds a selection over the whole document, and the row reads which boxes each
+ *  remote character makes that reader's page measure */
+// What another reader's typing makes the page of a reader who holds a selection over a whole
+// document measure, with the editor focused. On each remote change y-prosemirror's sync plugin
+// asks its in-view test, `_isDomSelectionInView`, whether the reader's selection is in the
+// viewport. Unpatched, that test measured the range from the anchor to the focus, so with Mod+A
+// it laid out and measured the whole document for each character; patched
 // (`patches/y-prosemirror@1.3.7.patch`), it measures the focus point alone.
 //
-// Each row opens a 1804-block document with no fold in two readers' pages at once. This reader
-// puts the caret at the end of the first paragraph and, for `select-all`, presses Mod+A; the
-// other reader types 20 characters at the end of the document. Each row asserts what makes its
-// reading mean what it says: the editor focused and the selection held before and after the
-// typing. The rows are of two kinds, and each one's `OBS` line names which:
-//
-// - The timing rows, `S select-all 1804` and `S caret 1804`, each print one reading: the reader's
-//   busy time per remote character, from the main-thread task time Chromium reports (the CDP
-//   `TaskDuration` metric). They add nothing to the page, so nothing of the reading is the
-//   measurement's own. They assert no time: a reading is compared with another build's reading,
-//   which no single row holds.
-// - The audit row, for Mod+A, prints every box the in-view test read and asserts that the test
-//   ran and that no box reached beyond the focus's own node. An init script wraps
-//   `Range.prototype.getClientRects`, `Range.prototype.getBoundingClientRect` and
-//   `Element.prototype.getBoundingClientRect`, and records each call made from inside
-//   `_isDomSelectionInView`, which it finds by name in the call's stack: its kind, the length of
-//   the text it measured, and whether it reached beyond the focus's own node (`auditInViewBoxes`
-//   says which node that is). Taking a stack and a range's text for each call costs the page
-//   time, which is why a timing row takes neither.
-//
-// The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
-// `chromium-alone` alone, which a command names with its one worker. A timing row's title ends at
-// its block count, which the audit row's does not:
-//
-//   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
-//     e2e/selection-in-view-cost.e2e.ts -g 'S select-all 1804$'
+// The row opens a 1804-block document with no fold in two readers' pages at once. This reader
+// puts the caret at the end of the first paragraph and presses Mod+A; the other reader types 20
+// characters at the end of the document. It holds the editor focused and the selection held
+// before and after the typing, prints every box the in-view test read, and asserts that the test
+// ran and that no box reached beyond the focus's own node. An init script wraps
+// `Range.prototype.getClientRects`, `Range.prototype.getBoundingClientRect` and
+// `Element.prototype.getBoundingClientRect`, and records each call made from inside
+// `_isDomSelectionInView`, which it finds by name in the call's stack: its kind, the length of
+// the text it measured, and whether it reached beyond the focus's own node (`auditInViewBoxes`
+// says which node that is). It counts boxes, not time, so it runs in the full lane's parallel
+// projects as any other row does.
 import { createIssue, createProject } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
 import { documentEditor, openSpec, placeCaret } from "./editor";
-import { type Browser, type CDPSession, expect, type Page, test } from "./test";
+import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** How long a window `quiet` reads the page's task time across. */
-const QUIET_WINDOW_MS = 500;
-/** The most task time, in seconds, a quiet window may hold: a tenth of the window. */
-const QUIET_TASK_S = 0.05;
-
-/** The caret each row starts from: collapsed at the end of the first paragraph, holding no text. */
-const CARET_IN_INTRO = {
-  collapsed: true,
-  focusParagraph: expect.stringContaining(FIRST),
-  text: "",
-};
-/** What the reader's selection holds in each row, before the other reader types and after: the
- *  caret, or what Mod+A leaves, every block from the first to the last. */
+/** What Mod+A holds, every block from the first to the last, before the other reader types and
+ *  after. */
 const HELD = {
-  caret: { after: CARET_IN_INTRO, before: CARET_IN_INTRO },
-  "select-all": {
-    after: {
-      collapsed: false,
-      text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}${TYPED}`)),
-    },
-    before: {
-      collapsed: false,
-      text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}`)),
-    },
+  after: {
+    collapsed: false,
+    text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}${TYPED}`)),
+  },
+  before: {
+    collapsed: false,
+    text: expect.stringMatching(new RegExp(`${FIRST}[\\s\\S]*${LAST}`)),
   },
 };
-
-/** The selection a row's reader holds: the caret, or Mod+A's. */
-type Mode = keyof typeof HELD;
 
 /** One box the in-view test read in the audit row: the call that read it, whether what it
  *  measured reaches beyond the focus's own node, and the length of the text it measured. */
@@ -196,30 +164,6 @@ function auditReading(boxes: BoxRead[]) {
   };
 }
 
-/** The page's main-thread task time so far, in seconds, as Chromium reports it. */
-async function taskSeconds(cdp: CDPSession): Promise<number> {
-  const { metrics } = await cdp.send("Performance.getMetrics");
-  return metrics.find((metric) => metric.name === "TaskDuration")?.value ?? 0;
-}
-
-/** Waits until the page's main thread is quiet: under `QUIET_TASK_S` of task time across one
- *  `QUIET_WINDOW_MS` window, so a reading starts and ends with none of the page's work in
- *  flight. Each attempt spends its own window, so the next one starts at once. */
-async function quiet(page: Page, cdp: CDPSession): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        const start = await taskSeconds(cdp);
-        // The window is the measure itself: the task time the page spends across it is what says
-        // that the page's own work, its build or the last remote character, has finished.
-        await page.waitForTimeout(QUIET_WINDOW_MS);
-        return (await taskSeconds(cdp)) - start;
-      },
-      { intervals: [0], timeout: 60_000 }
-    )
-    .toBeLessThan(QUIET_TASK_S);
-}
-
 /** The page's selection, or null when it holds none: whether it is collapsed, its text, and the
  *  text of the paragraph its focus is in. */
 function selectionOf(page: Page) {
@@ -237,12 +181,11 @@ function selectionOf(page: Page) {
 }
 
 /** Opens the document in `page`, alice's, and in a page of bob's with his caret at its end, has
- *  `page` hold `mode`'s selection with its editor focused, and runs `run` with bob's page. Then
- *  it holds that the editor kept its focus and its selection. */
+ *  `page` hold Mod+A's selection with its editor focused, and runs `run` with bob's page. Then it
+ *  holds that the editor kept its focus and its selection. */
 async function withHeldSelection(
   browser: Browser,
   page: Page,
-  mode: Mode,
   run: (other: Page) => Promise<void>
 ): Promise<void> {
   await createProject({ key: "CORE", name: "CORE" });
@@ -259,14 +202,14 @@ async function withHeldSelection(
     await placeCaret(other, "after", LAST);
 
     await placeCaret(page, "after", FIRST);
-    if (mode === "select-all") await page.keyboard.press("ControlOrMeta+a");
-    await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].before);
+    await page.keyboard.press("ControlOrMeta+a");
+    await expect.poll(() => selectionOf(page)).toMatchObject(HELD.before);
     await expect(editor).toBeFocused();
 
     await run(other);
 
     await expect(editor).toBeFocused();
-    await expect.poll(() => selectionOf(page)).toMatchObject(HELD[mode].after);
+    await expect.poll(() => selectionOf(page)).toMatchObject(HELD.after);
   } finally {
     await bob.close();
   }
@@ -276,30 +219,6 @@ async function withHeldSelection(
 async function typeAtTheEnd(other: Page, page: Page): Promise<void> {
   await other.keyboard.type(TYPED, { delay: 100 });
   await expect(documentEditor(page)).toContainText(`${LAST}${TYPED}`, { timeout: 60_000 });
-}
-
-for (const mode of ["select-all", "caret"] as const) {
-  // SLOW(>=2s): two readers open a 1804-block document, and one types 20 characters a tenth of a
-  // second apart while the other's page applies each one, then waits for its page to go quiet.
-  test(`S ${mode} ${BLOCKS}`, async ({ browser, page }) => {
-    // Each page builds 1804 blocks, the typing takes two seconds and each remote character costs
-    // the unpatched build's reader a quarter of a second or more; four times the default is room.
-    test.setTimeout(240_000);
-    await withHeldSelection(browser, page, mode, async (other) => {
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Performance.enable");
-      await quiet(page, cdp);
-      const before = await taskSeconds(cdp);
-
-      await typeAtTheEnd(other, page);
-      await quiet(page, cdp);
-      const after = await taskSeconds(cdp);
-
-      const busyPerChar = Math.round(((after - before) * 1000) / TYPED.length);
-      const reading = { busyPerChar, run: "timing" };
-      console.log(`OBS S.${mode}.${BLOCKS}.timing ${JSON.stringify(reading)}`);
-    });
-  });
 }
 
 // SLOW(>=2s): two readers open a 1804-block document, and one types 20 characters a tenth of a
@@ -312,7 +231,7 @@ test(`in-view boxes of S select-all ${BLOCKS} stay within the focus's node`, asy
   // each box the in-view test reads; four times the default is room.
   test.setTimeout(240_000);
   await page.addInitScript(auditInViewBoxes);
-  await withHeldSelection(browser, page, "select-all", async (other) => {
+  await withHeldSelection(browser, page, async (other) => {
     // The in-view test runs on each remote change, so the record starts with the typing's.
     await page.evaluate(() => {
       (window as unknown as AuditWindow).inViewBoxes.length = 0;
