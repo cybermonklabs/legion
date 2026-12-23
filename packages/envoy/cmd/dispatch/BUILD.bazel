@@ -60,9 +60,11 @@ CHECKOUT_BUILDS = [
 # alone (not parallel). dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotOneJobLandRead",
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
+    "TestMergeGroupCIAndDispatchResultsAreIndependent",
 ]
 
 # The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
@@ -533,6 +535,7 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
+        "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
@@ -570,6 +573,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/fixtureenv",
@@ -904,7 +908,7 @@ go_test_part(
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
+        "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
     ],
     deadline = 600,
     env = {

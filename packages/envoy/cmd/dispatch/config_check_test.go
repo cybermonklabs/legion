@@ -75,8 +75,13 @@ func requireConfigCheck(t *testing.T, env map[string]string, code int, want ...s
 
 func TestConfigCheckNamesEveryUnknownAndRemovedDispatchVariableInOneRun(t *testing.T) {
 	t.Parallel()
-	env := map[string]string{"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue"}
-	want := []string{"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown"}
+	env := map[string]string{
+		"DISPATCH_FOO": "secretvalue", "DISPATCH_PORT_FILE": "secretvalue",
+		"DISPATCH_MERGE_BOT_RETRY_RECORD": "secretvalue",
+	}
+	want := []string{
+		"DISPATCH_FOO: unknown", "DISPATCH_PORT_FILE: unknown", "DISPATCH_MERGE_BOT_RETRY_RECORD: unknown",
+	}
 	for _, row := range removedSettings {
 		env[row.Name] = "secretvalue"
 		want = append(want, row.Name+": removed", row.Replacement)
@@ -150,7 +155,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_BROKER_PROXY_URL":                    {"https://user:secret@proxy.example", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_CA_FILE": "unread-on-purpose"}},
 	"DISPATCH_BROKER_CA_FILE":                      {"/nonexistent/invalid-secret.pem", map[string]string{"DISPATCH_BROKER_URL": "https://broker.example", "DISPATCH_BROKER_PROXY_URL": "https://proxy.example"}},
 	"DISPATCH_TEST_BROKER_IAM_URL":                 {"https://user:secret@iam.example", nil},
-	"DISPATCH_MERGE_BOT_RETRY_RECORD":              {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK":         {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID":        {"invalid-secret", map[string]string{"DISPATCH_MERGE_WINDOW_APPROVAL_CHECK": "dispatch-approval"}},
 	"DISPATCH_MERGE_GROUP_CANCELS":                 {"invalid-secret", nil},

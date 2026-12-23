@@ -100,8 +100,6 @@ type bootConfig struct {
 	// MergeBotStacks is DISPATCH_MERGE_BOT_STACKS, the repositories whose stack route is proven
 	// (mergeBotStacks); land mode leaves every layer of a GitHub stack out elsewhere.
 	MergeBotStacks mergebot.Stacks
-	// MergeBotRetryRecord is off unless identical-input retries are explicitly enabled.
-	MergeBotRetryRecord string
 	// MergeBotBroker is DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE
 	// (mergeBotBroker): the broker the merge bot's GitHub writes take their profiles from, zero for
 	// none.
