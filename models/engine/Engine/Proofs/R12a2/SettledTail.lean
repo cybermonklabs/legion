@@ -22,7 +22,7 @@ structure Settled (s : RuleRunner.State) (mail : SenderState) : Prop where
   noCandidates : ∀ i x route, ¬ (fleet s).admission.candidate i x route
   noSlots : (fleet s).occupied = []
   noEligibleAge : ∀ key, (fleet s).engine.eligibleSince key = none
-  noRetry : ∀ key, (fleet s).engine.retries key = none
+  noRetry : ∀ key : ParentDutyKey, (fleet s).engine.retries key.child = none ∨ ¬ key.current (world s)
   noPersonWait : ∀ i, (world s).daemon.personWaits i = none
   noAskIntent : ∀ id, (world s).agents.personAskIntents id = none
   noReport : ∀ id, (world s).agents.reports id = none
@@ -121,7 +121,9 @@ private theorem daemonBase (closed : Settled s mail) {n : Nat} {action : Fleet.A
         exact impossibleValue (closed.noEligibleAge _) queued
       case reportRepeatedFailure =>
         expose_names
-        exact impossibleValue (closed.noRetry _) recorded
+        rcases closed.noRetry key with empty | unrelated
+        · exact impossibleValue empty recorded
+        · exact unrelated (by assumption)
     case engine event =>
       cases event <;> try simp at selected
       case wakePersonWait =>
@@ -250,14 +252,15 @@ private theorem closedSender {n p action next} (closed : Settled s mail)
     cases expired
 
 inductive Profile where
-  | original | undelivered | olderCheck | undrainedRelease
+  | original | undelivered | olderCheck | undrainedRelease | readyPriority
 
 def Profile.rules (profile : Profile) : Rules :=
   { fleet := match profile with
     | .original => .original
     | .undelivered => .acceptsUndelivered
     | .olderCheck => .creditsOldCheck
-    | .undrainedRelease => .skipsReleaseDrain }
+    | .undrainedRelease => .skipsReleaseDrain
+    | .readyPriority => .ignoresReadyPriority }
 
 private theorem observedIsTimed {s t : TimedFleet.State} {e}
     (observed : AdmissionControls.DispatchObservation s e t) :

@@ -1750,7 +1750,7 @@ private theorem secondSettled (merge : OpaqueMerge.State) (bad : Bool) :
     unattached := ?_, ungapped := ?_, untracked := ?_, unbuffered := ?_, unqueued := ?_
     noReleaseActor := ?_, ready := ⟨2, ?_⟩, attemptsEnded := ?_
     noCandidates := secondNoCandidate merge bad
-    noSlots := ?_, noEligibleAge := ?_, noRetry := ?_, noPersonWait := ?_
+    noSlots := ?_, noEligibleAge := ?_, noRetry := (by intro; cases bad <;> exact .inl rfl), noPersonWait := ?_
     noAskIntent := ?_, noReport := ?_, noWorkChoice := ?_, noWorkRequests := ?_
     noParentPending := ?_, noParentOwed := ?_, noParentChoice := ?_, noParentDecision := ?_
     noWorkerFailure := ?_, noWorkerDue := ?_, finalizationRecorded := ?_, finalizationPublished := ?_

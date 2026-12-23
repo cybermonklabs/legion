@@ -22,7 +22,7 @@ def released (s : RuleRunner.State) : RuleRunner.State :=
   let t := releasedFleet s
   { s with fleet := t, native := s.native.captureFleet s.fleet releaseEvent t }
 
-private theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
+theorem releaseEdge {rules : Rules} {s : RuleRunner.State} {row : Issue}
     (parent : rules.parent = .original)
     (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
     (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
@@ -73,5 +73,6 @@ theorem retireAndRelease {rules : Rules} {s : RuleRunner.State} {row : Issue}
 #print axioms retired
 #print axioms released
 #print axioms retireAndRelease
+#print axioms releaseEdge
 
 end Engine.V7.Contracts.Proofs.R12a2.CloseCleanup
