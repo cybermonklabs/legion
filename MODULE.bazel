@@ -406,7 +406,7 @@ alpine_tools(
 deb_package(
     name = "zsh",
     executables = {"zsh": "bin/zsh"},
-    package = "zsh",
+    lock = "//bazel/deb:zsh.lock.json",
 )
 
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
