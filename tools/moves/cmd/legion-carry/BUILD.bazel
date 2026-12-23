@@ -70,6 +70,7 @@ go_test(
 
 go_test_part(
     name = "output_base_test",
+    size = "small",
     of = "legion-carry_test",
     args = [
         "-test.run",
@@ -83,7 +84,7 @@ go_test_part(
         "@downloader_config_registry//:registry",
         "@downloader_config_registry//:registry.json",
     ],
-    deadline = 300,
+    deadline = 60,
     env = {
         "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
         "LEGION_TEST_BAZEL": "$(rlocationpath //bazel/tools:bazel)",
