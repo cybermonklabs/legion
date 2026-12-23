@@ -733,7 +733,9 @@ local macro "parent_sample" name:ident index:num "(" part:term ")" "(" label:ter
     private theorem $name (bad : Bool) : ParentPoint bad $index := by
       change FiniteInputs.WirePoint parentServiceScript $index $part $label $tag
       constructor <;> check_parent_fields
-      all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed))
+      all_goals first
+      | exact ⟨6, by decide, rfl⟩
+      | (intro entry typed listed; cases entry <;> simp_all [Input.isNativeIntake]))
 
 parent_sample wire0 0 (.dispatch) (.fleet (.base (.engine (.engine (.create 0))))) (none)
 parent_sample wire1 1 (.dispatch) (.eligibility RuleRunner.grantLaunchVerdict) (none)
