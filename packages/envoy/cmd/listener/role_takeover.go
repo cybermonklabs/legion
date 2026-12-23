@@ -843,7 +843,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 				others = append(others, frame.role)
 			}
 		case takenDirectCopy:
-			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence); err != nil {
+			if err := handOverDirectFrame(ctx, cfg, record.Previous, successor, frame, message.Sequence, message.Keep.Origin); err != nil {
 				return stop(err)
 			}
 			handed++
@@ -1011,8 +1011,9 @@ func takenFrame(data []byte, role, previous string, handover bool) (roleFrame, t
 // from that time, not from its own store time, so a message that moves from holder to holder
 // ends within one window of its publish. A frame that names no such time names it in its kept_at,
 // as a forward from a kept lane of an earlier release does; one that names neither is given its
-// own store time by its caller (takenFrameKeep). The receipt the frame owed its holder's consumer
-// is not kept: the walk's forward of the copy owes one of its own. It publishes under
+// own store time by its caller (takenFrameKeep). It keeps the subject the frame was first
+// published on too (bus.KeepOf), which the copy names as its own. The receipt the frame owed its
+// holder's consumer is not kept: the walk's forward of the copy owes one of its own. It publishes under
 // takenFrameMsgID and returns the stream's
 // acknowledgement. The stream's duplicate answer is a copy already made, or the frame's withdrawal
 // mark (withdrawLateForward), which is no error: the acknowledgement names the message the stream
@@ -1294,7 +1295,7 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return giveBack("its role's claim could not be read", err)
 	}
 	item := frame.envelope()
-	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Header), item, msg.StoredAt)); err != nil {
+	if err := relayCopyFrame(ctx, m.cfg, role, item, msg.StreamSeq, takenFrameKeep(bus.KeepOf(msg.Subject, msg.Header), item, msg.StoredAt)); err != nil {
 		return giveBack("its copy to the role's kept lane did not store", err)
 	}
 	ended := true

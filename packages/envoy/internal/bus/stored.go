@@ -316,12 +316,16 @@ func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage,
 	// none has it. The id of a takeover's copy names the key of the frame it was taken from, and
 	// the only reader is cmd/listener's walk, which names the message by that key in an exception
 	// about the copy (takenFrameOriginal); no reader judges a copy's owner, wake or dead letter by it.
+	// Every message is given its keep, so one with no header block, or none that decodes, reads its
+	// own subject as where it was first published.
+	var header nats.Header
 	if len(message.Header) > 0 {
-		if header, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
+			header = decoded
 			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.Keep = KeepOf(header)
 		}
 	}
+	stored.Keep = KeepOf(message.Subject, header)
 	return stored, nil
 }
 

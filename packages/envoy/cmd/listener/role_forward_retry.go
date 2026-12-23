@@ -77,15 +77,16 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
 		return true, nil
 	case withdrawn:
-		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: stored.Keep}
+		return false, &pastWithdrawn{frame: frame, holder: s.holder, msgID: withdrawnForwardMsgID(msgID, seq), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
 	}
 	return false, nil
 }
 
 // pastWithdrawn is what a send forwards once it has met a withdrawn frame (sendToRole,
 // lateFrameWithdrawn): the frame the stream held, read back with its forward mark (heldCopy)
-// and keep headers, the holder it was withdrawn on, and the message ID past it there
-// (withdrawnForwardMsgID). With no message ID the send forwards its own envelope and keep time.
+// and keep headers, the subject it was first published on among them (bus.KeepOf), the holder it
+// was withdrawn on, and the message ID past it there (withdrawnForwardMsgID). With no message ID
+// the send forwards its own envelope and keep.
 //
 // The send forwards that frame, with its first sender's event id, rather than its own envelope,
 // and goes on forwarding it if a later pass resolves another holder: a holder that did read the

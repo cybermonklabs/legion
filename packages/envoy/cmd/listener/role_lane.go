@@ -34,12 +34,16 @@ const roleLaneSlowConsumerInterval = 5 * time.Second
 // read that chose that holder read (store.RoleClaim.HolderEpoch), 0 for a claim that carries none.
 // resolvedAt is when the resolution that chose that holder started, on the listener's clock, which
 // the forward is judged by when its publish starts (roleForwarder.publish, roles.ForwardFenceAge);
-// the kept lane's walk, which reads the role's claim before each copy, leaves it zero.
+// the kept lane's walk, which reads the role's claim before each copy, leaves it zero. origin is
+// the subject the message arrived on (deliveryMessage.subject), which the lane's forward names as
+// its first-published subject; the walk forwards under its kept copy's own keep and leaves it
+// empty.
 type roleForward struct {
 	item        contracts.Envelope
 	sessionID   string
 	holderEpoch uint64
 	resolvedAt  time.Time
+	origin      string
 }
 
 // roleForwarder runs the role lane's forwards off its NATS handler, so a forward the stream is slow
@@ -168,7 +172,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.Keep{})
+		wait, err := f.cfg.forwardRole(context.Background(), subject, forward.forwarded(), forward.msgID(subject), listenerLaneForwardTimeout, bus.ForwardKeep(forward.origin, bus.Keep{}))
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -211,7 +215,7 @@ func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForw
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, item, forward.origin)
 }
 
 // release frees the slot of a forward that ends with no publish and no outcome of its own to

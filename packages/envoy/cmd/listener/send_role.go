@@ -288,7 +288,9 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // is not live, for the role's next live holder, with the keep the publish route's role
 // send takes (keepForNextHolder), which also hands the role's kept lane to whoever holds the role
 // now: a live holder that took the role while the send was on its way receives it at once. The
-// copy carries no holder_epoch (storeKeptRoleCopy): the walk's forward of it carries the epoch of
+// copy names the topic of the envelope the send stores, its target's agent subject
+// (contracts.AgentSendEnvelope), as its first-published subject. It carries no holder_epoch
+// (storeKeptRoleCopy): the walk's forward of it carries the epoch of
 // the claim the walk reads. It
 // answers the 202 listenerwire.KeptSendResponse with the copy the lane holds, which the record's
 // line names too, as the publish route's kept answer does (roleSend.kept): whole for its own
@@ -312,7 +314,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 // publish waits for a reconnect and sends nothing, and it is the bus-unavailable 503 with
 // Retry-After: 1.
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
-	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, keep)
+	kept, err := keepForNextHolder(*d.delivery, item.Role, *item, bus.ForwardKeep(item.Topic, keep))
 	reportRoleWake(d, d.delivery.logger, item.Role, err == nil)
 	if err != nil {
 		charge.keepFailed(err)

@@ -2201,8 +2201,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope, and so does a Legion
 			// daemon's ask for receipts, which its publish under its own session alone makes
-			// (daemonSendsAsItself, bus.Keep.Receipts).
-			keep := bus.KeepFor(keepFor, item.DedupeKey)
+			// (daemonSendsAsItself, bus.Keep.Receipts), and the topic the request named, the one
+			// first-published subject each forward and keep of the send names, never a value the
+			// caller sent in a header of its own.
+			keep := bus.ForwardKeep(request.Topic, bus.KeepFor(keepFor, item.DedupeKey))
 			keep.Receipts = daemonSendsAsItself(r, item)
 			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
 			return

@@ -210,7 +210,8 @@ type roleSend struct {
 	// send's own rather than the envelope's, so no copy the listener forwards and no answer it
 	// writes carries it.
 	keep bool
-	// retention is Dispatch's requested keep time and the send's key, or zero for the default.
+	// retention is Dispatch's requested keep time and the send's key, or zero for the default,
+	// with the topic the request named as the first-published subject of each forward and keep.
 	retention bus.Keep
 	// connectedOnly refuses a role without a live holder instead of handing off or keeping.
 	connectedOnly bool
@@ -1164,7 +1165,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: bus.ForwardKeep(stored.Keep.Origin, stored.Keep)}
 						continue
 					}
 				}

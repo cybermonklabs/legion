@@ -430,9 +430,12 @@ func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.
 // holds, are answered 202 kept, and then a session registers and claims the role, which hands it
 // the lane. The first row's message is small: its frame is byte for byte the forward the stream
 // stored on the holder's agent subject (requireRelayedWhole), and it measures what a forward adds
-// to the message's text, its own headers, its message id and when the role first kept it
-// (bus.KeptSinceHeader), and the relay's header on the holder's subject.
-// The second row's role and holder have names of the same lengths, so its forward takes the same:
+// to the message's text, its own headers, its message id, when the role first kept it
+// (bus.KeptSinceHeader) and the subject it was first published on (Envoy-Origin-Subject), and
+// the relay's header on the holder's subject. Each row names a short dedupe key of its own, so
+// the forward's message id is its event id rather than the longer key the route mints, and its
+// role is short, which leaves a band between the two rooms beside the origin header.
+// The second row's role, holder and key have the same lengths, so its forward takes the same:
 // its message makes a forward between the room the relay's header leaves and the room the
 // forward's own header leaves, so the forward is stored and only its frame is too large. The
 // holder receives the notice of it, naming the forward's stream sequence and size and the role's
@@ -447,9 +450,9 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	withPublishRoute(t, rig.deps)
 	const sender, firstLine = "ses_band_keep_sender", "a kept message\n"
 	maxPayload := int(rig.harness.client.Conn.MaxPayload())
-	keep := func(role, text string) {
+	keep := func(role, key, text string) {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "message": text})
+		body, err := json.Marshal(map[string]string{"topic": contracts.RoleTopicPrefix + role, "source": "agent", "source_session": sender, "dedupe_key": key, "message": text})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -474,9 +477,9 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 		awaitAcked(t, rig.consumers, holder, frame.seq)
 	}
 
-	const fitsRole, fitsHolder = "band-keep-fits", "ses_band_keep_fits"
+	const fitsRole, fitsHolder = "bk-f", "ses_band_keep_fits"
 	text := firstLine + strings.Repeat("m", 512)
-	keep(fitsRole, text)
+	keep(fitsRole, "band-f", text)
 	fits := claim(fitsHolder, fitsRole)
 	frame := fits.receive(t, 1)[0]
 	if frame.item.Topic != contracts.RoleTopicPrefix+fitsRole {
@@ -505,8 +508,8 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 	}
 	forward := (frameRoom + forwardRoom) / 2
 
-	const bandRole, bandHolder = "band-keep-band", "ses_band_keep_band"
-	keep(bandRole, firstLine+strings.Repeat("m", forward-overhead-len(firstLine)))
+	const bandRole, bandHolder = "bk-b", "ses_band_keep_band"
+	keep(bandRole, "band-b", firstLine+strings.Repeat("m", forward-overhead-len(firstLine)))
 	band := claim(bandHolder, bandRole)
 	notice := band.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{notice}, noticeEventOf(t, rig, notice.seq))
@@ -1382,7 +1385,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	// No second claim comes, so the keep's own handover is what hands the copy over.

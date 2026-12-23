@@ -1317,7 +1317,8 @@ var errRoleNotKeepable = errors.New("no claim can be keyed by this role, so noth
 var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: its grant publishes no kept role lane")
 
 // keepRoleLaneMessage keeps the role lane's copy of a message it found no live holder for, or
-// whose holder it could not read, and reports whether it was kept. reason is why, as the lane's
+// whose holder it could not read, naming origin, the subject the message arrived on, as its
+// first-published subject, and reports whether it was kept. reason is why, as the lane's
 // kept line names it: roleKeptUnclaimed for a role nobody claims, roleKeptLapsed for a claim whose
 // holder is not live, and roleClaimUnread for a claim read that did not answer. holder is the
 // session the claim names, which the kept line names as its session_id: the lapsed holder, and
@@ -1328,8 +1329,8 @@ var errEdgeKeepsNothing = errors.New("an edge listener keeps no role message: it
 // forwards it once a resolution finds the role's holder live (keepForNextHolder). A keep that kept
 // nothing is reported false, and the caller's own give-up, its exception, its metric and its line,
 // stands exactly as it was.
-func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, reason roleKeepReason, holder string) bool {
-	kept, err := keepForNextHolder(cfg, role, item, bus.Keep{})
+func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, origin string, reason roleKeepReason, holder string) bool {
+	kept, err := keepForNextHolder(cfg, role, item, bus.ForwardKeep(origin, bus.Keep{}))
 	if err != nil {
 		return false
 	}
@@ -1853,8 +1854,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		// sent to the sender here: the stream's acknowledgement says the frame is on the holder's
 		// subject, not that the holder's session read it. The forward carries when the message
 		// was first kept (bus.Keep.Since), so a takeover's copy of it ends within one window of
-		// that time.
-		keep := stored.Keep
+		// that time, and the subject the kept copy was first published on (bus.KeepOf).
+		keep := bus.ForwardKeep(stored.Keep.Origin, stored.Keep)
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
@@ -1934,7 +1935,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 // the stream decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn):
 // a copy that stands, stored now or before, is on that lane, which this walk or the next hands
 // the holder, so this copy is the holder's with no second forward. A mark for the same role sends
-// the frame again with its own event id, its keep headers and the id from withdrawnForwardMsgID,
+// the frame again with its own event id, its keep headers, the subject it was first published on
+// (bus.KeepOf) and the id from withdrawnForwardMsgID,
 // carrying the holder epoch forward carries, the epoch of the claim the walk read, and not the one
 // the withdrawn frame carries. A mark for another role returns errLateFrameKeyConflict so the walk
 // can end this copy. Other errors leave it for a later walk.
@@ -1950,7 +1952,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		frame.HolderEpoch = forward.HolderEpoch
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
-		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), stored.Keep)
+		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), bus.ForwardKeep(stored.Keep.Origin, stored.Keep))
 		if err != nil || !ack.Duplicate {
 			return err
 		}

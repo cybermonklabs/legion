@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // KeptRoleWindowMax is the longest keep window Dispatch can ask the listener to use; a Legion
@@ -30,9 +31,10 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 // Keep is the requested keep time and the send's original dedupe key; whether the send's sender
-// asked for receipts (Receipts); and, on a frame the listener forwards to a role's holder, the
-// receipt that frame owes the sender (Receipt). Its zero value selects the default keep window,
-// asks for no receipt and writes no header.
+// asked for receipts (Receipts); on a frame the listener forwards to a role's holder, the
+// receipt that frame owes the sender (Receipt); and the subject the message was first published
+// on (Origin). Its zero value selects the default keep window, asks for no receipt and writes no
+// header.
 type Keep struct {
 	For time.Duration
 	Key string
@@ -53,6 +55,10 @@ type Keep struct {
 	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
 	// other message.
 	Receipt KeptReceipt
+	// Origin is the subject the message was first published on, which each forward and keep of
+	// the listener's names (ForwardKeep) in native.HeaderOriginSubject and a read of the stored
+	// message takes back (KeepOf). It is empty for a plain publish, which writes no header.
+	Origin string
 }
 
 // KeptSinceHeader carries Keep.Since in Unix milliseconds; KeptReceiptsHeader marks a stored
@@ -86,12 +92,23 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-// KeepOf reads the keep time and original dedupe key from a stored message's headers, when the
-// message was first kept, whether its sender asked for receipts, and the receipt the message owes
-// where the headers name one with all three of its fields. With no usable keep time, it returns
-// the default keep and ignores the key.
-func KeepOf(header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+// ForwardKeep is keep naming origin as the subject its message was first published on: the one
+// way a listener forward or keep sets Origin, so each of them says where its message came from.
+// The header it writes holds that one value, whatever the message held there before.
+func ForwardKeep(origin string, keep Keep) Keep {
+	keep.Origin = origin
+	return keep
+}
+
+// KeepOf reads the keep time and original dedupe key from the headers of a message stored on
+// subject, when the message was first kept, whether its sender asked for receipts, the receipt
+// the message owes where the headers name one with all three of its fields, and the subject it
+// was first published on (Keep.Origin): the header's value on a subject only a listener writes it
+// on (originHeaderTrusted), and subject itself everywhere else and wherever the header names
+// none, so a kept copy Dispatch or an earlier release wrote is first published on its kept lane.
+// With no usable keep time, it returns the default keep and ignores the key.
+func KeepOf(subject string, header nats.Header) Keep {
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -102,12 +119,28 @@ func KeepOf(header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
+	if origin := header.Get(native.HeaderOriginSubject); origin != "" && originHeaderTrusted(subject) {
+		keep.Origin = origin
+	}
 	return keep
 }
 
+// originHeaderTrusted reports whether a message stored on subject is read by its
+// native.HeaderOriginSubject: the three-token agent subject (notifications.agent.<session>) and
+// the listener's own lanes (ListenerOwnLaneOf), the subjects a listener writes the header on and
+// that only listeners and Dispatch publish on once every other publisher is on its own subject.
+// On any other subject the value is its publisher's own claim, and the subject the server stored
+// the message on is where it was first published.
+func originHeaderTrusted(subject string) bool {
+	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
+		return session != "" && !strings.Contains(session, ".")
+	}
+	return ListenerOwnLaneOf(subject) != ""
+}
+
 // header encodes the keep time and the send's original key, when the message was first kept, the
-// sender's ask for receipts and the receipt the message owes, or no headers for a default keep
-// that names none of them.
+// sender's ask for receipts, the receipt the message owes and the subject it was first published
+// on, each in a map of its own making, or no headers for a default keep that names none of them.
 func (k Keep) header() nats.Header {
 	var header nats.Header
 	if k.For > 0 {
@@ -116,9 +149,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
 		if header == nil {
-			header = make(nats.Header, 5)
+			header = make(nats.Header, 6)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -130,6 +163,9 @@ func (k Keep) header() nats.Header {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
 			header.Set(KeptReceiptKeyHeader, k.Receipt.Key)
 			header.Set(KeptReceiptRoleHeader, k.Receipt.Role)
+		}
+		if k.Origin != "" {
+			header.Set(native.HeaderOriginSubject, k.Origin)
 		}
 	}
 	return header

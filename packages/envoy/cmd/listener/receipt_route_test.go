@@ -114,7 +114,7 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 			if row.owes {
 				want = bus.KeptReceipt{ID: receiptKeyPrefix + row.role + "." + msgID, Key: row.key, Role: row.role}
 			}
-			if got := bus.KeepOf(forward.Header).Receipt; got != want {
+			if got := bus.KeepOf(forward.Subject, forward.Header).Receipt; got != want {
 				t.Fatalf("the forward to %s owes the receipt %+v (headers %v), want %+v", row.holder, got, forward.Header, want)
 			}
 		})
