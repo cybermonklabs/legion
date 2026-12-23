@@ -598,7 +598,7 @@ private theorem reportStopSteps (merge : OpaqueMerge.State) (bad : Bool) :
   have phase : StopContinuation.phaseRow s 2 key 0 := by
     cases bad <;> exact ⟨rfl, rfl, rfl, rfl, row, rfl, rfl, rfl⟩
   have actual := StopContinuation.terminalStopEdges (reportRules bad) s 2 key row (.person 0) 3 {}
-    (by cases bad <;> rfl) rfl (Or.inl rfl) (Or.inl rfl)
+    (by cases bad <;> rfl) rfl (Or.inl rfl) rfl
     (by intro _ impossible; cases impossible) (by cases bad <;> rfl) (by cases bad <;> rfl) phase
     (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
     (by cases bad <;> rfl) (by cases bad <;> trivial)
@@ -760,7 +760,7 @@ private theorem reportServicePrefixStep (merge : OpaqueMerge.State) (bad : Bool)
   · by_cases sender : 26 ≤ n
     · have frame (m : Nat) (later : 26 ≤ m) : reportServiceState merge bad m = reportStopped merge bad := by
         unfold reportServiceState
-        rw [if_neg (by omega)]
+        rw [ite_eq_right (by omega)]
         split <;> first | rfl | omega
       rw [frame n sender, frame (n + 1) (by omega)]
       exact reportReplySteps merge bad n sender within

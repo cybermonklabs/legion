@@ -45,10 +45,13 @@ private theorem skippedStart (merge : OpaqueMerge.State) :
     rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl,
       Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩⟩ permit
 
+private def rebootEvent : TimedFleet.Event := .base (.engine (.engine .reboot))
+private def rebooted (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := before merge
+  { s with native := s.native.captureFleet s.fleet rebootEvent s.fleet }
+
 private theorem rebootStep (rules : Rules) (merge : OpaqueMerge.State) (parent : rules.parent = .original) :
-    RuleRunner.Step rules (before merge) .daemon (.fleet (.base (.engine (.engine .reboot)))
-      ) { (before merge) with native := (before merge).native.captureFleet (before merge).fleet
-        (.base (.engine (.engine .reboot))) (before merge).fleet } := by
+    RuleRunner.Step rules (before merge) .daemon (.fleet rebootEvent) (rebooted merge) := by
   let s := before merge
   have drain : rules.permitsDrainFleet s (.base (.engine (.engine .reboot))) s.fleet := by
     have cfg : s.native.limits = some {} := rfl
@@ -78,7 +81,8 @@ theorem configuredStartRecoveryFork (merge : OpaqueMerge.State) :
   have source : n ≤ 6 := by omega
   have target : n + 1 ≤ 6 := by omega
   have early : n < 6 := by omega
-  simpa only [architectTapeState, architectTapeEvent, architectTapeOwner, source, target, early, ite_true]
+  have exactRules : LaunchProfile.skippedRecovery.rules = fault := rfl
+  simpa only [architectTapeState, architectTapeEvent, architectTapeOwner, source, target, early, ite_true, exactRules]
     using architectTapeStep merge .skippedRecovery n (by omega)
 
 #print axioms configuredStartRecoveryFork

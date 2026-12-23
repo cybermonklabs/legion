@@ -423,12 +423,12 @@ private noncomputable def serviceState (merge : OpaqueMerge.State) (bad : Bool) 
   | 18 => beforeSlotRelease merge bad
   | _ => afterSlotRelease merge bad
 
-private def serviceEvent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.Event :=
+private noncomputable def serviceEvent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.Event :=
   if n < 15 then (appliedPrefix merge bad).event n else
   if n = 18 then .gap (.fleet releaseEvent) else
   if n = 17 ∧ bad = true then .retireOlder 3 else .gap (.fleet .tick)
 
-private def serviceOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : Part :=
+private noncomputable def serviceOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : Part :=
   if n < 15 then (appliedPrefix merge bad).owner n else .daemon
 
 private theorem servicePrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 19) :
@@ -437,8 +437,10 @@ private theorem servicePrefixStep (merge : OpaqueMerge.State) (bad : Bool) (n : 
   by_cases earlier : n < 15
   · have source : n ≤ 15 := by omega
     have target : n + 1 ≤ 15 := by omega
-    simpa only [serviceState, serviceOwner, serviceEvent, earlier, source, target, ite_true]
-      using (appliedPrefix merge bad).valid n earlier
+    have step : ComposedStep (policy bad) ((appliedPrefix merge bad).state n) {} ((appliedPrefix merge bad).owner n)
+        ((appliedPrefix merge bad).event n) none ((appliedPrefix merge bad).state (n + 1)) {} :=
+      (appliedPrefix merge bad).valid n earlier
+    simpa only [serviceState, serviceOwner, serviceEvent, earlier, source, target, ite_true] using step
   · have normal {s : RuleRunner.State} {e : RuleRunner.Event} (clear : s.native.pendingInput = none) :
         NativeUrgency.permits (policy bad) s e := by
       cases bad <;> exact Or.inr (Or.inl (by simp [Rules.allowsNormal, clear]))

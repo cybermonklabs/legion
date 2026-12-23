@@ -1,5 +1,6 @@
 import Engine.Proofs.R12a.GrantTape
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12a.StopContinuation
 
 namespace Engine.V7.Contracts.Proofs.R12a
 
@@ -333,5 +334,119 @@ def parentPrefix (merge : OpaqueMerge.State) (bad : Bool) : FairContinuation.Pre
 
 #print axioms parentForkPrefix
 #print axioms movedParentExactFork
+
+private def parentAnswered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  parentControlState merge bad 19
+
+private def parentStopRequest : TerminalRequest := .stop root (.person 0) 0 3
+private def parentStopReceipt : StopReceipt := ⟨root, .person 0, 1⟩
+
+private def parentStopSubmitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.submit (parentAnswered merge bad) 2 parentStopRequest
+
+private noncomputable def parentStopCommitted (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.commit (parentStopSubmitted merge bad) 2 root rootRow (.person 0)
+
+private theorem parentStopSteps (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (profile bad) (parentAnswered merge bad) .agent
+      (.fleet (.base (.terminal (.submit 2)))) (parentStopSubmitted merge bad) ∧
+    RuleRunner.Step (profile bad) (parentStopSubmitted merge bad) .dispatch
+      (.fleet (.base (.terminal (.answer 2)))) (parentStopCommitted merge bad) := by
+  let s := parentAnswered merge bad
+  have phase : StopContinuation.phaseRow s 2 root 0 := by
+    cases bad <;> exact ⟨rfl, rfl, rfl, rfl, rootRow, rfl, rfl, rfl⟩
+  have actual := StopContinuation.terminalStopEdges (profile bad) s 2 root rootRow (.person 0) 3 {}
+    (by cases bad <;> rfl) rfl (Or.inl rfl) rfl
+    (by intro _ impossible; cases impossible) (by cases bad <;> rfl) (by cases bad <;> rfl) phase
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+    (by cases bad <;> rfl) (by cases bad <;> trivial)
+  exact ⟨actual.1, actual.2.1⟩
+
+private noncomputable def parentStopBuffered (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := parentStopCommitted merge bad
+  { s with native := s.native.ingest s.fleet.now (.stopFeed parentStopReceipt) }
+
+private noncomputable def parentStopApplied (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := parentStopBuffered merge bad
+  { s with fleet := NativeTiming.applyStop s.fleet ((profile bad).stopFromView s parentStopReceipt)
+           gap := (profile bad).stopGap s
+           native := { s.native with pendingInput := none } }
+
+private theorem parentStopTaken (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (profile bad) (parentStopCommitted merge bad) .daemon
+      (.ingress (.stopFeed parentStopReceipt)) (parentStopBuffered merge bad) ∧
+    RuleRunner.Step (profile bad) (parentStopBuffered merge bad) .daemon
+      (.applyStop parentStopReceipt) (parentStopApplied merge bad) :=
+  ⟨.ingress _ _ (by cases bad <;> rfl), .applyStop _ _ rfl⟩
+
+private def secondParentKey : EscalationKey := ⟨2, 0⟩
+
+private noncomputable def stopWaitingFamily (s : RuleRunner.State) : Fleet.State :=
+  let a := (fleet s).admission
+  (fleet s).applyAdmission { a with world := (world s).stopFamily secondParentKey secondParentRow (.person 0) }
+
+noncomputable def bothParentFamiliesStopped (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  let s := parentStopApplied merge bad
+  capture s (.base (.admission (.stopWaiting 2))) ((timed s).afterBase (.admission (.stopWaiting 2)) (stopWaitingFamily s))
+
+/-- Once the fork has been observed, stop the architect's issue and the new
+parent's family. The child is stopped through its actual new parent, not by
+restoring its original parent link. -/
+theorem parentNewFamilyStop (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (profile bad) (parentStopApplied merge bad) .dispatch
+      (.fleet (.base (.admission (.stopWaiting 2)))) (bothParentFamiliesStopped merge bad) ∧
+    (world (bothParentFamiliesStopped merge bad)).dispatch.parents 1 = some 2 ∧
+    (world (bothParentFamiliesStopped merge bad)).dispatch.issues 1 =
+      some (changedChild.withStop child (.person 0)) := by
+  let s := parentStopApplied merge bad
+  let t := bothParentFamiliesStopped merge bad
+  let label : TimedFleet.Event := .base (.admission (.stopWaiting 2))
+  have present : (world s).dispatch.issues 2 = some secondParentRow := by cases bad <;> rfl
+  have family : Fleet.Step (fleet s) .dispatch (.admission (.stopWaiting 2)) (stopWaitingFamily s) :=
+    .admission _ _ _ _ (.stopWaiting _ 2 secondParentRow (.person 0) present rfl rfl) trivial trivial
+  have permits : (profile bad).permitsDrainFleet s label t.fleet := by
+    have cfg : s.native.limits = some {} := by cases bad <;> rfl
+    have mode : (profile bad).mode = .original := by cases bad <;> rfl
+    simp only [RuleRunner.Rules.permitsDrainFleet, cfg, mode]
+    refine ⟨StopContinuation.stopFramesModes (world s) secondParentKey secondParentRow (.person 0) present, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+  have step : RuleRunner.Step (profile bad) s .dispatch (.fleet label) t :=
+    .fleet s (.native (.base _ _ _ _ family trivial trivial)) (by intro _ missing; cases bad <;> cases missing)
+      (by cases bad <;> rfl) trivial (Or.inl (by cases bad <;> rfl))
+      (by cases bad <;> exact ⟨trivial, trivial⟩) permits
+  refine ⟨step, by cases bad <;> rfl, ?_⟩
+  exact (world s).stopFamilyCommitsChild secondParentKey secondParentRow changedChild (.person 0) 1
+    (by decide) (by cases bad <;> rfl) (by cases bad <;> rfl) (by decide)
+
+#print axioms parentStopSteps
+#print axioms parentStopTaken
+#print axioms parentNewFamilyStop
+
+private def parentReservation : Admission.Reservation := ⟨3, root, ⟨1, 0⟩, .needsGrant⟩
+
+noncomputable def parentReleased (merge : OpaqueMerge.State) (bad : Bool) : RuleRunner.State :=
+  StopContinuation.releaseReservation (bothParentFamiliesStopped merge bad) parentReservation
+
+theorem parentStopSlotRelease (merge : OpaqueMerge.State) (bad : Bool) :
+    RuleRunner.Step (profile bad) (bothParentFamiliesStopped merge bad) .daemon
+      (.fleet (.base (.admission (.release 3)))) (parentReleased merge bad) ∧
+      (fleet (parentReleased merge bad)).occupied = [] := by
+  let s := bothParentFamiliesStopped merge bad
+  have stopped : (world s).dispatch.issues 0 = some (rootRow.withStop root (.person 0)) := by
+    have saved : (world (parentStopApplied merge bad)).dispatch.issues 0 =
+        some (rootRow.withStop root (.person 0)) := by cases bad <;> rfl
+    change ((world (parentStopApplied merge bad)).stopFamily secondParentKey secondParentRow (.person 0)).dispatch.issues 0 = _
+    have notDescendant : (world (parentStopApplied merge bad)).stopDescendant 2 0 = false := by cases bad <;> rfl
+    simp [World.stopFamily, secondParentKey, put, notDescendant, saved]
+  refine ⟨StopContinuation.releaseStoppedReservation (profile bad) s parentReservation
+    (by cases bad <;> exact List.mem_cons_self ..) ⟨_, stopped, by decide⟩
+    (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
+    {} (by cases bad <;> rfl) (by cases bad <;> trivial), ?_⟩
+  cases bad <;> rfl
+
+#print axioms parentStopSlotRelease
 
 end Engine.V7.Contracts.Proofs.R12a

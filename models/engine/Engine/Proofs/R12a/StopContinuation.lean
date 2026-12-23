@@ -194,4 +194,37 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
 
 #print axioms terminalStopEdges
 
+def releaseReservation (s : RuleRunner.State) (res : Admission.Reservation) : RuleRunner.State :=
+  let a := (fleet s).admission
+  let f := { s.fleet with fleet := (fleet s).applyAdmission { a with
+    world := { a.world with daemon := { a.world.daemon with slots := a.world.daemon.slots.filter (· != res.key.issue) } }
+    occupied := a.occupied.filter (fun held => held.key.issue != res.key.issue) } }
+  { s with fleet := f, native := s.native.captureFleet s.fleet (.base (.admission (.release res.id))) f }
+
+theorem releaseStoppedReservation (rules : Rules) (s : RuleRunner.State) (res : Admission.Reservation)
+    (held : res ∈ (fleet s).occupied) (stopped : ∃ row, (world s).dispatch.issues res.key.issue = some row ∧
+      row.key res.key.issue ≠ res.key) (unattached : s.modeIssue = none) (untracked : s.gap = none)
+    (parent : rules.parent = .original) (limits : NativeTiming.Limits) (configured : s.native.limits = some limits)
+    (ordinary : rules.allowsNormal s.native) :
+    RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) (releaseReservation s res) := by
+  let label : TimedFleet.Event := .base (.admission (.release res.id))
+  let t := releaseReservation s res
+  obtain ⟨row, found, stale⟩ := stopped
+  have edge : Fleet.Step (fleet s) .daemon (.admission (.release res.id)) (fleet t) :=
+    .admission _ _ _ _ (.release _ res held (Or.inr ⟨row, found, Or.inl stale⟩)) trivial trivial
+  have native : TimedFleet.Step s.fleet .daemon label t.fleet := .base _ _ _ _ edge trivial trivial
+  have guard : rules.permitsNativeFleet s label t.fleet := by
+    simpa [label, RuleRunner.Rules.permitsNativeFleet, configured] using ordinary
+  have drain : rules.permitsDrainFleet s label t.fleet := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ absent
+      cases kind <;> cases absent
+    · rintro _ ⟨kind, _⟩ absent
+      cases kind <;> cases absent
+  exact .fleet s (.native native) (by intro _ missing; rw [unattached] at missing; cases missing)
+    untracked trivial (Or.inl parent) guard drain
+
+#print axioms releaseStoppedReservation
+
 end Engine.V7.Contracts.Proofs.R12a.StopContinuation
