@@ -732,7 +732,6 @@ func dispatchTokensOf(cfg config.Config, rt runtime.Runtime) func() sandbox.Disp
 	return nil
 }
 
-// flowState reads run membership and counts through the state transaction.
 func (s *source) flowState(ctx context.Context, tx pgx.Tx, at time.Time) (*api.FlowAdmission, error) {
 	var reasons map[string][]string
 	var err error
