@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -271,7 +272,7 @@ func TestEachFamilysNativeSubjectIsOneTheNotificationStreamStores(t *testing.T) 
 		}
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: family, FamilyRecipients: recipients})
 	}
-	if _, err := planNative(&schedule, 1, 0); err != nil {
+	if _, err := planNative(&schedule, 0); err != nil {
 		t.Fatal(err)
 	}
 	stored := nativeNotificationsConfig(NativeStreamLimits{Mailboxes: 1 << 20, Notifications: 2 << 20}, "stream-1").Subjects
@@ -312,7 +313,7 @@ func TestEachAbsentSessionHoldsContextsDrawnFromContextsPerSession(t *testing.T)
 		if !reflect.DeepEqual(counts, c.want) {
 			t.Errorf("at contexts_per_session × %g the absent sessions hold %v contexts, want %v", c.multiplier, counts, c.want)
 		}
-		plan, err := planNative(&schedule, 6, 0)
+		plan, err := planNative(&schedule, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -327,6 +328,117 @@ func TestEachAbsentSessionHoldsContextsDrawnFromContextsPerSession(t *testing.T)
 	}
 }
 
+// planTestLedger is the ledger of plan's registrations, each context <sid>/<k> registered before
+// sequence 1, with the broker stand-in's repositories of the workload's project.
+func planTestLedger(plan *nativePlan, repositories []string) *nativeLedger {
+	ledger := newNativeLedger(map[string][]string{workloadProject: repositories})
+	for sid, contexts := range plan.contexts {
+		for k, c := range contexts {
+			ledger.Registered(sid, strconv.Itoa(k), c.Projects, c.Follows, NativeRegistration{})
+		}
+	}
+	return ledger
+}
+
+// planTestReach is the eligible contexts of each session for a message stored on subject.
+func planTestReach(ledger *nativeLedger, subject string) map[string]int {
+	reach := map[string]int{}
+	for _, r := range ledger.EligibleRecipients(StoredMessage{StreamSeq: 1, Subject: subject, StoredAt: time.Now()}).Recipients {
+		sid, _ := recipientSession(r)
+		reach[sid]++
+	}
+	return reach
+}
+
+// A draw of r recipients is r sessions, every context of each taking the message, as production's
+// histogram counts a message's recipient sessions: where every session holds 2 contexts, each
+// message of a topic family, of GitHub and of direct mail drawn to r reaches 2r contexts of r
+// sessions.
+func TestADrawOfRSessionsReachesEveryContextOfEach(t *testing.T) {
+	t.Parallel()
+	schedule := Schedule{}
+	for id := range 40 {
+		schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Contexts: 2})
+	}
+	draws := []struct {
+		family string
+		r      int
+	}{{"team", 3}, {"team", 0}, {nativeGitHubFamily, 2}, {"agent", 1}, {"envoy_kept", 1}, {"agent", 0}}
+	for _, d := range draws {
+		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: d.family, FamilyRecipients: &d.r})
+	}
+	plan, err := planNative(&schedule, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repositories []string
+	for g := range nativeAudienceGroups {
+		repositories = append(repositories, nativeGitHubRepository(2, g))
+	}
+	ledger := planTestLedger(plan, repositories)
+	for i, m := range schedule.Messages {
+		reach := planTestReach(ledger, m.Subject)
+		contexts := 0
+		for _, n := range reach {
+			contexts += n
+		}
+		if r := draws[i].r; contexts != 2*r || len(reach) != r {
+			t.Errorf("the %s message drawn to %d on %s reaches %d contexts of %d sessions, want %d of %d", m.Family, r, m.Subject, contexts, len(reach), 2*r, r)
+		}
+	}
+}
+
+// Each audience is whole sessions: for every message of a topic family, of GitHub and of direct
+// mail, and every margin audience of partition 0, each eligible session is eligible with every one
+// of its contexts, where sessions hold 1, 2 or 3. A direct subject names one session, so a direct
+// family's draw of 2 is refused, naming the family and the draw.
+func TestEachNativeAudienceIsMadeOfWholeSessions(t *testing.T) {
+	t.Parallel()
+	build := func(draws map[string][]int) Schedule {
+		schedule := Schedule{}
+		for id := range 60 {
+			schedule.Sessions = append(schedule.Sessions, ProfileSession{ID: id, Contexts: 1 + id%3})
+		}
+		for _, family := range slices.Sorted(maps.Keys(draws)) {
+			for _, r := range draws[family] {
+				schedule.Messages = append(schedule.Messages, ProfileMessage{Family: family, FamilyRecipients: &r})
+			}
+		}
+		return schedule
+	}
+	draws := map[string][]int{"team": {4, 1}, "legion": {2}, nativeGitHubFamily: {3, 1}, "agent": {1, 1, 0}, "envoy_kept": {1}}
+	schedule := build(draws)
+	plan, err := planNative(&schedule, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var repositories []string
+	for _, r := range []int{1, 3} {
+		for g := range nativeAudienceGroups {
+			repositories = append(repositories, nativeGitHubRepository(r, g), nativeRaisedGitHubRepository(r, g))
+		}
+	}
+	ledger := planTestLedger(plan, repositories)
+	subjects := plan.marginSubjects()
+	for _, m := range schedule.Messages {
+		subjects = append(subjects, m.Subject)
+	}
+	for _, subject := range subjects {
+		for sid, n := range planTestReach(ledger, subject) {
+			if n != len(plan.contexts[sid]) {
+				t.Errorf("a message on %s reaches %d of session %s's %d contexts, want all of them", subject, n, sid, len(plan.contexts[sid]))
+			}
+		}
+	}
+	if len(plan.marginSubjects()) == 0 {
+		t.Fatal("the margin plan raises no subject")
+	}
+	two := build(map[string][]int{"agent": {2}})
+	if _, err := planNative(&two, 0); err == nil || !strings.Contains(err.Error(), "agent draws 2 recipient sessions") {
+		t.Errorf("a direct draw of 2 sessions answers %v, want a refusal naming agent and 2", err)
+	}
+}
+
 // A native run stores each GitHub source as the edge listener stores a push
 // (contracts.GithubEnvelope): from the github source, on its subject, with a payload whose repo is
 // the audience repository its subject names, the repository fan-out reads as the event's own
@@ -335,12 +447,12 @@ func TestEachAbsentSessionHoldsContextsDrawnFromContextsPerSession(t *testing.T)
 func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testing.T) {
 	t.Parallel()
 	one, four := 1, 4
-	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 4}, {ID: 1, Contexts: 4}}}
+	schedule := Schedule{Sessions: []ProfileSession{{ID: 0, Contexts: 4}, {ID: 1, Contexts: 4}, {ID: 2, Contexts: 4}, {ID: 3, Contexts: 4}}}
 	for range nativeAudienceGroups {
 		schedule.Messages = append(schedule.Messages, ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &one},
 			ProfileMessage{Family: nativeGitHubFamily, FamilyRecipients: &four})
 	}
-	plan, err := planNative(&schedule, 4, 0)
+	plan, err := planNative(&schedule, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

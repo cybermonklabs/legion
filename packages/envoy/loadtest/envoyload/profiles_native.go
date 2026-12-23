@@ -199,19 +199,9 @@ func nativeSettings(inputs *NativeInputs) (NativeSettings, error) {
 }
 
 // checkNativeProfile refuses a resolved profile a native run cannot offer within settings, naming
-// each: a session family's histogram that draws more recipients than one session's contexts can
-// be (the context cap), and a session drawn more contexts than the cap.
+// each session drawn more contexts than the cap.
 func checkNativeProfile(profile ResolvedProfile, settings NativeSettings) error {
 	var errs []error
-	if f := profile.Axes.RecipientsPerMessageByFamily; f != nil {
-		for _, family := range nativeSessionFamilies {
-			for _, bucket := range f.Value[family] {
-				if most := int(math.Ceil(bucket.Recipients)); most > settings.ContextCap {
-					errs = append(errs, fmt.Errorf("%s[%s] draws up to %d recipients at scale %s, above native_inputs.context_cap %d: a message of that family reaches one session's contexts", axisRecipientsByFamily, family, most, profile.Scale, settings.ContextCap))
-				}
-			}
-		}
-	}
 	if c := profile.Axes.ContextsPerSession; c != nil {
 		for _, bucket := range c.Value {
 			if most := int(math.Ceil(bucket.Contexts)); most > settings.ContextCap {

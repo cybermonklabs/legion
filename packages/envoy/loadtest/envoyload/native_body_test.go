@@ -14,8 +14,8 @@ import (
 )
 
 // nativeTestBodies is each family's body in testdata/profiles-native-synthetic.yaml, its copied
-// bytes a second over κ_f, its stored rate times its histogram's mean in the contexts the plan
-// draws: 7500 / (1.0 × 2.5), 8320 / (0.8 × 5.2), 650 / (0.5 × 1.3), 900 / (0.4 × 1.5) and
+// bytes a second over κ_f, its stored rate times its histogram's mean in the sessions the plan
+// draws: 7500 / (1.0 × 2.5), 8320 / (0.8 × 5.2), 350 / (0.5 × 0.7), 900 / (0.4 × 1.5) and
 // 160 / (0.2 × 1). other has no copies, so no body.
 var nativeTestBodies = map[string]int{"github": 3000, "team": 2000, "agent": 1000, "dispatch": 1500, "envoy_kept": 800}
 
@@ -47,7 +47,8 @@ func nativeTestEffective(t *testing.T, name string, replacements ...string) *Eff
 // subjects and the margin ladder's on its raised subjects alike, at one-times, ten-times and the
 // fanout stress, which doubles each message's recipients and keeps each body's size. A family with
 // no copies stores its source as it is, and a padded GitHub source still names its repository.
-// The fanout stress's direct mail draws 4 contexts of a session, so its sessions hold up to 4.
+// The fanout stress draws direct mail to 2 sessions, which no direct subject names, so of that run
+// only the bodies are checked.
 func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -55,7 +56,7 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 		replacements []string
 	}{
 		{nativeTestRunFiles[0], nil},
-		{"runs/native/router/broad-follow-p4-s20903.yaml", []string{"{contexts: 3, share: 0.1}", "{contexts: 4, share: 0.1}"}},
+		{"runs/native/router/broad-follow-p4-s20903.yaml", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -87,12 +88,15 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 			}
 			for _, phase := range eff.Phases {
 				profile := phase.Profiles[0]
+				if profile.Scale == "fanout" {
+					continue
+				}
 				t.Run(phase.Name+"/"+profile.Scale, func(t *testing.T) {
 					schedule, err := BuildSchedule(profile, eff.Run.Seed, 3*time.Minute)
 					if err != nil {
 						t.Fatal(err)
 					}
-					plan, err := planNative(&schedule, eff.Native.Settings.ContextCap, 0)
+					plan, err := planNative(&schedule, 0)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -113,7 +117,7 @@ func TestEachNativeSourceOfAFamilyStoresItsFamilysBody(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					margin, err := planNative(&raised, eff.Native.Settings.ContextCap, eff.Native.Setup.Partitions)
+					margin, err := planNative(&raised, eff.Native.Setup.Partitions)
 					if err != nil {
 						t.Fatal(err)
 					}

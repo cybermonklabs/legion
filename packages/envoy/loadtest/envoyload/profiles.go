@@ -721,7 +721,7 @@ type ProfileRecipients struct {
 }
 
 // ProfileMessage is one stored message. FamilyRecipients, where the profile holds a histogram of
-// its family, is how many contexts it is drawn to reach; Subject, set by a native run's plan, is
+// its family, is how many recipient sessions it is drawn to reach; Subject, set by a native run's plan, is
 // the subject it is stored on there.
 type ProfileMessage struct {
 	At               time.Duration
@@ -787,7 +787,7 @@ func profileBucketDraws(values, shares []float64, count int, rng *rand.Rand) []i
 // familyCopyBytes is the data bytes of one copy of a source of each family with copies that a's
 // copied_body_bytes_per_s_by_family names: the family's copied bytes a second over κ_f, its copies
 // a second, which are its stored_per_s_by_family times the mean of its
-// recipients_per_message_by_family, in the contexts a schedule draws. It refuses a family that
+// recipients_per_message_by_family, in the sessions a schedule draws. It refuses a family that
 // copies bytes with no copies, and a family with copies the axis names no bytes of. It is nil where
 // a holds no copied_body_bytes_per_s_by_family.
 func familyCopyBytes(a *ProfileAxes) (map[string]float64, error) {

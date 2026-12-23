@@ -47,7 +47,7 @@ func TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts(
 		t.Fatal(err)
 	}
 	schedule = nativeSchedule(schedule)
-	plan, err := planNative(&schedule, contextCap, partitions)
+	plan, err := planNative(&schedule, partitions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,19 +65,22 @@ func TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts(
 	}
 	families, counts := map[string]float64{}, map[string]map[int]float64{}
 	for _, route := range routes {
-		recipients := 0
-		for p, n := range route.reach {
+		recipients := map[string]bool{}
+		for p := range route.reach {
 			if p != marginRaised {
 				t.Fatalf("the source on %s reaches partition %d", route.subject, p)
 			}
-			recipients += n
+		}
+		for _, r := range ledger.EligibleRecipients(StoredMessage{Subject: route.subject, StreamSeq: math.MaxUint64, StoredAt: time.Now()}).Recipients {
+			sid, _ := recipientSession(r)
+			recipients[sid] = true
 		}
 		family := bus.SubjectFamily(route.subject)
 		families[family]++
 		if counts[family] == nil {
 			counts[family] = map[int]float64{}
 		}
-		counts[family][recipients]++
+		counts[family][len(recipients)]++
 	}
 	weights, total := map[string]float64{}, 0.0
 	for family, rate := range profile.Axes.StoredPerSByFamily.Value {

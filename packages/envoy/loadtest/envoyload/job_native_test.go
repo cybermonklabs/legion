@@ -131,7 +131,7 @@ func syntheticEntry(value string) string {
 }
 
 // syntheticCopied is the synthetic profiles file's copied_body_bytes_per_s_by_family.
-const syntheticCopied = `copied_body_bytes_per_s_by_family: {value: {github: 7500, team: 8320, agent: 650, dispatch: 900, envoy_kept: 160, other: 0}, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}`
+const syntheticCopied = `copied_body_bytes_per_s_by_family: {value: {github: 7500, team: 8320, agent: 350, dispatch: 900, envoy_kept: 160, other: 0}, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}`
 
 // The render refuses a measured profiles file that lacks a native input or an axis, holds an axis
 // assumed or with no capture, names a stream the run does not write or a byte limit that is no

@@ -47,7 +47,7 @@ versions:
         value:
           github: [{recipients: 1, share: 0.5}, {recipients: 4, share: 0.5}]
           team: [{recipients: 2, share: 0.6}, {recipients: 10, share: 0.4}]
-          agent: [{recipients: 1, share: 0.7}, {recipients: 2, share: 0.3}]
+          agent: [{recipients: 0, share: 0.3}, {recipients: 1, share: 0.7}]
           dispatch: [{recipients: 0, share: 0.5}, {recipients: 3, share: 0.5}]
           envoy_kept: [{recipients: 1, share: 1.0}]
           other: [{recipients: 0, share: 1.0}]
@@ -59,8 +59,8 @@ versions:
         source: "synthetic"
         capture: "testdata/profiles-native-synthetic.yaml"
       # Each family's bytes copy its body of 3000, 2000, 1000, 1500 and 800 bytes to κ_f, its
-      # stored rate times its histogram's mean: 2.5, 4.16, 0.65, 0.6 and 0.2 copies a second.
-      copied_body_bytes_per_s_by_family: {value: {github: 7500, team: 8320, agent: 650, dispatch: 900, envoy_kept: 160, other: 0}, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
+      # stored rate times its histogram's mean: 2.5, 4.16, 0.35, 0.6 and 0.2 copies a second.
+      copied_body_bytes_per_s_by_family: {value: {github: 7500, team: 8320, agent: 350, dispatch: 900, envoy_kept: 160, other: 0}, source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
     native_inputs:
       context_cap: {value: "4", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
       replicas: {value: "2", source: "synthetic", capture: "testdata/profiles-native-synthetic.yaml"}
