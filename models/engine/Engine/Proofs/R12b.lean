@@ -13,3 +13,12 @@ import Engine.Proofs.R12b.Violations
 import Engine.Proofs.R12b.HeldStartQuiet
 import Engine.Proofs.R12b.ReplayHistory
 import Engine.Proofs.R12b.EarlyAnswerHistory
+import Engine.Proofs.R12b.WorkerCertificate
+import Engine.Proofs.R12b.BlockerPair
+import Engine.Proofs.R12b.LostSlotPrefix
+import Engine.Proofs.R12b.StopRacePrefix
+import Engine.Proofs.R12b.GitControl
+import Engine.Proofs.R12b.ReplayPair
+import Engine.Proofs.R12b.ParentHistory
+import Engine.Proofs.R12b.ReportWorker
+import Engine.Proofs.R12b.EarlyWakePrefix
