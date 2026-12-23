@@ -151,7 +151,6 @@ func readManifestFile(dir, name string) ([]byte, error) {
 	return rolefile.Read(filepath.Join(dir, name), manifestFileLimit)
 }
 
-// heldCheck is a check as one read of its manifest files took them (readHeldCheck): each file's bytes
 // by its name, their manifest digest, and the directory they were read from. A guard under a
 // deployment's digest runs these bytes and no others (Guard.sharedCheck, privateCopy), and
 // `legion gh`'s checked-only read hashes its program from them (provenCheck), so nothing written
@@ -300,7 +299,6 @@ func readHeldBytecode(dir, spec string, program []byte) (*heldBytecode, error) {
 	return &heldBytecode{cacheTag: tag, pyc: pyc, sums: sums}, nil
 }
 
-// readHeldCheck reads the manifest files of the check that runs at check, in its directory
 // (runningCheckDir), each as readManifestFile reads it, and answers them with the manifest digest
 // of the very bytes it holds: the buffers Manifest hashed are the ones kept.
 func readHeldCheck(check, tag string) (heldCheck, error) {
@@ -310,8 +308,6 @@ func readHeldCheck(check, tag string) (heldCheck, error) {
 	}
 	files := ManifestFiles(tag)
 	if tag == "" {
-		// A home install under tmux has no worker image tag. If it ships
-		// a scanner config, verify and copy it under the deployment's digest.
 		if _, err := os.Lstat(filepath.Join(dir, gitleaksConfig)); !errors.Is(err, os.ErrNotExist) {
 			files = append(files, gitleaksConfig)
 		}

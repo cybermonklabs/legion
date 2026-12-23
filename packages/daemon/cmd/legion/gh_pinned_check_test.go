@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// ghCheckReadingLikeThePinnedCheck stands in for the pinned check's visibility decision.
-// It allows reads without a lookup. For other calls it models the case where a rule matched
-// non-credential text and the check must ask for the target's visibility. `legion gh` answers
-// the check's callback by running the guard's REST visibility read. The stand-in records its
-// own lookup separately, so the test can distinguish it from the wrapper's independent guard.
 func ghCheckReadingLikeThePinnedCheck(args []string) string {
 	script := "cat >/dev/null 2>&1\n"
 	if !ghroutetest.PinnedCheckReads(args) {

@@ -930,7 +930,6 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			}
 		})
 	}
-	// A check that runs a file the manifest does not cover is refused, though the tag's home files beside
 	// what runs are the deployment's own: a public-leak-check.sh linked to a `pass.sh` beside copies
 	// of the real files, and a check named as `other.sh` beside them. The digest holds the file that
 	// runs, not only the files beside it.
@@ -1042,8 +1041,6 @@ func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
 	return fmt.Sprintf("%x", sum)
 }
 
-// manifestSHA256 reads the manifest digest of the check at check. It hashes
-// the tag's home files in the directory where the check runs.
 func manifestSHA256(check string) (string, error) {
 	held, err := readHeldCheck(check, "")
 	return held.digest, err

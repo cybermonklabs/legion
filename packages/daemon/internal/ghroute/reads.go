@@ -345,8 +345,6 @@ func readGrammar(args []string, options map[string]bool, api bool) bool {
 	return !api || arguments == 1
 }
 
-// readURLOnGitHub admits plain arguments and URLs on GitHub's public hosts.
-// Other URLs keep a call under the whole guard.
 func readURLOnGitHub(word string) bool {
 	if !strings.Contains(word, "://") {
 		return true
@@ -363,8 +361,6 @@ func readURLOnGitHub(word string) bool {
 	}
 }
 
-// readRepoOnGitHub admits unqualified repository selectors and selectors
-// qualified by github.com or www.github.com. Other hosts need the whole guard.
 func readRepoOnGitHub(value string) bool {
 	if scheme, rest, ok := strings.Cut(value, "://"); ok &&
 		(strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
@@ -383,9 +379,6 @@ func readRepoOnGitHub(value string) bool {
 	return count < 3 || strings.EqualFold(host, "github.com") || strings.EqualFold(host, "www.github.com")
 }
 
-// apiRESTEndpoint requires a relative REST path: no whole URL (any `://`) and no segment
-// `graphql`, `.`, or `..` once the path is cut at its query or fragment and percent-decoded.
-// A server may resolve those segments to an endpoint this grammar cannot admit. `gh api graphql` is GitHub's
 // GraphQL API, and `/graphql`, `GRAPHQL`, `%67raphql` and `graphql#x` are the same endpoint by
 // other names. A REST path holding the word as a name (`repos/graphql/graphql-js`) is read the
 // same way, which costs that call the guard's visibility read and nothing more, and so is a path

@@ -56,8 +56,6 @@ func PinnedCheckReads(argv []string) bool {
 	if !read && first != "api" {
 		return false
 	}
-	// For these candidate reads, other_host uses all positional words after
-	// the command name. Its selector-only path is for filing writes.
 	return !pinnedOtherHost(words, options) && (read || pinnedAPIRead(argv, options, second))
 }
 
@@ -78,13 +76,9 @@ var (
 	pinnedLiteral      = regexp.MustCompile(`"(?:[^"\\\n]|\\.)*"`)
 )
 
-// GH_COMMANDS minus GH_STANDALONE_COMMANDS. Standalone commands and
-// extensions do not have a verb whose preceding options need this check.
 var pinnedCommandGroups = wordSet("agent-task alias attestation auth cache codespace config discussion event " +
 	"ext extension extensions gist gpg-key issue label org pr preview project release repo ruleset run search secret ssh-key variable workflow")
 
-// The rows of GH_VALUE_OPTIONS for commands that can reach a read decision.
-// Writes do not need their file, input or destination options in this oracle.
 var pinnedReadValues = func() map[string]map[string]bool {
 	table := make(map[string]map[string]bool)
 	for row := range strings.SplitSeq(strings.TrimSpace(`
@@ -206,8 +200,6 @@ type pinnedOption struct {
 	position    int
 }
 
-// pinnedArguments mirrors gh_arguments. Option values do not become command
-// words or options of their own. After the first -- every word is positional.
 func pinnedArguments(argv []string) ([]string, [2]int, []pinnedOption) {
 	words := make([]string, 0, len(argv))
 	positions := [2]int{-1, -1}
@@ -280,8 +272,6 @@ func pinnedValueOption(words []string, option string) bool {
 	first := words[0]
 	if len(words) >= 2 && pinnedCommandGroups[first] {
 		second := words[1]
-		// Only aliases of read-relevant rows matter here. The read tables
-		// still see the raw spelling, as the Python mode does.
 		switch {
 		case second == "ls":
 			second = "list"
