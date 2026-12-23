@@ -194,6 +194,8 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
+	runner := env["LEGION_MODELS_GO_EXEC"]
+	delete(env, "LEGION_MODELS_GO_EXEC")
 	var outputs []checker.Output
 	capture := func(args []string, timeout time.Duration, split bool) checker.Output {
 		out := s.capture(ctx, checker.Command{Args: args, Dir: mod, Env: env, Timeout: timeout, SplitStderr: split})
@@ -234,7 +236,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	// On the Bazel Go leg, go test keeps its JSON report and runs its native test
 	// binary through the declared live case clock. Fault and fuzz runs are controls,
 	// not acceptance cases; a cap violation must not be mistaken for a caught fault.
-	if runner := env["LEGION_MODELS_GO_EXEC"]; runner != "" && fuzz == "" && row.Fault == "" {
+	if runner != "" && fuzz == "" && row.Fault == "" {
 		root := env["TEST_SRCDIR"]
 		if !filepath.IsAbs(root) {
 			row.Verdict = noResult("Go case wrapper has no absolute Bazel runfiles root")

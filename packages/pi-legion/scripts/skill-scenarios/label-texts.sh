@@ -198,6 +198,9 @@ test_binary_env() {
     esac
   done
   for name; do test_env+=(-u "$name"); done
+  # The Bun action supplies these to this launcher, not to the label's Go programs.
+  test_env+=(-u LEGION_GO_RIG_CASE_CAP_TARGET -u LEGION_GO_RIG_CASE_CAPS
+    -u LEGION_GO_RIG_CASE_CAP_CHECK -u LEGION_GO_RIG_ADAPTER)
   test_env+=(GO_TEST_WRAP=0)
 }
 

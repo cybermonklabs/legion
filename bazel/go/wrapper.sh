@@ -147,6 +147,8 @@ record=$outputs/casecap/go-$$.jsonl
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {
+  unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
+    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER
   if [ -n "$native" ]; then
     (
       unset XML_OUTPUT_FILE

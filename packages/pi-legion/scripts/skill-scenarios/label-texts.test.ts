@@ -512,12 +512,21 @@ if [ "\${GO_TEST_WRAP:-}" != 0 ] && [ -n "\${XML_OUTPUT_FILE:-}" ]; then
   echo wrapped >"$XML_OUTPUT_FILE"
   exit 1
 fi
-if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET)='; then
+if env | grep -qE '^(TEST_TIMEOUT|TESTBRIDGE_TEST_ONLY|TEST_SRCDIR|TEST_WORKSPACE|TEST_TARGET|LEGION_GO_RIG_[A-Z_]+)='; then
   echo "the outer test's environment reached the binary" >&2
   exit 1
 fi
 ${WHOLE_RUN.split("\n").slice(1).join("\n")}`,
-    { GO_TEST_WRAP: undefined, GO_TEST_WRAP_TESTV: "1", XML_OUTPUT_FILE: xml, ...OUTER_TEST_ENV }
+    {
+      GO_TEST_WRAP: undefined,
+      GO_TEST_WRAP_TESTV: "1",
+      XML_OUTPUT_FILE: xml,
+      ...OUTER_TEST_ENV,
+      LEGION_GO_RIG_CASE_CAP_TARGET: "//outer:test",
+      LEGION_GO_RIG_CASE_CAPS: "default",
+      LEGION_GO_RIG_CASE_CAP_CHECK: "checker",
+      LEGION_GO_RIG_ADAPTER: "adapter",
+    }
   );
   const result = daemon.verb();
   expect(result.status).toBe(0);

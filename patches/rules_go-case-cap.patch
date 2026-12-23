@@ -401,7 +401,7 @@ index b1d8fc4..e274288 100644
  	if c.mode&Timestamp != 0 {
  		t := time.Now()
 diff --git a/go/tools/bzltestutil/wrap.go b/go/tools/bzltestutil/wrap.go
-index e2079fc..263fb56 100644
+index e2079fc..3de5032 100644
 --- a/go/tools/bzltestutil/wrap.go
 +++ b/go/tools/bzltestutil/wrap.go
 @@ -72,6 +72,7 @@ type streamMerger struct {
@@ -553,7 +553,7 @@ index e2079fc..263fb56 100644
  
  	// If Bazel sends a SIGTERM because the test timed out, it sends it to all child processes. However,
  	// we want the wrapper to be around to capute and forward the test output when this happens. Thus,
-@@ -138,6 +206,18 @@ func Wrap(pkg string) error {
+@@ -138,6 +206,15 @@ func Wrap(pkg string) error {
  
  	cmd := exec.Command(exePath, args...)
  	cmd.Env = append(os.Environ(), "GO_TEST_WRAP=0")
@@ -561,10 +561,7 @@ index e2079fc..263fb56 100644
 +		// The generated child consumes the framing request before calling TestMain. No
 +		// subprocess of a test may inherit the output path or arm another observation.
 +		cmd.Env = append(cmd.Env, "LEGION_GO_CASE_RECORD=", "LEGION_GO_CASE_FRAME=",
-+			"LEGION_CASE_CAPS=", "LEGION_CASE_CAP_TARGET=", "LEGION_CASE_CAP_CHECK=",
-+			"LEGION_GO_CASE_EVENTS=", "LEGION_GO_CASE_EVENT_PACKAGE=", "LEGION_GO_CASE_ADAPTER=",
-+			"LEGION_MODELS_GO_EXEC=", "LEGION_GO_RIG_CASE_TARGET=", "LEGION_GO_RIG_CASE_CAPS=",
-+			"LEGION_GO_RIG_CASE_CHECK=", "LEGION_GO_RIG_ADAPTER=")
++			"LEGION_GO_CASE_EVENTS=", "LEGION_GO_CASE_EVENT_PACKAGE=")
 +		if !list && !native {
 +			cmd.Env = append(cmd.Env, "LEGION_GO_CASE_FRAME=1")
 +		}
@@ -572,7 +569,7 @@ index e2079fc..263fb56 100644
  	// On Windows, any current directory value longer than MAX_PATH(260 chars)
  	// will cause CreateProcess to fail, regardless of LongPathsEnabled=1 or a
  	// longPathAware PE manifest. Inheriting the value from the parent process
-@@ -158,6 +238,37 @@ func Wrap(pkg string) error {
+@@ -158,6 +235,37 @@ func Wrap(pkg string) error {
  	streamMerger.ErrW.Close()
  	streamMerger.OutW.Close()
  	streamMerger.Wait()
@@ -610,7 +607,7 @@ index e2079fc..263fb56 100644
  	if err != nil {
  		// force jsonConverter to flush the buffer, so we get the "fail" event when a test case panics.
  		jsonConverter.Write([]byte{marker})
-@@ -165,11 +276,20 @@ func Wrap(pkg string) error {
+@@ -165,11 +273,20 @@ func Wrap(pkg string) error {
  		jsonConverter.Write([]byte("\n"))
  	}
  	jsonConverter.Close()
