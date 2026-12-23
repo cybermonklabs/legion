@@ -1,5 +1,6 @@
 import Engine.Proofs.Outbox.StartAuthorizationWindow
 import Engine.Proofs.Outbox.OrdinaryDrainProgress
+import Engine.Proofs.Outbox.SentDrainCompletion
 
 namespace Engine.V7.Contracts.Proofs.Outbox
 
@@ -57,22 +58,15 @@ private theorem offerCancel (r : Runner Original) (n i id : Nat) (ticket : Start
 
 private theorem pendingUnsentUnlessOrdinaryOffered (r : Runner Original) (boot : Boots r) (limits : Limits)
     (config : (r.state 0).native.limits = some limits) (n i epoch id : Nat) (effect : OpaqueModeDrain.Effect)
-    (stale : effect.epoch < epoch) (live : NativeDrain.InDrain (r.state n).native.drain (timed (r.state n)) i)
+    (live : NativeDrain.InDrain (r.state n).native.drain (timed (r.state n)) i)
     (generation : ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch = epoch)
     (opened : NativeDrain.Open (r.state n).native.drain i (.start, id) effect)
+    (noReceipt : ((r.state n).native.drain.rows i).receipts (.start, id) = none)
     (quiet : (r.state n).native.pendingInput = none) (keeps : (r.state n).keepsMode (r.state n).fleet)
     (absent : ¬ DrainOffered r n .dispatch (NativeDispositionSelects i epoch (.start, id) effect)) :
     NativeDrain.Uncommitted (r.state n).native.drain i (.start, id) effect ∧
       ∃ ticket, (timed (r.state n)).pending id ticket ∧ ticket.key.issue = i ∧ (timed (r.state n)).sent id = none := by
   have exactPolicy : r.policy n = Original := by simp [Runner.policy]
-  have noReceipt : ((r.state n).native.drain.rows i).receipts (.start, id) = none := by
-    cases receipt : ((r.state n).native.drain.rows i).receipts (.start, id) with
-    | none => rfl
-    | some stamp =>
-      have same := receiptReadsQueuedEpoch r boot limits config n i (.start, id) effect stamp opened.1 receipt
-      obtain ⟨next, move, urgency, select, _⟩ := R9.drainReceiptDispositionEnabled (r.state n) i epoch stamp
-        (.start, id) effect live opened receipt (same.symm ▸ stale) generation quiet keeps
-      exact (absent ⟨_, next, select, exactPolicy.symm ▸ move, exactPolicy.symm ▸ urgency⟩).elim
   refine ⟨⟨opened, noReceipt⟩, ?_⟩
   by_cases hasPending : ∃ ticket, (timed (r.state n)).pending id ticket ∧ ticket.key.issue = i
   · obtain ⟨ticket, pending, scope⟩ := hasPending
@@ -92,7 +86,8 @@ private theorem pendingUnsentUnlessOrdinaryOffered (r : Runner Original) (boot :
 /-- An old start that has a receipt completes. Without a receipt, a start
 with no live ticket can cancel immediately; a live ticket takes the exact
 Dispatch authorization and daemon cancellation edges. -/
-theorem permanentDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispatch : DispatchService r) (daemon : DaemonService r)
+theorem permanentDrainSettlesStart (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (dispatch : DispatchService r) (daemon : DaemonService r)
     (limits : Limits) (configured : ∀ n, (r.state n).native.limits = some limits) (res : Admission.Reservation)
     {grantId fence epoch : Nat} {old target : OpaqueModeDrain.Mode}
     (drain : PermanentGrantDrain r res grantId fence epoch old target)
@@ -125,6 +120,41 @@ theorem permanentDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispa
     have same := Option.some.inj (found.symm.trans visible)
     subst other
     have stale : effect.epoch < epoch := by omega
+    have noReceipt (n : Nat) (later : begin ≤ n) :
+        ((r.state n).native.drain.rows i).receipts (.start, id) = none := by
+      cases receipt : ((r.state n).native.drain.rows i).receipts (.start, id) with
+      | none => rfl
+      | some stamp =>
+        have queued := (congrFun (permanentDrainHasFrozenQueue r limits configured res drain n later) (.start, id)).trans saved
+        have exactId : effect.id = id := congrArg Prod.snd stamped.address
+        have nonpending : ∃ m ≥ n, ∃ a, (world (r.state m)).daemon.attempts effect.id = some a ∧ a.phase ≠ .pending := by
+          obtain ⟨oldSend, prior, ticket, scope, pending, _, _, _, _⟩ :=
+            startReceiptHasExactSend r input boot limits (configured 0) n i id stamp effect receipt queued
+          have ticketAt : (timed (r.state n)).starts effect.id = some ticket := by
+            rw [exactId]
+            exact R9A.startTicketPersists r oldSend id ticket pending.1 n (Nat.le_of_lt prior)
+          exact todoTicketEventuallyNonpending r boot daemon limits configured n effect.id ticket ticketAt
+            (fun m after => by simpa only [scope] using drain.todo m (Nat.le_trans later after))
+        obtain ⟨ready, readyAfter, mayComplete⟩ := sentDrainReceiptEventuallyCompletable r input boot causal limits
+          (configured 0) n i effect stamp (by rw [exactId]; exact receipt) (by rw [exactId]; exact queued) nonpending
+        let threshold := max ready ordinaryCut
+        have beginAfter : begin ≤ threshold := Nat.le_trans later (Nat.le_trans readyAfter (Nat.le_max_left _ _))
+        obtain ⟨m, after, quiet, up⟩ := quietLiveIssueRecurs r boot dispatchAll limits configured threshold i
+          (fun m after => keeps m (Nat.le_trans beginAfter after))
+        have past := Nat.le_trans beginAfter after
+        have recorded := nativeReceiptPersists r boot limits (configured 0) n i (.start, id) stamp receipt m
+          (Nat.le_trans readyAfter (Nat.le_trans (Nat.le_max_left _ _) after))
+        have stillQueued := (congrFun (permanentDrainHasFrozenQueue r limits configured res drain m past) (.start, id)).trans saved
+        have earlier := receiptReadsQueuedEpoch r boot limits (configured 0) m i (.start, id) effect stamp stillQueued recorded
+        obtain ⟨next, move, urgent, select, _⟩ := R9.drainReceiptDispositionEnabled (r.state m) i epoch stamp
+          (.start, id) effect ⟨up, old, target, drain.phase m past⟩
+          ⟨stillQueued, stamped.address, undisposed m past, fun wrong =>
+            stamped.notMerge ((congrArg Prod.fst stamped.address).symm.trans wrong)⟩ recorded
+          (earlier.symm ▸ stale) (mayComplete m (Nat.le_trans (Nat.le_max_left _ _) after))
+          (drain.epochAt m past) quiet (keeps m past)
+        have policy : r.policy m = Original := by simp [Runner.policy]
+        exact (noOrdinary m (Nat.le_trans (Nat.le_max_right _ _) after)
+          ⟨_, next, select, policy.symm ▸ move, policy.symm ▸ urgent⟩).elim
     have notMerge : effect.kind ≠ .mergeAuthorization := fun e =>
       stamped.notMerge ((congrArg Prod.fst stamped.address).symm.trans e)
     let cutoff := max ordinaryCut cancelCut
@@ -142,8 +172,8 @@ theorem permanentDrainSettlesStart (r : Runner Original) (boot : Boots r) (dispa
         ⟨up, old, target, drain.phase m past⟩
       have queued := (congrFun (permanentDrainHasFrozenQueue r limits configured res drain m past) (.start, id)).trans saved
       obtain ⟨openRow, ticket, pending, exactIssue, unsent⟩ := pendingUnsentUnlessOrdinaryOffered r boot limits
-        (configured 0) m i epoch id effect stale active (drain.epochAt m past) ⟨queued, stamped.address, undisposed m past, notMerge⟩
-        quiet (keeps m past) (noOrdinary m (Nat.le_trans ordinaryToK later))
+        (configured 0) m i epoch id effect active (drain.epochAt m past) ⟨queued, stamped.address, undisposed m past, notMerge⟩
+        (noReceipt m past) quiet (keeps m past) (noOrdinary m (Nat.le_trans ordinaryToK later))
       exact ⟨m, later, ticket, active, openRow, pending, exactIssue, unsent, quiet⟩
     have authService : ServicesAt r .dispatch (fun _ e => e = .drain (.authorizeStartCancellation i id)) := authorize i id
     obtain ⟨j, after, _, chose⟩ := authService cutoff (by
