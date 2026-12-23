@@ -38,9 +38,9 @@ theorem settle {rules : Rules} {s : RuleRunner.State} {id : Nat} {reply : Admiss
     intro impossible
     cases impossible
   exact ⟨⟨rfl, ⟨rfl, .offer {} (.grant id) nonWork recorded hasReply rfl rfl⟩, allowed _⟩,
-    ⟨rfl, ⟨rfl, .arrive (offered id) (.grant id) nonWork rfl rfl rfl⟩, allowed _⟩,
-    ⟨rfl, ⟨rfl, .receive (arrived id) (.grant id) (.grant reply) nonWork recorded durable rfl rfl rfl⟩,
-      allowed _⟩⟩
+    ⟨rfl, ⟨rfl, .arrive (offered id) (.grant id) nonWork (by simp [offered, put]) rfl rfl⟩, allowed _⟩,
+    ⟨rfl, ⟨rfl, .receive (arrived id) (.grant id) (.grant reply) nonWork recorded durable rfl
+      (by simp [arrived, offered, put]) (by simp [arrived, put])⟩, allowed _⟩⟩
 
 /-- The standard configured prefix is sufficient to consume the actual
 committed grant without waiting for a launch, timeout, or operator pause. -/
@@ -53,6 +53,21 @@ theorem settleConfiguredGrant (merge : OpaqueMerge.State) (rules : Rules) :
     ComposedStep rules s (arrived 3) .daemon (.sender (.receive (.grant 3))) (some (.receive (.grant 3))) s
       (received 3 reply) := by
   exact settle (by intro absent; cases absent) rfl rfl
+
+private theorem offerGuard {s before next p req} (move : SenderStep s before p (.offer req) next) :
+    DurableReply s req ≠ none ∧ before.reply req = none := by
+  cases move
+  exact ⟨by assumption, by assumption⟩
+
+private theorem arriveGuard {s before next p req} (move : SenderStep s before p (.arrive req) next) :
+    before.offered req = some () := by
+  cases move
+  assumption
+
+private theorem receiveGuard {s before next p req} (move : SenderStep s before p (.receive req) next) :
+    before.offered req = some () := by
+  cases move
+  assumption
 
 /-- Once a suffix has consumed the only durable non-work reply, retained
 receipt history does not keep any Envoy service opportunity enabled. -/
@@ -85,18 +100,16 @@ theorem settledEnvoy {rules : Rules} (r : Runner rules)
     refine ⟨?_, ?_, ?_⟩
     · intro n recurrent
       obtain ⟨m, _, _, move, _⟩ := recurrent n (Nat.le_refl _)
-      cases move
-      exact (received m req (by assumption) (by assumption)).elim
+      have valid := offerGuard move
+      exact (received m req valid.1 valid.2).elim
     · intro n recurrent
       obtain ⟨m, _, _, move, _⟩ := recurrent n (Nat.le_refl _)
-      cases move
-      have offer := ‹(r.sender m).offered req = some ()›
+      have offer := arriveGuard move
       rw [unoffered m req] at offer
       cases offer
     · intro n recurrent
       obtain ⟨m, _, _, move, _⟩ := recurrent n (Nat.le_refl _)
-      cases move
-      have offer := ‹(r.sender m).offered req = some ()›
+      have offer := receiveGuard move
       rw [unoffered m req] at offer
       cases offer
 

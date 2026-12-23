@@ -411,6 +411,93 @@ theorem repeatedReleaseMail (merge : OpaqueMerge.State) :
 
 #print axioms repeatedReleaseMail
 
+private theorem startGuard {s t : RuleRunner.State} {part : Part} {id : SessionId}
+    (configured : s.native.limits = some {})
+    (closed : ¬ (fleet s).startsOpen ∨ ∃ episode, s.native.pendingRelease = some (episode, actor)) :
+    ¬ RuleRunner.Step skipsDrain s part (.fleet (.send id)) t := by
+  intro move
+  have allowed {next : TimedFleet.State} (permits : skipsDrain.permitsNativeFleet s (.send id) next) :
+      s.native.pendingRelease = none := by
+    rw [Rules.permitsNativeFleet, configured] at permits
+    exact permits.2.1
+  have gate {next : TimedFleet.State} (native : TimedFleet.Step s.fleet part (.send id) next) :
+      (fleet s).startsOpen := by
+    cases native
+    cases ‹Fleet.Step _ _ _ _›
+    exact ‹(fleet s).startsOpen›
+  rcases closed with notOpen | ⟨ep, queued⟩
+  · cases move with
+    | fleet actual _ _ _ _ _ _ => cases actual; exact notOpen (gate (by assumption))
+    | admission actual _ _ _ _ _ _ =>
+      cases actual with
+      | native edge => exact notOpen (gate edge)
+      | observed external => cases external
+    | parent actual _ _ _ _ _ =>
+      cases actual with
+      | native edge _ => exact notOpen (gate edge)
+      | observed external => cases external
+  · cases move <;> exact Option.noConfusion (queued.symm.trans (allowed (by assumption)))
+
+private theorem roundStartFenced (merge : OpaqueMerge.State) (n : Nat) :
+    (∀ part id t, ¬ RuleRunner.Step skipsDrain ((repeatedRun merge).state n) part (.fleet (.send id)) t) ∧
+    (∀ part id t, ¬ RuleRunner.Step skipsDrain ((repeatedRun merge).state n) part (.gap (.fleet (.send id))) t) := by
+  constructor
+  · intro part id t
+    let q := n / 5
+    let j := n % 5
+    have frame := repeatsFrame merge q
+    have tickFrame := elapsedFrame frame
+    have kept {s : RuleRunner.State} (active : (fleet s).release = .active (2 + q)) :
+        ¬ (fleet s).startsOpen := by
+      rintro ⟨_, ready⟩
+      cases active.symm.trans ready
+    have phases : j = 0 ∨ j = 1 ∨ j = 2 ∨ j = 3 ∨ j = 4 := by dsimp [j]; omega
+    change ¬ RuleRunner.Step skipsDrain (roundState merge q j) part (.fleet (.send id)) t
+    rcases phases with h | h | h | h | h <;> rw [h] <;> apply startGuard
+    · exact frame.limits
+    · exact .inl (kept frame.active)
+    · exact tickFrame.limits
+    · exact .inl (kept tickFrame.active)
+    · exact tickFrame.limits
+    · exact .inl (kept tickFrame.active)
+    · simp [roundState, ended, queueNext, NativeState.recordReleaseEnd, tickFrame.active, tickFrame.limits]
+    · exact .inl (kept tickFrame.active)
+    · simp [roundState, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+        NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, tickFrame.active, tickFrame.limits]
+    · refine .inr ⟨2 + q + 1, ?_⟩
+      simp [roundState, gapAfter, ended, queueNext, capture, NativeState.captureFleet,
+        NativeState.afterFleet, NativeState.recordReleaseEnd, setRelease, tickFrame.active]
+  · intro part id t move
+    have off : ((repeatedRun merge).state n).gap = none :=
+      congrArg (fun x => x.2.1) (roundTransport merge n)
+    cases move
+    have on := ‹((repeatedRun merge).state n).gap = some _›
+    rw [off] at on
+    cases on
+
+/-- The pending send does not count as a recurring service opportunity: every
+sample is either paused or has the mutant's competing-start guard closed. -/
+theorem repeatedReleaseFencesSend (merge : OpaqueMerge.State) (id : SessionId) :
+    Services (repeatedRun merge) .daemon (fun e => timedEvent e = some (.send id)) := by
+  intro n recurrent
+  obtain ⟨m, _, e, t, selected, move, _⟩ := recurrent n (Nat.le_refl _)
+  have fences := roundStartFenced merge m
+  have actual : RuleRunner.Step skipsDrain ((repeatedRun merge).state m) .daemon e t := by
+    simpa only [Runner.policy, repeatedRun, Nat.not_lt_zero, ite_false] using move
+  cases e <;> simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    RuleRunner.EligibilityVerdict.event] at selected
+  case fleet =>
+    subst_vars
+    exact (fences.1 _ _ _ actual).elim
+  case gap event =>
+    cases event <;> simp at selected
+    subst_vars
+    exact (fences.2 _ _ _ actual).elim
+  case dutyInput => cases ‹NativeDuties.Duty› <;> simp at selected
+  case duties => cases ‹NativeDuties.Event› <;> simp at selected
+
+#print axioms repeatedReleaseFencesSend
+
 /-- The exact mutant suffix has infinitely many matching completions and
 real clock progress. The full control still requires sender and handler
 service and a same-script original from a common prefix. -/
