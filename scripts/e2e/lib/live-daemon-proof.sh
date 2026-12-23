@@ -74,10 +74,11 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local ldflags=() race=()
+  local ldflags=() race=() tags=e2e
   [ -z "${2:-}" ] || ldflags=(-ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$2")
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
-  go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
+  [ "${LEGION_E2E_ENGINEFAULT:-}" != 1 ] || tags=e2e,enginefault
+  go -C "$root/packages/daemon" test -c -tags "$tags" "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
 require_test_pg_dsn() {
