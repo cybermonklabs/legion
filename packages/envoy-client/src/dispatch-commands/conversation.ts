@@ -538,8 +538,7 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   // The schema already refused reply_to alongside reply_to_ask, turn without reply_to_ask,
   // and a turn outside agent|human, so the value is the contract's shape.
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
-  // The schema already refused more mentions than Dispatch takes and any target that is neither
-  // role:<name> nor session:<id>, in the server's own words, so each value is sent as it came.
+  // The schema already checked target forms, duplicates and the agent delivery cap.
   const mentions = optionalStringArray(args, "mentions");
   const body = await writePictures(resolved, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
