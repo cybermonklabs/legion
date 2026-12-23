@@ -89,6 +89,18 @@ var bootRepairJobs = [...]bootRepairJob{
 	}},
 }
 
+// oneShotBootRepairLeases names the leases of the one-shot repairs, each its job's name
+// (tryBootRepair), which jobBootRepairs declares.
+func oneShotBootRepairLeases() []string {
+	var leases []string
+	for _, job := range bootRepairJobs {
+		if !job.periodic {
+			leases = append(leases, job.name)
+		}
+	}
+	return leases
+}
+
 // startBootRepairs starts the recurring issue repair under its own lease caller
 // (jobIssueAskRepair) and all the one-shot repairs on a single goroutine under the other caller
 // (jobBootRepairs), each where runner's roles run it. serve calls it once the registry of live

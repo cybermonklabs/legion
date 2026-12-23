@@ -88,20 +88,21 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			// behind the test's open transaction (Lock/virtualxid), and can do so while the first
 			// unit is still in flight. The write carries the process's name, or job.writer's where
 			// the job writes under another; the lease, which only the job's runner holds, then names
-			// the process.
+			// the process. The lease is held on the process's lease pool, whose connections carry its
+			// name and the pool's (store.PoolTable): the process is the name's part before the slash.
 			holderNow := func() string {
 				t.Helper()
 				const leaseNamespace = int32(0x4C4F4F50) // duty.leaseNamespace
 				return migrateRead[string](t, db, `
-					select coalesce((select owner.application_name
+					select coalesce((select split_part(owner.application_name, '/', 1)
 						from pg_locks l join pg_stat_activity owner using (pid)
 						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
 						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
 						  and owner.datname = current_database()
-						  and owner.application_name in ('repair-a', 'repair-b')
+						  and split_part(owner.application_name, '/', 1) in ('repair-a', 'repair-b')
 						  and exists (select from pg_stat_activity writer
 						    where writer.datname = current_database()
-						      and writer.application_name = coalesce(nullif($4, ''), owner.application_name)
+						      and writer.application_name = coalesce(nullif($4, ''), split_part(owner.application_name, '/', 1))
 						      and `+lockwaittest.WaitingOn("transactionid")+`
 						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
 					leaseNamespace, job.name, blocker, job.writer)
@@ -139,10 +140,10 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			// lock can keep running after SIGKILL until the lock is released, and could
 			// then commit an autocommit statement on behalf of the dead process.
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
-				where datname = current_database() and (application_name = $1 or pid = any($2))`, holder, stuck)
+				where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2))`, holder, stuck)
 			testwait.Eventually(t, "the killed holder's database sessions to disconnect", func() bool {
 				return migrateRead[bool](t, db, `select not exists (select from pg_stat_activity
-					where datname = current_database() and (application_name = $1 or pid = any($2)))`, holder, stuck)
+					where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = any($2)))`, holder, stuck)
 			})
 			// The other process tries the job's lease again at most 6.4 s apart under
 			// DISPATCH_TEST_BOOT_REPAIR_RETRY, and a tenth more with jitter, so it takes the job

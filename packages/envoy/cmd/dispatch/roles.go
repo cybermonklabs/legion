@@ -179,7 +179,7 @@ var jobs = [...]struct {
 	jobEventStoreMigrations: {"event store migrations", workerRole, nil, nil},
 	// The four one-shot boot repairs run one after another (startBootRepairs), so they share one
 	// caller, and each takes its own lease on it.
-	jobBootRepairs: {"boot repairs", workerRole, []string{"boot repairs"}, nil},
+	jobBootRepairs: {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:    {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	// The private-projects bucket's writer holds a NATS connection of its own and takes no lease:
 	// one process's passes keep the bucket the database's private projects.

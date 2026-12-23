@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1159,7 +1160,11 @@ type workerTakeover struct {
 	fill     string // progress table of a one-pass fill
 	wake     string // Postgres channel, if the loop requires an explicit wake
 	durable  string // NATS consumer protected by this hold
+	pull     string // NATS pull consumer protected by this hold, which the CI intake fetches from
 	unitTest string // the loop cannot be driven with the process harness's fake
+	// otherTest is the multi-process test that kills this lease's holder with work outstanding,
+	// for a lease whose work needs seeds this harness does not plant.
+	otherTest string
 }
 
 const (
@@ -1174,6 +1179,10 @@ const (
 	takeoverWorkerC       = "takeover-c"
 	takeoverWorkerD       = "takeover-d"
 )
+
+// bootRepairTakeoverTest kills the holder of each one-shot boot repair's lease with its later
+// unit blocked, and reads that the other process finishes it.
+const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
 
@@ -1213,6 +1222,8 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + bus.DispatchJobDurable},
 	{name: "delivery-intake-" + bus.DispatchJobDurable, durable: bus.DispatchJobDurable,
 		doneSQL: `select exists (select from delivery_run_jobs where repo = 'acme/deploy' and run_id = 500 and name = 'production' and conclusion = 'success')`},
+	{name: "delivery-intake-" + bus.DispatchCIDurable, pull: bus.DispatchCIDurable,
+		doneSQL: `select exists (select from ci_event_positions where durable = '` + bus.DispatchCIDurable + `' and last_applied_seq > 0)`},
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
@@ -1225,6 +1236,10 @@ var workerTakeovers = []workerTakeover{
 	// settle of an owed attempt nothing can send, a mention its comment no longer holds.
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
+	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
+	{name: "retire-plain-refresh-tokens", otherTest: bootRepairTakeoverTest},
+	{name: "restore-decided-wordings", otherTest: bootRepairTakeoverTest},
+	{name: "fill-review-content-hashes", otherTest: bootRepairTakeoverTest},
 }
 
 func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
@@ -1280,6 +1295,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		t: t, database: database, js: js, ci: ciStateBucket(t, natsURL),
 		bindingRig: &dispatchPair{database: database, natsServer: natsServer},
 		bindings:   make(map[string]durableBinding),
+		pulls:      make(map[string]durableHold),
 	}
 	listener := startFakeListener(t, resumeSession)
 	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
@@ -1321,6 +1337,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.unitTest != "":
 				requireMergeWindowOff(t, c)
 				t.Logf("no merge-window GraphQL fixture; covered by %s", row.unitTest)
+			case row.otherTest != "":
+				t.Logf("covered by %s", row.otherTest)
+			case row.pull != "":
+				rig.pulls[row.pull] = rig.awaitPullHold(c, row.pull)
 			case row.fill != "":
 				rig.waitForFillLock(row, takeoverWorkerC)
 			case row.durable != "":
@@ -1386,6 +1406,11 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				info.Config.DeliverSubject != before.subject || info.NumPending+uint64(info.NumAckPending) == 0 {
 				t.Fatalf("%s: C no longer holds the durable with a pending message: %+v", row.name, info)
 			}
+		case row.pull != "":
+			info := rig.consumer(row.pull)
+			if !workerHoldIs(t, database, row.name, rig.pulls[row.pull].holder) || info.NumPending == 0 {
+				t.Fatalf("%s: C no longer holds the durable with an undelivered message: %+v", row.name, info)
+			}
 		case row.name == outboxPublisherHold:
 			if !workerHoldIs(t, database, row.name, rig.outboxC) {
 				t.Fatal("C lost the outbox hold before SIGKILL")
@@ -1433,6 +1458,8 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 			case row.unitTest != "":
 				requireMergeWindowOff(t, d)
 				return
+			case row.otherTest != "":
+				return
 			case row.name == cireconcile.Lease:
 				awaitCIReconcileHeadRecord(t, rig.ci, ciKey)
 				testwait.Eventually(t, "D to record a completed CI reconcile pass", func() bool {
@@ -1450,9 +1477,9 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 				testwait.Eventually(t, "D to answer the next verify request", func() bool {
 					return rig.verified(next)
 				})
-			case row.durable != "":
+			case row.durable != "" || row.pull != "":
 				testwait.Eventually(t, "D to acknowledge the durable's pending message", func() bool {
-					info := rig.consumer(row.durable)
+					info := rig.consumer(cmp.Or(row.durable, row.pull))
 					return info.NumPending == 0 && info.NumAckPending == 0
 				})
 			}
@@ -1466,7 +1493,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 					t.Fatalf("compaction did not retain head version %d", rig.compactionHead)
 				}
 			}
-			if row.durable == "" && row.name != outboxPublisherHold {
+			if row.durable == "" && row.pull == "" && row.name != outboxPublisherHold {
 				want := 1
 				if row.fill == "" && row.wake == "" && row.name != cireconcile.VerifyLease && !strings.HasPrefix(row.name, "delivery-consumer-") {
 					want = 2
@@ -1502,6 +1529,7 @@ type workerTakeoverRig struct {
 	ci             natsgo.KeyValue
 	bindingRig     *dispatchPair
 	bindings       map[string]durableBinding
+	pulls          map[string]durableHold
 	outboxC        string
 	compactionHead int64
 }
@@ -1593,7 +1621,7 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 	requireWorkerOutboxTakeover(t, r.database, d, r.outboxC, killed)
 	remaining := maps.Clone(r.bindings)
 	deadline := killed.Add(17 * time.Second)
-	testwait.WithinPolling(t, time.Until(deadline), 25*time.Millisecond, "D's three intake holds", func() bool {
+	testwait.WithinPolling(t, time.Until(deadline), 25*time.Millisecond, "D's intake holds", func() bool {
 		for name, before := range remaining {
 			hold := readDurableHold(t, r.database, name)
 			takes := d.logLines(`msg="dispatch delivery: took the intake's hold"`, "name="+name)
@@ -1604,7 +1632,29 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 				}
 			}
 		}
+		for durable, before := range r.pulls {
+			hold := readDurableHold(t, r.database, durable)
+			takes := d.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+durable)
+			if !hold.live || hold.holder == before.holder || len(takes) == 0 {
+				return false
+			}
+			if at := workerLogTime(takes[0]); at.Before(killed.Truncate(time.Millisecond)) || at.After(deadline) {
+				return false
+			}
+		}
 		return len(remaining) == 0
+	})
+}
+
+// awaitPullHold waits for p to hold the pull consumer durable's hold, having made the durable, and
+// answers the hold.
+func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) durableHold {
+	r.t.Helper()
+	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (durableHold, bool) {
+		hold := readDurableHold(r.t, r.database, durable)
+		_, err := r.js.ConsumerInfo(bus.Stream, durable)
+		return hold, hold.live && err == nil &&
+			len(p.logLines(`msg="dispatch ci intake: took the hold"`, "durable="+durable)) > 0
 	})
 }
 
@@ -1900,6 +1950,23 @@ func (r *workerTakeoverRig) publishIntakes() {
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
+	// A fetch C made before it froze waits on the server for its fetch wait, and would take the
+	// copy for an acknowledgement C never sends, held from D for the durable's ack wait.
+	testwait.Until(r.t, "C's last fetch of "+bus.DispatchCIDurable+" to expire", func() (int, bool) {
+		waiting := r.consumer(bus.DispatchCIDurable).NumWaiting
+		return waiting, waiting == 0
+	})
+	subject := contracts.GithubCICopySubject("acme", "takeover", "workflow_job", "completed")
+	data, err := json.Marshal(contracts.Envelope{
+		EventID: "event-ci-takeover", Source: "github", SourceEventID: "ci-takeover", Topic: subject,
+		DedupeKey: contracts.GithubCICopyDedupeKey("ci-takeover"), IssuedAt: 1, PayloadSummary: "workflow_job", Payload: `{}`,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"ci-takeover"}}}); err != nil {
+		r.t.Fatalf("publish a CI copy: %v", err)
+	}
 }
 
 func publishEnvelope(t *testing.T, js natsgo.JetStreamContext, source, subject, id, payload string) {
