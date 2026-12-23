@@ -87,7 +87,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -456,7 +455,6 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -838,32 +836,6 @@ go_coverage_test_binary(
     coverpkg = COUNTED_WALK_PACKAGES,
 )
 
-# The mention sender's claim model, in //go:build !race files, alone on a runner,
-# on the plain binary (shared).
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    size = "medium",
-    timeout = "moderate",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 300,
-    services = [],
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "no-test-services",
-        "x86_64",
-    ],
-)
-
 # The text guards on the plain binary (shared), in //go:build !race files: they read the module's
 # migrations, scripts and seeds as text (moduleRoot, through source_guard_files), and run no go
 # command. Carrying source_guard_files here alone keeps unrelated edits under packages/envoy/ off
@@ -1025,4 +997,20 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":api",
     patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_no_refusal",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-no-refusal.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_issue_create_scope_skip_v1",
+    driver = "//scripts:e2e/issue-create-receiver.sh",
+    library = ":api",
+    patch = "//scripts:e2e/testdata/issue-create-scope-skip-v1.patch",
 )

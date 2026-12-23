@@ -16,13 +16,12 @@ import (
 )
 
 type untouchedRecord struct {
-	Repo      string   `json:"repo"`
-	Run       int64    `json:"run"`
-	Self      int64    `json:"self"`
-	Staging   bool     `json:"staging"`
-	Jobs      []runJob `json:"jobs"`
-	Artifacts []string `json:"artifacts"`
-	// FailedTargets is keyed by the failed job's check run id.
+	Repo          string                     `json:"repo"`
+	Run           int64                      `json:"run"`
+	Self          int64                      `json:"self"`
+	Staging       bool                       `json:"staging"`
+	Jobs          []runJob                   `json:"jobs"`
+	Artifacts     []string                   `json:"artifacts"`
 	FailedTargets map[string]json.RawMessage `json:"failed_targets"`
 	Change        groupChange                `json:"change"`
 }
