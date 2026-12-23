@@ -1845,6 +1845,9 @@ type dispatchProcess struct {
 	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
 	// connectionRefusalCause.
 	budget int
+	// pageCreatable, where set, is the schema_creatable this process's test tabs present in place of
+	// the dashboard's (documentURL), for a test with a process of an earlier build live beside it.
+	pageCreatable int
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
@@ -2447,9 +2450,14 @@ func (p *dispatchProcess) openEditorAs(t *testing.T, login, artifactID, want str
 }
 
 // documentURL is the address of the document's socket on this process, at the schema version and
-// creatable version the dashboard presents (schemapage.Query).
+// creatable version the dashboard presents (schemapage.Query), or creating up to pageCreatable
+// where it is set.
 func (p *dispatchProcess) documentURL(artifactID string) string {
-	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + schemapage.Query()
+	query := schemapage.Query()
+	if p.pageCreatable > 0 {
+		query = schemapage.QueryCreating(p.pageCreatable)
+	}
+	return "ws://127.0.0.1:" + strconv.Itoa(p.port) + "/ws/doc/" + artifactID + "?" + query
 }
 
 // markdown renders the editor's copy of the document, read under its lock while the room's updates

@@ -17,5 +17,12 @@ import (
 // page from before the manifest, which a process of this build admits read-only (docs'
 // schemaPage). The page's token is the version alone.
 func Query() string {
-	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(pmdoc.SchemaCreatable())
+	return QueryCreating(pmdoc.SchemaCreatable())
+}
+
+// QueryCreating is Query from a page that creates no element past creatable. A process admits a
+// page writable only where every live process reads what the page creates (docs' schemaFleet), so
+// a test's page beside a live process of an earlier build presents what that build reads.
+func QueryCreating(creatable int) string {
+	return "schema_version=" + strconv.Itoa(pmdoc.SchemaVersion()) + "&schema_creatable=" + strconv.Itoa(creatable)
 }

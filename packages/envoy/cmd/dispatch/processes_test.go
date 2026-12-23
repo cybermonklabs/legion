@@ -160,9 +160,10 @@ func stop(t *testing.T, processes ...*dispatchProcess) {
 // process of it registers them. So this tree's fleet guard (docs' anotherBuildServes) reads two
 // builds: the roll window, in which
 // this tree keeps the server-owned attributes of each ask block in step with its asks row for the
-// earlier build's pages (docs' rollWindowAskAttributes). A page that
-// presents no schema_creatable, as a test's editor does (documentURL), stays writable beside it:
-// its creatable is 1, at most the row's version. beside is the commit this tree's processes
+// earlier build's pages (docs' rollWindowAskAttributes). Since the row reads version 11, a page of
+// this tree that creates past it is admitted read-only beside it (docs' schemaFleet), so a test
+// that wants a writable tab beside it sets its processes' pageCreatable to the row's creatable
+// (documentURL). beside is the commit this tree's processes
 // register: headBuildStamp for the basebuild suite's stamped head, "" for a build that runs
 // unstamped (main.buildCommit), as cmdtest.Build's and the memory harness's do; a process of it
 // must be live when this is called. The row heartbeats every two seconds until stop removes it,
