@@ -30,22 +30,14 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	// The rows' puts and their raced writes are each sent once, so they go through the handle the
+	// start answers with, whose legacy part it looks up on a context that waits to the test's
+	// deadline (deadlineHandles).
+	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// The rows' puts and their raced writes are each sent once, so they go through the bucket
-	// opened again on a context that waits to the test's deadline.
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
-	legacy, err := bucketJS.KeyValue(bucket)
-	if err != nil {
-		t.Fatalf("open the bucket: %v", err)
-	}
-	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	// A Create that lost reads the key back to tell a deleted key from one that is there, and
 	// under the hold that read can reach a copy only over a frozen route: a short wait ends it,
 	// and the Create answers its conflict all the same. That end is the create row's subject, so
@@ -62,7 +54,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}
 		return handle, err == nil
 	})
-	short := NewKeyValue(shortLegacy, opened.WatchHandle(), opened.Streams())
+	short := NewKeyValue(shortLegacy, kv.WatchHandle(), kv.Streams())
 	for _, row := range []struct {
 		name  string
 		key   string
@@ -87,10 +79,10 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// The fixture put goes through the bucket's own jetstream handle, sent until a stream
-			// takes it (testnats.PutFixture), and not through kv, whose half-second wait is for the
-			// raced write's read-back alone: sent once with that wait just after the move of the
-			// leader, the put fails on an answer later than half a second, and on none.
-			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
+			// takes it (testnats.PutFixture): just after the move of the leader a put sent once can
+			// draw no answer at all, and neither kv, which sends each request once, nor short, whose
+			// half-second wait is for the create row's read-back alone, sends it again.
+			revision := testnats.PutFixture(t, row.key, kv.WatchHandle(), row.key, []byte("v"))
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
 			err := row.write(row.key, revision)
 			release()

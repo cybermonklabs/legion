@@ -1255,7 +1255,6 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		}
 		return info.Cluster.Leader, nil
 	}
-	streamLeader := func() (string, error) { return streamLeaderOn(poll) }
 	awaitCurrent := func(what string) time.Duration {
 		return within(t, what, func() error {
 			info, err := js.StreamInfo(r3)
@@ -1293,7 +1292,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			stream, err := streamLeader()
+			stream, err := streamLeaderOn(poll)
 			if err != nil {
 				return err
 			}
@@ -1458,7 +1457,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 	// A split vote starts another random 4-9 s election round (nats-server server/raft.go).
 	// Neither the election nor the publisher should fail because several rounds were needed.
 	within(t, "a new stream leader after the SIGKILL", func() error {
-		l, err := streamLeader()
+		l, err := streamLeaderOn(poll)
 		if err != nil {
 			return err
 		}

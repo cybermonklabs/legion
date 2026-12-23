@@ -54,11 +54,9 @@ func TestTaskBucketGrantsOnAServer(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	writer, writerErrs := connectGranted(t, uri, writerSeed)
 	// The legacy context reads the claim's stored message once (requireTaskValue), so it waits to
 	// the test's deadline.
-	writerLegacy, err := writer.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	writer, writerLegacy, writerErrs := connectGrantedWith(t, uri, writerSeed, testnats.MaxWait(t))
 	writerJS, err := jetstream.New(writer)
 	require.NoError(t, err)
 

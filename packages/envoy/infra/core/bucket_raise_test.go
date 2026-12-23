@@ -55,14 +55,12 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	listener, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed)
 	// The listener's context serves its start alone, the raise below (bus.EnsureKeyValue), so it
 	// waits the ten seconds every production caller opens its context with (bus.RequestTimeout), a
 	// bound of one send: on the cluster the start sends again its lookup, its read of the bucket's
 	// stream, its raise and its reads of the raised copies when the members leave one unanswered
 	// (sentAgain, updateStream, awaitStream), which never draws an answer later.
-	listenerJS, err := listener.JetStream(natsgo.MaxWait(bus.RequestTimeout))
-	require.NoError(t, err)
+	listener, listenerJS, listenerErrs := connectGrantedWith(t, cluster.URL(), listenerSeed, natsgo.MaxWait(bus.RequestTimeout))
 	// The listener's own grant creates the bucket, the request bus.EnsureKeyValue's create path
 	// sends; through the cluster, so the member each client below is on answers for the bucket
 	// before that client looks it up.

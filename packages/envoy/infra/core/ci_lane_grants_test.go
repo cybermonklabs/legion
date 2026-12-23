@@ -55,9 +55,7 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	admin, _ := connectGranted(t, uri, adminSeed)
-	js, err := admin.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	_, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	makeCIEventsStream(t, js)
 
 	conns := make(map[string]*natsgo.Conn, len(users))
@@ -159,9 +157,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 	}}.Render(nil)
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
-	adminConn, _ := connectGranted(t, uri, adminSeed)
-	admin, err := adminConn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	_, admin, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
 	makeCIEventsStream(t, admin)
 	_, err = admin.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "make the interest bucket")
@@ -185,9 +181,7 @@ func TestTheRenderedHostUserCannotRepublishOntoTheCILane(t *testing.T) {
 		return struct{}{}, err == nil
 	})
 
-	listenerConn, _ := connectGranted(t, uri, listenerSeed)
-	listenerJS, err := listenerConn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
+	listenerConn, listenerJS, _ := connectGrantedWith(t, uri, listenerSeed, testnats.MaxWait(t))
 	_, err = listenerJS.UpdateStream(&republishing)
 	require.NoError(t, err, "the listener's own user updates a bucket its listener raises")
 	const control = "written-by-listener"
