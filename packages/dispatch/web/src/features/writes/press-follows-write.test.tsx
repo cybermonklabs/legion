@@ -562,6 +562,37 @@ test("a reader who left the press's control by keyboard and came back is not mov
   }
 });
 
+test("guard: a reader who moves the focus out of a press's places while its write is out is no longer its reader, even once the focus comes back", async () => {
+  const answer = Promise.withResolvers<{ readonly id: string }>();
+  const view = drawn(
+    <SaveList
+      attempt={() => answer.promise}
+      elsewhere
+      read={Promise.resolve()}
+      rows={["One", "Two"]}
+    />
+  );
+  try {
+    const user = userEvent.setup();
+    const save = screen.getByRole("button", { name: "Save Two" });
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    const press = pressOfWrite();
+    expect(pressStillReaders(press)).toBe(true);
+    await user.tab();
+    expect(screen.getByRole("textbox", { name: "Elsewhere" })).toHaveFocus();
+    expect(pressStillReaders(press)).toBe(false);
+    await user.tab({ shift: true });
+    expect(save).toHaveFocus();
+    expect(pressStillReaders(press)).toBe(false);
+    expect(save, "the write is still out").toHaveAttribute("aria-disabled", "true");
+  } finally {
+    await act(async () => answer.resolve({ id: "saved" }));
+    disarm();
+    view.unmount();
+  }
+});
+
 function RenameDialog({
   opener,
   save,

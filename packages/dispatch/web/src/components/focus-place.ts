@@ -1376,11 +1376,12 @@ export function pressWriteOut(press: WritePress): () => void {
   return pressOf(press)?.beginWrite() ?? (() => undefined);
 }
 
-/** Whether the press `press` stands for (`pressOfWrite`) is still live: neither ended nor replaced
- *  by a later press of the reader's. */
+/** Whether the press `press` stands for (`pressOfWrite`) is still live and still the reader's:
+ *  neither ended nor replaced by a later press of the reader's, and not left by the reader
+ *  (`leftPress`), even while a write it began is out. */
 export function pressLive(press: WritePress): boolean {
   const held = pressOf(press);
-  return held !== null && held === armed;
+  return held !== null && held === armed && !leftPress(held);
 }
 
 function sightOfFocused(element: HTMLElement): Sight {
@@ -1709,8 +1710,9 @@ function armPress(
       relatedTarget instanceof Element &&
       relatedTarget.isConnected &&
       !relatedTarget.matches(":disabled") &&
-      causedByReader(relatedTarget) &&
-      !causedByReader(target) &&
+      !leftPress(press) &&
+      ownsElement(press, relatedTarget) &&
+      !ownsElement(press, target) &&
       !holds(target)
     ) {
       press.left = target;
