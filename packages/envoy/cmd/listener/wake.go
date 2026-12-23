@@ -1,8 +1,7 @@
 // Wake reports for Legion's released issue pods: the wakes only this listener sees, and the
 // liveness signal that says its silence means "nothing to report" rather than "nothing reporting".
-// Every report goes on the shared wake subject, bus.LegionWakeTopic, which each daemon reads, and
-// a report of a known project goes on that project's wake subject too
-// (contracts.LegionWakeSubject), one envelope but for its topic (storeWakeCopies).
+// Every daemon reads the shared wake subject. A non-host listener also stores a known project's
+// report on that project's wake subject. Both copies carry the same event (storeWakeCopies).
 
 package main
 
@@ -82,10 +81,8 @@ const listenerReadyInterval = 5 * time.Minute
 // holds none of wakeReporter's slots, which the reports raised beside a keep need during a bus
 // outage.
 //
-// Each of those rules is a rule for the pair of copies a report of a known project is stored as
-// (storeWakeCopies): an attempt stores the report only once both its copies are stored, so the
-// route's report is retried, the delivery's message sent back and the sweep's report raised again
-// until both are.
+// When a report needs two copies, neither the route, the delivery nor the sweep treats it as
+// stored until the stream holds both (storeWakeCopies).
 //
 // Every report is stored under a key, which is its dedupe key and its shared copy's stream message
 // id, its project copy's being that key with the project's subject appended (bus.ForwardMsgID), and
@@ -293,7 +290,6 @@ type wakeProject struct {
 	sharedOnly bool
 }
 
-// subject is the project copy's subject when the listener can publish it.
 func (p wakeProject) subject() string {
 	if p.token == "" || p.sharedOnly {
 		return ""
@@ -408,24 +404,18 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-// storeWakeCopies stores item, a wake report's envelope, on the shared wake subject under its key
-// (its dedupe key, as the shared copy's stream message id), and, where project names one, on that
-// project's wake subject: the one pair publish every report is stored through (publishWakeReport,
-// storeKeyedWake). The shared copy goes first, and the project copy after it, under the key with
-// its subject appended (bus.ForwardMsgID) and with its topic set to that subject, the one field the
-// two copies differ in. Where the stream answers that it already held the shared copy, the project
+// storeWakeCopies stores the shared report under its deduplication key. If a project copy is
+// required, it goes next. Its key appends the subject (bus.ForwardMsgID), and its topic names that
+// subject. Where the stream answers that it already held the shared copy, the project
 // copy is the copy it holds, read by the sequence its answer names (storedCopy, a STREAM.MSG.GET,
 // which the listener's grant holds), and not item: two listeners build one keyed report each at a
 // time of its own clock, and the project copy carries the envelope that won the shared subject, so
 // the two copies carry one payload and one event id whichever listener stored each. Each publish,
 // and the read, is bounded by wakeReportAttemptBound on clk and by ctx (publishWithinBudget).
 //
-// A report is stored only once both copies are: the error is the first copy that was not, naming
-// its subject, so the caller tries the pair again by its own rule, and an answer that names a
-// duplicate on either subject counts as stored, so a pair tried again stores no second copy of
-// either. held is whether the stream held the report's last copy, its project copy or, for a
-// report of no project, its shared one, before this attempt: the attempt that stores that copy is
-// the one that stored the report (logStoredWake).
+// A report is stored once all its required copies are. A duplicate answer counts as stored, so
+// a retry stores no second copy. held says whether the stream already held the last required
+// copy, shared or project (logStoredWake).
 func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item contracts.Envelope, project wakeProject) (held bool, err error) {
 	shared, err := publishWithinBudget(ctx, clk, client, bus.LegionWakeTopic, item, item.DedupeKey)
 	if err != nil {
@@ -452,11 +442,9 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 	return stored.Duplicate, nil
 }
 
-// publishWakeReport publishes one report under key, on the shared wake subject and, where project
-// names one, on its project's (storeWakeCopies), retrying until the stream stores both copies, the
-// server refuses one under the listener's grant (bus.ErrPublishDenied, which the server gives again
-// however often it is sent, so a retry would only hold one of wakeReportsInFlight's slots until the
-// budget ran out), the whole report's budget runs out, or ctx ends with the listener. Nothing waits
+// publishWakeReport retries until the stream stores every required copy, the server refuses a
+// publish, the report's budget runs out, or the listener stops. Retrying a refused publish would
+// only hold a reporter slot until the budget ran out. Nothing waits
 // for it: the 404 or the 202 kept answer it was raised beside is answered whatever the bus does,
 // and is answered without waiting for it (reportRoleWake). The budget, each publish's bound and the
 // wait between two attempts run on clk.
@@ -504,16 +492,14 @@ func publishWakeReport(lifetime context.Context, clk clock.Clock, client *bus.Cl
 	}
 }
 
-// storeAgentWake stores one agent wake report for sessionID, on the shared wake subject and, where
-// project names one, on its project's, and waits for the stream to store both copies, each publish
-// for at most wakeReportAttemptBound on clk. It is the agent delivery's report (reportNoRecordWake,
+// storeAgentWake waits for every required copy of the agent wake, each publish bounded by
+// wakeReportAttemptBound on clk. It is the agent delivery's report (reportNoRecordWake,
 // reached through decideNoRecordAgentMessage from noRecordAgentDelivery and from
 // unreadAgentDelivery once no daemon took the message), made inside the delivery and under no
 // lifetime but its own bound: the delivery acknowledges its message only once this answers nil,
-// and a report the stream did not store both copies of sends the message back, so the next
-// delivery tries the pair again. It makes one attempt, under the key made of dedupeKey, the dedupe
-// key of the message it reports (agentWakeID), which is the key the send route's report of that
-// message takes (reportAgentWake): so the stream stores one report of the message on each subject,
+// and a report missing a required copy sends the message back. Each delivery makes one attempt.
+// It uses the same report key as the send route (agentWakeID and reportAgentWake), so the stream
+// stores one report of the message on each subject,
 // whichever listeners decide it and at whichever delivery, and the daemon takes the first wake of a
 // released role and no second one (TakePodWake). A copy the stream already held under that key
 // counts as stored, as one it stores does (storeKeyedWake). A report wakeReportEnvelope cannot
@@ -577,14 +563,12 @@ func sweptRoleWakeID(role string, now time.Time) string {
 	return "legion.wake.role." + role + "." + strconv.FormatInt(now.Truncate(roleWakeInterval).Unix(), 10)
 }
 
-// publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
-// the listener's clock, on the shared wake subject and on the wake subject of the project role's
-// token names (roleWakeProject): one attempt, each publish bounded by wakeReportAttemptBound on clk
-// and by lifetime, under the message id and the dedupe key of the interval now falls in
-// (sweptRoleWakeID), and an event id made from that key (keyedEventID), so the stream stores one
+// publishSweptRoleWake attempts to store the sweep's role wake (raiseKeptRoleWake), dated now.
+// Each required publish is bounded by wakeReportAttemptBound on clk and by lifetime. Its key
+// names the interval (sweptRoleWakeID), so the stream stores one
 // report for a role in each interval on each subject across every listener. A role of no project
 // is counted on withoutProject. A listener whose report the stream already held logs it as already
-// stored and not as published (logStoredWake). A report the stream did not store both copies of is
+// stored and not as published (logStoredWake). A report missing a required copy is
 // logged and not retried: the next sweep raises it again while no live session holds the role and
 // its kept lane still holds a copy that wakes it (raiseKeptRoleWake, keptLaneWakesItsRole), and
 // meets its shared copy, if that was stored, as a duplicate. A report the bus refuses before it
@@ -609,10 +593,9 @@ func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus
 
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 
-// storeKeyedWake attempts once to store report under key on the shared wake subject and, where
-// project names one, on its project's (storeWakeCopies), each publish bounded by
-// wakeReportAttemptBound on clk and by lifetime. It uses key as both the shared copy's message ID
-// and the envelope's dedupe key, and an event id made of key (keyedEventID). The two success lines
+// storeKeyedWake makes one attempt to store the required copies. Each publish is bounded by
+// wakeReportAttemptBound on clk and by lifetime. The key identifies the shared copy and its
+// envelope (keyedEventID). The two success lines
 // distinguish a new report from one JetStream already holds (logStoredWake).
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) error {
 	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)

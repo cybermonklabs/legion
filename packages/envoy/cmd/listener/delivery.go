@@ -240,7 +240,6 @@ type listenerDeliveryHandlerConfig struct {
 	// or below zero - what a caller that does not set this field asks for - is no wait: the message
 	// is decided at the first delivery (agentWait).
 	unplaceableRetryWindow time.Duration
-	// A host listener shares its grant with sessions, so it uses the shared wake lane only.
 	hostWake bool
 	// consumerHold is how long a copy on a session's agent subject that the session's own consumer
 	// holds is held in the stream before this listener reads whether that consumer took it
