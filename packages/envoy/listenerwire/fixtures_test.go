@@ -11,15 +11,17 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// decodeListenerFixture reads one complete real listener answer, rejecting fields the wire type
-// would otherwise silently ignore.
 func decodeListenerFixture[T any](t *testing.T, name string) T {
 	t.Helper()
 	file, err := os.Open(filepath.Join("..", "internal", "dispatch", "envoy", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			t.Errorf("close %s: %v", name, err)
+		}
+	}()
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
 	var answer T

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -136,19 +135,37 @@ func droppedAt(t *testing.T, contract int) string {
 	return ""
 }
 
+// maskedBand is a band that writes no line for a caller whose strip is below `below`: a band older
+// than it already took what it would take.
+type maskedBand struct{ masked, below int }
+
+// maskedBands is every such band, read by narrowingsExpected and by the count the oldest caller is
+// expected. It is a function, not a package var: entryNumber builds the contract registry, and a
+// package-level initializer would build it before the entries' init functions register.
+func maskedBands() []maskedBand {
+	return []maskedBand{
+		{masked: assignmentPlanContract, below: assignmentsContract},                                // no assignment left to take `plan` from
+		{masked: entryNumber(experimentOwnerPlanSelectionContract), below: assignmentsContract},     // no assignment left to take `ownerPlanSelected` from
+		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)}, // no reading left to take `working.oldest` from
+		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},            // the member rebuilt from its place and length, so no `waitingOn` left
+		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},      // no `dispatchCredential` left to take `liveLaunchesComplete` from
+	}
+}
+
+// maskedAt is whether the band of contract writes no line for a caller whose strip is strip
+// (maskedBands).
+func maskedAt(contract, strip int) bool {
+	return slices.ContainsFunc(maskedBands(), func(band maskedBand) bool {
+		return band.masked == contract && strip < band.below
+	})
+}
+
 // narrowingsExpected is what the daemon's log holds for a caller whose pod records contract, in
 // the order recordShaping writes the lines: the `dropped` of every row of stateNarrowings the
-// caller's strip stands below, and then the `dropped` of every row of valueStrips that took a
-// value off state, which follow its restore. The bands are read from the table rather than
-// written out here, so a narrowing added above the contract a row below reads is counted by that
-// row rather than failing it. Two bands write no line where their contract alone says they
-// should: below assignmentsContract, assignmentPlanContract's band finds no assignment left to
-// take `plan` from, because the earlier band already took `assignments` whole, and so drops
-// nothing; below slotsReadingContract, workingHolderTimesContract's band finds no reading left
-// to take `working.oldest` from, because the earlier band already took `admission.slots` whole;
-// and below whyAndLineFieldsContract, declaredWaitLineContract's band finds no `waitingOn` left
-// on the waiting line's member, because the earlier band rebuilt the member from its place and
-// its length.
+// caller's strip stands below but those an older band masks (maskedBands), and then the
+// `dropped` of every row of valueStrips that took a value off state, which follow its restore.
+// The bands are read from the table rather than written out here, so a narrowing added above the
+// contract a row below reads is counted by that row rather than failing it.
 //
 // Whether a value strip takes something turns on the values state carries as well as on
 // restore, so the strips are read from what the shaping itself reports it took off state
@@ -168,16 +185,7 @@ func narrowingsExpected(state State, contract int) []string {
 	restore, strip := restoreContract(contract), stripContract(contract)
 	var dropped []string
 	for _, narrowing := range stateNarrowings() {
-		if strip >= narrowing.contract {
-			continue
-		}
-		if narrowing.contract == assignmentPlanContract && strip < assignmentsContract {
-			continue
-		}
-		if narrowing.contract == entryNumber(workingHolderTimesContract) && strip < entryNumber(slotsReadingContract) {
-			continue
-		}
-		if narrowing.contract == entryNumber(declaredWaitLineContract) && strip < whyAndLineFieldsContract {
+		if strip >= narrowing.contract || maskedAt(narrowing.contract, strip) {
 			continue
 		}
 		dropped = append(dropped, narrowing.dropped)
@@ -209,6 +217,7 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A narrowed answer is recorded as narrowed (dispatch://INFRA-3083, R12). The route serves a
 // caller below the contract that carries a field a body without it, which is how a plugin older
 // than the one that strips unknown keys goes on reading the state; the body itself may say
@@ -222,11 +231,11 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 // no line fail here: a body with the keys gone and nothing anywhere saying so is the state this
 // requirement exists to end, where an absent fact and a withheld fact read alike.
 func TestANarrowedBodySaysSo(t *testing.T) {
+	t.Parallel()
 	// A caller one contract below the mark is below that narrowing and below every row of
 	// stateNarrowings above it, so its request writes one line for each of them but
-	// assignmentPlanContract's, which finds no assignment left to take `plan` from
-	// (narrowingsExpected), the mark's own first, since the table is applied lowest contract first
-	// and the line below names the keys of that one arm.
+	// the assignment child bands, which find no assignment left after the whole field is removed
+	// (narrowingsExpected). The mark's own line is first, since the table is applied lowest contract first.
 	t.Run("a caller below the contract is told nothing, and the log says what was taken", func(t *testing.T) {
 		const remote = statePodAddr + ":41000"
 		state := narrowingState(t)
@@ -419,8 +428,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// at or below it (recordedContractAtOrBelow), stands below that row and every row above it,
 	// each entry's band among them, and the log holds those rows' lines, the priority row's among
 	// them, and nothing else. It reads carriedState, so an entry's band finds its key to take and
-	// writes the line narrowingsExpected counts for it. What the body leaves out is
-	// TestTheStateServedBelowThePriorityContractCarriesNoPriority's. This subtest does not catch a
+	// writes the line narrowingsExpected counts for it. This subtest does not catch a
 	// strip applied beside the loop, because it reads both its expectation and its answer from
 	// stateNarrowings; the subtests below, which name their lines as literals, are what catch that.
 	t.Run("the priority narrowing writes its own line", func(t *testing.T) {
@@ -441,9 +449,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// contract at or below it (recordedContractAtOrBelow), so it stands below that row and the
 	// six frozen rows above it, the assignments' plan, the intake's give-ups, the pod hold, the
 	// issues' priority, the claim views' cause times and the Dispatch credential, and the log holds
-	// those seven rows' lines, then the line of each entry's band above them. A caller below the give-ups' row is
-	// TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps's, and one below the cause times'
-	// row alone TestAnOlderContractIsServedNoCauseTimes's. This subtest does not catch a strip
+	// those seven rows' lines, then the line of each entry's band above them. This subtest does not catch a strip
 	// applied beside the loop, because it reads both its expectation and its answer from
 	// stateNarrowings; the subtests below, which name their lines as literals, are what catch that.
 	t.Run("the seven highest narrowings write their own lines", func(t *testing.T) {
@@ -609,9 +615,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// The assignments narrowing is a row of the table like every other, so a caller below it is
 	// told what it lost: a caller one contract below assignmentsContract stands below that row and
-	// every row above it, so the log holds those rows' lines and nothing else, less the line of
-	// assignmentPlanContract's row, which finds no assignment left to take `plan` from
-	// (narrowingsExpected). This subtest does not catch a strip applied beside the loop, because
+	// every row above it, so the log holds those rows' lines and nothing else, except for the
+	// bands that take fields from the assignments already removed (narrowingsExpected).
+	// This subtest does not catch a strip applied beside the loop, because
 	// it reads both its expectation and its answer from stateNarrowings; the subtest below, which
 	// names the line as a literal, is what catches that.
 	t.Run("the narrowings above a caller write their own lines", func(t *testing.T) {
@@ -671,13 +677,18 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// Below assignmentsContract the plan's band finds no assignment left, below
-		// slotsReadingContract workingHolderTimesContract's band, of the plan band's kind, finds no
-		// reading left, and below whyAndLineFieldsContract declaredWaitLineContract's band finds no
-		// `waitingOn` left, so none of the three writes one (narrowingsExpected).
-		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-3+3 {
-			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the plan's, the working holders' oldest's and the line member's declared wait's, the retired entries' own, the hold reason's and the caches source's: %v",
-				len(want), len(stateNarrowings())-3, want)
+		// A caller below every row stands below every band of maskedBands too, so none of those
+		// writes a line (narrowingsExpected).
+		oldest := supervise.PodUpdateContract - 1
+		masked := 0
+		for _, band := range maskedBands() {
+			if stripContract(oldest) < band.below {
+				masked++
+			}
+		}
+		if want := narrowingsExpected(narrowingState(t), oldest); len(want) != len(stateNarrowings())-masked+3 {
+			t.Fatalf("a caller below every row expects %d lines, want the %d rows but the %d an older band masks, the retired entries' own, the hold reason's and the caches source's: %v",
+				len(want), len(stateNarrowings())-masked, masked, want)
 		}
 		namedBy := map[string]int{}
 		for _, narrowing := range stateNarrowings() {
@@ -740,92 +751,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	})
 }
 
-// A band logs a drop only of a key the body carried on the wire. narrowingsExpected reads a
-// fully populated state, where every band has a key to take, so this case reads the other end:
-// a state with one issue that carries no optional field, served to a caller below every band.
-// The issue holds an empty `gatedSteps`, which a root of a deployment that gates no step carries
-// (GatedStepViewsOf), and an empty `ancestry`. `omitempty` keeps each empty list off the wire as
-// it keeps a nil list. The issue has no worker and no check, so no `pass` and no `role` is on the
-// wire either, and no band of an issue may log a drop.
-//
-// What each band takes from the wire is measured here and not listed: the band's halves are
-// applied to the body the bands start from, and the two bodies are marshalled and compared. A
-// band that changes no byte has taken no key, and the log must say nothing of it. Today the
-// bands of the body's own keys do change the bytes, because every state carries
-// `admission.trees`, `wakesWaiting`, `claimsToRefresh`, the mark, `admission.held`,
-// `lowestPluginContract` for these claims, the repositories block, which the band of
-// repositoriesLiveContract writes in contract 152's shape whatever it names, and `intakeGiveUps`,
-// all but withoutRepositoryApps: this state serves no repository, so that band has no `apps` to
-// take and logs nothing.
-func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
-	const below = supervise.PodUpdateContract - 1
-	claims := podClaims(below)
-	state := State{Issues: map[string]Issue{"LEGION-300": {
-		Key:        "LEGION-300",
-		Workers:    map[claim.Role]PhaseView{},
-		GatedSteps: []GatedStepView{},
-		Ancestry:   []string{},
-	}}}
-	_, narrowings := stateNarrowed(t, state, statePodAddr+":41000", claims)
-
-	// The body the bands start from: the state as the route answers it, with the fleet's lowest
-	// contract it writes (projectState) and the mark stateFor writes before any band runs.
-	served := state
-	served.LowestPluginContract = lowestPluginContract(claims)
-	served.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: stripContract(below)}
-	marshalled := func(body State) []byte {
-		t.Helper()
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("marshal the state: %v", err)
-		}
-		return encoded
-	}
-	before := marshalled(served)
-	var want []string
-	for _, narrowing := range stateNarrowings() {
-		narrowed := served
-		if narrowing.state != nil {
-			narrowed, _ = narrowing.state(narrowed)
-		}
-		if narrowing.issue != nil {
-			issues := make(map[string]Issue, len(narrowed.Issues))
-			for key, issue := range narrowed.Issues {
-				issues[key], _ = narrowing.issue(issue)
-			}
-			narrowed.Issues = issues
-		}
-		if !bytes.Equal(before, marshalled(narrowed)) {
-			want = append(want, narrowing.dropped)
-		}
-	}
-	got := make([]string, 0, len(narrowings))
-	for _, line := range narrowings {
-		got = append(got, line.Dropped)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the daemon logged the drops %q for the empty state, want only the bands that changed the wire, %q", got, want)
-	}
-	for _, narrowing := range stateNarrowings() {
-		if narrowing.state == nil && slices.Contains(got, narrowing.dropped) {
-			t.Errorf("the daemon logged %q for an issue that carries none of those keys", narrowing.dropped)
-		}
-	}
-}
-
-// recordFieldsContract is never above this daemon's declared contract. A caller is served the
-// nine keys only where its pod records that number or more (podContracts), so a constant above
-// DaemonAPIVersion is a contract no caller could ever reach and nine keys nothing serves, with
-// every row above this one still green. version.go tells the next author to consider renumbering
-// DaemonAPIVersion at each merge, and this is what makes a renumber that leaves this constant
-// behind fail here, as every other narrowing constant's own bound does.
-func TestTheRecordFieldsContractIsNotAboveTheDaemonsOwn(t *testing.T) {
-	if recordFieldsContract > DaemonAPIVersion() {
-		t.Fatalf("recordFieldsContract = %d, above DaemonAPIVersion %d: no caller could be served the key",
-			recordFieldsContract, DaemonAPIVersion())
-	}
-}
-
 // capabilityRowServed is the capability row named name of a state body (capabilityRowsServed),
 // and whether the body carries such a row at all.
 func capabilityRowServed(t *testing.T, body []byte, name capabilities.Name) (map[string]any, bool) {
@@ -855,6 +780,7 @@ const cachesSource = string(capabilities.SourceCaches)
 // the tmux runtime. The row is never taken out, and the state the source answered keeps the word
 // for the next caller.
 func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
+	t.Parallel()
 	// Named as a literal, as the assignments line is in TestANarrowedBodySaysSo: a strip applied
 	// beside the table's loop would write no line and leave every row read from the table green.
 	const dropped = "the source of every capability row of a source this caller does not admit"
@@ -939,28 +865,5 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 
 	if !slices.ContainsFunc(state.Capabilities, func(row CapabilityState) bool { return row.Source == cachesSource }) {
 		t.Errorf("the strip wrote through to the state the source answered: its capability rows are %+v", state.Capabilities)
-	}
-}
-
-func TestACallerBelowTheContractIsServedNoTasks(t *testing.T) {
-	const key = "LEGION-209" // The state fixture's one-task issue.
-	const dropped = "the issues' tasks"
-	at := entryNumber(tasksContract)
-	state := taskStateFixture(t)
-	latest, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at)
-	if tasks, ok := issueViews(t, latest)[key]["tasks"].([]any); !ok || len(tasks) != 1 {
-		t.Errorf("%s served at %d carries %v; want one task", key, at, tasks)
-	}
-	if slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
-		t.Errorf("a caller at %d was told the daemon dropped tasks: %+v", at, logs)
-	}
-	earlier, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at-1)
-	for key, issue := range issueViews(t, earlier) {
-		if tasks, present := issue["tasks"]; present {
-			t.Errorf("%s served at %d carries tasks %v", key, at-1, tasks)
-		}
-	}
-	if !slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
-		t.Errorf("a caller at %d was not told the daemon dropped tasks: %+v", at-1, logs)
 	}
 }

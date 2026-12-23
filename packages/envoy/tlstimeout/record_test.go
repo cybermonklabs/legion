@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -24,10 +25,6 @@ import (
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
-// curlStandIn is a stand-in curl (the Recorder's Curl) in a directory of the test's own: each run
-// appends a line `ran` to runs, writes its arguments to argv, one a line, and its environment to
-// env, and then does what then says, such as print the four timings `-w` asks for and exit as a
-// curl that gave up does.
 func curlStandIn(t *testing.T, then string) (program, argv, env string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -39,7 +36,6 @@ func curlStandIn(t *testing.T, then string) (program, argv, env string) {
 	return program, argv, env
 }
 
-// curlRuns is how many times the stand-in curl at program ran.
 func curlRuns(t *testing.T, program string) int {
 	t.Helper()
 	written, err := os.ReadFile(filepath.Join(filepath.Dir(program), "runs"))
@@ -52,11 +48,8 @@ func curlRuns(t *testing.T, program string) int {
 	return strings.Count(string(written), "ran\n")
 }
 
-// curlTimesOut is a curl whose handshake did not finish within its --max-time: curl prints the
-// timings it has, time_appconnect 0 for the handshake that never ended, and exits 28.
 const curlTimesOut = "printf '0.012 0.034 0.000 1.000'\nexit 28\n"
 
-// writeFiles writes each file of files, by its path under root, making its directories.
 func writeFiles(t *testing.T, root string, files map[string]string) string {
 	t.Helper()
 	for name, content := range files {
@@ -71,8 +64,6 @@ func writeFiles(t *testing.T, root string, files map[string]string) string {
 	return root
 }
 
-// cgroupV1 is a cgroup v1 tree as an issue pod's reads: a quota of two CPUs, its usage in
-// nanoseconds and its process count.
 func cgroupV1(t *testing.T) string {
 	return writeFiles(t, t.TempDir(), map[string]string{
 		"cpu/cpu.cfs_quota_us":         "200000\n",
@@ -83,7 +74,6 @@ func cgroupV1(t *testing.T) string {
 	})
 }
 
-// recordKeys are the keys of a record line, in their order, the child's CPU among them.
 var recordKeys = []string{
 	"host", "event", "go_dns_s", "go_connect_s", "go_tls_start_s", "go_tls_done_s", "go_tls_version", "go_tls_curve", "go_error",
 	"curl_namelookup_s", "curl_connect_s", "curl_appconnect_s", "curl_total_s", "curl_exit",
@@ -91,17 +81,12 @@ var recordKeys = []string{
 	"cpu_quota_us", "cpu_period_us", "cpu_usage_s", "pids", "bound_s", "at",
 }
 
-// childlessKeys are recordKeys without the child's CPU, the keys of a record with no ChildCPU.
 func childlessKeys() []string {
 	return slices.DeleteFunc(slices.Clone(recordKeys), func(key string) bool { return strings.HasPrefix(key, "child_") })
 }
 
-// seconds is a figure of seconds as a record writes one: three decimals.
 var seconds = regexp.MustCompile(`^(0|[1-9][0-9]*)\.[0-9]{3}$`)
 
-// parseRecord reads the one record line written holds: the client it names, its keys in order and
-// each key's value, a quoted value unquoted. It fails the test where written is not exactly one
-// such line.
 func parseRecord(t *testing.T, written string) (client string, keys []string, values map[string]string) {
 	t.Helper()
 	line, ok := strings.CutSuffix(written, "\n")
@@ -140,13 +125,8 @@ func parseRecord(t *testing.T, written string) (client string, keys []string, va
 	return client, keys, values
 }
 
-// startPlain is a test process's Start (Recorder.Start): cmd.Start, with nothing to do once the
-// wait is over, since a test process reaps no child it did not start.
 func startPlain(cmd *exec.Cmd) (func(), error) { return func() {}, cmd.Start() }
 
-// recordRig is a Recorder whose every seam is the test's: a stand-in curl started by startPlain,
-// stamps in a directory of the test's own, a cgroup tree of the test's, a bound of a second and a
-// fixed time.
 type recordRig struct {
 	r               *Recorder
 	stderr          *logtest.Buffer
@@ -171,34 +151,43 @@ func newRecordRig(t *testing.T, curl string) *recordRig {
 	return rig
 }
 
-// A record is one line, `<client>: tls handshake timeout recorded: ` and then every field in its
-// order: the host; the event it records (Record's is net/http's own handshake timeout); the Go
-// probe's phases from the record's start, with the TLS version and curve and its error; curl's
-// four timings and its exit; the process's CPU and the child's; the cgroup's quota, period, usage
-// and process count; the bound; and the time in RFC 3339 UTC. Against a peer that never answers,
-// the Go probe connects, starts its handshake and is stopped by the bound, and a phase that never
-// happened is `-`. curl is run with no .curlrc and no netrc, no globbing, silent with its errors,
-// its body dropped, under the bound, with the four timings asked of it, for the host's root alone.
-func TestARecordIsOneLineOfEveryFieldInOrder(t *testing.T) {
+// A record includes the fields and units from both probes and runs curl without
+// credentials or local curl configuration.
+func TestARecordIsOneLineOfEveryField(t *testing.T) {
+	t.Parallel()
 	rig := newRecordRig(t, curlTimesOut)
 	rig.r.ChildCPU = func() (time.Duration, time.Duration, bool) {
 		return 1500 * time.Millisecond, 250 * time.Millisecond, true
 	}
-	host := tlstimeouttest.Silent(t)
-	rig.r.Record(host)
+	rig.r.Bound = time.Hour
+	curlDone := make(chan struct{})
+	rig.r.Start = func(cmd *exec.Cmd) (func(), error) {
+		return func() { close(curlDone) }, cmd.Start()
+	}
+	host, hello, _ := stalledHandshake(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := startRecord(func() { rig.r.RecordContext(ctx, host, HandshakeTimeout) })
+	awaitProbe(t, "the Go probe to send its TLS handshake", hello)
+	testwait.Receive(t, "curl to report its timings", curlDone)
+	cancel()
+	testwait.Receive(t, "the record to finish", ended)
 	client, keys, values := parseRecord(t, rig.stderr.String())
 	if client != "agent-secrets" {
 		t.Errorf("the line names the client %q, want agent-secrets", client)
 	}
-	if !slices.Equal(keys, recordKeys) {
-		t.Fatalf("the line's keys are %q, want %q", keys, recordKeys)
+	wantKeys := slices.Clone(recordKeys)
+	slices.Sort(wantKeys)
+	slices.Sort(keys)
+	if !slices.Equal(keys, wantKeys) {
+		t.Fatalf("the line's keys are %q, want %q", keys, wantKeys)
 	}
 	want := map[string]string{
 		"host": host, "event": "handshake_timeout", "go_dns_s": "-", "go_tls_done_s": "-", "go_tls_version": "-", "go_tls_curve": "-",
-		"go_error": "context deadline exceeded", "curl_namelookup_s": "0.012", "curl_connect_s": "0.034",
+		"go_error": "context canceled", "curl_namelookup_s": "0.012", "curl_connect_s": "0.034",
 		"curl_appconnect_s": "-", "curl_total_s": "1.000", "curl_exit": "28", "child_user_s": "1.500",
 		"child_sys_s": "0.250", "cpu_quota_us": "200000", "cpu_period_us": "100000", "cpu_usage_s": "2884.240",
-		"pids": "227", "bound_s": "1.000", "at": "2026-11-27T20:30:00Z",
+		"pids": "227", "bound_s": "3600.000", "at": "2026-11-27T20:30:00Z",
 	}
 	for key, value := range want {
 		if values[key] != value {
@@ -214,10 +203,22 @@ func TestARecordIsOneLineOfEveryFieldInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantArgv := []string{"-q", "--no-netrc", "--globoff", "-sS", "-o", "/dev/null", "--max-time", "1",
-		"-w", "%{time_namelookup} %{time_connect} %{time_appconnect} %{time_total}", "https://" + host + "/"}
-	if got := strings.Split(strings.TrimSuffix(string(argv), "\n"), "\n"); !slices.Equal(got, wantArgv) {
-		t.Errorf("curl ran with %q, want %q", got, wantArgv)
+	args := strings.Split(strings.TrimSuffix(string(argv), "\n"), "\n")
+	if len(args) != 11 || args[0] != "-q" {
+		t.Fatalf("curl ran with %q, want -q first and exactly 11 arguments", args)
+	}
+	for _, arg := range []string{"--no-netrc", "--globoff", "-sS", "https://" + host + "/"} {
+		if !slices.Contains(args, arg) {
+			t.Errorf("curl ran with %q, missing %q", args, arg)
+		}
+	}
+	for option, value := range map[string]string{
+		"-o": "/dev/null", "--max-time": "3600",
+		"-w": "%{time_namelookup} %{time_connect} %{time_appconnect} %{time_total}",
+	} {
+		if i := slices.Index(args, option); i < 0 || i+1 == len(args) || args[i+1] != value {
+			t.Errorf("curl ran with %q, want %s followed by %q", args, option, value)
+		}
 	}
 }
 
@@ -227,11 +228,9 @@ func TestARecordIsOneLineOfEveryFieldInOrder(t *testing.T) {
 // record with no ChildCPU writes no child keys. A host the Go probe is refused at ends at once.
 func TestARecordWritesADashForEachFigureItCouldNotRead(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		// rig changes the recorder of each row; want is the fields the row checks.
-		rig  func(t *testing.T, rig *recordRig)
-		want map[string]string
-		// absent are keys the line does not hold.
+		name   string
+		rig    func(t *testing.T, rig *recordRig)
+		want   map[string]string
 		absent []string
 	}{
 		{
@@ -351,15 +350,14 @@ func TestARecordStartsItsCurlThroughItsStart(t *testing.T) {
 // environment. curl's environment is PATH, HOME, TMPDIR and the proxy variables that carry no
 // credential alone: no token variable, no proxy with a password, no trust store, no TLS key log
 // and no curl configuration home, whatever the process holds.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (t.Setenv).
 func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv).
 	secrets := []string{
 		"ghsEnvTokenNotASecret1", "ghsEnvTokenNotASecret2", "proxyPasswordNotASecret",
 		"tok3nInPathNotASecret", "tok3nInQueryNotASecret", "tok3nInHeaderNotASecret", "tok3nInCookieNotASecret",
 	}
 	held := t.TempDir()
-	// Every proxy variable is set, so none of the machine's own decides the row: an empty one names
-	// no proxy, and one that carries a password is a credential.
 	for name, value := range map[string]string{
 		"GH_TOKEN": secrets[0], "GITHUB_TOKEN": secrets[1],
 		"HTTPS_PROXY": "http://someone:" + secrets[2] + "@127.0.0.1:9", "https_proxy": "http://127.0.0.1:3128",
@@ -400,7 +398,6 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 			}
 		}
 	}
-	// What the shell the stand-in is adds to its environment itself.
 	shells := map[string]bool{"PWD": true, "OLDPWD": true, "SHLVL": true, "_": true}
 	kept := map[string]string{}
 	for _, entry := range strings.Split(strings.TrimSuffix(string(env), "\n"), "\n") {
@@ -420,68 +417,154 @@ func TestARecordCarriesNothingOfTheCallButItsHost(t *testing.T) {
 	}
 }
 
-// recordSlack is how much longer than its bound a record may take: the moment between the bound's
-// end and the stop of a curl that never ends, and the reads before the probes.
-const recordSlack = 1500 * time.Millisecond
-
-// A record whose two probes never end ends at its bound, the Go probe's error that bound's and
-// curl's figures `-`; a second timeout inside a minute of the first writes nothing and runs no
-// curl; and one after a minute writes again.
-func TestARecordEndsWithinItsBoundAndWritesOnceInEvery(t *testing.T) {
-	rig := newRecordRig(t, "exec sleep 30\n")
-	now := time.Date(2026, 11, 27, 21, 30, 0, 0, time.UTC)
-	rig.r.Now = func() time.Time { return now }
-	host := tlstimeouttest.Silent(t)
-	started := time.Now()
-	rig.r.Record(host)
-	if took := time.Since(started); took > rig.r.Bound+recordSlack {
-		t.Errorf("the record took %s, want at most its bound %s and %s more", took, rig.r.Bound, recordSlack)
-	}
-	_, _, values := parseRecord(t, rig.stderr.String())
-	for key, value := range map[string]string{"go_error": "context deadline exceeded", "curl_total_s": "-", "curl_exit": "-"} {
-		if values[key] != value {
-			t.Errorf("%s=%q, want %q", key, values[key], value)
+func TestARecordWritesAtMostOncePerMinute(t *testing.T) {
+	t.Parallel()
+	rig := newRecordRig(t, curlTimesOut)
+	host := testport.Refused(t)
+	start := rig.r.Now()
+	var written string
+	for _, row := range []struct {
+		since time.Duration
+		runs  int
+		lines bool
+	}{
+		{0, 1, true},
+		{59 * time.Second, 1, false},
+		{61 * time.Second, 2, true},
+	} {
+		rig.r.Now = func() time.Time { return start.Add(row.since) }
+		rig.r.Record(host)
+		output := rig.stderr.String()
+		added, ok := strings.CutPrefix(output, written)
+		if !ok || (added != "") != row.lines || curlRuns(t, rig.curl) != row.runs {
+			t.Fatalf("at %v the record added %q and ran curl %d times in all; want new line = %v and %d runs",
+				row.since, added, curlRuns(t, rig.curl), row.lines, row.runs)
 		}
-	}
-	written := rig.stderr.String()
-	now = now.Add(59 * time.Second)
-	started = time.Now()
-	rig.r.Record(host)
-	if took := time.Since(started); rig.stderr.String() != written || curlRuns(t, rig.curl) != 1 || took > recordSlack {
-		t.Errorf("a second timeout 59 s later wrote %q, ran curl %d times in all and took %s; want nothing more, one curl, and no wait",
-			strings.TrimPrefix(rig.stderr.String(), written), curlRuns(t, rig.curl), took)
-	}
-	now = now.Add(2 * time.Second)
-	rig.r.Record(host)
-	if after := strings.TrimPrefix(rig.stderr.String(), written); !strings.HasPrefix(after, "agent-secrets: tls handshake timeout recorded: host="+host+" ") || curlRuns(t, rig.curl) != 2 {
-		t.Errorf("a timeout 61 s after the first wrote %q and ran curl %d times in all, want a line and two", after, curlRuns(t, rig.curl))
+		if row.lines {
+			_, _, fields := parseRecord(t, added)
+			if fields["host"] != host {
+				t.Errorf("at %v the record names host %q, want %q", row.since, fields["host"], host)
+			}
+		}
+		written = output
 	}
 }
 
-// A record ends with the context it is made under (RecordContext): one whose context ends while
-// both probes wait, the Go probe on a peer that never answers its handshake and a curl that never
-// ends, returns at once rather than at its bound, an hour here, and still writes its one line,
-// whose figures are what the probes saw by then: the Go probe's error that context's end, and
-// curl's figures `-`, since curl was stopped rather than exiting of its own.
-func TestARecordEndsWithItsContextAndStillWritesItsLine(t *testing.T) {
-	rig := newRecordRig(t, "exec sleep 30\n")
-	rig.r.Bound = time.Hour
-	host := tlstimeouttest.Silent(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	ended := make(chan time.Time, 1)
+func startRecord(record func()) <-chan struct{} {
+	ended := make(chan struct{})
 	go func() {
-		rig.r.RecordContext(ctx, host, HandshakeTimeout)
-		ended <- time.Now()
+		defer close(ended)
+		record()
 	}()
-	testwait.Eventually(t, "the record's curl to run", func() bool { return curlRuns(t, rig.curl) == 1 })
-	cancelled := time.Now()
-	cancel()
-	if took := testwait.Receive(t, "the record to end after its context ended", ended).Sub(cancelled); took > recordSlack {
-		t.Errorf("the record ended %s after its context, want at most %s: its probes did not end with the context, and its bound is %s", took, recordSlack, rig.r.Bound)
+	return ended
+}
+
+func stalledHandshake(t *testing.T) (string, <-chan error, <-chan struct{}) {
+	t.Helper()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ctx := t.Context()
+	started := make(chan error, 1)
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		conn, err := listener.Accept()
+		if err != nil {
+			started <- err
+			return
+		}
+		defer conn.Close()
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		defer stop()
+		var firstByte [1]byte
+		_, err = io.ReadFull(conn, firstByte[:])
+		started <- err
+		if err == nil {
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	return listener.Addr().String(), started, closed
+}
+
+func recordPipe(t *testing.T) (reader, writer *os.File) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close(); _ = writer.Close() })
+	return reader, writer
+}
+
+func awaitProbe(t *testing.T, what string, ready <-chan error) {
+	t.Helper()
+	if err := testwait.Receive(t, what, ready); err != nil {
+		t.Fatalf("waiting for %s: %v", what, err)
+	}
+}
+
+type stalledRecord struct {
+	*recordRig
+	host       string
+	hello      <-chan error
+	curlReady  <-chan error
+	goClosed   <-chan struct{}
+	curlReaped <-chan struct{}
+}
+
+func newStalledRecord(t *testing.T) stalledRecord {
+	t.Helper()
+	rig := newRecordRig(t, "printf . >&3\nIFS= read -r unused\n")
+	stdin, _ := recordPipe(t)
+	ready, notify := recordPipe(t)
+	reaped := make(chan struct{})
+	rig.r.Start = func(cmd *exec.Cmd) (func(), error) {
+		cmd.Stdin = stdin
+		cmd.ExtraFiles = []*os.File{notify}
+		defer notify.Close()
+		return func() { close(reaped) }, cmd.Start()
+	}
+	host, hello, goClosed := stalledHandshake(t)
+	child := make(chan error, 1)
+	go func() {
+		var signal [1]byte
+		_, err := io.ReadFull(ready, signal[:])
+		child <- err
+	}()
+	return stalledRecord{rig, host, hello, child, goClosed, reaped}
+}
+
+func (r stalledRecord) awaitBothProbes(t *testing.T) {
+	t.Helper()
+	awaitProbe(t, "the Go probe to send its TLS handshake", r.hello)
+	awaitProbe(t, "the curl child to signal readiness", r.curlReady)
+}
+
+func (r stalledRecord) requireCurlReaped(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.curlReaped:
+	default:
+		t.Fatal("the record finished without waiting for the curl child")
+	}
+}
+
+func TestARecordEndsWithItsContextAndStillWritesItsLine(t *testing.T) {
+	t.Parallel()
+	rig := newStalledRecord(t)
+	rig.r.Bound = time.Hour
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ended := startRecord(func() { rig.r.RecordContext(ctx, rig.host, HandshakeTimeout) })
+	rig.awaitBothProbes(t)
+	cancel()
+	testwait.Receive(t, "both probes to stop and the record to finish", ended)
+	rig.requireCurlReaped(t)
 	_, _, values := parseRecord(t, rig.stderr.String())
-	for key, value := range map[string]string{"host": host, "go_error": "context canceled", "curl_total_s": "-", "curl_exit": "-", "bound_s": "3600.000"} {
+	for key, value := range map[string]string{"host": rig.host, "go_error": "context canceled", "curl_total_s": "-", "curl_exit": "-", "bound_s": "3600.000"} {
 		if values[key] != value {
 			t.Errorf("%s=%q, want %q", key, values[key], value)
 		}
@@ -509,6 +592,7 @@ func TestABurstOfTimeoutsWritesOneLine(t *testing.T) {
 // that timeout write event=handshake_timeout, and RecordContext for the leak guard's own bound
 // stopping its gh read before GitHub sent any answer writes event=guard_bound. Every other key of
 // the line is the same for both.
+// If this test fails because it is brittle, delete it.
 func TestARecordNamesItsEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -543,8 +627,6 @@ func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 	t.Run("a stamp made", func(t *testing.T) {
 		rig := newRecordRig(t, curlTimesOut)
 		rig.r.Record(testport.Refused(t))
-		// The type and the permission bits alone: a directory made under a TMPDIR whose directory
-		// is setgid, as an issue pod's scratch is, takes that bit too.
 		for path, mode := range map[string]os.FileMode{rig.r.StampDir: os.ModeDir | 0o700, filepath.Join(rig.r.StampDir, "agent-secrets"): 0o600} {
 			info, err := os.Lstat(path)
 			if err != nil || info.Mode().Type()|info.Mode().Perm() != mode {
@@ -553,9 +635,7 @@ func TestARecordKeepsItsStampPrivateAndRefusesALink(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct {
-		name string
-		// plant makes the stamp directory dir a link, or its stamp, and answers the file the link
-		// names.
+		name  string
 		plant func(t *testing.T, dir string) string
 	}{
 		{

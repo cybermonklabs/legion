@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -136,8 +137,9 @@ func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 // allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH and
 // LEGION_GH_OWNERS_DIR, an empty HOME and the four fixed variables, whatever else the role's
 // environment holds.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
 	r := newSetupRig(t, private)
 	r.roleEnv()
 	global := filepath.Join(r.root, "gitconfig")
@@ -217,8 +219,9 @@ func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
 // and names why it refuses anything else: a control that succeeded proves the repository needs no
 // helper, and one that failed for another reason (no DNS, a GitHub 503, its timeout) proves nothing
 // about the helper, so that reason, redacted, is the checkpoint's message.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupNegativeControl(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
 	for name, tc := range map[string]struct {
 		network setupNetwork
 		helper  bool
@@ -390,7 +393,7 @@ func pktLine(payload string) string { return fmt.Sprintf("%04x%s", len(payload)+
 func controlClass(t *testing.T, status int, stderr string, env ...string) (string, string) {
 	t.Helper()
 	script := "status=$1\ncontrol=$2\n" + liveSetupControlClass + `printf '%s\n%s\n' "$git_without_helper" "$git_without_helper_error"`
-	cmd := exec.Command("/bin/sh", "-c", script, "control-class", strconv.Itoa(status), strings.TrimRight(stderr, "\n"))
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", script, "control-class", strconv.Itoa(status), strings.TrimRight(stderr, "\n"))
 	cmd.Env = append(os.Environ(), env...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -682,8 +685,9 @@ func TestLiveSetupIgnoresTheRoleEnvironmentGitVariables(t *testing.T) {
 // `git config -z` ends each record with a NUL, so a value's newlines stay inside it: a local helper
 // whose value forges two command-scope records, an empty reset and Legion's helper, reads as the one
 // local record it is.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupReadsEachConfigRecordWhole(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
 	r := newSetupRig(t, private)
 	clone := r.plainClone()
 	forged := "x\ncommand\tcredential.https://github.com.helper \ncommand\tcredential.https://github.com.helper " + workspace.GitHubCredentialHelper
@@ -766,8 +770,8 @@ func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it sets environment variables of the whole process (newSetupRig).
 func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
 	extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
 		return func(t *testing.T, r *setupRig, _ string) {
 			r.roleEnv()
@@ -1156,7 +1160,7 @@ func (r *setupRig) git(args ...string) {
 	// TestLiveSetupIgnoresTheRoleEnvironmentGitVariables plants the maps setupRig.poisons returns,
 	// GIT_DIR and GIT_COMMON_DIR naming the repository the rig forges among them. GIT_DIR outranks
 	// the directory a command runs in, so a command with no Env of its own would write into that
-	// repository rather than into the rig's own (TestFixtureCommandsIgnoreAPlantedRepository). The
+	// repository rather than into the rig's own. The
 	// home is the rig's, so every fixture of one rig reads one git and jj configuration, and the
 	// environment is built for each call, so a variable the test plants after the rig was made is
 	// still left out.

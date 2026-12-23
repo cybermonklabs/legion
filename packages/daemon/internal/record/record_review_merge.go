@@ -55,8 +55,19 @@ type ReviewDecision struct {
 	ToldStuck      []StuckTold          `json:"toldStuck,omitempty"`
 	Person         bool                 `json:"person,omitempty"`
 	DeferredStuck  *DeferredReviewStuck `json:"deferredStuck,omitempty"`
+	// ReviewID identifies the GitHub review even on a second pull request that shares its head.
+	ReviewID int64 `json:"reviewId,omitempty"`
 	// PullRequest names the pull request the reviewer row's decision read at Head.
 	PullRequest *StepPullRequest `json:"pullRequest,omitempty"`
+}
+
+// CarryReviewSource keeps the GitHub provenance when a caller updates a round's notice or handoff
+// but has not replaced its decision.
+func (d *ReviewDecision) CarryReviewSource(prior *ReviewDecision) {
+	if d != nil && prior != nil && d.State == prior.State && d.Head == prior.Head &&
+		d.Body == prior.Body && d.Person == prior.Person {
+		d.ReviewID, d.PullRequest = prior.ReviewID, prior.PullRequest
+	}
 }
 
 // PullRequestAt returns the recorded provenance for head, if the decision names it.
@@ -118,12 +129,22 @@ func (o ReviewOrder) After(other ReviewOrder) bool {
 	return o.ID > other.ID
 }
 
-// StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
-// the branch of the pull request of Issue that holds the wait, the row SetStackedCheckWait writes.
+// DirectReview is the newest review submitted on a pull request itself (PullRequest.DirectReview):
+// its order, the head it is of, and the decision it writes, nil where GitHub dismissed it before
+// its submission arrived.
+type DirectReview struct {
+	Order    ReviewOrder     `json:"order"`
+	Head     string          `json:"head"`
+	Decision *ReviewDecision `json:"decision,omitempty"`
+}
+
+// A wait lives on the merged pull request, not on its issue. Base can differ from the pull
+// request's base because a merge can move the wait to another branch.
 type StackedCheckWait struct {
 	Issue  string
 	Branch string
 	After  time.Time
+	Base   string
 }
 
 // ConflictRead is a first CONFLICTING read of a pull request's head (PullRequest.ConflictRead):

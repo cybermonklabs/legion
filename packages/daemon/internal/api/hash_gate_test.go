@@ -74,7 +74,7 @@ func hashGateApproval(t *testing.T, name, issue string, change func(approval map
 		}
 	}))
 	defer server.Close()
-	read, err := dispatch.New(server.URL, nil).Approval(context.Background(), hashGateDocument)
+	read, err := dispatch.New(server.URL, DaemonAPIVersion(), nil).Approval(context.Background(), hashGateDocument)
 	if err != nil {
 		t.Fatalf("read the GET body of %s: %v", name, err)
 	}
@@ -168,6 +168,7 @@ func withoutReadTime(fact intake.GateRegistered) intake.GateRegistered {
 //   - GatedStepViewsOf answers `approved` with approvedVersion below currentVersion, and a step
 //     whose newer version owes its digest keeps the word it was last told.
 func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
+	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}
 	reviewedAt := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 	standingID := fmt.Sprintf("gate:%s:1:spec:%s:2:%d:digest-owed:false:current:%s", basisR, hashGateDocument, hashGateSince, standingSHA256)

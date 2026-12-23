@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Silent is the host and port of a listener at a loopback address of its own
@@ -105,10 +106,9 @@ func RunBehindAClosingProxy(m *testing.M) int {
 			return 1
 		}
 	}
-	return m.Run()
+	return testwait.Run(m)
 }
 
-// closeEach closes each connection listener takes, at once, until the listener is closed.
 func closeEach(listener net.Listener) {
 	for {
 		conn, err := listener.Accept()

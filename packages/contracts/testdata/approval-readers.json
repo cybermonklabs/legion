@@ -1,5 +1,5 @@
 {
-  "about": "The approval reader inventory: the comment at the top of packages/contracts/src/approval-readers.test.ts describes each member of this file and says which tests read it.",
+  "about": "The approval reader inventory lists the Go and TypeScript readers and writers of artifact approvals and reviews, the source location of each, and its parse mode.",
   "readers": [
     {
       "id": "G1",
@@ -34,7 +34,10 @@
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) loadReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func applyApprovals("],
         ["envoy/internal/dispatch/api/reviews.go", "type approvalFacts struct {"],
-        ["envoy/internal/dispatch/api/approval_gate.go", "var gateReviewsStatement ="],
+        ["envoy/internal/dispatch/inbox/inboxsql/gates.go", "var GateReviews ="],
+        ["envoy/internal/dispatch/api/approval_gate.go", "func queueApprovalGates("],
+        ["envoy/internal/dispatch/inbox/statement.go", "func build("],
+        ["envoy/internal/dispatch/api/me_inbox.go", "func decodeInboxGates("],
         ["envoy/internal/dispatch/api/reviews.go", "func scanLatestReviews("],
         ["envoy/internal/dispatch/api/reviews.go", "func queueApprovalFacts("],
         ["envoy/internal/dispatch/api/reviews.go", "func (s *server) listArtifactReviews("],
@@ -49,7 +52,10 @@
       "reads": "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1",
       "anchors": [
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"],
-        ["envoy/internal/dispatch/api/display_trees.go", "type artifactApprovalRead struct {"],
+        [
+          "envoy/internal/dispatch/displaymodel/approvals.go",
+          "type ArtifactApprovalWithTree struct {"
+        ],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("]
       ],
@@ -247,14 +253,6 @@
       "mode": "go typed",
       "held": [
         [
-          "contracts/src/approval-readers.test.ts",
-          "each review route answers the review in both generated documents"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "a document whose review route answers another shape or none fails the route check"
-        ],
-        [
           "envoy/internal/dispatch/api/openapi_test.go",
           "TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites"
         ]
@@ -263,17 +261,14 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: model.MyReviewRow embeds model.ArtifactReview and model.MyReviewsResponse holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
-        ["envoy/internal/dispatch/model/", "type MyReviewRow struct {"],
-        ["envoy/internal/dispatch/model/", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewRead struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewsRead struct {"],
         ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
-        [
-          "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
-          "Response: model.MyReviewsResponse{}"
-        ],
+        ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "Response: myReviewsRead{}"],
         [
           "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
           "\"$ref\": \"#/components/schemas/MyReviewsResponse\""
@@ -315,7 +310,7 @@
       "reads": "the list of terms' reads of a document's approvals, each with a select of artifact_reviews of its own: approvedSpecTexts takes each document's newest approved version, and definitionJoinsQuery each approval's version, event and time",
       "anchors": [
         ["envoy/internal/dispatch/api/spec_terms.go", "func (f SpecForm) approvedSpecTexts("],
-        ["envoy/internal/dispatch/api/spec_terms.go", "const definitionJoinsQuery ="]
+        ["envoy/internal/dispatch/api/spec_terms.go", "var definitionJoinsQuery ="]
       ],
       "mode": "go typed",
       "held": [],
@@ -482,10 +477,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "baseline strict approval schema rejects undeclared members"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },
@@ -520,10 +512,7 @@
       ],
       "mode": "zod strict",
       "held": [
-        [
-          "contracts/src/approval-readers.test.ts",
-          "nested artifact surfaces use the selected approval projection"
-        ]
+        ["contracts/src/approval-readers.test.ts", "captured artifact reads and approvals parse"]
       ],
       "later": []
     },
@@ -543,7 +532,10 @@
       ],
       "mode": "zod strict",
       "held": [
-        ["contracts/src/approval-readers.test.ts", "version digest is separate from byte sha256"]
+        [
+          "contracts/src/approval-readers.test.ts",
+          "captured artifact creation and version payloads parse"
+        ]
       ],
       "later": []
     },
@@ -616,10 +608,6 @@
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "the published documents close what each one closes"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
@@ -636,10 +624,6 @@
         [
           "envoy-client/src/__tests__/approval-readers.test.ts",
           "the baseline v1 document admits added approval members and the closed v2 document refuses them"
-        ],
-        [
-          "contracts/src/approval-readers.test.ts",
-          "the published documents close what each one closes"
         ]
       ],
       "later": ["api#TestApprovalDetailsAcrossV1AndV2"]
@@ -787,9 +771,7 @@
     {
       "id": "T9",
       "reads": "pi-envoy, which renders through T8 and runs the envoy-client CLI",
-      "anchors": [
-        ["pi-envoy/extensions/envoy.ts", "renderInbound(raw, session, subject, wholeBody"]
-      ],
+      "anchors": [],
       "mode": "zod passthrough",
       "held": [],
       "later": ["pi-envoy baseline plugin bundle replay of the captured review frames"]
@@ -852,10 +834,5 @@
     "WrittenArtifactReviewEventPayloadSchema",
     "WrittenArtifactVersionEventPayloadSchema"
   ],
-  "deployed_sources": [
-    "envoy-client/src",
-    "dispatch/web/src",
-    "pi-envoy/extensions",
-    "pi-envoy/src"
-  ]
+  "deployed_sources": []
 }

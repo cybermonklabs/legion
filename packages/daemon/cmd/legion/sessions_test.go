@@ -104,6 +104,7 @@ func (r *sessionsImportRig) held(path string) (string, bool) {
 	return string(content), ok
 }
 
+// If this test fails because it is brittle, delete it.
 // `legion sessions import` copies each claim's recorded session file from the tree volume into the
 // session table under the path the claim recorded, the key Oh My Pi resumes it by, and says per
 // claim what it did: copied, nothing recorded, or failed for a file the volume does not hold, which
@@ -557,8 +558,9 @@ func TestSessionsImportRefusesNamedPipes(t *testing.T) {
 
 // The claims list is the one `legion claims list --json` prints, read from stdin with `-`; anything
 // else is refused before the database is opened, as is a missing flag.
+//
+//nolint:paralleltest // it replaces os.Stdin of the whole process.
 func TestSessionsImportRefusesWhatIsNotAClaimsList(t *testing.T) {
-	// Not parallel: it replaces os.Stdin of the whole process.
 	r := newSessionsImportRig(t, nil)
 	if err := os.WriteFile(r.claims, []byte(`[{"token":"legion-legion-legion-1-architect"}]`), 0o600); err != nil {
 		t.Fatal(err)

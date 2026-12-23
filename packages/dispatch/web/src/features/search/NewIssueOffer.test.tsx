@@ -14,20 +14,15 @@ import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { firstCriterion } from "./new-issue";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const words = "the sextant rota is nowhere written down";
 
-/** The search catching up with a press: it now matches the issue that press just made, which
- *  is what the pause's own search does when it lands after the create. */
 function theMadeIssue() {
   return searchAnswer([
     {
@@ -74,10 +69,7 @@ interface Stubs {
   readonly uploadArtifact: Mock<typeof api.uploadArtifact>;
 }
 
-/** The bar over a project page, its search answering nothing, with the deployment's two
- *  settings as given and every write it could make stubbed. */
 function openBar(settings: { label: string; session: string }): Stubs {
-  // No hit at all, which is what makes the bar offer the words as a new issue.
   const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
   const newIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue(settings);
   const createIssue = spyOn(api, "createIssue").mockResolvedValue(issue("CORE-7"));
@@ -121,7 +113,6 @@ function openBar(settings: { label: string; session: string }): Stubs {
   };
 }
 
-/** Puts the words in the bar's box and waits for the offer the bar makes of them. */
 async function offerFor(user: UserEvent): Promise<HTMLElement> {
   await user.click(screen.getByRole("combobox", { name: "Search" }));
   await user.paste(words);
@@ -184,8 +175,6 @@ test("with no session configured it makes the issue and says no conversation was
     expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made");
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
-    // The issue is made and nothing is running on it, so the bar leaves it to the person to
-    // open, on the row that made it.
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
@@ -196,9 +185,6 @@ test("with no session configured it makes the issue and says no conversation was
   }
 });
 
-// The search behind the bar re-answers after the create and matches the issue the press just
-// made, so the words the person typed no longer match nothing. The row goes, because there is
-// no second issue to make; the line stays, because it says what their press did.
 test("the search catching up withdraws the row and leaves the line about the press", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "" });
@@ -220,16 +206,6 @@ test("the search catching up withdraws the row and leaves the line about the pre
   }
 });
 
-test("the criterion is the person's words in a check block carrying no attributes", () => {
-  expect(firstCriterion("a crew list that reads back")).toBe(
-    ":::check{}\na crew list that reads back\n:::\n"
-  );
-});
-
-// The create lands and a write onto the issue is refused. The issue exists, so the bar reports
-// it as made and says which write was refused against its key, and the row it leaves is the
-// way to open it: pressing again would make a second issue, which is the husk R14
-// (dispatch://INFRA-1042/spec#b-r14) exists to stop.
 test("a write refused after the create reports the issue as made and offers to create no more", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
@@ -244,8 +220,6 @@ test("a write refused after the create reports the issue as made and offers to c
         "CORE-7 is made; its first criterion was refused: the document was refused"
       )
     );
-    // The first refusal ends the filing: nothing was written onto the issue after it, and the
-    // bar stayed where the person can read what happened.
     expect(bar.patchIssue).not.toHaveBeenCalled();
     expect(bar.createMessage).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
@@ -261,9 +235,6 @@ test("a write refused after the create reports the issue as made and offers to c
   }
 });
 
-// A create the person stopped may have made the issue: the line says so, and that pressing the
-// row again sends a new create, rather than "Could not make the issue" in the stopped write's own
-// words, which are a composer's.
 test("a create the person stopped says it may have been made, not that it could not be", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
@@ -286,9 +257,6 @@ test("a create the person stopped says it may have been made, not that it could 
   }
 });
 
-// A write onto the issue the person stopped may have landed: the line says the issue is made and
-// that Dispatch has not confirmed that write, rather than calling it refused in the stopped
-// write's own words.
 test("a write onto the issue the person stopped says it may have landed, not that it was refused", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });

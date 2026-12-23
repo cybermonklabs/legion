@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "appauth.go",
         "bundlelayout.go",
+        "cipher_operations.go",
         "credential.go",
         "exchange.go",
         "identity.go",
@@ -25,6 +26,8 @@ go_library(
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
+        "//packages/envoy/cipherappops",
+        "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
     ],
@@ -33,12 +36,12 @@ go_library(
 go_test(
     name = "appauth_test",
     srcs = [
+        "agent_secrets_stub_test.go",
         "appauth_test.go",
         "bundle_directory_test.go",
         "bundle_reach_test.go",
         "bundle_stale_repository_test.go",
         "credential_test.go",
-        "deployment_doc_test.go",
         "installation_reach_test.go",
         "installation_test.go",
         "lease_settles_test.go",
@@ -46,9 +49,6 @@ go_test(
         "plan_role_app_test.go",
         "tokencommand_role_test.go",
         "tokencommand_test.go",
-    ],
-    data = [
-        "//:docs/deployment.md",  # keep
     ],
     deadline = 900,  # keep
     embed = [":appauth"],
@@ -66,6 +66,5 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

@@ -26,10 +26,12 @@ import (
 // pull request merged: its todo starts a next change, whose first step takes no earlier
 // generation's plan, so the plan keeps its refusal and nothing waits at generation 0.
 func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
 	// parkedAtDone records key in adoptionTree parked at done at generation 2 with status, which
-	// Dispatch shows too, and doc's version 1 (planner implementer).
+	// Dispatch shows too, and doc's version 1 (planner implementer reviewer: a reviewer attests the
+	// implementer's work, which the workflow asks of a plan).
 	parkedAtDone := func(t *testing.T, a *adoptionHarness, status string) {
 		t.Helper()
 		a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: key,
@@ -38,7 +40,7 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		a.statuses.documents = map[string]string{doc: key}
 		a.statuses.approvals = map[string]dispatch.Approval{doc: {State: "none", LatestVersion: 1}}
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
-		a.statuses.givePlan(doc, 1, taskBlock("a", "planner implementer"))
+		a.statuses.givePlan(doc, 1, taskBlock("a", "planner implementer reviewer"))
 	}
 	// waits gives doc's version 1 for key and asserts it taken at generation 0.
 	waits := func(t *testing.T, a *adoptionHarness) {

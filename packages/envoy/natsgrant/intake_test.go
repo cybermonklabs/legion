@@ -15,23 +15,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// intakeCarriers carries delivery bytes or receiver replies.
 var intakeCarriers = []string{
 	bus.IntakeDeliverySubjects + ".>",
 	"$O." + bus.IntakeBodiesBucket + ".>",
 	bus.IntakeReceiverInbox + ".>",
 }
 
-// intakeStreams are the streams behind those subjects.
 var intakeStreams = []string{
 	bus.IntakeDeliveriesStream,
 	"OBJ_" + bus.IntakeBodiesBucket,
 }
 
-// intakeStreamReads is each JetStream call that hands a client what one of intakeStreams stores:
-// a stored message's get, a direct get, a consumer's create, durable or not, whose deliveries go
-// to a subject of the creator's choosing, a durable's pull, and a snapshot, which sends the whole
-// store to its requester.
 func intakeStreamReads() []string {
 	var reads []string
 	for _, stream := range intakeStreams {
@@ -49,17 +43,10 @@ func intakeStreamReads() []string {
 	return reads
 }
 
-// intakeGrants are the rows of grantTable the rule does not hold, by the grant function's name,
-// each with why: only the receiver's own grant reads intake's stores.
 var intakeGrants = map[string]string{
 	"IntakeReceiver": "puts and deletes body objects, whose stream-wide message get can read any body-stream message",
 }
 
-// deliveryStoreReaches is each way grant can read intake's stored bytes: a subscribe allow entry
-// that admits a subject one of intakeCarriers covers, unless a deny entry refuses every such
-// subject, and a publish allow entry that admits one of intakeStreamReads, unless a deny entry
-// refuses that call whole. Two entries collide by nats-server's own rule for two subjects one
-// literal subject could both match (SubjectsCollide).
 func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 	var found []string
 	for _, carrier := range intakeCarriers {
@@ -90,6 +77,7 @@ func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 // two route durables; NATS also accepts push configuration on those create endpoints.
 // Topology and unrelated grants must hold no other way to read the bytes. This walk covers
 // new grants, and the controls show that it detects broad grants and respects explicit denies.
+// If this test fails because it is brittle, delete it.
 func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	grants := grantTable(t)
 	require.NotEmpty(t, grants, "the grant table lists no grant, so the walk read nothing")
@@ -127,7 +115,8 @@ func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {
 	t.Run("control: a deny entry over a carrier refuses it", func(t *testing.T) {
 		denied := natsgrant.Permissions{Subscribe: []string{bus.IntakeDeliverySubjects + ".>"}, SubscribeDeny: []string{bus.IntakeDeliverySubjects + ".>"}}
 		require.Empty(t, deliveryStoreReaches(denied))
-		identity, err := delivery.NewIdentity(delivery.GitHub, "72d3162e-cc78-11e3-81ab-4c9367dc0958", strings.Repeat("a", 64))
+		d := delivery.Delivery{Route: delivery.GitHub, SenderID: "72d3162e-cc78-11e3-81ab-4c9367dc0958", Digest: strings.Repeat("a", 64)}
+		identity, err := d.Identity()
 		require.NoError(t, err)
 		attempt := delivery.Subject(identity, "attempt-1")
 		require.NotEmpty(t, deliveryStoreReaches(natsgrant.Permissions{Subscribe: []string{attempt}}), "a subscribe of %s", attempt)

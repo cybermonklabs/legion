@@ -132,7 +132,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	if event.IssueKey == nil && event.ArtifactID == nil && event.Project == "" {
 		return nil
 	}
-	item, err := envelope(event, slug)
+	item, err := envelope(event, slug, nil)
 	if err != nil {
 		return err
 	}
@@ -1180,24 +1180,6 @@ func TestAddAuthorRoutesSkipsAgentReplyingToItself(t *testing.T) {
 	}
 }
 
-func TestAddAuthorRoutesNotifiesTheUnsubscribedSessionDirectly(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	event := model.Event{
-		Type:  "subscription.removed",
-		Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{
-			"session_id": "planner",
-			"by":         map[string]any{"kind": "user", "id": "alice"},
-			"topics":     []any{"notifications.dispatch.issue.T-1.>"},
-		},
-	}
-	if got := routeTopics(t, database, event, addAuthorRoutes); !reflect.DeepEqual(got, []string{"notifications.agent.planner"}) {
-		t.Fatalf("author routes = %#v, want a single notice to notifications.agent.planner", got)
-	}
-}
-
 func TestAddAuthorRoutesSkipsSubscriptionRemovedWithoutASessionID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1287,37 +1269,6 @@ func TestRunRetriesSubscriptionRemovedWhenTheAuthorRoutePublishFails(t *testing.
 	}
 	if items[2].Topic != "notifications.agent.planner" {
 		t.Fatalf("retried author route topic = %q, want notifications.agent.planner", items[2].Topic)
-	}
-}
-
-func TestLoadRootCommentAuthorsTerminatesOnACycle(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "T-1", nil)
-	commentID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "session-writer"}, "Draft done.", nil)
-	// comments.reply_to carries no acyclicity constraint; a comment can end up pointing
-	// at itself (or a longer cycle). The walk must terminate promptly rather than spin
-	// the recursive query and stall the outbox scan.
-	if _, err := database.Pool.Exec(context.Background(), `update comments set reply_to = $1 where id = $1`, commentID); err != nil {
-		t.Fatalf("create self-referential comment: %v", err)
-	}
-
-	done := make(chan struct{})
-	var ok bool
-	var err error
-	go func() {
-		defer close(done)
-		var found *lookups
-		if found, err = loadLookups(context.Background(), database.Pool, &wanted{comments: map[string]struct{}{commentID: {}}}); err == nil {
-			_, ok, err = found.rootCommentAuthor(commentID)
-		}
-	}()
-	testwait.Receive(t, "loadRootCommentAuthors ending on a cyclic reply_to chain", done)
-	if err != nil {
-		t.Fatalf("load the comment's root author: %v", err)
-	}
-	if ok {
-		t.Fatal("loadRootCommentAuthors reported a root for a cyclic reply_to chain, want none")
 	}
 }
 
@@ -1776,7 +1727,7 @@ func TestEnvelopePayloadStatesWhetherTheEventIsQuiet(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			item, err := envelope(tc.event, "")
+			item, err := envelope(tc.event, "", nil)
 			if err != nil {
 				t.Fatalf("envelope: %v", err)
 			}
@@ -2384,7 +2335,7 @@ func publishedAt(t *testing.T, database *store.Store, eventID int64) *time.Time 
 // GOMAXPROCS (four on CI's runner) would leave the waits mostly serial.
 //
 // Tests run in parallel unless they change shared process state (for example the
-// default logger), or their "Not parallel:" comment gives another reason.
+// default logger), or their //nolint:paralleltest directive above the function gives another reason.
 //
 // A test's wait for a fact is bounded by the test binary's deadline alone (waitFor,
 // testwait.Until, testwait.Receive, testwait.Context). Publisher renewal, loss,

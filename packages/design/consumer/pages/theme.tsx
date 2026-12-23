@@ -1,10 +1,10 @@
-/** The package's colour roles, each a swatch drawn with its own class and its name. */
 const ROLES = [
   ["bg", "bg-bg"],
   ["surface", "bg-surface"],
   ["surface-hover", "bg-surface-hover"],
   ["border", "bg-border"],
   ["border-strong", "bg-border-strong"],
+  ["border-choice", "bg-border-choice"],
   ["text", "bg-text"],
   ["text-muted", "bg-text-muted"],
   ["accent", "bg-accent"],
@@ -12,6 +12,7 @@ const ROLES = [
   ["primary", "bg-primary"],
   ["on-primary", "bg-on-primary"],
   ["attention", "bg-attention"],
+  ["attention-text", "bg-attention-text"],
   ["attention-tint", "bg-attention-tint"],
   ["danger", "bg-danger"],
   ["success", "bg-success"],

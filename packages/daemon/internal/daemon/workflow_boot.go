@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -353,8 +354,8 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 // owedTaskDelivered tells the workflow core that the task its effect id owed reached its claim
 // (the outbox's start) at at, the moment the outbox saw it delivered, which ends the core's wait for
 // it. at is the event's source time, which the core's runner stores beside its runner time. The
-// runner's Apply opens the transaction, takes the fact lock and waits its turn among the composed
-// facts, as the core-point lane's DeliverPoint does.
+// runner's Apply opens the transaction through store.TransactScoped, after the pool's fact gate and
+// with the project barrier held exclusive, as the core-point lane's DeliverPoint does.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
 	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
 	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
@@ -386,18 +387,13 @@ func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p 
 
 // workflowCore is the workflow core as the daemon runs it over engine, which workflow.New builds it
 // with (workflow.CoreDoor): the adapter over the runtime's records and engine's writes, the core's
-// runner over the runtime's pool on the daemon's clock, the engine's, under the runtime's limits
-// (coreLimits, the default ones where it holds none) (w.runner, which the outbox's doors and the
-// boot apply through too), and the engine's door to that runner. The runtime's records are the
-// store openWorkflow gives the engine (composeWorkflow), so the store New passes is not read
-// again.
+// runner over the runtime's pool on the daemon's clock, the engine's, under the default limits
+// (w.runner, which the outbox's doors and the boot apply through too), and the engine's door to
+// that runner. The runtime's records are the store openWorkflow gives the engine
+// (composeWorkflow), so the store New passes is not read again.
 func (w *workflowRuntime) workflowCore(_ record.Store, engine *workflow.Engine) workflow.CoreEvents {
 	adapter := workflowcore.New(w.records, engine)
-	limits := w.coreLimits
-	if limits == (coredaemon.Limits{}) {
-		limits = coredaemon.DefaultLimits()
-	}
-	w.runner = workflowcore.RunnerUnder(w.pool, adapter, limits).WithClock(engine)
+	w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 	return workflowcore.NewEvents(w.runner, adapter)
 }
 
@@ -449,15 +445,15 @@ func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
 // transaction of its own under the lock every fact applies under. run runs it before the listing's
 // reconcile, the boot's first admission pass, and before any fact, so each fact's settle ends such
 // a run as an open run, and a fact its agent's request applies waits for that agent's stream
-// first. It queues nothing, and a boot that runs again opens nothing; it logs how many runs it
-// opened when it opened any, once its transaction has committed. It logs too, at every boot and
-// zero included, how many issues stand on a sign-off the backfill could not prove
-// (record.Store.UnprovedSignOffs); the start each owes is named when it is written with no mark.
+// first. A boot that runs again opens nothing; it logs how many runs it opened when it opened any,
+// once its transaction has committed. It logs too, at every boot and zero included, how many
+// issues stand on a sign-off the backfill could not prove (record.Store.UnprovedSignOffs); the
+// start each owes is named when it is written with no mark. In the same transaction it queues the
+// write onto Dispatch of each attestation of an open run that names its step record and that no
+// queued row writes (record.Store.QueueOpenAttestations), so an attestation whose row left the
+// queue reaches Dispatch without its step running again, and logs how many when it queued any.
 func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the open of the uncounted runs with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "open the uncounted runs", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		opened, err := w.engine.OpenUncountedRuns(ctx, tx)
 		if err != nil {
 			return err
@@ -470,6 +466,13 @@ func (w *workflowRuntime) openUncountedRuns(ctx context.Context) error {
 			return err
 		}
 		pg.OnCommit(ctx, func() { w.log.Info(unprovedSignOffsLine, "count", unproved) })
+		queued, err := w.records.QueueOpenAttestations(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		if queued != 0 {
+			pg.OnCommit(ctx, func() { w.log.Info("queued the attestations of open runs onto Dispatch", "count", queued) })
+		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("open the runs of %s no start of this release counted: %w", w.dispatchProject, err)
@@ -499,10 +502,7 @@ const unprovedSignOffsLine = "sign-offs an earlier release made that the records
 // (store.RecordBootRelease), so a boot carries its release only once this pass committed, and a
 // first boot of a release that stopped before it leaves the repair to the next boot.
 func (w *workflowRuntime) repairOpenChecks(ctx context.Context) error {
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the repair of the open production checks with every fact: %w", err)
-		}
+	if err := store.TransactScoped(ctx, w.pool, "repair the open production checks", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		before, known, err := store.PreviousBootRelease(ctx, tx, w.dispatchProject, w.bootRecord)
 		if err != nil {
 			return err

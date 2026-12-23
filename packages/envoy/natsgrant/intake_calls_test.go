@@ -28,8 +28,6 @@ func intakeTestGrant(p natsgrant.Permissions) testnats.Grant {
 	}
 }
 
-// intakeTestServer provisions the receiver's stores and both route durables beside a user
-// holding exactly the receiver's rendered grant.
 func intakeTestServer(t *testing.T) (*testnats.Granted, nats.JetStreamContext, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -59,8 +57,6 @@ func intakeSeedConnection(t *testing.T, uri, seed string, opts ...nats.Option) (
 	return conn, errs
 }
 
-// intakeStartReads makes the receiver's start check: STREAM.INFO of its stores and
-// CONSUMER.INFO of both provisioned durables.
 func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
 	for _, stream := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket} {
@@ -75,6 +71,7 @@ func intakeStartReads(t *testing.T, js nats.JetStreamContext) {
 
 // The receiver's start checks, delivery publications and body puts and deletes succeed under
 // its rendered grant, without creating another consumer.
+// If this test fails because it is brittle, delete it.
 func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
@@ -98,13 +95,15 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	bodyStore, err := bodies.Open(js, bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
-	identity, err := delivery.NewIdentity(delivery.GitHub, "receiver-deletes", strings.Repeat("a", 64))
+	d := delivery.Delivery{Route: delivery.GitHub, SenderID: "receiver-deletes", Digest: strings.Repeat("a", 64)}
+	identity, err := d.Identity()
 	require.NoError(t, err)
 	name := delivery.ObjectName(identity, "attempt")
 	require.NoError(t, bodyStore.Put(testwait.Context(t), name, payload))
 	require.NoError(t, bodyStore.Delete(testwait.Context(t), name))
 	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-		identity, err := delivery.NewIdentity(route, "example-sender", strings.Repeat("a", 64))
+		d := delivery.Delivery{Route: route, SenderID: "example-sender", Digest: strings.Repeat("a", 64)}
+		identity, err := d.Identity()
 		require.NoError(t, err)
 		subject := delivery.Subject(identity, "attempt-1")
 		_, err = js.Publish(subject, []byte("stored delivery"), nats.Context(testwait.Context(t)))

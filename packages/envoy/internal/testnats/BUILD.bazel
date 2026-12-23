@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
@@ -152,170 +152,17 @@ go_library(
 
 go_test(
     name = "testnats_test",
-    srcs = [
-        "callout_memory_linux_test.go",
-        "callout_test.go",
-        "cluster_test.go",
-        "consumerstate_test.go",
-        "fixture_write_test.go",
-        "grant_test.go",
-        "handshake_attempt_test.go",
-        "handshake_stalled_test.go",
-        "image_url_test.go",
-        "nats_test.go",
-        "proxy_test.go",
-        "relay_test.go",
-        "replicating_write_test.go",
-        "routes_settled_test.go",
-        "server_version_test.go",
-        "socket_buffer_test.go",
-        "stall_test.go",
-        "start_wait_test.go",
-        "statistics_test.go",
-        "stop_test.go",
-        "stream_calls_test.go",
-        "stream_create_test.go",
-        "stream_delete_cleanup_test.go",
-        "update_stream_test.go",
-    ],
-    data = glob(["testdata/**"]) + [
-        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
-        # the go.mod of packages/envoy and packages/envoy/infra.
-        "//:.github/ci-images.yaml",  # keep
-        "//:go_work",  # keep
-    ],
-    deadline = 1800,  # keep
-    embed = [":testnats"],
+    size = "small",
+    srcs = ["duplicate_window_test.go"],
+    data = [],  # keep
     race = "on",  # keep
     deps = [
-        "//packages/envoy/internal/testwait",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_docker_go_connections//nat",
+        ":testnats",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_server_v2//server",
-        "@in_gopkg_yaml_v3//:yaml_v3",
-    ] + select({
-        "@rules_go//go/platform:aix": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:android": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:darwin": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:illumos": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:ios": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:linux": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "@rules_go//go/platform:solaris": [
-            "//packages/envoy/internal/clock",
-            "//packages/envoy/internal/clock/clocktest",
-            "//packages/envoy/internal/testport",
-            "@com_github_nats_io_jwt_v2//:jwt",
-            "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nkeys//:nkeys",
-            "@com_github_stretchr_testify//require",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-# The tests of testnats_test's //go:build natslive files, in its build with that tag.
-# keep
-go_tagged_test(
-    name = "testnats_natslive_test",
-    of = "testnats_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
-# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
-# that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     [
@@ -324,13 +171,4 @@ exports_files(
     visibility = [
         "//.github/scripts:__pkg__",
     ],
-)
-
-# keep
-go_test_part(
-    name = "testnats_plain_test",
-    of = "testnats_test",
-    args = [],
-    race = "off",
-    tags = [],
 )

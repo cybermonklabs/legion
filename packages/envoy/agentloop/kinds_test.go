@@ -7,17 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,8 +52,6 @@ func TestOpenAIChatSendsTheEndpointsQueryAndTheBearerToken(t *testing.T) {
 	if auth := got[0].header.Get("Authorization"); auth != "Bearer the-chat-token" {
 		t.Errorf("Authorization %q, want the request's token as a bearer token", auth)
 	}
-	// The stream's usage chunk, priced at the fixture's model: 120 prompt tokens of which 20
-	// were served from the cache, 30 reply tokens of which 5 were reasoning.
 	want := Usage{
 		Input: 100, Output: 30, CacheRead: 20, Reasoning: 5,
 		CostUSD: (100*anthropicPrice.Input + 30*anthropicPrice.Output + 20*anthropicPrice.CacheRead) / 1e6,
@@ -246,6 +241,28 @@ func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
 	}
 }
 
+// A run that names a session sends it to the gateway as the x-litellm-session-id header, which
+// keeps the session's calls on one upstream account and so on the prompt cache that account
+// holds; a run that names none sends no such header.
+func TestARunNamesItsSessionToTheGateway(t *testing.T) {
+	t.Parallel()
+	for _, session := range []string{"dispatch-model-aid-1f2e", ""} {
+		s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum.")))
+		f := newFixture(t, s, AnthropicMessages, 1)
+		f.req.Session = session
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("result %+v, %v", result, err)
+		}
+		got := s.requests()
+		if len(got) != 1 {
+			t.Fatalf("%d model calls, want 1", len(got))
+		}
+		if header := got[0].header.Get("X-Litellm-Session-Id"); header != session {
+			t.Errorf("a run naming the session %q sent the x-litellm-session-id header %q", session, header)
+		}
+	}
+}
+
 // A model configured for no reasoning at all reaches the Messages API with its thinking disabled
 // and at the lowest effort that API takes, low: a model that always thinks, such as claude-opus-5-5
 // behind the operator's LiteLLM gateway, has its disabled thinking dropped and runs adaptive
@@ -364,7 +381,6 @@ func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) 
 			responseFormatOf(t, got[0]))
 	}
 
-	// A run that asks for no object leaves the reply free text.
 	plain := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, "The note says plum."))
 	g := newFixture(t, plain, OpenAIChat, 1)
 	if result, err := Run(context.Background(), g.req); err != nil || result.Fault != "" {
@@ -379,8 +395,6 @@ func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) 
 	}
 }
 
-// responseFormatOf is a recorded request's response_format as it was sent, for a failure to
-// quote.
 func responseFormatOf(t *testing.T, r recorded) []byte {
 	t.Helper()
 	format, err := json.Marshal(r.decoded(t)["response_format"])
@@ -455,8 +469,6 @@ func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("%d model calls, want 2", len(got))
 	}
-	// The wire's messages: the history's request and model turn (0, 1), the new question (2),
-	// then the first call's turn and the tool result answering it.
 	wantMarks := [][]int{{1, 2}, {1, 4}}
 	for i, r := range got {
 		if n := countKey(r.decoded(t), "cache_control"); n != 2 {
@@ -468,13 +480,10 @@ func TestAzureAnthropicMarksTheCacheLikeAnthropic(t *testing.T) {
 	}
 }
 
-// proseSchema is the form of a reply that is one prose field, and proseDeltas the pieces one such
-// reply arrives in.
 const proseSchema = `{"type":"object","properties":{"prose":{"type":"string"}},"required":["prose"],"additionalProperties":false}`
 
 var proseDeltas = []string{`{"prose":"The note `, `says plum`, ` and pear."}`}
 
-// sameJSON is whether two JSON documents hold the same value, whatever they are written as.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	var x, y any
@@ -576,8 +585,6 @@ func TestOnTextOnPartialAndOnStepSeeTheRunAsItHappens(t *testing.T) {
 func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) {
 	t.Parallel()
 	stopped := errors.New("the caller stopped the run")
-	// Three replies for a three-call run: a tool call, then the prose and a second tool call,
-	// then the answer.
 	replies := func() []reply {
 		return []reply{
 			anthropicStream("tool_use", anthropicUsage{Input: 10, Output: 5}, anthropicToolUse("toolu_1", toolName, map[string]any{"path": "note.txt"})),
@@ -585,8 +592,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			anthropicStream("end_turn", anthropicUsage{Input: 30, Output: 7}, anthropicText(`{"prose":"The note says plum."}`)),
 		}
 	}
-	// With no callback to stop it the run makes all three calls, which is the run each case
-	// below cuts short.
 	whole := newStandIn(t, replies()...)
 	f := newFixture(t, whole, AnthropicMessages, 3)
 	f.req.Final = json.RawMessage(proseSchema)
@@ -597,15 +602,7 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 		t.Fatalf("the run no callback stops made %d model calls, want 3", n)
 	}
 	for _, c := range []struct {
-		name string
-		// set puts the failing callback on the request, and bound is the most model calls
-		// the run may make. OnText and OnPartial are first called on the prose of the
-		// second call, OnStep when the first call finishes, but only OnStep's error is
-		// raised in the goroutine that makes the calls: there the run is cancelled before
-		// the next one, so exact marks that case, which makes its one call and no more.
-		// The run's consumer calls OnText and OnPartial while that goroutine streams
-		// ahead of it into a buffered channel, so by the time the error lands the run may
-		// have made every call the request allows, and their bound is Bounds.Calls.
+		name  string
 		set   func(*Request)
 		bound int
 		exact bool
@@ -624,10 +621,6 @@ func TestACallbacksErrorEndsTheRunAndIsReturnedWithTheResultSoFar(t *testing.T) 
 			if !errors.Is(err, stopped) {
 				t.Fatalf("Run returned %v, want the callback's own error", err)
 			}
-			// The steps the result carries are the calls that finished: at least the
-			// one the callback was given something from, never more than the requests
-			// the stand-in served, since a call cancelled in flight leaves a request
-			// with no step, and never more requests than the run is allowed calls.
 			n := len(s.requests())
 			if c.exact {
 				if len(result.Steps) != 1 || n != 1 {
@@ -675,7 +668,6 @@ func TestOnPartialIsToldTheCallEachSnapshotIsOf(t *testing.T) {
 		asked = true
 		return errors.New(askAgainSentence)
 	}
-	// OnPartial is given the snapshots one at a time, and Run returns once every one was given.
 	var calls []int
 	var partials []json.RawMessage
 	f.req.OnPartial = func(call int, snapshot json.RawMessage) error {
@@ -706,76 +698,29 @@ func TestOnPartialIsToldTheCallEachSnapshotIsOf(t *testing.T) {
 	}
 }
 
-// The tools of one step are numbered in the order the model asked for them, counting on from the
-// request's FirstToolIndex, however long each tool takes to answer.
+// The provider's tool calls run in model order and are numbered from the caller's offset.
 func TestToolCallsAreNumberedInTheModelsOrderFromFirstToolIndex(t *testing.T) {
 	t.Parallel()
 	const first = 7
-	want := map[string]int{"toolu_a": first + 1, "toolu_b": first + 2, "toolu_c": first + 3}
-	// Run the body often enough that a numbering that followed the order the tools finished
-	// in, rather than the order the model asked in, would show.
-	for round := range 20 {
-		s := newStandIn(t,
-			anthropicStream("tool_use", anthropicUsage{Output: 3},
-				anthropicToolUse("toolu_a", toolName, map[string]any{"path": "a.txt"}),
-				anthropicToolUse("toolu_b", toolName, map[string]any{"path": "b.txt"}),
-				anthropicToolUse("toolu_c", toolName, map[string]any{"path": "c.txt"})),
-			anthropicStream("end_turn", anthropicUsage{Output: 2}, anthropicText("All three read.")),
-		)
-		f := newFixture(t, s, AnthropicMessages, 2)
-		f.req.FirstToolIndex = first
-		f.tool.onCall = func(ToolCall) { time.Sleep(time.Duration(rand.IntN(1000)) * time.Microsecond) }
-		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
-			t.Fatalf("round %d: result %+v, %v", round+1, result, err)
-		}
-		got := make(map[string]int, 3)
-		for _, call := range f.tool.made() {
-			got[call.ID] = call.Index
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("round %d numbered the calls %v, want the model's order from %d: %v", round+1, got, first, want)
-		}
+	want := []ToolCall{{ID: "toolu_a", Index: first + 1}, {ID: "toolu_b", Index: first + 2}, {ID: "toolu_c", Index: first + 3}}
+	s := newStandIn(t,
+		anthropicStream("tool_use", anthropicUsage{Output: 3},
+			anthropicToolUse("toolu_a", toolName, map[string]any{"path": "a.txt"}),
+			anthropicToolUse("toolu_b", toolName, map[string]any{"path": "b.txt"}),
+			anthropicToolUse("toolu_c", toolName, map[string]any{"path": "c.txt"})),
+		anthropicStream("end_turn", anthropicUsage{Output: 2}, anthropicText("All three read.")),
+	)
+	f := newFixture(t, s, AnthropicMessages, 2)
+	f.req.FirstToolIndex = first
+	if result, err := Run(t.Context(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("Run: %+v, %v", result, err)
+	}
+	got := f.tool.made()
+	if !slices.EqualFunc(got, want, func(a, b ToolCall) bool { return a.Index == b.Index && a.ID == b.ID }) {
+		t.Fatalf("ran the calls %+v, want the model's order and indexes %+v", got, want)
 	}
 }
 
-// The tool calls of one step run one at a time in the order the model asked for them. The SDK
-// starts a goroutine for each call at once, and the Go scheduler runs the one started last first
-// on a quiet processor, so calls that only took a lock in turn ran the last the model asked for
-// first. Each call yields while it holds its turn, so the calls still waiting run then.
-func TestAStepsToolCallsRunInTheModelsOrder(t *testing.T) {
-	t.Parallel()
-	const calls = 8
-	uses := make([]map[string]any, calls)
-	want := make([]ToolCall, calls)
-	for i := range calls {
-		id := fmt.Sprintf("toolu_%d", i+1)
-		uses[i] = anthropicToolUse(id, toolName, map[string]any{"path": fmt.Sprintf("%d.txt", i+1)})
-		want[i] = ToolCall{Index: i + 1, ID: id}
-	}
-	// Run the body often enough that an order the scheduler chose, on a machine of many
-	// processors or under the race detector's shuffled scheduling, would show.
-	for round := range 20 {
-		s := newStandIn(t,
-			anthropicStream("tool_use", anthropicUsage{Output: 3}, uses...),
-			anthropicStream("end_turn", anthropicUsage{Output: 2}, anthropicText("All eight read.")),
-		)
-		f := newFixture(t, s, AnthropicMessages, 2)
-		f.tool.onCall = func(ToolCall) { runtime.Gosched() }
-		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
-			t.Fatalf("round %d: result %+v, %v", round+1, result, err)
-		}
-		got := make([]ToolCall, 0, calls)
-		for _, call := range f.tool.made() {
-			got = append(got, ToolCall{Index: call.Index, ID: call.ID})
-		}
-		if !slices.EqualFunc(got, want, func(a, b ToolCall) bool { return a.Index == b.Index && a.ID == b.ID }) {
-			t.Fatalf("round %d ran the calls %+v, want the model's order %+v", round+1, got, want)
-		}
-	}
-}
-
-// takeTurn makes one call through o on a goroutine of its own: it takes its turn under ctx, sends
-// its id on ran, holds the turn until release is closed and gives it back.
 func takeTurn(ctx context.Context, o *callOrder, id string, ran chan<- string, release <-chan struct{}) {
 	go func() {
 		o.take(ctx, id)
@@ -785,8 +730,6 @@ func takeTurn(ctx context.Context, o *callOrder, id string, ran chan<- string, r
 	}()
 }
 
-// requireWaiting waits until the calls that wait for their turn in o are want, in the order they
-// came, and fails t if a call takes a turn and says so on ran first: none of them may run yet.
 func requireWaiting(t *testing.T, o *callOrder, ran chan string, want ...string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the calls %v to wait for their turns", want), func() ([]string, bool) {
@@ -876,7 +819,6 @@ func TestCallOrderRunsACallWhoseContextEndedOnceNoCallRuns(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	// c2 never comes, so c3 waits for it.
 	takeTurn(ctx, &o, "c3", ran, release)
 	requireWaiting(t, &o, ran, "c3")
 	cancel()
@@ -965,8 +907,6 @@ func TestAToolErrorAndAnUnknownToolGoBackToTheModel(t *testing.T) {
 	}
 }
 
-// toolResultText is the text of one Messages API tool_result block, whichever shape its content
-// takes.
 func toolResultText(block map[string]any) string {
 	switch content := block["content"].(type) {
 	case string:

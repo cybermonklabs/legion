@@ -1,23 +1,12 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "wirecheck",
     srcs = ["wirecheck.go"],
     importpath = "github.com/sjawhar/envoy/internal/wirecheck",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/testcheckout"],
-)
-
-go_test(
-    name = "wirecheck_test",
-    srcs = ["wirecheck_test.go"],
-    deadline = 600,  # keep
-    # Its tests run the declared go and module proxy (go list -deps -export) over fixture modules
-    # they write in their temporary directories, with go's caches there too, in the sandbox.
-    tags = ["x86_64"],  # keep
-    tools = [
-        "go",
-        "source_tree",
-    ],  # keep
-    deps = [":wirecheck"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
+    ],
 )

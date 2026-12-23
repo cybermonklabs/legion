@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -48,6 +49,22 @@ import (
 type client struct {
 	baseURL cipheraddr.Address
 	http    *http.Client
+}
+
+var brokerUserAgent = brokerUserAgentFor(buildversion.Current())
+
+func brokerUserAgentFor(build buildversion.Build) string {
+	const product = "legion-cipher/"
+	if version, ok := strings.CutPrefix(build.Tag, "legion-envoy-v"); ok && version != "" {
+		return product + version
+	}
+	if build.Commit != "" {
+		return product + "commit-" + build.Commit
+	}
+	if build.Revision != "" && !build.Modified {
+		return product + "commit-" + build.Revision
+	}
+	return product + "devel"
 }
 
 // terminalRenewal is the closed set of renewal refusals `agent-secrets renew` stops on, exiting
@@ -86,10 +103,15 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
 	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
-		Timeout:   leasetime.RenewClientTimeout,
+		Timeout:   clientTimeout,
 		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
 	})}
 }
+
+// clientTimeout is newClient's whole-call timeout, leasetime.RenewClientTimeout. It is a variable
+// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PEER_PATIENCE) can give a
+// stand-in broker in a loaded test process a longer budget; no other code sets it.
+var clientTimeout = leasetime.RenewClientTimeout
 
 // tlsTimeouts is the record agent-secrets writes to its standard error when a call of one of its
 // clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client
@@ -245,10 +267,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, url, reader)
 	if err != nil {
-		// With a base that prints as written, the part that did not parse is the path this
-		// client built, so the error says so (through Error, which prints it as net/url wrote it
-		// only where that is clean). With any other base, the parser's own text could quote a bad
-		// escape in a password, so the message says only that the address is not valid.
 		if c.baseURL.Clean() {
 			return 0, nil, fmt.Errorf("the request could not be built: %w", c.baseURL.Error(err))
 		}
@@ -260,6 +278,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set("User-Agent", brokerUserAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, unreachable(c.baseURL, method, named, withoutQuery(err, query))
@@ -270,11 +289,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 		return 0, nil, &cutOffError{base: c.baseURL, method: method, url: named, cause: c.baseURL.Error(err)}
 	}
 	if resp.StatusCode/100 == 3 {
-		// A redirect this client refuses to follow (redirects.Refused), handed back as the
-		// non-2xx it is. Its body is not printed: net/http writes the target into the body
-		// of a redirect it answers a GET with (`<a href="…">Found</a>`), and that target,
-		// with whatever query it carries, is what refusing the redirect keeps out of this
-		// process. The status alone says what happened.
 		return resp.StatusCode, nil, &apiError{Status: resp.StatusCode, Message: "a redirect, which this client does not follow"}
 	}
 	if resp.StatusCode/100 != 2 {
@@ -285,10 +299,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 		}
 		_ = json.Unmarshal(data, &envelope)
 		if envelope.Error == "" {
-			// A body that was not the envelope is the message as it came, a line ending and
-			// all (the mux's "404 page not found\n"): it is cut at its trailing line endings
-			// before Words, which would otherwise quote it for them, so the id goes after it
-			// on the same line.
 			envelope.Error = strings.TrimRight(string(data), "\r\n")
 		}
 		if envelope.AnswerID == "" {
@@ -301,8 +311,6 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 				retryAfter = min(retryAfter, maxRetryAfter)
 			}
 		}
-		// Beside an address that is not clean, whoever answers can repeat its credential in
-		// any text of its answer: the refusal prints as its status alone (apiError.withheld).
 		return resp.StatusCode, nil, &apiError{
 			Status:     resp.StatusCode,
 			Code:       envelope.Code,
@@ -399,8 +407,6 @@ type signError struct{ err error }
 func (e *signError) Error() string { return "sign proof: " + e.err.Error() }
 func (e *signError) Unwrap() error { return e.err }
 
-// --- POST /v1/requests, GET /v1/requests/{id}, POST /v1/requests/{id}/cancel ---
-
 // SecretDecision mirrors requests.SecretDecision's wire shape.
 type SecretDecision struct {
 	Name     string `json:"name"`
@@ -433,14 +439,12 @@ type RequestResult struct {
 	JudgeDeciding bool `json:"judge_deciding"`
 }
 
-// createRequestBody is POST /v1/requests's exact shape in the broker's HTTP API: a signed
-// request object plus one optional, unsigned field, session_id, used for wake and diagnostics.
-// The v8 top-level
-// "secrets"/"reason"/"issue" fields are gone — they live inside the signed request object instead,
-// as does a run's target (its one detail's locations).
+// createRequestBody carries the signed request, the optional session identifier for wake and
+// diagnostics, and the optional predecessor grant identifier for renewal.
 type createRequestBody struct {
 	Request   string  `json:"request"`
 	SessionID *string `json:"session_id"`
+	Replaces  string  `json:"replaces,omitempty"`
 }
 
 // CreateRequest builds and signs a credential-request object carrying one
@@ -452,6 +456,10 @@ type createRequestBody struct {
 // "print the response body verbatim" requirement. Each retry builds the signed object again so
 // it is current and names the key the session now holds.
 func (c *client) CreateRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string) (RequestResult, []byte, error) {
+	return c.createRequest(ctx, signer, names, reason, lifetimeSeconds, sessionID, locations, "")
+}
+
+func (c *client) createRequest(ctx context.Context, signer Signer, names []string, reason string, lifetimeSeconds *int, sessionID string, locations []string, replaces string) (RequestResult, []byte, error) {
 	build := func() ([]byte, error) {
 		requestObject, err := signer.SignRequestObject(c.baseURL, names, reason, lifetimeSeconds, locations)
 		if err != nil {
@@ -461,7 +469,7 @@ func (c *client) CreateRequest(ctx context.Context, signer Signer, names []strin
 		if sessionID != "" {
 			sessionIDPtr = &sessionID
 		}
-		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr})
+		return json.Marshal(createRequestBody{Request: requestObject, SessionID: sessionIDPtr, Replaces: replaces})
 	}
 	raw, err := cipherclient.RetryPolicyStale(ctx, nil, "request a grant", func(ctx context.Context) ([]byte, error) {
 		_, raw, err := c.doProofBuilt(ctx, signer, http.MethodPost, "/v1/requests", build)
@@ -557,15 +565,24 @@ func (c *client) GetRequest(ctx context.Context, signer Signer, id string, waitS
 	return status, raw, nil
 }
 
+// An empty session id still lets the broker use the enrollment's own session id.
+func sessionActionPayload() ([]byte, error) {
+	return json.Marshal(struct {
+		SessionID string `json:"session_id"`
+	}{requestSessionID()})
+}
+
 func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) error {
 	if err := pathID("a request id", id); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", body)
 	return withoutTypedID(err, "/v1/requests/(the request id, not printed)/cancel")
 }
-
-// --- POST /v1/grants/{id}/values, POST /v1/grants/{id}/revoke ---
 
 // GrantValues is POST /v1/grants/{id}/values's exact response shape. Locations is the grant's
 // target as its request signed it, the locations record.TargetLocations made, nil for a grant with
@@ -595,8 +612,7 @@ type AirlockRelease struct {
 	// one after another, all of which the trust bundle takes. The proxy signs a certificate for
 	// each host it carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Send this in the proxy URL, not as the value of a held name.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`
@@ -685,11 +701,13 @@ func (c *client) RevokeGrant(ctx context.Context, signer Signer, grantID string)
 	if err := pathID("a grant id", grantID); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", body)
 	return withoutTypedID(err, "/v1/grants/(the grant id, not printed)/revoke")
 }
-
-// --- GET /v1/enrollments/self, POST /v1/enrollments/{id}/renew ---
 
 // Grant mirrors requests.Grant's wire shape.
 type Grant struct {
@@ -697,6 +715,14 @@ type Grant struct {
 	RequestID string     `json:"request_id"`
 	Approver  *string    `json:"approver"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	SessionID *string    `json:"session_id"`
+	Reason    string     `json:"reason"`
+}
+
+type SelfPendingRequest struct {
+	RequestID string  `json:"request_id"`
+	SessionID *string `json:"session_id"`
+	Reason    string  `json:"reason"`
 }
 
 // SelfResult is GET /v1/enrollments/self's exact response shape.
@@ -706,6 +732,8 @@ type SelfResult struct {
 	Operator       *string   `json:"operator"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	Grants         []Grant   `json:"grants"`
+	// Nil when a broker did not list pending requests. An empty array means none.
+	PendingRequests []SelfPendingRequest `json:"pending_requests"`
 	// Projects are the Dispatch projects the session named when it enrolled; none from a broker
 	// from before the field.
 	Projects []string `json:"projects"`
@@ -750,9 +778,6 @@ func (c *client) RenewEnrollment(ctx context.Context, signer Signer, enrollmentI
 	}
 	return result.LeaseExpiresAt, nil
 }
-
-// --- GET /v1/operator/machines, POST /v1/operator/machines/{id}/revoke,
-// GET /v1/operator/grants, POST /v1/operator/grants/{id}/revoke (launcher proof) ---
 
 // OperatorMachine mirrors one machine login in GET /v1/operator/machines, the broker's
 // launcherCredentialResp.

@@ -46,11 +46,13 @@ func (o Order) String() string {
 //     read answer always commits a version of its own, since it records its read point (ReadPoint);
 //     Equal says only that it moves the run nowhere.
 //   - Two completed observations that differ are Unresolved, unless one of them is a read answer:
-//     a read answer settles a completed state the record took at or before its boundary (its Seq
-//     at most the read's Boundary), an unresolved one among them, so it is Newer; a completed
-//     state taken after the boundary that differs from it leaves the run Unresolved; an ordinary
-//     observation that differs from a read answer the record holds is a stale one, Unresolved
-//     again; and of two read answers that differ, the later read is the newer.
+//     a read answer settles a completed state the record took at or before its boundary (its
+//     (Epoch, Seq) at most the read's (BoundaryEpoch, Boundary)), an unresolved one among them, so
+//     it is Newer; a completed state taken after the boundary that differs from it leaves the run
+//     Unresolved; an ordinary observation that differs from a read answer the record holds is a
+//     stale one, Unresolved again, unless its own position (its Epoch and Seq, where it has one) is
+//     at or before that read's boundary, an observation the read saw, so Older; and of two read
+//     answers that differ, the later read is the newer.
 //   - Two states before completion of the same status that differ (as only their start can): the
 //     later start is the newer of two observations, and a read answer of the same status moves
 //     nothing.
@@ -74,8 +76,6 @@ func CompareRun(held, incoming CheckRun) Order {
 		case held.StartedAt.After(incoming.StartedAt):
 			return Older
 		case incoming.Status > held.Status:
-			// Two statuses before the start, which GitHub's source does not order: the text
-			// does, so either arrival gives one state.
 			return Newer
 		default:
 			return Older
@@ -97,30 +97,29 @@ func CompareRun(held, incoming CheckRun) Order {
 		}
 	case incoming.Read != nil:
 		return settledByRead(held, *incoming.Read)
+	case held.Read != nil && incoming.Seq > 0 && atOrBefore(incoming.Epoch, incoming.Seq, *held.Read):
+		return Older
 	default:
 		return Unresolved
 	}
 }
 
-// settledByRead is a completed read answer at read against held, a differing or unresolved
-// completed state: Newer where the record took held at or before the read's boundary, else
-// Unresolved, since held came after the read began.
 func settledByRead(held CheckRun, read ReadPoint) Order {
-	if held.Seq <= read.Boundary {
+	if atOrBefore(held.Epoch, held.Seq, read) {
 		return Newer
 	}
 	return Unresolved
 }
 
-// sameObservation reports whether a and b are one observation of a run: the same status,
-// conclusion and times. A time a held run does not know matches any.
+func atOrBefore(epoch int64, seq uint64, read ReadPoint) bool {
+	return epoch < read.BoundaryEpoch || epoch == read.BoundaryEpoch && seq <= read.Boundary
+}
+
 func sameObservation(a, b CheckRun) bool {
 	return a.Status == b.Status && a.Conclusion == b.Conclusion &&
 		sameTime(a.StartedAt, b.StartedAt, a.Held, b.Held) && sameTime(a.CompletedAt, b.CompletedAt, a.Held, b.Held)
 }
 
-// sameTime reports whether at and bt are one time, or one of them is a time a held run does not
-// know (zero).
 func sameTime(at, bt time.Time, aHeld, bHeld bool) bool {
 	return at.Equal(bt) || aHeld && at.IsZero() || bHeld && bt.IsZero()
 }
@@ -167,7 +166,6 @@ func RevisionNewer(held, incoming Revision) bool {
 	return held.Head() == incoming.Head() && incoming.Seq > held.Seq
 }
 
-// byNumber is incoming's order against held by number: the higher is the newer.
 func byNumber[N int | int64](held, incoming N) Order {
 	switch {
 	case incoming > held:

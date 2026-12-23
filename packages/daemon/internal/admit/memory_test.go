@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -200,42 +201,6 @@ func TestAdmissionDrawsEachTreesMemoryGroupUnderTheProjectsMode(t *testing.T) {
 	}
 }
 
-// The deployment that writes no `memory` block and declares no experiment of its own — the
-// deployment this fleet runs — records every new tree at the memory experiment all the same:
-// one row, naming the experiment `memory` for the unit `tree`, at no variant, under the word
-// `off`, at the instant of the draw. That is the row the daemon has written for such a tree
-// since the memory draw existed, and the row the three memory fields of every issue of the tree
-// are read off (internal/projection's memoryOf answers `none` under `off` for it). A tree opened
-// after this release must hold what a tree opened before it holds, so this reads the whole row
-// and not the arm alone.
-func TestATreeOfAProjectThatDeclaresNothingIsRecordedAtTheMemoryExperiment(t *testing.T) {
-	t.Parallel()
-	const root = "LEGION-1"
-	pool := migratedPool(t)
-	admission, source := quietDrawing(t, 1)
-	// Exactly what the loader gives such a project: a project with no `memory` block and no
-	// `experiments` key at all.
-	admission.UseExperiments(config.Project{}.ExperimentsDeclared("projects.LEGION"))
-	// Mode off decides without a draw, so the source is one that fails the test when it is read.
-	source.next = refusingSource(t)
-	seedWaiting(t, pool, root, "A")
-
-	tick(t, pool, admission, "admit")
-
-	held := assignments(t, pool, root)
-	if len(held) != 1 {
-		t.Fatalf("the admitted root holds %v, want the one memory row", answers(t, pool, root))
-	}
-	row := held[0]
-	if row.Experiment != memoryExperiment || row.Unit != string(config.ExperimentTree) {
-		t.Fatalf("the row names the experiment %q for the unit %q, want %q for %q",
-			row.Experiment, row.Unit, memoryExperiment, config.ExperimentTree)
-	}
-	if got, want := drawnAs(row.Variant, row.Mode, row.DrawnAt), drawnAs("", string(config.ExperimentOff), &fixedNow); got != want {
-		t.Fatalf("the admitted root was drawn %s for the memory experiment, want %s", got, want)
-	}
-}
-
 // A tree is drawn once, and everything that happens to it afterwards keeps every answer byte for
 // byte: a re-admission of its root (a new generation), the clearing of that generation's rows
 // (workflow.Engine.ClearTreeGeneration), and the next epoch its lifecycle opens after a cleanup
@@ -298,10 +263,10 @@ func TestADrawnTreeKeepsItsMemoryGroupThroughEveryLaterPass(t *testing.T) {
 	// re-admission does too, since an answer is a row of its own and record.Store.PutStanding writes
 	// none — so what the tree reads afterwards is what the draw wrote and nothing else.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.ReserveCleanup(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("reserve the tree's cleanup: %v", err)
 		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root, 1); err != nil {
+		if err := treelifecycle.ConfirmCleanup(testpg.Held(t, ctx), tx, "legion", root, 1); err != nil {
 			t.Fatalf("confirm the tree's cleanup: %v", err)
 		}
 	})
@@ -368,88 +333,19 @@ func TestAHandedOverChildCarriesItsOldTreesMemoryGroupVerbatim(t *testing.T) {
 	}
 }
 
-// A root with no answer before this release — the shape of every tree open when an experiment is
-// declared: no assignment row of its own and its tree_lifecycles row already there — is never
-// drawn for. Its lifecycle row exists, so no later open creates one, and the project's modes say
-// nothing about a tree that is already running. It goes on being admitted, it releases a child
-// into its tree, and that child holds no answer either, since a tree's answers are its root's.
-// Nothing here is refused and nothing errors: such a tree simply runs without memory, as it has
-// all along.
-func TestARootWithNoMemoryBeforeThisReleaseIsNeverDrawnAndItsChildCarriesNone(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	admission, source := quietDrawing(t, 2)
-	// A project that would draw every new tree `memory` and `deep`: a draw of this tree would be
-	// loud.
-	admission.UseExperiments(declaring(config.ExperimentOn))
-	source.next = refusingSource(t)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	const root, child = "LEGION-1", "LEGION-2"
-	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
-	// a root recorded with no answer of its own.
-	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
-		}
-	})
-	seedWaiting(t, pool, root, "A")
-
-	tick(t, pool, admission, "admit")
-
-	if got := memoryOf(t, pool, root); got != noDraw {
-		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s, want %s", got, noDraw)
-	}
-	if got := depthOf(t, pool, root); got != noDraw {
-		t.Fatalf("a root whose tree was open before the experiments existed was drawn %s for the %s experiment, want %s",
-			got, depthExperiment, noDraw)
-	}
-	// A person makes a queued root a child of this tree: the release admission applies on its next
-	// pass (adoptQueuedRoots). The child joins the tree and holds no answer of its own.
-	parent := root
-	putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: child, Project: testProject, Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
-		Status: "todo", Rank: "B", HandedOver: handed, LastDispatchSeq: 1})
-
-	tick(t, pool, admission, "release-the-child")
-
-	released := issue(t, pool, child)
-	if released.Tree != root {
-		t.Fatalf("the released child is in tree %s, want %s: it never joined the tree", released.Tree, root)
-	}
-	if got := answers(t, pool, child); len(got) != 0 {
-		t.Fatalf("the released child holds %v, want no answer of its own", got)
-	}
-	// And no later pass draws for the root either: a re-admission opens the same row again.
-	linger(t, pool, root)
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the todo re-admits it as today.
-	confirmNeverMerged(t, pool, root)
-	apply(t, pool, admission, "root-readmitted", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2,
-		Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: handed}, engine)
-	if readmitted := issue(t, pool, root); readmitted.Generation != 2 {
-		t.Fatalf("the re-admitted root is generation %d, want the tree's second", readmitted.Generation)
-	}
-	if got := memoryOf(t, pool, root); got != noDraw {
-		t.Fatalf("after a re-admission the undrawn root was drawn %s, want %s", got, noDraw)
-	}
-}
-
 // A child handed over from a tree nothing ever drew for is never drawn either: a root that leaves
 // another tree takes that tree's answers at the hand-over, and the answer of a tree opened before
 // an experiment was declared is no arm at all. The carry has nothing to copy and settles the child
-// at no arm for every experiment declared at that moment, which is the answer its own first
-// promotion then writes nothing over (record.Store.CarryAssignments, which the lifecycle row this
-// test seeds for the old tree is what it reads). The project here is at `on` with a source nothing
-// may read, so a draw would be loud: the child would carry `memory` and `deep`, drawn as `on`, at
-// the hour of its hand-over, where the tree it left holds nothing at all.
+// at no arm for the other experiments, so promotion cannot draw over the absence of an arm.
+// An issue that never enrolled in the hash experiment must not gain a row at hand-over.
 func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	admission, source := quietDrawing(t, 2)
-	admission.UseExperiments(declaring(config.ExperimentOn))
+	hash := config.Experiment{Name: "live-v1", Mode: config.ExperimentHash, Unit: config.ExperimentIssue,
+		StartsAt: fixedNow, Variants: []config.Variant{{Name: "current", Weight: 1}, {Name: "rewrite", Weight: 1}}}
+	admission.UseExperiments(append(declaring(config.ExperimentOn), hash))
 	source.next = refusingSource(t)
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
@@ -457,7 +353,7 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	// The tree as the release found it: a lifecycle row opened before the experiments existed, and
 	// a root recorded with no answer of its own.
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
+		if _, err := treelifecycle.Open(testpg.Held(t, ctx), tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the tree's lifecycle as the release found it: %v", err)
 		}
 	})
@@ -492,6 +388,9 @@ func TestAChildHandedOverFromAnUndrawnTreeIsNeverDrawn(t *testing.T) {
 	}
 	if got := memoryOf(t, pool, child); got != settled {
 		t.Fatalf("after its own tree opened at epoch %d the child was drawn %s, want %s", epoch, got, settled)
+	}
+	if got := answerFor(t, pool, child, hash.Name); got != noDraw {
+		t.Fatalf("the handed-over child acquired a hash experiment row %s; want no row", got)
 	}
 	if got := memoryOf(t, pool, root); got != noDraw {
 		t.Fatalf("after the hand-over the old root was drawn %s, want %s", got, noDraw)

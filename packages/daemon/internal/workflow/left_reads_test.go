@@ -61,6 +61,7 @@ func TestALeaveDropsTheReadOfItsChecksThatNothingReads(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A leave deletes, of an issue's rows that wait to run, only the rows its decisions drop: a root's
 // move to the backlog keeps each row of a kind leaveDecisions keeps, and each row of every other
 // kind is gone once the move commits. The decisions name every kind of every lane whose rows an
@@ -118,10 +119,12 @@ const (
 // but projectKeyedKinds.
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// Once the issue left, the read of its checks has a reader only in an open production check's
-	// next look, and the read of an ancestor's approval request only in a step that still waits on
-	// that request (dropUnreadRows).
+	// next look, the read of an ancestor's approval request only in a step that still waits on
+	// that request, and the stacked carry read only in a close at done, since a leave at any other
+	// status spends each stacked wait of the issue (dropUnreadRows).
 	record.OutboxKindCloseRead:        droppedWhereUnread,
 	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
+	record.OutboxKindStackedCarryRead: droppedWhereUnread,
 	// The move is the issue's status now, so no status write queued before it may land over it:
 	// dispatchIssue calls record.Store.DropStatusWrites before the leave.
 	record.OutboxKindDispatchStatus: droppedByMainsLeave,
@@ -171,14 +174,17 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	record.OutboxKindForwardMergeRead:      keptByLeave,
 	record.OutboxKindStepRecord:            keptByLeave,
 	record.OutboxKindPlanRecord:            keptByLeave,
+	record.OutboxKindAttestationRecord:     keptByLeave,
 	record.OutboxKindCorePoint:             keptByLeave,
 }
 
 // projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
-// is one issue's.
+// is one issue's. A worker event's row is on the daemon project's lane (internal/daemon's
+// queueWorkerEvent), whatever issue its events name.
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
+	record.OutboxKindWorkerEvent,
 }
 
 // issueKeyedKinds is every kind of every lane (record.OutboxLanes) but projectKeyedKinds, sorted.
@@ -273,10 +279,14 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.MergeRead{Issue: waitRoot, Generation: waitGeneration, Requester: claim.RoleController, Request: "Make the page load again."},
 		record.ForwardMergeRead{ID: "forward-208", Generation: waitGeneration, Task: "t1", Repo: waitRepo, Number: waitRootNumber,
 			BaseBranch: "main", From: headOne, Head: headTwo},
+		record.StackedCarryRead{Repo: waitRepo, Branch: branch, Base: "legion/LEGION-100.b", After: now, Commit: headOne,
+			Number: waitRootNumber, Head: headTwo},
 		record.StepRecord{ID: "6f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f", Task: "t1", Step: 1, Kind: "step",
 			Role: string(claim.RoleImplementer), Generation: waitGeneration},
 		record.PlanRecord{ID: "7a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d", Generation: waitGeneration, Source: "default",
 			Tasks: []record.PlanRecordTask{{ID: "t1", Steps: []string{string(claim.RoleImplementer)}}}},
+		record.AttestationRecord{Generation: waitGeneration, Task: "t1", Attester: string(claim.RoleTester), Place: 2,
+			Step: "8b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e", Entry: 1, Attempt: 1, SourceHead: headOne, ReadHead: headOne, Verdict: "pass"},
 		record.AgentMessage{Role: claim.RoleImplementer, Claim: implementer, Session: "session-208", Text: "A person's message to the implementer."},
 		record.CoreOutage{Project: "LEGION", Action: "join", Item: 1, Effect: 1,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: waitRoot + "/default/1/implementer/1", Episode: 1}, LastError: "no start error is recorded"},

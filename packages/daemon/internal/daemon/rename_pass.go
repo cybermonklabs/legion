@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The lines the rename pass logs. Each line of one issue or one read names the old name and the
@@ -52,8 +53,8 @@ const (
 // issues it runs over still names the pair's `from` (run), so a pass with nothing to write has no
 // transfer to prove and reads nothing of GitHub.
 //
-// Each issue is written in one transaction of its own, under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of the issue read before the pass wrote
+// Each issue is written in one transaction of its own, under the project barrier held exclusive
+// (store.TransactScoped), so no fact applies with a copy of the issue read before the pass wrote
 // it. An issue whose pod may still be live is left as it is (keep), so a role launched into that
 // pod keeps the workspace the pod made under the old name; the issue's next pod starts under the
 // new one. An issue whose volume the runtime keeps for its next pod is left as it is too, since
@@ -293,7 +294,7 @@ func (p renamePass) rename(ctx context.Context, candidate record.RenameCandidate
 // candidates is each issue of the project, or of keys, whose rows name from
 // (record.RenameCandidates), read in a read-only transaction of its own bounded by bootTimeout.
 func (p renamePass) candidates(ctx context.Context, from string, keys []string) ([]record.RenameCandidate, error) {
-	read, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	read, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var candidates []record.RenameCandidate
 	err := store.TransactWith(read, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -305,13 +306,13 @@ func (p renamePass) candidates(ctx context.Context, from string, keys []string) 
 }
 
 // write writes to over from on issue's rows (record.RenameIssueRepository) in one transaction
-// under the lock every fact applies under (serializedTx), bounded by bootTimeout. The line of each
-// pull request row it deleted, and the written hook, are hooks of its commit.
+// under the lock every fact applies under (store.TransactScoped), bounded by bootTimeout. The line
+// of each pull request row it deleted, and the written hook, are hooks of its commit.
 func (p renamePass) write(ctx context.Context, issue, from, to string) (record.RenameWrite, error) {
-	attempt, cancel := context.WithTimeout(ctx, programbound.Of(&bootTimeout))
+	attempt, cancel := context.WithTimeout(ctx, bootTimeoutOf(ctx))
 	defer cancel()
 	var written record.RenameWrite
-	err := serializedTx(attempt, p.pool, "serialize the rename of "+issue+" with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(attempt, p.pool, "rename "+issue+"'s repository", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if written, err = record.RenameIssueRepository(ctx, tx, issue, from, to); err != nil {
 			return err
@@ -439,7 +440,7 @@ func stillInstalledOn(apps appInstallations, from string) string {
 // live records again at its commit (renamePass.written), so the cache set and the heard set name
 // the new names.
 func (w *workflowRuntime) renameAtBoot(ctx context.Context, rt runtime.Runtime) {
-	w.renamePass(bootKeep(rt, w.stateDir)).run(ctx, nil)
+	w.renamePass(bootKeep(rt, w.stateDir)).run(githubrate.WithCaller(ctx, callerBootRename), nil)
 }
 
 // podEndsOn is what the end of issues' pods under rt runs (outbox.podEnded): it drops the

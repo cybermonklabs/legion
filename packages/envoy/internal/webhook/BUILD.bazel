@@ -7,6 +7,7 @@ go_library(
         "ci_lane.go",
         "config.go",
         "github.go",
+        "github_body.go",
         "github_failures.go",
         "slack.go",
         "webhook.go",
@@ -30,32 +31,35 @@ go_library(
 
 go_test(
     name = "webhook_test",
+    size = "small",  # keep
     srcs = [
         "auth_budget_test.go",
         "budget_test.go",
+        "ci_copy_marker_ids_test.go",
+        "ci_copy_retry_test.go",
         "ci_copy_test.go",
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
         "config_test.go",
+        "github_body_test.go",
         "github_delivery_key_test.go",
+        "github_held_test.go",
         "github_identity_bounds_test.go",
         "github_log_lines_test.go",
         "github_merge_state_test.go",
         "github_payload_digest_test.go",
         "github_test.go",
         "main_test.go",
-        "sha256_commits_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
         "verdict_suite_filter_test.go",
         "webhook_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
+        "testdata/merge_group_checks_requested.json",
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
-        "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
-        "//packages/envoy/topology:testdata/ci-events-readings.json",  # keep
     ],
     embed = [":webhook"],
     deps = [
@@ -76,7 +80,6 @@ go_test(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["github.go"],

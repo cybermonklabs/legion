@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
@@ -131,6 +132,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case IssueRelease:
 		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 {
 			return fmt.Errorf("an issue release requires its tree and both workflow generations")
+		}
+		if value.ReadScope != "" && value.ReadScope != shimwire.ReadScopeAllHeads && value.ReadScope != shimwire.ReadScopeOrdinary {
+			return fmt.Errorf("an issue release names the scope of its workspace read as %q or %q, or names none, not %q",
+				shimwire.ReadScopeAllHeads, shimwire.ReadScopeOrdinary, value.ReadScope)
 		}
 	case WorkspaceRemove:
 		if value.Linger == 0 {
@@ -462,12 +467,19 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := stateevent.Boot(value).Validate(); err != nil {
 			return err
 		}
+	case WorkerEvent:
+		if err := value.validate(); err != nil {
+			return err
+		}
 	case CheckWakeDue:
 		if value.Look <= 0 {
 			return fmt.Errorf("check wake requires the look it was named at")
 		}
 		if value.Reason == "" {
 			return fmt.Errorf("check wake requires the reason it wakes the check")
+		}
+		if value.RecheckHold && (value.OpenedAt.IsZero() || !value.WakeAt.IsZero()) {
+			return fmt.Errorf("a check hold recheck must name its opening and no ordinary wake")
 		}
 	case CheckLook:
 		if value.Look <= 0 {
@@ -498,7 +510,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// forward (DroppedMergeForward.Role): a row with another role, or none, would address its
 		// message to no role that was asked.
 		if dropped := value.MergeForward; dropped != nil && !MergeForwardReaches(MergeForwardAsk, dropped.Role) {
-			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines; it names %q", dropped.Role)
+			return fmt.Errorf("a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the issue's plan defines; it names %q", dropped.Role)
 		}
 	case HookPrompt:
 		if value.Hook == "" {
@@ -572,7 +584,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a merge-forward message is an ask, a hold, a landed or a review, or a withdrawal; %q is none of them", value.Step)
 		}
 		if !MergeForwardReaches(value.Step, value.Role) {
-			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the deployment or the plan defines; a %s to %q is none of these", value.Step, value.Role)
+			return fmt.Errorf("a merge-forward ask goes to the implementer or the merger, a hold or a landed to the planner, the tester, the reviewer or the merger, a review to the reviewer, and a withdrawal to the implementer, each but the review also to a role the issue's plan defines; a %s to %q is none of these", value.Step, value.Role)
 		}
 		if err := namedClaim(value.Claim, issue); err != nil {
 			return err
@@ -583,10 +595,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
-				// open run (MergeForwardWorker), must be a role the deployment or the issue's
-				// plan defines, the only kind of role that runs as step.
-				if !claim.IsDeploymentRole(value.Role) {
-					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment or the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
+				// open run (MergeForwardWorker), must be a role the issue's plan defines, the only
+				// kind of role that runs as step.
+				if !claim.IsPlanRoleName(value.Role) {
+					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the issue's plan defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
 			} else if !roleRunsAs(value.Role, value.Phase) {
 				// Outside step the worker of a phase is a role whose step runs as that phase,
@@ -693,6 +705,25 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	// An attestation names its key and its whole fact on every write, as task_attestations holds
+	// them (PutAttestation refuses a row without its heads, step or verdict), and the id of the
+	// attesting run's step record, which Dispatch takes as a uuid, or "" where the store found no
+	// run (queueAttestationRecord), which its publication ends without a write. A row breaking
+	// either is a defect of the daemon, refused where it is queued. The rest Dispatch judges.
+	case AttestationRecord:
+		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
+			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
+				value.Generation, value.Task, value.Attester, value.Place)
+		}
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
+		}
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
+				value.SourceHead, value.ReadHead, value.Verdict)
+		}
 	case GatewayClass:
 		if err := value.Validate(); err != nil {
 			return err
@@ -706,6 +737,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
+		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)
@@ -826,13 +862,18 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
+// superviseOps is every supervise operation a row may carry (SuperviseOp), the one list of them.
+var superviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+
+// SuperviseOps is every supervise operation a row may carry, in a fixed order: a reader that must
+// decide each of them walks this list rather than one of its own, which a new operation would
+// leave short.
+func SuperviseOps() []SuperviseOp {
+	return slices.Clone(superviseOps)
+}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(superviseOps, op)
 }
 
 // validWakeKind says whether kind is one of the pods wake kinds a resume records, the one

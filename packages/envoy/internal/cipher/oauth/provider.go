@@ -278,9 +278,6 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	if c.ProofSkew <= 0 {
 		return nil, fmt.Errorf("oauth: the proof skew (%v) must be positive", c.ProofSkew)
 	}
-	// A deployment that has listed no identity and trusts no issuer gets the empty registry
-	// rather than a nil one, so the exchange composes and refuses every caller by name instead of
-	// faulting on a map nobody built.
 	if c.Exchange.Registry == nil {
 		registry, err := identity.NewRegistry(nil, nil)
 		if err != nil {
@@ -299,38 +296,16 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		AccessTokenLifespan:         c.AccessLifetime,
 		RefreshTokenLifespan:        c.RefreshLifetime,
 		RefreshTokenScopes:          []string{},
-		// A revocation ends the token it was handed and no other (handler/oauth2/revocation.go).
-		// The library's default is to end a request's refresh tokens as well as its access
-		// tokens, whichever kind was presented, and the broker's own RevokeRefreshToken ends more
-		// than tokens: it ends the launcher credential the refresh family names, as its answer to
-		// a reused refresh token (oauthstore.Store.Reused). Revoking one of a dev box session's
-		// access tokens would then end that machine's whole login, its sessions and its grants,
-		// recorded against the reuse actor, which is not what ending one token asks for. RFC 7009
-		// Section 2.1 makes revoking the refresh token beside an access token a MAY, so the
-		// narrow reading is the conformant one; presenting the refresh token itself still ends
-		// the family, which is what a caller asking for that presents.
 		RevokeRefreshTokensExplicit: true,
 		DPoPEnabled:                 true,
 		DPoPEnforce:                 true,
-		// The library accepts a proof from DPoPClockSkew before its iat until DPoPProofLifespan
-		// plus DPoPClockSkew after it; a lifespan of one second (zero is its 10 s default) keeps
-		// that window the broker's own.
-		DPoPClockSkew:             c.ProofSkew,
-		DPoPProofLifespan:         time.Second,
-		RFC8693TokenTypes:         c.Exchange.tokenTypes(context.Background()),
-		DefaultRequestedTokenType: tokenTypeAccessToken,
+		DPoPClockSkew:               c.ProofSkew,
+		DPoPProofLifespan:           time.Second,
+		RFC8693TokenTypes:           c.Exchange.tokenTypes(context.Background()),
+		DefaultRequestedTokenType:   tokenTypeAccessToken,
 	}
 	cfg.ClientAuthenticationStrategy = newExchangeClientAuth(store, cfg)
 	strategy := &codeStrategy{HMACCoreStrategy: compose.NewOAuth2HMACStrategy(cfg)}
-	// The RFC 8628 factories are composed only for a broker that serves the device grant, each
-	// in the place the full list had it, so every other handler is composed in the order it was.
-	//
-	// The RFC 8693 factories run in the order compose/compose_rfc8693.go states: the grant
-	// handler first, so the 'act' claim is on the session before a token-type handler issues
-	// anything, and the actor-token validation last, so the token-type handlers have put an actor
-	// token on the session for it to read. The ID token type is left out: this provider issues no
-	// ID tokens, and that factory asserts the composed strategy to an issuing interface
-	// codeStrategy has no reason to answer.
 	var factories []compose.Factory
 	grantTypes := []string{string(oauth2.GrantTypeRefreshToken), string(oauth2.GrantTypeTokenExchange)}
 	if deviceGrant {
@@ -357,25 +332,14 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime,
 		verificationURL: c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
-		// Read from the configuration the provider was composed with rather than written down
-		// again here, so the document names what the proof check will take. The library's own
-		// configuration ignores the context this lookup takes.
-		dpopAlgorithms: cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
-		reservations:   reservations,
-		holderProofs:   rfc9449.NewDefaultStrategy(cfg, store),
-		holderNonce:    cfg.GetDPoPNonceRequired(context.Background()),
+		dpopAlgorithms:    cfg.GetDPoPAllowedJWSAlgorithms(context.Background()),
+		reservations:      reservations,
+		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
+		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 	}
-	// A provider built with no store serves no request at all and is only ever inspected, as the
-	// broker's route wiring test inspects it, so there is nothing there to give the decision, the
-	// token types or the fixed names to.
 	if store != nil {
 		store.ExchangeSubject = p.decide
-		// The exchange client may present every type a provider registers, configured or not,
-		// as the client always listed every kind the broker knows.
 		store.ExchangeTypes(c.Exchange.Registry.TokenTypeNames())
-		// The one derivation of the names the configuration fixes: the provider's fixed claim and
-		// ReserveSessions read reservations, and the store's BindSession reads the same map to
-		// refuse a pair any of those names, by an exchange's claim or an enrollment's.
 		store.Reserved = reservations
 	}
 	return p, nil
@@ -460,8 +424,6 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 	if err != nil {
 		return err
 	}
-	// The library answers an unknown code as it answers a decided one (invalid_grant); this
-	// lookup tells the two apart.
 	if _, err := p.store.GetDeviceCodeSessionByUserCode(ctx, signature, nil); err != nil {
 		return err
 	}
@@ -487,7 +449,6 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 	request.SetStatus(status)
 	operator, _ := extra[extraOperator].(string)
 	session := &oauth2.DefaultSession{Subject: operator, Extra: extra}
-	// The decision's session replaces the stored one, so it keeps the stored codes' expiry.
 	if stored, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		session.ExpiresAt = maps.Clone(stored.ExpiresAt)
 	}
@@ -514,9 +475,6 @@ func (p *Provider) ApproveDevice(ctx context.Context, userCode string, approved 
 // nothing: a machine login refreshes while Dispatch holds its person, so a hold lapses no login.
 func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHooks) {
 	ctx := r.Context()
-	// Read before the library does, because the two kinds of request need different sessions and
-	// the exchange needs its whole request in one transaction; a body the library cannot parse
-	// is left for it to refuse in its own words.
 	if err := r.ParseForm(); err == nil && r.PostForm.Get("grant_type") == string(oauth2.GrantTypeTokenExchange) {
 		p.exchangeGrant(w, r, hooks.Trade)
 		return
@@ -712,7 +670,6 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 	refusal := oauth2.ErrorToRFC6749Error(err)
 	switch {
 	case refusal.CodeField < http.StatusInternalServerError:
-		// Spelled as the caller reads it: the library's error_description writes each '"' as "'".
 		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refusal.HintField, `"`, "'"))
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
@@ -741,12 +698,19 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 // before a decision on the trade of one of the broker's own access tokens, that token's, which the
 // library read into the session from its row; else the one the trade's form names. The subject is
 // the session's subject: the principal the exchange decided on, or the refresh or device grant's
-// own. Each is "" where the request names none.
+// own. Each is "" where the request names none. The holder is the principal a refused claim of the
+// session name read as holding it (oauthstore.SessionHeldError), which the answer names by its kind
+// alone, and by its person only to that person (heldNameHint): it is the broker's own record, not a
+// value the caller chose, and it is the one thing an operator cannot read off the request.
 func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {
 	note := answer.RefusalNote{Reason: libraryGrantRefusal}
 	var refused *grantRefusal
 	if errors.As(err, &refused) {
 		note.Reason = refused.cause
+	}
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		note.Holder = held.Holder
 	}
 	if request != nil {
 		if session := request.GetSession(); session != nil {

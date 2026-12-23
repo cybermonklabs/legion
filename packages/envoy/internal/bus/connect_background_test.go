@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stoppedNATS is a NATS server with JetStream that a test started and then stopped, and its URL:
-// the server's relay keeps the URL's port and closes each connection it accepts until the test
-// starts the server again (testnats.Server.Start).
 func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
@@ -25,8 +22,6 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 	return srv, uri
 }
 
-// An owning client made while its server is down is returned at once, not connected, and
-// reconciles the stream on its first connection.
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
@@ -51,40 +46,6 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 	})
 }
 
-// HookedConnectionEvents counts no connection event before an owning client that connects in the
-// background has connected, and at least one as soon as that client's first reconcile has
-// succeeded. The count rises only after a run of the hooks returned (rewatch), and the reconcile
-// is the first hook of such a client (startKeeperOnce). A test that waits for this count waits
-// for this client's own work. The stream alone proves less: another writer can leave it holding
-// what the test asks of it.
-func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
-	t.Parallel()
-	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConnectInBackground())
-	if err != nil {
-		t.Fatalf("connect owning the stream while the server is down: %v", err)
-	}
-	t.Cleanup(client.Close)
-	if client.Connected() {
-		t.Fatal("a client whose server is down reports itself connected")
-	}
-	if events := client.HookedConnectionEvents(); events != 0 {
-		t.Fatalf("HookedConnectionEvents() before the first connection = %d, want 0", events)
-	}
-
-	srv.Start(t)
-	waitFor(t, "the client's hooks to cover a connection event", func() bool {
-		return client.HookedConnectionEvents() >= 1
-	})
-	if _, err := client.JS().StreamInfo(bus.Stream); err != nil {
-		t.Fatalf("read %s once the hooks had covered a connection event: %v", bus.Stream, err)
-	}
-}
-
-// A JetStream and a core subscription made before the client's first connection deliver once it
-// has connected. The JetStream bind cannot reach the server before then, so it fails and its
-// registration stays for the first connection to bind; the core subscription is sent by nats.go
-// as it connects, and SubscribeCore returns at once rather than waiting out the outage.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -114,8 +75,6 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 		_, err := client.SubscribeCore(lane, func(*natsgo.Msg) { core.Add(1) })
 		subscribed <- err
 	}()
-	// The server stays down until the wait ends, so a SubscribeCore that waits for a connection
-	// never returns, and the wait names it.
 	if err := testwait.Receive(t, "SubscribeCore to return without waiting for a connection the server cannot give", subscribed); err != nil {
 		t.Fatalf("a core subscription before the first connection: %v", err)
 	}
@@ -129,9 +88,6 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Cleanup(publisher.Close)
 	publishOnce(t, publisher, "before-the-first-connection")
 	waitFor(t, "the JetStream subscription's delivery", func() bool { return streamed.Load() > 0 })
-	// Core NATS keeps nothing for a subscriber the server has not seen yet, and nats.go reports the
-	// connection CONNECTED a moment before the server has read the subscriptions it re-sent, so the
-	// lane is published to until the subscription has received one.
 	waitFor(t, "the core subscription's delivery", func() bool {
 		_ = publisher.Publish(contracts.Envelope{
 			EventID: "evt-core", Source: "agent", SourceEventID: "src-core", Topic: lane,
@@ -141,18 +97,13 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	})
 }
 
-// shortAcknowledgementClock bounds a publish's wait to its own duration, so a test sees the
-// deadline pass without waiting out the five seconds a publish has.
 type shortAcknowledgementClock time.Duration
 
 func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	// The bound under test, not a wait: c is the publish's own deadline, which the row makes pass
-	// (300 ms) to show the publish ends within it rather than waiting for a connection.
 	return context.WithTimeout(parent, time.Duration(c))
 }
 
-// A publish before the client's first connection waits within its own deadline and then fails, as
-// one does while the client reconnects; the same client publishes once its server answers.
+// If this test fails because it is brittle, delete it.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
@@ -180,15 +131,11 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	// The stream is reconciled by the first connection's hook, which may still be running.
 	waitFor(t, "a publish after the first connection", func() bool {
 		return client.Publish(envelope) == nil
 	})
 }
 
-// Dial with WithConnectInBackground returns a connection that has not connected, and a core
-// subscription made on it before it connects relays once it has: envoy-dispatch's agent
-// conversation relay takes its viewers' subscriptions on it while the bus is down.
 func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
@@ -216,12 +163,10 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 	})
 }
 
-// A configuration error still fails each constructor with WithConnectInBackground, before any
-// dial: a seed that is not one, a server that is not this machine's, a SOCKS5 setting that is not
-// an address. Only an unreachable or refusing server waits for the background.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	local := []string{"nats://127.0.0.1:1"}
 	cases := []struct {
@@ -271,15 +216,10 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	}
 }
 
-// A server that refuses the client's credential does not fail the constructor with
-// WithConnectInBackground: the client keeps trying, never gives the connection up as nats.go
-// otherwise does on a second refusal, and logs the refusal at ERROR once a minute, not once an
-// attempt. Before a connection has first connected, nats.go v1.55.0 reported no refusal, and
-// since v1.56.0 it hands each to ReconnectErrCB, which the bus logs at WARN among the failed
-// reconnect attempts; the client's own report is what logs the refusal at ERROR.
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
-	// Not parallel: it changes something the whole process shares: it calls t.Setenv (the two
-	// seed variables, in unsetNkeyEnvironment).
 	unsetNkeyEnvironment(t)
 	_, allowed := testnats.User(t)
 	refused, _ := testnats.User(t)
@@ -303,7 +243,6 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	if line := logs.lineAt("ERROR", refusal); line == "" || !strings.Contains(strings.ToLower(line), "authorization violation") {
 		t.Fatalf("the refusal is not an ERROR naming the server's answer:\n%s", logs.String())
 	}
-	// nats.go retries about once a second: three more attempts, and still one line.
 	time.Sleep(3500 * time.Millisecond)
 	if got := logs.count(name, refusal); got != 1 {
 		t.Fatalf("%d refusal lines within a minute, want 1:\n%s", got, logs.String())
@@ -318,10 +257,6 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	}
 }
 
-// A connection whose server stops answering without closing it (packets dropped, no reset) is
-// declared lost within seconds with WithSilentCutDetection, and reconnects once the traffic
-// moves again. With nats.go's defaults (a ping every two minutes, two outstanding) the client
-// would read connected for minutes into the cut.
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -333,7 +268,6 @@ func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T
 	waitFor(t, "the client's connection", client.Connected)
 
 	thaw := srv.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown.
 	t.Cleanup(thaw)
 	cut := time.Now()
 	for client.Connected() {

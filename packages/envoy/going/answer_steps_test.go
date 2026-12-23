@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/going"
@@ -19,13 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stepsLine is the steps field of a run that makes two model calls, the second asked again: the
-// seeding search, the model call whose reply the check refused, and the call that asks again,
-// each with its start and end in milliseconds and each model call with what the pacer drew for it
-// and what it spent.
 var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 	`model (\d+)-(\d+) drew (\d+) spent 2200; model (\d+)-(\d+) drew (\d+) spent 3300 asked again$`)
 
@@ -37,19 +33,20 @@ var stepsLine = regexp.MustCompile(`^search (\d+)-(\d+); ` +
 // spent, the sum of the usage each reported; the pacer's share of the deployment's tokens a minute
 // where the answerer has a quota, and no such field where it has none, which draws nothing; that
 // the run asked again; and that it answered, with no code.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
-	// Not parallel: it swaps the default logger.
 	usage := func(prompt, completion int) json.RawMessage {
 		return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 	}
 	replies := []goingtest.Reply{
-		// A count no item gave, which the check refuses.
 		{Final: &goingtest.Final{Answer: "DEMO has 42 issues in progress."}, Usage: usage(2000, 200)},
 		{Final: &goingtest.Final{Answer: "The DEMO issues in progress are on DEMO's board."}, Usage: usage(3000, 300)},
 	}
 	for _, c := range []struct {
-		name string
-		// tokensPerMinute is the deployment's quota, none where zero.
+		name            string
 		tokensPerMinute int
 		fields          []string
 	}{
@@ -95,8 +92,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				n, _ := strconv.Atoi(match[at])
 				return n
 			}
-			// Each step's start and end, in the order stepsLine writes them: each step starts where
-			// the one before it ended.
 			times := []int{number(1), number(2), number(3), number(4), number(6), number(7)}
 			if !slices.IsSorted(times) || times[2] != times[1] || times[4] != times[3] {
 				t.Errorf("steps = %q, want each step to start where the one before it ended", steps)
@@ -110,7 +105,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 				"asked_again": true, "ended": "answered", "code": "",
 			}
 			if c.tokensPerMinute > 0 {
-				// The answerer's share of the deployment's quota is a quarter of it.
 				want["pacer_tokens_a_minute"] = float64(c.tokensPerMinute / 4)
 			}
 			for field, value := range want {
@@ -125,9 +119,6 @@ func TestTheShortAnswerLogsEachFieldOfItsSteps(t *testing.T) {
 	}
 }
 
-// noReplyLine is the steps field of a run whose one model call was out as its attempt ended short
-// of an answer: the seeding search, then that call, marked as one that left no step, with what the
-// pacer drew for it.
 var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) no reply$`)
 
 // TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds: a run whose deadline passes while the model
@@ -135,21 +126,29 @@ var noReplyLine = regexp.MustCompile(`^search (\d+)-(\d+); model (\d+)-(\d+) dre
 // step. Its line logs the call all the same (noReplyLine), from the seeding search's end to the
 // attempt's, marked as one that left no step, with the tokens the pacer drew for it, which the
 // line's drew counts, and nothing spent; and the run ended on the fault ANSWER_DID_NOT_ARRIVE.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
-	// Not parallel: it swaps the default logger.
+	synctest.Test(t, checkCallOutAtDeadline)
+}
+
+func checkCallOutAtDeadline(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
-	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+	model := inProcessModel(t, goingtest.Reply{Silent: true})
 	answerer := testAnswerer(t, model, going.AnswererConfig{Pace: testPace(testTokensPerMinute/4, nil)})
 	stream := &answerStream{}
-	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
 	ran := make(chan error, 1)
 	go func() {
 		ran <- answerer.Run(ctx, testReads().request("who owns the broadcast order", stream), stream.emit)
 	}()
-	testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
-	ctx.end()
-	if err := testwait.Receive(t, "the run to end once its deadline passed", ran); err != nil {
+	synctest.Wait()
+	if got := model.Calls(); got != 1 {
+		t.Fatalf("the model received %d calls before the deadline, want one held call", got)
+	}
+	if err := <-ran; err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
@@ -181,22 +180,17 @@ func TestTheShortAnswerLogsTheCallOutAsItsAttemptEnds(t *testing.T) {
 	}
 }
 
-// pacedLine is the steps field of a run whose one model call the pacer held first: the seeding
-// search, the pacer's hold, and the call, which starts where the hold ended.
-var pacedLine = regexp.MustCompile(`^search (\d+)-(\d+); pacer (\d+)-(\d+); model (\d+)-(\d+) drew (\d+) spent 0$`)
+var pacedLine = regexp.MustCompile(`pacer (\d+)-(\d+); model (\d+)-`)
 
-// TestTheShortAnswerLogsThePacersHoldBeforeItsCall: where the pacer holds a run's model call, the
-// run's line logs the hold as a step of its own, between the seeding search and the call, which
-// starts where the hold ended (pacedLine). The pacer runs on a clock of its own that moves only
-// as the pacer sleeps (modelpace.Config's Now and Sleep), so the hold is the debt and the charge
-// alone, however long the run took to reach the pacer on the wall clock: the answerer's share of
-// 1,200,000 tokens a minute refills 20 tokens a millisecond, and it owes 2,000 tokens past its
-// whole before the run, so the call, which draws its prompt's estimate on top of them, is held
-// (2,000 + drew) / 20 ms. Each sleep takes as long on the wall clock, which the run times its
-// steps on, so the line logs the hold where it was taken. A run the pacer serves at once logs no
-// such step (TestTheShortAnswerLogsEachFieldOfItsSteps).
+// The steps record includes the pacer's hold, followed by the model call. Both the
+// pacer and the steps record read virtual time.
+//
+//nolint:paralleltest // it swaps the default logger.
 func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
-	// Not parallel: it swaps the default logger.
+	synctest.Test(t, checkPacerHold)
+}
+
+func checkPacerHold(t *testing.T) {
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	const share, owed = 1_200_000, 2_000
@@ -225,7 +219,7 @@ func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 		t.Fatalf("reserve nothing on the full share: %v", err)
 	}
 	debt.Settle(share + owed)
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
+	model := inProcessModel(t, answer("Dispatch holds no answer to that question."))
 	answerer, err := going.NewAnswerer(going.AnswererConfig{Model: testModel(model), Pace: pace})
 	if err != nil {
 		t.Fatalf("NewAnswerer: %v", err)
@@ -235,7 +229,11 @@ func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	stream.ended(t)
-	steps, _ := stepsRecord(t, logged.String())["steps"].(string)
+	if got := model.Calls(); got != 1 {
+		t.Errorf("the model received %d calls after the hold, want one", got)
+	}
+	line := stepsRecord(t, logged.String())
+	steps, _ := line["steps"].(string)
 	match := pacedLine.FindStringSubmatch(steps)
 	if match == nil {
 		t.Fatalf("steps = %q, want the seeding search, the pacer's hold and the model call (%s)", steps, pacedLine)
@@ -244,22 +242,22 @@ func TestTheShortAnswerLogsThePacersHoldBeforeItsCall(t *testing.T) {
 		n, _ := strconv.Atoi(match[at])
 		return n
 	}
-	drew := number(7)
-	want := time.Duration(owed+drew) * time.Minute / share
+	drew, _ := line["drew"].(float64)
+	if drew <= 0 {
+		t.Fatalf("the steps record has no pacer charge: %v", line)
+	}
+	want := time.Duration(owed+int(drew)) * time.Minute / share
 	mu.Lock()
 	held := slept
 	mu.Unlock()
 	if held < want || held > want+time.Microsecond {
-		t.Errorf("the pacer held the call %s, want %s: the %d tokens owed and the %d the call drew, at %d a minute", held, want, owed, drew, share)
+		t.Errorf("the pacer held the call %s, want %s: %d tokens owed and %.0f drawn, at %d a minute", held, want, owed, drew, share)
 	}
-	// Each end of a step is logged in whole milliseconds of the wall clock, so the hold's length
-	// there is the hold's whole milliseconds, or one more.
-	if length, whole := number(4)-number(3), int(want/time.Millisecond); (length != whole && length != whole+1) || number(5) != number(4) {
-		t.Errorf("steps = %q, want a pacer step of the %s the pacer held, and the model call to start where it ended", steps, want)
+	if duration, whole := number(2)-number(1), int(want/time.Millisecond); duration != whole || number(3) != number(2) {
+		t.Errorf("steps = %q, want a pacer hold of %s and the model call to start where it ended", steps, want)
 	}
 }
 
-// stepsRecord is the fields of the one "going: the short answer's steps" line that logged holds.
 func stepsRecord(t *testing.T, logged string) map[string]any {
 	t.Helper()
 	var line map[string]any

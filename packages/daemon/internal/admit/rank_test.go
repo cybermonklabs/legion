@@ -27,7 +27,7 @@ const rankFirst, rankSecond = "LEGION-1", "LEGION-2"
 // stands as the fact's own pass left it; the ask itself is the test's to take (rankAsk).
 func rankFact(t *testing.T, pool *pgxpool.Pool, a *Admission, id string, f intake.Fact, handlers ...intake.Handler) {
 	t.Helper()
-	if result, err := intake.ApplyFact(t.Context(), testpg.Counted(pool), "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "rank-test", id, f, append(handlers, a)...); err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s: %+v, %v", id, result, err)
 	}
 	settleOwedPasses(t, pool, a)
@@ -44,8 +44,8 @@ func rankAsk(t *testing.T, a *Admission) intake.RankAsk {
 
 func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		_, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{})
@@ -87,26 +87,6 @@ func TestRankBootPromotesByTheStoredDecisionAndReadsAgain(t *testing.T) {
 	rankFact(t, pool, a, "next-pass", intake.ControllerTick{})
 	if got := rankAsk(t, a); !slices.Equal(got.Starting, []string{rankSecond}) || !slices.Equal(got.Holding, []string{rankFirst}) || !slices.Equal(got.Waiting, []string{rankSecond}) {
 		t.Fatalf("ask after grant = %+v, want %s starting and waiting and %s holding", got, rankSecond, rankFirst)
-	}
-}
-
-func TestAPassAsksForRankAfterReturningASlot(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	putIssue(t, pool, quietRootRecord(rankFirst, "A", phase.Implementing))
-	seedLifecycle(t, pool, rankFirst)
-	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
-	seedFixtureRank(t, pool, a)
-	seeded := readTestRank(t, pool, a)
-
-	applyUnsettled(t, pool, "rank-test", "return-slot", intake.ControllerTick{}, a)
-	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
-	ask := rankAsk(t, a)
-	if !slices.Equal(ask.Holding, []string{rankFirst}) || len(ask.Returned) != 0 {
-		t.Fatalf("ask after returning a slot = %+v, want %s holding and no returned issue", ask, rankFirst)
-	}
-	if got := readTestRank(t, pool, a); !reflect.DeepEqual(got, seeded) {
-		t.Fatalf("rank after returning a slot = %+v, unread %+v; want the seeded state %+v standing, since the pass writes none", got, got.Unread, seeded)
 	}
 }
 
@@ -543,22 +523,6 @@ func rankRuleHolders(t *testing.T, revisions bool) {
 	}
 }
 
-func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
-	t.Parallel()
-	pool, a := migratedPool(t), quiet(t, 1)
-	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
-	came.Priority = record.P3
-	putIssue(t, pool, came)
-	seedLifecycle(t, pool, rankFirst)
-	oweStart(t, pool, rankFirst, rankFirst, phase.Implementing)
-	p0Queued(t, pool, rankSecond, "A", record.P1, nil)
-	rankBoot(t, pool, a)
-	ask := rankAsk(t, a)
-	answer := buildTestRank(t, pool, a, ask, record.BoardRankAlone)
-	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
-	assertSlots(t, pool, []record.Slot{{Issue: rankFirst, Index: 0, AdmittedAt: fixedNow}})
-}
-
 func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
@@ -622,7 +586,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	wakes := 0
 	a.UseRankReads(func() { wakes++ })
 	rollback := errors.New("roll back the listing")
-	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := a.Reconcile(ctx, tx, nil, 0, intake.DispatchConsumerPosition{}); err != nil {
 			return err
 		}

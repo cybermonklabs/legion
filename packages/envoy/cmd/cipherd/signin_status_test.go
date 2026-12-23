@@ -184,8 +184,9 @@ func passClientChecks(t *testing.T, passes []clientCheckPass) {
 // finds the same state again writes nothing, a pass that finds another state that is not ready
 // writes it once more, and the pass that finds the client ready again writes
 // clientCheckReadyMessage once, naming the state it leaves, after which ready writes nothing.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -211,8 +212,9 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 // all, so a token written as its user name reaches the check. The line that names a provider
 // nothing answers for holds no 10-character run of the token, in the issuer or in the error. The
 // token is made up.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	const token = "madeUpIssuerToken0123456789"
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
@@ -249,8 +251,9 @@ func TestClientCheckLogsNoCredentialOfTheIssuer(t *testing.T) {
 // once, after which a write writes nothing. Every pass finds the client ready, so no line of the
 // check's own state is written beside them. The store that fails is a pool on the test's own
 // database, closed before it runs a statement, as a database that stopped answering fails.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (main.passClientChecks, logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	st := storetest.Open(t)
 	issuer := oidctest.New(t)
 	signIn := ciphertest.SignIn(issuer, issuer.PublishKey(t, "signin-key"))
@@ -319,8 +322,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	}
 	signedIn, decided := *status.LastSignInAt, *status.LastDecisionAt
 
-	// A second process on the same database, with nobody signed in to it: it answers the facts
-	// the first one wrote, since neither pod holds them.
 	second := f.start(t, databaseURL, public.URL, f.signInEnv()...)
 	public.route(t, second)
 	status, body = fetchSignInStatus(t, base)
@@ -329,7 +330,6 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 		t.Fatalf("the second process answers %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
 	}
 
-	// And after a restart: both processes gone, a third started on the same database.
 	for _, process := range []*brokerProcess{first, second} {
 		process.Terminate(t)
 		if err := process.AwaitExit(t); err != nil {
@@ -371,8 +371,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 
 	adaBrowser := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	adaBrowser.SignIn(t, record, ciphertest.Person(ada))
-	// The form ada's page offered while her session was live, and the cookie that signed it: A2
-	// asks what they decide once the operator has ended her sessions, which is nothing.
 	form := ciphertest.DecisionForm(t, adaBrowser.Page(t, record).Body, record)
 	if form == nil {
 		t.Fatalf("ada's page for %s offers no decision", record)
@@ -391,7 +389,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 		t.Fatalf("the subcommand bound a listener: %s", out)
 	}
 
-	// Ada's cookie signs nobody in now and decides nothing; carol's still signs her in.
 	requireSignInRedirect(t, f.issuer, adaBrowser.Get(t, "/approve/"+record), "ada's page after her sessions were ended")
 	replay := ciphertest.NewBrowser(t, base, http.DefaultTransport, f.issuer)
 	res := replay.Post(t, "/approve", ciphertest.Decision(form, "approve"), map[string]string{"Origin": base}, adaCookie)
@@ -401,7 +398,6 @@ func TestTheBinaryEndSessionsEndsALiveSession(t *testing.T) {
 	requirePending(pods, pod, reply.RequestID, "the ended session's POST")
 	carolBrowser.Page(t, record)
 
-	// A second run finds nothing left to end, and a login with no session is no failure.
 	if out := runBrokerCommand(t, f.binary, databaseURL, public.URL, 0, endSessionsCommand, ada); !strings.Contains(out, "ended 0 sessions of "+ada) {
 		t.Fatalf("a second run printed %q, want 0 sessions", out)
 	}

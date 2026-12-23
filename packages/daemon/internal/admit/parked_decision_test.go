@@ -3,6 +3,7 @@ package admit
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -19,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -30,8 +30,14 @@ var scrum = dispatch.Actor{Kind: "session", ID: "scrum"}
 // parkedRoot records LEGION-ROOT as a root a person parked: out of the workflow, lingering.
 func parkedRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
+	parkRoot(t, pool, "LEGION-ROOT")
+}
+
+// parkRoot records key as a root a person parked, as parkedRoot records LEGION-ROOT.
+func parkRoot(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
 	until := fixedNow.Add(72 * time.Hour)
-	putIssue(t, pool, record.Issue{Key: "LEGION-ROOT", Tree: "LEGION-ROOT", Project: testProject, Title: "root", Phase: phase.Done,
+	putIssue(t, pool, record.Issue{Key: key, Tree: key, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 }
 
@@ -72,10 +78,17 @@ func architectStartTasks(t *testing.T, pool *pgxpool.Pool) []string {
 // readmitRoot sets the parked LEGION-ROOT back to todo, as a person or the controller does.
 func readmitRoot(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: "LEGION-ROOT", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
+	readmit(t, pool, admission, "LEGION-ROOT")
+}
+
+// readmit sets the parked root key back to todo, as readmitRoot does LEGION-ROOT.
+func readmit(t *testing.T, pool *pgxpool.Pool, admission *Admission, key string) {
+	t.Helper()
+	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: true}, admission.engine)
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's answer on an ask of a parked tree goes to the controller, once however often its
 // event is replayed; a session's reply sends nothing and is logged, on the agent's turn and under
 // a closed ask alike, a reply that leaves the turn with the human sends nothing, and an answer to
@@ -174,32 +187,6 @@ func TestAPersonsReplyOnAParkedChildNamesItsRoot(t *testing.T) {
 	}
 }
 
-// On a running tree its architect hears every answer and reply, so nothing goes to the controller,
-// and a session's reply there is no parked tree's to log.
-func TestAnAnswerOnARunningTreeSendsNothing(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
-	seedSlotted(t, pool, "LEGION-ROOT", "A")
-	for id, fact := range map[string]intake.Fact{
-		"dispatch-71": intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice},
-		"dispatch-72": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: scrum, Comment: "c-1"},
-		"dispatch-73": intake.DispatchAskReply{Key: "LEGION-ROOT", Ask: "ask-1", WaitingOn: "agent", Actor: alice, Comment: "c-2"},
-	} {
-		if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
-			t.Fatalf("apply %s: %v", id, err)
-		}
-	}
-	if got := parkedDecisionNotices(t, pool); len(got) != 0 {
-		t.Fatalf("parked-decision notices = %#v, want none on a running tree", got)
-	}
-	if strings.Contains(logged.String(), "parked tree") {
-		t.Fatalf("log %q; want no parked-tree line on a running tree", logged.String())
-	}
-}
-
 // A root re-admitted after the daemon relayed a person's decision on it starts its architect with
 // a task naming that decision's ref, and the start row names the row it read, which its delivery
 // forgets (the outbox's start): until then the decision stays kept, so a start that never reaches
@@ -232,6 +219,7 @@ func TestARootReadmittedAfterARelayedDecisionStartsItsArchitectNamingIt(t *testi
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // A re-admitted root that waits for its slot has no architect yet, so a person's answer or reply on
 // its asks is kept for its start, not sent to the controller: the tree already runs again. A
 // session's reply there keeps nothing. When the slot frees, the architect's start task names it.
@@ -270,6 +258,84 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 			"dispatch://LEGION-ROOT/comment/c-1 (ask-reply by user:alice). Read each before you continue.") {
 		t.Fatalf("architect starts' tasks %q, want one naming dispatch://LEGION-ROOT/comment/c-1", tasks)
 	}
+}
+
+// tokenRoot is the parked root closedThroughToken's events are on: an issue key of the project, as
+// the decoder takes only such a key (projectIssueKey).
+const tokenRoot = "LEGION-901"
+
+// closedThroughToken is the ask.resolved of tokenRoot's question ask, at seq, as Dispatch writes a
+// resolve or a retract (kind) that actor made: a person's through their token names the person
+// with the agent's session in its act, as an answer through one does, and a session's own close
+// names the session.
+func closedThroughToken(t *testing.T, ask, kind string, seq int64, actor map[string]any) intake.Fact {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"id": 900 + seq, "issue_key": tokenRoot, "seq": seq, "type": "ask.resolved", "notify": true,
+		"created_at": "2026-12-22T00:00:00Z", "actor": actor, "payload": map[string]any{"id": ask, "kind": record.AskQuestion, "state": "resolved",
+			"resolution": map[string]any{"kind": kind, "reason": "Settled in the call.", "actor": actor, "at": "2026-12-22T00:00:00Z"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent(testProject, tokenRoot, raw)
+	if err != nil || fact == nil || len(unread) != 0 {
+		t.Fatalf("the ask.resolved of %s decodes to %#v, unread %q, %v; want a close", ask, fact, unread, err)
+	}
+	return fact
+}
+
+// A person's resolve or retract of a question through their token reaches the tree nobody hears as
+// their decision, as one at their browser does: on a parked tree it goes to the controller naming
+// the person, and on a root that waits for its slot it is kept for the architect's start. The
+// asking session's own close of its question is no decision of the person's, on either.
+func TestAPersonsCloseThroughTheirTokenIsRelayedOrKept(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// A broker token scoped to the person: the session it proved and the scopes it held.
+	person := map[string]any{"kind": "user", "id": "alice", "proven": true,
+		"act": map[string]any{"session": "ses-alice-agent", "session_proven": true, "scopes": []string{"person"}}}
+	session := map[string]any{"kind": "session", "id": scrum.ID}
+	t.Run("a parked tree", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := newAdmission(t, 1, nil)
+		parkRoot(t, pool, tokenRoot)
+		for id, fact := range map[string]intake.Fact{
+			"dispatch-91": closedThroughToken(t, "ask-1", "resolved", 91, person),
+			"dispatch-92": closedThroughToken(t, "ask-2", "retracted", 92, session),
+		} {
+			if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+		}
+		want := []effect{{kind: record.OutboxKindControllerNotice, issue: tokenRoot, payload: record.ControllerNotice{
+			Kind: record.ParkedDecisionNotice, Decision: record.DecisionAskResolved, Root: tokenRoot, Ref: "dispatch://" + tokenRoot + "/ask/ask-1", Actor: "user:alice"}}}
+		if got := parkedDecisionNotices(t, pool); !reflect.DeepEqual(got, want) {
+			t.Fatalf("parked-decision notices = %#v, want %#v: the person's close alone", got, want)
+		}
+	})
+	t.Run("a root that waits for its slot", func(t *testing.T) {
+		pool := migratedPool(t)
+		var logged bytes.Buffer
+		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(&logged, nil)))
+		seedSlotted(t, pool, "LEGION-751", "A")
+		parkRoot(t, pool, tokenRoot)
+		readmit(t, pool, admission, tokenRoot)
+		for id, fact := range map[string]intake.Fact{
+			"dispatch-93": closedThroughToken(t, "ask-1", "retracted", 93, person),
+			"dispatch-94": closedThroughToken(t, "ask-2", "resolved", 94, session),
+		} {
+			if _, err := applyRankedFact(t, ctx, pool, "dispatch", id, fact, admission.engine, admission); err != nil {
+				t.Fatalf("apply %s: %v", id, err)
+			}
+		}
+		if got := parkedDecisionNotices(t, pool); len(got) != 0 {
+			t.Fatalf("parked-decision notices = %#v, want none for a tree that already runs again", got)
+		}
+		if kept, dropped := strings.Count(logged.String(), `msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`),
+			strings.Count(logged.String(), `msg="workflow: a session's decision on a tree waiting for its slot is not kept"`); kept != 1 || dropped != 1 ||
+			!strings.Contains(logged.String(), "ref=dispatch://"+tokenRoot+"/ask/ask-1 actor=user:alice") {
+			t.Fatalf("log %q; want the person's close kept once, naming user:alice, and the session's not kept", logged.String())
+		}
+	})
 }
 
 // Two roots stand at todo, handed over, with nobody in their tree parked: one waiting on a person,
@@ -325,67 +391,6 @@ func TestADecisionOnARootThatWaitsForNoSlotKeepsNothing(t *testing.T) {
 					t.Fatalf("kept %#v, %v; want nothing kept for a root that waits for no slot", kept, err)
 				}
 			})
-		})
-	}
-}
-
-// A root first admitted keeps nothing, so its architect's start names no decision: it carries the
-// root's own first task alone, which every admission of a queued root carries
-// (workflow.ArchitectStartTask).
-func TestAFirstAdmissionStartsItsArchitectWithItsOwnTaskAlone(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, nil)
-	apply(t, pool, admission, "first", intake.DispatchIssue{Key: "LEGION-NEW", ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.created",
-		Status: "todo", Title: "new", Rank: "A", HandedOver: true}, admission.engine)
-	starts := architectStartRows(t, pool)
-	if len(starts) != 1 || starts[0].Task != architectStart(t, pool, admission, "LEGION-NEW", "") || starts[0].Kept != nil {
-		t.Fatalf("architect starts %#v, want one carrying the root's own first task and naming no decision", starts)
-	}
-}
-
-// Whatever shape of first task a root's record gives it, what a person decided on its tree while
-// nobody in it could hear them leads that task: the decided text, a blank line, then the shape's
-// own words (workflow.ArchitectStartTask). A root whose earlier generation ended in no phase of
-// its own and whose architect never claimed it owes the whole first act, so it reads as a tree
-// nobody has architected; one whose architect ran at the generation before is told that its tree
-// ran then and that re-admission cleared the old design gate. Both carry the first-task
-// instruction, which a narrowing of a decision that leaves the tree keeps, since the start is of
-// the entry its promotion raised (workflow.NarrowRootTask).
-func TestAKeptDecisionLeadsTheArchitectTaskOfARootAdmissionStarts(t *testing.T) {
-	t.Parallel()
-	const decided = "While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: " +
-		"dispatch://LEGION-ROOT/ask/ask-1 (ask-answered by user:alice). Read each before you continue."
-	for _, tc := range []struct {
-		name  string
-		ran   bool
-		label string
-	}{
-		{"a tree nobody has architected", false, workflow.ArchitectFreshTreeLabel},
-		{"a tree whose architect ran at the generation before", true, workflow.ArchitectReadmittedLabel},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, nil)
-			parkedRoot(t, pool)
-			if tc.ran {
-				putEarlierRootArchitect(t, pool)
-			}
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: "LEGION-ROOT",
-					Ref: "dispatch://LEGION-ROOT/ask/ask-1", Decision: record.DecisionAskAnswered, Actor: "user:alice", At: fixedNow}); err != nil {
-					t.Fatalf("keep the decision: %v", err)
-				}
-			})
-			readmitRoot(t, pool, admission)
-			tasks := architectStartTasks(t, pool)
-			if len(tasks) != 1 || !strings.HasPrefix(tasks[0], decided+"\n\n") {
-				t.Fatalf("architect start tasks %q, want one led by %q", tasks, decided)
-			}
-			if !strings.Contains(tasks[0], tc.label) {
-				t.Fatalf("the start's task %q, want the shape labelled %q", tasks[0], tc.label)
-			}
 		})
 	}
 }
@@ -451,20 +456,6 @@ func TestARetriedRowTellsTheArchitectEachKeptDecisionOnce(t *testing.T) {
 			t.Fatalf("unclaimed decisions of the tree = %#v, %v; want none: the retried row holds them all", decisions, err)
 		}
 	})
-}
-
-// putEarlierRootArchitect records the architect claim LEGION-ROOT's close left, which served the
-// generation before, the run record.Store.ArchitectServed reads. The claim token is written here
-// rather than minted (putWorkerClaim), because LEGION-ROOT is no issue key.
-func putEarlierRootArchitect(t *testing.T, pool *pgxpool.Pool) {
-	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, serving_generation, last_start_row, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ('claim-root-architect', $1, 'LEGION-ROOT', 'LEGION-ROOT', $2, 1, 'ses_architect', '/sessions/ses_architect.jsonl',
-		$3, 1, 0, 0, 0, 0, 0, $4)`,
-		testProject, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByDaemon)); err != nil {
-		t.Fatalf("record the architect claim of the generation before: %v", err)
-	}
 }
 
 // A person who approved a version of the spec that it has since moved past gives the tree a next

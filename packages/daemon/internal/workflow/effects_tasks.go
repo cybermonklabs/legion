@@ -115,7 +115,7 @@ func dropHandOffs(ctx context.Context, issue, task string) {
 // read from the run alone, so it holds the same task whether or not the turn that took it has
 // ended, and the return decorates it once.
 //
-// The reviewer and a deployment role's review step can carry the old round's suffix in their
+// The reviewer and a plan role's review step can carry the old round's suffix in their
 // stored entry text. Without a saved composed task, they need a fresh undecorated resume task so
 // the return adds the new suffix once, after the children that merged. Other steps keep their
 // entry's reason, which a generic resume task would lose.
@@ -124,7 +124,7 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 		return given, run.Entry.GivenPull, nil
 	}
 	if run.Entry.Task != "" && run.Role != claim.RoleReviewer &&
-		!(claim.IsDeploymentRole(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
+		!(claim.IsPlanRoleName(run.Role) && plan.Type(run.Kept.Type) == plan.TypeReview) {
 		return run.Entry.Task, record.PullRequestSnapshot{}, nil
 	}
 	pull, err := e.startPull(ctx, tx, s, taskPull{})
@@ -174,7 +174,7 @@ const (
 // other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
 // check report is no phase completion and starts nobody), so the line names the tester: the
 // reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
+// completion. A role the issue's plan defines reports a verdict and writes no handoff record, so its
 // report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
 // summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
 //
@@ -249,7 +249,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 	}
 	switch {
 	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
+	case claim.IsPlanRoleName(handoff.Role):
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
@@ -295,7 +295,7 @@ func sentence(s string) string {
 	return s + "."
 }
 
-// deploymentStepReport is the report of a step of a role the deployment defines, which writes no
+// deploymentStepReport is the report of a step of a role the issue's plan defines, which writes no
 // handoff record: ` Step <place> (<step>) reported: <verdict>.`, then its summary as a sentence where
 // it has one. The standing (reportsBefore) and a start's report (startReport) both write it.
 func deploymentStepReport(place int, step, verdict, summary string) string {
@@ -308,22 +308,24 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
 // of at, where the work stands (Standing.workingCopy), then workingCopyEnd, which ends the line,
-// and the continue line, which names the phase at works (Standing.phase). Every standing holds that
-// line (WorkingCopy writes the branch alone where it names no directory). The working copy line
-// comes first, so the Dispatch title, the one part of the opening a person wrote, stands after it
-// and can neither move it nor be read in its place when a send writes it again (workingCopyLine).
+// the offer of the command that makes the working copy of a task on a branch of its own
+// (Standing.offer, a line of its own, "" for the issue's own branch), and the continue line, which
+// names the phase at works (Standing.phase). Every standing holds that line (WorkingCopy writes the
+// branch alone where it names no directory). The working copy line comes first, so the Dispatch
+// title, the one part of the opening a person wrote, stands after it and can neither move it nor be
+// read in its place when a send writes it again (workingCopyLine).
 func taskOpening(issue record.Issue, at Standing) string {
-	return at.workingCopy + workingCopyEnd + continueLine(issue, at.phase)
+	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
 // continueOpening is how the continue line begins (continueLine), and so how a task an earlier
 // release composed begins, which opened with that line (earlierWorkingCopy).
 const continueOpening = "Continue "
 
-// continueLine is the line of a phase worker's task that follows its working copy line
-// (taskOpening): the issue's Dispatch title, then its key and the phase the worker starts in, at
-// (continueEnding), and, for an issue whose spec is a view on an ancestor's requirements, the
-// sentence that says so (viewSentence).
+// continueLine is the line of a phase worker's task that follows its working copy line, and the
+// offer after it on a task's own branch (taskOpening): the issue's Dispatch title, then its key and
+// the phase the worker starts in, at (continueEnding), and, for an issue whose spec is a view on an
+// ancestor's requirements, the sentence that says so (viewSentence).
 func continueLine(issue record.Issue, at phase.Phase) string {
 	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
 	if view := viewSentence(issue); view != "" {
@@ -397,7 +399,8 @@ func resumeText(issue record.Issue, at Standing) string {
 // for a run with plan rows, its task and its step. It is the one place every resume the engine sends
 // is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
 // resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
+// boot's start of a phase owner the project release stopped (startStoppedClaim), the cutover's
+// repair of a merger, the catch-up's resume and the silence repair.
 //
 // It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
 // testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
@@ -410,7 +413,7 @@ func resumeText(issue record.Issue, at Standing) string {
 // can keep (entryWork) composes it alone too (resumeTaskOn), which the return decorates once.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
-// (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
+// (internal/admit's re-admission cases, internal/daemon's resume, move and repair cases), as
 // StartOrOwe is for the rows they queue, so that what those cases expect is the text production
 // composes. Production code outside this package adds no caller. It reads the issue's phases rows
 // itself where a step's reports need them (standingPart); a caller that has read them in this fact

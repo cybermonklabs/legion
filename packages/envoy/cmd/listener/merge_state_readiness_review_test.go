@@ -96,8 +96,6 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 			if readyBeforeTrigger {
 				start()
 			}
-			// Readiness itself owes a read, so a gate that dropped the delivery would still pass the
-			// read count below: the delivery's own trigger is checked by the owed sequence it adds.
 			before := retained().OwedSeq
 			body := map[string]any{"action": "synchronize", "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7), "head": map[string]any{"sha": "new-head"}, "base": map[string]any{"ref": "main"}}}
 			if tc.event == "push" {

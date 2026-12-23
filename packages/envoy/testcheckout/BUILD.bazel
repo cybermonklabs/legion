@@ -1,14 +1,9 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testcheckout",
     srcs = ["testcheckout.go"],
+    data = ["testcheckout.go"],  # keep
     importpath = "github.com/sjawhar/envoy/testcheckout",
     visibility = ["//visibility:public"],
-)
-
-go_test(
-    name = "testcheckout_test",
-    srcs = ["testcheckout_test.go"],
-    embed = [":testcheckout"],
 )

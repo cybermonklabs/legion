@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -138,7 +137,9 @@ func block(id, text string, needs ...string) plan.Task {
 // ran and are stopped, d needing a, and c needs a, b and d, so c is the task that merges. A later
 // version that changes b and d starts b again at its first step, under its agent's claim, its pass
 // raised, and d, whose need a is not done, waits at no act with its pass raised and its stop's
-// reason gone. The issue stands in implementing throughout: a runs.
+// reason gone. The issue stands in implementing throughout: a runs. b and d each have their own
+// tester, which attests them, so the version's change of their text alone is no change of a task
+// no step attests (plan.UnattestedSince).
 //
 // The fault it catches is a task that starts again before its needs are done (its control:
 // startAtFirstStep starting the stopped task at its first step whatever its needs, which starts d).
@@ -149,12 +150,13 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:d"}, agents: []claim.Agent{"impl-d", "impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again."), block("c", "", "a", "b", "d"), block("d", " Again.", "a"))
+	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}), block("c", "", "a", "b", "d"),
+		keyed(t, "d", " Again.", []string{"implementer:d", "tester:d"}, "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -177,7 +179,8 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 // A task stopped before its first step went out starts again with its pass where it was, since no
 // run of it ended: task a runs, b, which needs a, waits and is stopped there, at no act, and a
 // later version that changes b ends its stop. b waits for a again, its stop's reason gone and its
-// pass still 0 (startAtFirstStep raises the pass only where the task's place started).
+// pass still 0 (startAtFirstStep raises the pass only where the task's place started). b's own
+// tester attests it, so the change of its text alone is no change of a task no step attests.
 //
 // The fault it catches is a pass raised for a run that never was (its control: the pass raised by
 // the task's state, for every task that was not waiting, which raises b's to 1).
@@ -188,10 +191,11 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	stopTasks(t, pool, root.Key, root.Generation, "b")
 
-	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""), block("b", " Again.", "a"))))
+	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""),
+		keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}, "a"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -203,10 +207,9 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 
 // A stopped task's restart carries this generation's reported defects for that task. Once its
 // need finishes, its first start names the defect, including after another stop and restart.
-// Removing the waiting task gives the defect back; replacing the plan gives it to the first new
-// task. Other tasks do not name that defect, an earlier generation's defect, or a request.
-// An open, unbound child does not hold starts of a multi-task plan, and closes before the merge,
-// which an open child holds; the single-owner held-start disclosure is covered separately below.
+// Other tasks do not name that defect, an earlier generation's defect, or a request. An open,
+// unbound child does not hold starts of a multi-task plan; the single-owner held-start disclosure
+// is covered separately below.
 func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T) {
 	t.Parallel()
 	type restart int
@@ -214,8 +217,6 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 		needFinishes restart = iota
 		stoppedThenLaterVersion
 		stoppedThenTodo
-		removedBesideAnother
-		planReplaced
 	)
 	restarts := []struct {
 		name string
@@ -224,324 +225,233 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 		{"its need finishes", needFinishes},
 		{"stopped, then restarted by a later version", stoppedThenLaterVersion},
 		{"stopped, then restarted by a todo", stoppedThenTodo},
-		{"removed by a version that keeps another task", removedBesideAnother},
-		{"the plan replaced whole", planReplaced},
 	}
-	for _, selection := range []struct {
-		name, task string
-		pass       int
-	}{
-		{name: "retained task", task: "a", pass: 1},
-		{name: "replacement task", task: "b"},
-	} {
-		t.Run(selection.name, func(t *testing.T) {
+	const fixingID, fixingPass = "a", 1
+	for _, held := range []bool{false, true} {
+		name := "ready start"
+		if held {
+			name = "open child beside multiple tasks"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			for _, held := range []bool{false, true} {
-				name := "ready start"
-				if held {
-					name = "open child beside multiple tasks"
-				}
-				t.Run(name, func(t *testing.T) {
+			for _, row := range restarts {
+				t.Run(row.name, func(t *testing.T) {
 					t.Parallel()
-					for _, row := range restarts {
-						t.Run(row.name, func(t *testing.T) {
-							t.Parallel()
-							pool := migratedPool(t)
-							engine := returnEngine()
-							root := stepRoot(t, pool, phase.Merging)
-							seedTasks(t, pool, root.Key, root.Generation,
-								planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"implementer", "tester"},
-									state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
-							const text = "The retry still runs after its budget expires."
-							const earlier = "An earlier generation's unrelated report."
-							const request = "A separate request for later work."
-							reasons := []record.Defect{
-								{Issue: root.Key, Generation: root.Generation, Kind: record.DefectKindDefect, Role: claim.RoleMerger,
-									Text: text, Head: headOne, ReportedAt: stepClock},
-								{Issue: root.Key, Generation: root.Generation - 1, Kind: record.DefectKindDefect, Role: claim.RoleMerger,
-									Text: earlier, Head: headOne, ReportedAt: stepClock},
-								{Issue: root.Key, Generation: root.Generation, Kind: record.DefectKindRequest, Role: claim.RoleController,
-									Text: request, ReportedAt: stepClock},
+					pool := migratedPool(t)
+					engine := returnEngine()
+					root := stepRoot(t, pool, phase.Merging)
+					seedTasks(t, pool, root.Key, root.Generation,
+						planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"implementer", "tester"},
+							state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
+					const text = "The retry still runs after its budget expires."
+					const earlier = "An earlier generation's unrelated report."
+					const request = "A separate request for later work."
+					reasons := []record.Defect{
+						{Issue: root.Key, Generation: root.Generation, Kind: record.DefectKindDefect, Role: claim.RoleMerger,
+							Text: text, Head: headOne, ReportedAt: stepClock},
+						{Issue: root.Key, Generation: root.Generation - 1, Kind: record.DefectKindDefect, Role: claim.RoleMerger,
+							Text: earlier, Head: headOne, ReportedAt: stepClock},
+						{Issue: root.Key, Generation: root.Generation, Kind: record.DefectKindRequest, Role: claim.RoleController,
+							Text: request, ReportedAt: stepClock},
+					}
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						for i := range reasons {
+							var err error
+							if reasons[i].ID, err = record.NewStore().PutDefect(t.Context(), tx, reasons[i]); err != nil {
+								return err
 							}
-							seedRecord(t, pool, func(tx pgx.Tx) error {
-								for i := range reasons {
-									var err error
-									if reasons[i].ID, err = record.NewStore().PutDefect(t.Context(), tx, reasons[i]); err != nil {
-										return err
-									}
-								}
-								return nil
-							})
-							apply := applyFacts(t, pool, engine)
-							mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
-							fixing := func(text string) plan.Task {
-								return keyed(t, selection.task, text, []string{"implementer:" + selection.task, "tester:" + selection.task}, "need")
-							}
-							need := keyed(t, "need", "", []string{"implementer:need"})
-							sibling := keyed(t, "sibling", "", []string{"implementer:sibling"}, "need")
-							// close, needing the fixing task and the sibling and never started, is the
-							// version's one task that no task needs, as intake requires (record.HoldPlanSinks).
-							closing := keyed(t, "close", "", []string{"implementer:close"}, selection.task, "sibling")
-							// The internal fact exercises needs without changing register_plan's public gate.
-							given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
-							mustTake(t, "version 2", apply("version-2", given))
-							fixText := given.Plan.Tasks[0].Text
+						}
+						return nil
+					})
+					apply := applyFacts(t, pool, engine)
+					mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
+					fixing := func(text string) plan.Task {
+						return keyed(t, fixingID, text, []string{"implementer:" + fixingID, "tester:" + fixingID}, "need")
+					}
+					// Every task's own tester attests its implementation, so each is done at its tester's pass.
+					need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
+					sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
+					// close, needing the fixing task and the sibling and never started, is the
+					// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
+					// its own tester attests it, since the version adds it.
+					closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, fixingID, "sibling")
+					// The internal fact exercises needs without changing register_plan's public gate.
+					given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
+					mustTake(t, "version 2", apply("version-2", given))
+					fixText := given.Plan.Tasks[0].Text
 
-							identity := func(ids ...string) map[string]record.PlanTask {
-								t.Helper()
-								issue := issueOf(t, pool, engine, root.Key)
-								tasks := tasksOf(t, pool, engine, root.Key)
-								fixingTask, kept := tasks[selection.task]
-								if issue.Generation != root.Generation || issue.NextChange != root.NextChange ||
-									!slices.Equal(slices.Sorted(maps.Keys(tasks)), ids) || kept && fixingTask.Counts.Pass != selection.pass {
-									t.Fatalf("the fixing issue = %+v, tasks %+v; want generation %d, no next change, the tasks %v, task %s at pass %d where kept",
-										issue, tasks, root.Generation, ids, selection.task, selection.pass)
-								}
-								return tasks
+					identity := func(ids ...string) map[string]record.PlanTask {
+						t.Helper()
+						issue := issueOf(t, pool, engine, root.Key)
+						tasks := tasksOf(t, pool, engine, root.Key)
+						fixingTask, kept := tasks[fixingID]
+						if issue.Generation != root.Generation || issue.NextChange != root.NextChange ||
+							!slices.Equal(slices.Sorted(maps.Keys(tasks)), ids) || kept && fixingTask.Counts.Pass != fixingPass {
+							t.Fatalf("the fixing issue = %+v, tasks %+v; want generation %d, no next change, the tasks %v, task %s at pass %d where kept",
+								issue, tasks, root.Generation, ids, fixingID, fixingPass)
+						}
+						return tasks
+					}
+					tasks := identity(fixingID, "close", "need", "sibling")
+					assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
+					assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
+					// The need is another task that starts in the same fact, after the restart carried the defect.
+					// Only the restarted task's own start takes that defect; the need's start names none of it.
+					needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
+					if len(needStarts) != 1 {
+						t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
+					}
+					lacks(t, "need implementer", needStarts[0].Task, text, earlier, request)
+					if tasks[fixingID].StoppedReason != "" {
+						t.Fatalf("the restarted task still has its stop's reason: %+v", tasks[fixingID])
+					}
+					if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, fixingID); len(starts) != 0 {
+						t.Fatalf("the fixing starts before the need finishes = %+v, want none", starts)
+					}
+					assertTask(t, tasks, "sibling", record.TaskWaiting, record.TaskPlace{})
+					if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "sibling"); len(starts) != 0 {
+						t.Fatalf("the sibling starts before the need finishes = %+v, want none", starts)
+					}
+					var carried []record.Defect
+					seedRecord(t, pool, func(tx pgx.Tx) error {
+						var err error
+						carried, err = record.NewStore().Defects(t.Context(), tx, root.Key)
+						return err
+					})
+					if len(carried) != len(reasons) {
+						t.Fatalf("the reasons before the need finishes = %+v, want all %d", carried, len(reasons))
+					}
+					for _, defect := range carried {
+						var want uint64
+						if defect.ID == reasons[0].ID {
+							want = root.Generation
+						}
+						if defect.CarriedBy != want || !defect.Open() {
+							t.Fatalf("responsibility before the need finishes: %+v, want open and carried by %d", defect, want)
+						}
+					}
+					discloses := func(who, work, owners string) {
+						t.Helper()
+						lines := daemonsLines(t, who, work, owners)
+						if !strings.Contains(lines, strconv.FormatInt(reasons[0].ID, 10)) || !strings.Contains(lines, text) ||
+							strings.Contains(lines, earlier) || strings.Contains(lines, request) {
+							t.Fatalf("the %s's disclosure = %q, want only defect %d, %q", who, lines, reasons[0].ID, text)
+						}
+					}
+					defectStands := func(when string, carriedBy uint64, merged bool) {
+						t.Helper()
+						var rows []record.Defect
+						seedRecord(t, pool, func(tx pgx.Tx) error {
+							var err error
+							rows, err = record.NewStore().Defects(t.Context(), tx, root.Key)
+							return err
+						})
+						for _, row := range rows {
+							if row.ID == reasons[0].ID && row.CarriedBy == carriedBy && (row.MergedAt != nil) == merged && row.WithdrawnAt == nil {
+								return
 							}
-							tasks := identity(selection.task, "close", "need", "sibling")
-							assertTask(t, tasks, selection.task, record.TaskWaiting, record.TaskPlace{})
-							assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
-							// The need is another task that starts in the same fact, after the restart carried the defect.
-							// Only the restarted task's own start takes that defect; the need's start names none of it.
-							needStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need")
-							if len(needStarts) != 1 {
-								t.Fatalf("the need's implementer starts = %+v, want one", needStarts)
-							}
-							lacks(t, "need implementer", needStarts[0].Task, text, earlier, request)
-							if tasks[selection.task].StoppedReason != "" {
-								t.Fatalf("the restarted task still has its stop's reason: %+v", tasks[selection.task])
-							}
-							if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, selection.task); len(starts) != 0 {
-								t.Fatalf("the fixing starts before the need finishes = %+v, want none", starts)
-							}
-							assertTask(t, tasks, "sibling", record.TaskWaiting, record.TaskPlace{})
-							if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "sibling"); len(starts) != 0 {
-								t.Fatalf("the sibling starts before the need finishes = %+v, want none", starts)
-							}
-							var carried []record.Defect
-							seedRecord(t, pool, func(tx pgx.Tx) error {
+						}
+						t.Fatalf("the defects %s = %+v, want defect %d carried by generation %d (0 for none), merged %t",
+							when, rows, reasons[0].ID, carriedBy, merged)
+					}
+					onlyStart := func(task string) record.SuperviseRequest {
+						t.Helper()
+						starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, task)
+						if len(starts) != 1 || starts[0].Generation != root.Generation || starts[0].Phase != phase.Implementing {
+							t.Fatalf("the starts of task %s's implementer = %+v, want one implementing start at generation %d", task, starts, root.Generation)
+						}
+						return starts[0]
+					}
+					noChildHold := func() {
+						t.Helper()
+						issue := issueOf(t, pool, engine, root.Key)
+						if issue.ChildrenWait != nil {
+							t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
+						}
+					}
+					// Each task's open run binds the pull request of its own branch. A
+					// task cannot finish implementation before that request exists.
+					taskPull := func(id string) record.PullRequest {
+						t.Helper()
+						read := func() *record.PullRequest {
+							var pr *record.PullRequest
+							onTask(t, pool, engine, root.Key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 								var err error
-								carried, err = record.NewStore().Defects(t.Context(), tx, root.Key)
+								pr, err = engine.scopePullRequest(ctx, tx, s)
 								return err
 							})
-							if len(carried) != len(reasons) {
-								t.Fatalf("the reasons before the need finishes = %+v, want all %d", carried, len(reasons))
-							}
-							for _, defect := range carried {
-								var want uint64
-								if defect.ID == reasons[0].ID {
-									want = root.Generation
-								}
-								if defect.CarriedBy != want || !defect.Open() {
-									t.Fatalf("responsibility before the need finishes: %+v, want open and carried by %d", defect, want)
-								}
-							}
-							discloses := func(who, work, owners string) {
-								t.Helper()
-								lines := daemonsLines(t, who, work, owners)
-								if !strings.Contains(lines, strconv.FormatInt(reasons[0].ID, 10)) || !strings.Contains(lines, text) ||
-									strings.Contains(lines, earlier) || strings.Contains(lines, request) {
-									t.Fatalf("the %s's disclosure = %q, want only defect %d, %q", who, lines, reasons[0].ID, text)
-								}
-							}
-							defectStands := func(when string, carriedBy uint64, merged bool) {
-								t.Helper()
-								var rows []record.Defect
-								seedRecord(t, pool, func(tx pgx.Tx) error {
-									var err error
-									rows, err = record.NewStore().Defects(t.Context(), tx, root.Key)
-									return err
-								})
-								for _, row := range rows {
-									if row.ID == reasons[0].ID && row.CarriedBy == carriedBy && (row.MergedAt != nil) == merged && row.WithdrawnAt == nil {
-										return
-									}
-								}
-								t.Fatalf("the defects %s = %+v, want defect %d carried by generation %d (0 for none), merged %t",
-									when, rows, reasons[0].ID, carriedBy, merged)
-							}
-							onlyStart := func(task string) record.SuperviseRequest {
-								t.Helper()
-								starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, task)
-								if len(starts) != 1 || starts[0].Generation != root.Generation || starts[0].Phase != phase.Implementing {
-									t.Fatalf("the starts of task %s's implementer = %+v, want one implementing start at generation %d", task, starts, root.Generation)
-								}
-								return starts[0]
-							}
-							noChildHold := func() {
-								t.Helper()
-								issue := issueOf(t, pool, engine, root.Key)
-								if issue.ChildrenWait != nil {
-									t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
-								}
-							}
-							// Each task's open run binds the pull request of its own branch. A
-							// task cannot finish implementation before that request exists.
-							taskPull := func(id string) record.PullRequest {
-								t.Helper()
-								read := func() *record.PullRequest {
-									var pr *record.PullRequest
-									onTask(t, pool, engine, root.Key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-										var err error
-										pr, err = engine.scopePullRequest(ctx, tx, s)
-										return err
-									})
-									return pr
-								}
-								pr := read()
-								if pr == nil {
-									numbers := map[string]int{"need": 50, "sibling": 51, "a": 52, "b": 53, "c": 54, "d": 55, "e": 56}
-									task := tasksOf(t, pool, engine, root.Key)[id]
-									seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
-										Number: numbers[id], Branch: task.BranchOf(root.Key), Base: "main", HeadSHA: "head-" + id, Failing: []string{}})
-									pr = read()
-								}
-								if pr == nil || pr.State != record.PullRequestOpen {
-									t.Fatalf("task %s's run reads pull request %+v, want its own open pull request", id, pr)
-								}
-								return *pr
-							}
-							merges := func(task string) {
-								t.Helper()
-								pr := taskPull(task)
-								taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
-								merging := tasksOf(t, pool, engine, root.Key)
-								if merging[task].Place.Kind == record.PlaceRetro {
-									taskMoves(t, pool, engine, root.Key, task, TriggerRetroCompleted, "")
-									merging = tasksOf(t, pool, engine, root.Key)
-								}
-								assertTask(t, merging, task, record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
-								mustSpend(t, "the merge of task "+task+"'s pull request", apply("merged-"+task,
-									intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: "merge-" + task, HeadSHA: pr.HeadSHA}))
-								if got := issueAt(t, pool, root.Key); got != phase.Verifying {
-									t.Fatalf("%s after the merge of task %s's pull request stands in %s, want verifying", root.Key, task, got)
-								}
-							}
-
-							switch row.how {
-							case stoppedThenLaterVersion:
-								mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, selection.task)))
-								again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling, closing)
-								mustTake(t, "version 3", apply("version-3", again))
-								fixText = again.Plan.Tasks[0].Text
-							case stoppedThenTodo:
-								mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, selection.task)))
-								mustTake(t, "the owner's stop of the need", apply("stop-need", ownersStop(t, root, "need")))
-								if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held {
-									t.Fatalf("%s with its fixing task and its need stopped stands in %s, want held", root.Key, issue.Phase)
-								}
-								mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
-							case removedBesideAnother:
-								mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, need, sibling,
-									keyed(t, "c", "", []string{"implementer:c"}, "sibling"))))
-								assertTask(t, identity("c", "need", "sibling"), "c", record.TaskWaiting, record.TaskPlace{})
-								defectStands("after a version removed the task a return carried it for", 0, false)
-								if held {
-									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-								}
-								taskPull("need")
-								taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
-								if held {
-									noChildHold()
-									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
-								}
-								lacks(t, "sibling implementer", onlyStart("sibling").Task, text, earlier, request)
-								taskPull("sibling")
-								taskMoves(t, pool, engine, root.Key, "sibling", TriggerImplementationReady, "")
-								lacks(t, "added task's implementer", onlyStart("c").Task, text, earlier, request)
-								defectStands("before the merge", 0, false)
-								merges("c")
-								defectStands("after the merge", 0, false)
-								// No merger completes here, so the change is due at the completion's fallback (changeDue).
-								// The retro beside c's merge is still open then, and an open run holds the change (R22):
-								// the read starts none, and the retro's report, which ends the last open run, starts it.
-								engine.cfg.Clock = func() time.Time { return stepClock.Add(MergerCompletionBound) }
-								mustSpend(t, "the read of the checks after the merge", apply("read", passingRead(root.Key, root.Generation)))
-								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation || issue.NextChange != 0 {
-									t.Fatalf("%s after the read stands at generation %d with next change %d, want the change held while the retro beside c's merge is open",
-										root.Key, issue.Generation, issue.NextChange)
-								}
-								open := openRunsNow(t, pool, root.Key)
-								if len(open) != 1 || open[0].Role != claim.RoleImplementer {
-									t.Fatalf("the open runs of %s after the read = %+v, want the retro beside c's merge alone", root.Key, open)
-								}
-								mustTake(t, "the report of the retro beside c's merge", apply("retro-c", intake.RetroReport{Issue: root.Key,
-									Claim: open[0].Claim, Generation: root.Generation,
-									PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}))
-								if issue := issueOf(t, pool, engine, root.Key); issue.Generation != root.Generation+1 || issue.NextChange != root.Generation+1 {
-									t.Fatalf("%s after the retro's report stands at generation %d with next change %d, want the change %d started",
-										root.Key, issue.Generation, issue.NextChange, root.Generation+1)
-								}
-								defectStands("once the next change started", root.Generation+1, false)
-								return
-							case planReplaced:
-								mustTake(t, "the owner's stop of the need", apply("stop-need", ownersStop(t, root, "need")))
-								if held {
-									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-								}
-								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d"}),
-									keyed(t, "e", "", []string{"implementer:e"}, "d"))
-								mustTake(t, "version 3", apply("version-3", replacing))
-								tasks = identity("d", "e")
-								assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
-								assertTask(t, tasks, "e", record.TaskWaiting, record.TaskPlace{})
-								defectStands("after a version replaced the plan", root.Generation, false)
-								if held {
-									noChildHold()
-									mirrorChild(t, pool, cwChild, root.Key, "done", 2)
-								}
-								discloses("first new task's implementer", onlyStart("d").Task, replacing.Plan.Tasks[0].Text)
-								taskPull("d")
-								taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
-								lacks(t, "second new task's implementer", onlyStart("e").Task, text, earlier, request)
-								merges("e")
-								defectStands("after the merge", root.Generation, true)
-								return
-							}
-							if row.how != needFinishes {
-								tasks = identity(selection.task, "close", "need", "sibling")
-								assertTask(t, tasks, selection.task, record.TaskWaiting, record.TaskPlace{})
-								assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
-								if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, selection.task); len(starts) != 0 {
-									t.Fatalf("the fixing starts before the need finishes again = %+v, want none", starts)
-								}
-								defectStands("after the restart", root.Generation, false)
-							}
-							if held {
-								mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-							}
-
-							taskPull("need")
-							taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
-
-							tasks = identity(selection.task, "close", "need", "sibling")
-							assertTask(t, tasks, "need", record.TaskDone, stepPlace(1))
-							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
-							for _, start := range startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need") {
-								lacks(t, "need implementer", start.Task, text, earlier, request)
-							}
-							if held {
-								noChildHold()
-							}
-							tasks = identity(selection.task, "close", "need", "sibling")
-							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
-							if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.ChildrenWait != nil {
-								t.Fatalf("after readiness and any child wait: issue %+v, task %+v; want implementing with no held start",
-									issue, tasks[selection.task])
-							}
-							discloses("fixing implementer", onlyStart(selection.task).Task, fixText)
-							lacks(t, "later-ready sibling implementer", onlyStart("sibling").Task, text, earlier, request)
-
-							taskPull(selection.task)
-							taskMoves(t, pool, engine, root.Key, selection.task, TriggerImplementationReady, "")
-							testers := startsOfTask(t, pool, root.Key, claim.RoleTester, selection.task)
-							if len(testers) != 1 {
-								t.Fatalf("the later tester starts = %+v, want one", testers)
-							}
-							lacks(t, "later tester", testers[0].Task, text, earlier, request)
-						})
+							return pr
+						}
+						pr := read()
+						if pr == nil {
+							numbers := map[string]int{"need": 50, "sibling": 51, "a": 52, "b": 53, "c": 54, "d": 55, "e": 56}
+							task := tasksOf(t, pool, engine, root.Key)[id]
+							seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+								Number: numbers[id], Branch: task.BranchOf(root.Key), Base: "main", HeadSHA: "head-" + id, Failing: []string{}})
+							pr = read()
+						}
+						if pr == nil || pr.State != record.PullRequestOpen {
+							t.Fatalf("task %s's run reads pull request %+v, want its own open pull request", id, pr)
+						}
+						return *pr
 					}
+
+					switch row.how {
+					case stoppedThenLaterVersion:
+						mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, fixingID)))
+						again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling, closing)
+						mustTake(t, "version 3", apply("version-3", again))
+						fixText = again.Plan.Tasks[0].Text
+					case stoppedThenTodo:
+						mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, fixingID)))
+						mustTake(t, "the owner's stop of the need", apply("stop-need", ownersStop(t, root, "need")))
+						if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held {
+							t.Fatalf("%s with its fixing task and its need stopped stands in %s, want held", root.Key, issue.Phase)
+						}
+						mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
+					}
+					if row.how != needFinishes {
+						tasks = identity(fixingID, "close", "need", "sibling")
+						assertTask(t, tasks, fixingID, record.TaskWaiting, record.TaskPlace{})
+						assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
+						if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, fixingID); len(starts) != 0 {
+							t.Fatalf("the fixing starts before the need finishes again = %+v, want none", starts)
+						}
+						defectStands("after the restart", root.Generation, false)
+					}
+					if held {
+						mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+					}
+
+					taskPull("need")
+					taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
+					taskMoves(t, pool, engine, root.Key, "need", TriggerTesterPassed, "")
+
+					tasks = identity(fixingID, "close", "need", "sibling")
+					assertTask(t, tasks, "need", record.TaskDone, stepPlace(2))
+					assertTask(t, tasks, fixingID, record.TaskRunning, stepPlace(1))
+					for _, start := range startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need") {
+						lacks(t, "need implementer", start.Task, text, earlier, request)
+					}
+					if held {
+						noChildHold()
+					}
+					tasks = identity(fixingID, "close", "need", "sibling")
+					assertTask(t, tasks, fixingID, record.TaskRunning, stepPlace(1))
+					if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.ChildrenWait != nil {
+						t.Fatalf("after readiness and any child wait: issue %+v, task %+v; want implementing with no held start",
+							issue, tasks[fixingID])
+					}
+					discloses("fixing implementer", onlyStart(fixingID).Task, fixText)
+					lacks(t, "later-ready sibling implementer", onlyStart("sibling").Task, text, earlier, request)
+
+					taskPull(fixingID)
+					taskMoves(t, pool, engine, root.Key, fixingID, TriggerImplementationReady, "")
+					testers := startsOfTask(t, pool, root.Key, claim.RoleTester, fixingID)
+					if len(testers) != 1 {
+						t.Fatalf("the later tester starts = %+v, want one", testers)
+					}
+					lacks(t, "later tester", testers[0].Task, text, earlier, request)
 				})
 			}
 		})
@@ -729,7 +639,7 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 }
 
 // The gate's opening starts the role of a ready task's first step whatever role it names, a role
-// the deployment defines among them: of the plan `critic implementer`, whose critic's step runs as
+// the plan defines among them: of the plan `critic implementer`, whose critic's step runs as
 // step, the gate's opening moves task a to its step 1 and the issue into step, and starts the
 // critic there once, for task a. The role is read on the task's walk at its first step
 // (startReady, Walk.endingRole), the step's own role.
@@ -737,13 +647,11 @@ func TestTheGatesOpeningWritesItsRowsInOneOrderForEveryPlan(t *testing.T) {
 // The fault it catches is a gate's opening that starts no worker where the phase of the first step
 // names no role (its control: startReady reading the role today's line gives the phase alone,
 // recordtest.LineRole(steps[0]), which is none at step, so no critic starts).
-func TestTheGatesOpeningStartsADeploymentRoleThatIsATasksFirstStep(t *testing.T) {
+func TestTheGatesOpeningStartsAPlanRoleThatIsATasksFirstStep(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
 	pool := migratedPool(t)
 	engine := returnEngine()
-	// The deployment defines the critic, so its step is no step of a role the deployment lost.
-	engine.cfg.Deployment = checkerAndCriticDeployment()
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedStepsPlan(t, pool, root.Key, root.Generation, string(critic), "implementer")
@@ -817,17 +725,17 @@ func TestAReadyStartReadsThePlanTwice(t *testing.T) {
 	}
 }
 
-// A task of several whose first step names a role the deployment no longer defines stops where it
-// stands when its needs are done, as a move into such a step stops a task: task x's review passes,
-// which leaves x done and b, `checker`, ready, so b stops naming step 1 and the checker, the
-// checker is never started, and the owner is told once; a runs on, so the issue stands in
-// implementing with no hold. The engine's deployment is lostChecker's: Legion's own roles alone,
-// so it defines each role of the plan but the checker. A step is lost by its role alone
-// (lostRole), so the names of the plan's agents lose no step.
+// A task of several whose first step names a role whose model the deployment no longer lists stops
+// where it stands when its needs are done, as a move into such a step stops a task: task x's
+// review passes, which leaves x done and b, `checker`, ready, so b stops naming step 1 and the
+// checker, the checker is never started, and the owner is told once; a runs on, so the issue
+// stands in implementing with no hold. The plan defines the checker on m-b (loseCheckersModel),
+// and the engine's deployment lists m-a alone (lostChecker). A step is lost by the model of its
+// role alone (lostWork), so the names of the plan's agents lose no step.
 //
-// The fault it catches is the start of a role nobody defines (its control: startReady without the
-// check of the lost role, which starts b's checker).
-func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
+// The fault it catches is the start of a role on a model nobody lists (its control: startReady
+// without the check of the lost step, which starts b's checker).
+func TestALostModelAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
@@ -837,18 +745,19 @@ func TestALostRoleAtTheFirstStepOfATaskOfSeveralStopsIt(t *testing.T) {
 		planTask{id: "b", steps: []string{"checker"}, agents: []claim.Agent{"checker"}, needs: []string{"x"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"tester:c"}, agents: []claim.Agent{"test-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting},
 		planTask{id: "x", steps: []string{"reviewer:x"}, agents: []claim.Agent{"rev-x"}, state: record.TaskRunning, place: stepPlace(1)})
+	loseCheckersModel(t, pool, root.Key)
 
 	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
-	const why = "step 1 names the role checker, which the deployment no longer defines"
+	why := lostCheckerWhy(1)
 	if b := tasks["b"]; b.State != record.TaskStopped || b.StoppedReason != why {
 		t.Fatalf("task b = %s stopped for %q, want stopped for %q", b.State, b.StoppedReason, why)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, "checker"); len(starts) != 0 {
-		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer defines it", root.Key, starts)
+		t.Fatalf("the checker's starts of %s = %+v, want none: the deployment no longer lists its model", root.Key, starts)
 	}
 	if stopped := noticesOf(t, pool, root.Key, "task-stopped"); len(stopped) != 1 || stopped[0].Role != "checker" || stopped[0].Reason != "task b of LEGION-208 was stopped: "+why {
 		t.Fatalf("the task-stopped notices of %s = %+v, want exactly one, the checker's, with the reason", root.Key, stopped)

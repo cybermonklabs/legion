@@ -23,18 +23,11 @@ import (
 // listener's memory for that beside its other resident memory, or lowers the budget.
 const DefaultBodyBudget = 64 << 20
 
-// bodyRetryAfter is the Retry-After, in seconds, of the 503 a delivery that found no room in the
-// budget is answered (refuseBody): the listener's other 503s ask for the same second, and a
-// delivery holding room gives it back when its handler returns, inside its route's answer bound.
 const bodyRetryAfter = "1"
 
 // ErrNoRoom is a read whose room wait ended before its next buffer fit.
 var ErrNoRoom = errors.New("no room in the webhook body budget")
 
-// bodyFirstRead is the most a body's first read takes into a buffer the budget does not charge.
-// Nothing is charged until that read delivers bytes, and the charged buffer then starts at what it
-// delivered, so a connection that has sent only headers holds no room at all. It is small because
-// every such connection holds one.
 const bodyFirstRead = 512
 
 // BodyBudget is a byte budget that concurrent requests read their bodies against: the listener
@@ -58,13 +51,12 @@ const bodyFirstRead = 512
 // or the server's read timeout; a request that waits longer than its room wait meanwhile is
 // answered 503 rather than kept.
 type BodyBudget struct {
-	mu    sync.Mutex
-	limit int64
-	held  int64
-	most  int64         // the most held at once, which the bound above caps
-	over  *bodyRead     // the one request that may take held past limit, or nil
-	room  chan struct{} // closed and replaced whenever held falls or over is given back
-	// refused counts the deliveries answered 503 for finding no room (refuseBody), by route path.
+	mu      sync.Mutex
+	limit   int64
+	held    int64
+	most    int64
+	over    *bodyRead
+	room    chan struct{}
 	refused *metrics.Counter
 }
 
@@ -82,26 +74,16 @@ func (b *BodyBudget) Stats() (held, peak int64, over bool) {
 	return b.held, b.most, b.over != nil
 }
 
-// bodyRead is one request's read against a budget. It holds nothing until its body's bytes
-// arrive, and release must be called once the request no longer holds its body.
 type bodyRead struct {
 	budget  *BodyBudget
 	charged int64
-	wait    time.Duration // what is left of the most this read waits for room, in all
+	wait    time.Duration
 }
 
-// begin starts a request's read against the budget, which waits at most wait in all for room.
 func (b *BodyBudget) begin(wait time.Duration) *bodyRead {
 	return &bodyRead{budget: b, wait: wait}
 }
 
-// charge waits until n more bytes fit the budget or this read may go past the limit, then holds
-// them. A read whose n does not fit takes the right to go past the limit when the total is within
-// the limit, or when it already holds the right. A free right needs no case of its own: only the
-// holder's own charge takes the total past the limit, and release gives that charge back before it
-// gives the right back, so the total is within the limit whenever no read holds it. A wait ends at
-// ctx's end, which is that error, or once this read has waited its room wait in all, which is
-// ErrNoRoom.
 func (r *bodyRead) charge(ctx context.Context, n int64) error {
 	b := r.budget
 	for {
@@ -126,8 +108,6 @@ func (r *bodyRead) charge(ctx context.Context, n int64) error {
 	}
 }
 
-// waitForRoom waits for room to close, at most what is left of wait, and takes the time it waited
-// from wait. It ends at ctx's end, which is that error, or once wait is spent, which is ErrNoRoom.
 func waitForRoom(ctx context.Context, room <-chan struct{}, wait *time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -150,7 +130,6 @@ func waitForRoom(ctx context.Context, room <-chan struct{}, wait *time.Duration)
 	}
 }
 
-// refund gives back n of the bytes this read holds.
 func (r *bodyRead) refund(n int64) {
 	b := r.budget
 	b.mu.Lock()
@@ -160,7 +139,6 @@ func (r *bodyRead) refund(n int64) {
 	b.signalLocked()
 }
 
-// release gives back everything the read holds, and the right to go past the limit if it has it.
 func (r *bodyRead) release() {
 	b := r.budget
 	b.mu.Lock()
@@ -222,10 +200,6 @@ func (b *BodyBudget) Read(ctx context.Context, body io.Reader, declared, limit i
 	return data, read.release, err
 }
 
-// refuseBody answers a body ReadBody did not take: 413 naming its route's cap (BodyTooLarge) for
-// one over that cap, 503 with Retry-After for one that waited its route's whole room wait for room
-// in the budget, and 400 for any other failure, a body cut short or a read that outlasted its
-// deadline. Only a no-room refusal increments the listener's counter.
 func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err error) {
 	var tooLarge *http.MaxBytesError
 	switch {
@@ -241,10 +215,6 @@ func (b *BodyBudget) refuseBody(w http.ResponseWriter, r *http.Request, err erro
 	}
 }
 
-// readAll reads body, charging the budget for its buffer before each time it grows. A body longer
-// than limit is an *http.MaxBytesError: at once, before a byte is read, when its declared length
-// says so, and otherwise once limit+1 bytes have arrived. With a declared length (declared >= 0)
-// the buffer never grows past it and a shorter body is io.ErrUnexpectedEOF.
 func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit int64) ([]byte, error) {
 	if declared > limit {
 		return nil, &http.MaxBytesError{Limit: limit}
@@ -281,8 +251,6 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 			n, err = body.Read(buf[len(buf):cap(buf)])
 			buf = buf[:len(buf)+n]
 		}
-		// Only an undeclared body can get here past limit: its buffer grows to one byte more than
-		// limit so that the byte that says so can arrive, with or without the end of the body.
 		if int64(len(buf)) > limit {
 			return nil, &http.MaxBytesError{Limit: limit}
 		}
@@ -298,8 +266,6 @@ func (r *bodyRead) readAll(ctx context.Context, body io.Reader, declared, limit 
 	}
 }
 
-// grow charges size bytes and only then allocates a buffer of that size holding buf, and gives
-// back buf's capacity: a request waiting for room holds no buffer the budget has not charged.
 func (r *bodyRead) grow(ctx context.Context, buf []byte, size int64) ([]byte, error) {
 	if err := r.charge(ctx, size); err != nil {
 		return nil, err

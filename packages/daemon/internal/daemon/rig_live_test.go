@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -135,6 +136,15 @@ type rigOptions struct {
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
 	headListener bool
+	// project, where set, is the daemon's project key in place of the random one testConfig
+	// chooses: a proof whose secrets broker the script configures before the driver starts names
+	// the project that broker's exchange entries name.
+	project string
+	// dispatchBinary, where set, is the archived Dispatch the scratch server runs in place of this
+	// checkout's (scratchDispatchOptions.binary), and dispatchEnv settings the server runs with
+	// after the rig's own (scratchDispatchOptions.env), such as a secrets broker of the proof's own.
+	dispatchBinary string
+	dispatchEnv    []string
 }
 
 // rig is one run of the rig.
@@ -230,6 +240,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 
 	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
+	if opts.project != "" {
+		settings := cfg.Projects[cfg.Project]
+		delete(cfg.Projects, cfg.Project)
+		cfg.Project, cfg.Projects[opts.project] = opts.project, settings
+	}
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
@@ -269,7 +284,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if r.st, err = store.Open(ctx, r.cfg.PostgresDSN); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -282,13 +297,13 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		// from the working directory.
 		// Scratch Dispatch publishes its outbox as Dispatch's own NATS user (dispatchURL) in every
 		// proof: a comment's mention kept for a role's first holder waits behind the issue's
-		// earlier events until the outbox has published them (mentionCopyHolder in
-		// internal/dispatch/api), so an outbox that cannot publish would hold it for good.
+		// earlier events until the outbox has published them (relayIntentLane in
+		// internal/dispatch/outbox), so an outbox that cannot publish would hold it for good.
 		var env []string
 		if opts.dispatchTokenFile != "" {
 			env = []string{"ENVOY_URL=" + r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE=" + opts.dispatchTokenFile}
 		}
-		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
+		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, binary: opts.dispatchBinary, env: append(env, opts.dispatchEnv...)})
 	}
 
 	work := t.TempDir()
@@ -469,10 +484,11 @@ func (r *rig) listenerHealth() map[string]any {
 // phase's start left pending on its claim: the state admission's repair of a slotted worker
 // passes over (provider_error_retry_live_test.go's seed says why).
 type rigSeed struct {
-	issue string
-	phase phase.Phase
-	role  claim.Role
-	task  string
+	issue              string
+	phase              phase.Phase
+	role               claim.Role
+	task               string
+	repository, branch string
 }
 
 // seed records issues as the daemon holds them at its boot, before it boots: each a root handed to
@@ -490,8 +506,12 @@ func (r *rig) seed(seeds ...rigSeed) {
 	}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, s := range seeds {
+			repository, branch := s.repository, s.branch
+			if repository == "" {
+				repository, branch = liveRepo, "main"
+			}
 			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
-				Key: s.issue, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: s.issue,
+				Key: s.issue, Repo: repository, DefaultBranch: branch, GitHubRepo: repository, Tree: s.issue,
 				Project: r.cfg.Project, Title: "the rig's issue " + s.issue, Phase: s.phase, Generation: 1, Status: "in_progress",
 				DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true,
 			}, s.phase); err != nil {
@@ -596,8 +616,8 @@ func (r *rig) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	build := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached)
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository, held func() bool) (runtime.Runtime, error) {
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 		if err != nil {
 			return nil, err
 		}
@@ -737,8 +757,8 @@ func (r *rig) noticesFor(session, kind string) []rigNotice {
 	return notices
 }
 
-// heldClaim is token as the operator's claim listing shows it now, and false while the daemon holds
-// no claim of it: the controller's claim is the daemon's own, made at its keeper's first launch.
+// heldClaim finds token in the operator's inventory, which omits retired claims from closed trees.
+// Use r.d.claim to read one of those claims by token.
 func (r *rig) heldClaim(token claim.Token) (api.OperatorClaim, bool) {
 	for _, held := range r.d.claims() {
 		if held.Token == token {

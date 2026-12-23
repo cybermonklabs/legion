@@ -6,19 +6,11 @@ import (
 	"time"
 )
 
-// answerCache remembers the broker's affirmative answers for AffirmativeCacheTTL, so a caller
-// sending many requests costs one introspection rather than one a request.
-//
-// It is keyed on the SHA-256 of the presented token and never holds the token itself: this map
-// outlives any one request, and a credential kept in memory for its own lookup key is a
-// credential a heap dump carries. It holds no refusal, nothing past the token's own expiry and no
-// not-held answer past its deadline (remember), and it is bounded at AffirmativeCacheSize.
 type answerCache struct {
 	mu      sync.Mutex
 	entries map[[sha256.Size]byte]cachedAnswer
 }
 
-// cachedAnswer is one remembered answer and the instant it stops being good.
 type cachedAnswer struct {
 	answer Introspection
 	until  time.Time
@@ -28,33 +20,31 @@ func newAnswerCache() *answerCache {
 	return &answerCache{entries: map[[sha256.Size]byte]cachedAnswer{}}
 }
 
-// lookup is the answer remembered for key, if one is and it is still good at now.
-func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (Introspection, bool) {
+func (c *answerCache) lookup(key [sha256.Size]byte, now time.Time) (cachedAnswer, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	entry, ok := c.entries[key]
 	if !ok {
-		return Introspection{}, false
+		return cachedAnswer{}, false
 	}
 	if !entry.until.After(now) {
 		delete(c.entries, key)
-		return Introspection{}, false
+		return cachedAnswer{}, false
 	}
-	return entry.answer, true
+	return entry, true
 }
 
-// remember keeps answer for key until AffirmativeCacheTTL from now, or until the token's own
-// expiry where that comes first: a token the broker says dies in two seconds is a token Dispatch
-// refuses in two seconds, never one its cache keeps alive for five. A not-held answer is kept no
-// later than its deadline (not_held_until) either, since past it the answer that its person is not
-// held no longer serves; a held one is kept as every live answer is. An answer that is already
-// past its expiry or its deadline is not remembered at all.
-//
-// A full cache drops what has expired and, if that frees nothing, keeps what it has rather than
-// evicting a live entry: the arrival that does not fit pays one introspection, where picking a
-// victim at every insert would let a flood of distinct tokens evict the answers of the callers
-// actually being served.
-func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) {
+func (c *answerCache) keptUntil(key [sha256.Size]byte, now time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok || !entry.until.After(now) {
+		return time.Time{}
+	}
+	return entry.until
+}
+
+func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) time.Time {
 	until := now.Add(AffirmativeCacheTTL)
 	if expiry := expiryOf(answer); !expiry.IsZero() && expiry.Before(until) {
 		until = expiry
@@ -63,7 +53,7 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 		until = deadline
 	}
 	if !until.After(now) {
-		return
+		return time.Time{}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -74,8 +64,9 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 			}
 		}
 		if len(c.entries) >= AffirmativeCacheSize {
-			return
+			return time.Time{}
 		}
 	}
 	c.entries[key] = cachedAnswer{answer: answer, until: until}
+	return until
 }

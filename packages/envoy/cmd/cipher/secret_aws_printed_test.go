@@ -105,8 +105,9 @@ func runOnTheSDKsSignIn(t *testing.T, args ...string) (stdout, stderr string, co
 // AWS_WEB_IDENTITY_TOKEN_FILE and the system's reason, never the path, which the AWS SDK's own
 // error quotes ("unable to read file at <path>: open <path>: ..."). A file that holds a token is
 // still read and its token sent to STS (the control: the stand-in is the endpoint the form reached).
+//
+//nolint:paralleltest // it sets environment variables of the whole process (main.useAWSWebIdentity, its t.Setenv of HOME and the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.useAWSWebIdentity, its t.Setenv of HOME and the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	const secret = "hunter2pw-webidentity-6d1f08"
 	for _, row := range []struct {
 		name  string
@@ -159,9 +160,6 @@ func TestAWSWebIdentityTokenFileIsNamedByItsVariableNeverItsPath(t *testing.T) {
 			t.Fatalf("STS was sent %q, want the file's token", got)
 		}
 	})
-	// A token file a long form read at its start and that is gone when the SDK reads it again, as
-	// it does at each refresh of the credentials: that read is the SDK's, through the retriever
-	// the AWS writer's default Clients gives it, and it too names the variable alone.
 	t.Run("a later read of the file, by the SDK", func(t *testing.T) {
 		file := filepath.Join(t.TempDir(), secret, "token")
 		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -227,7 +225,6 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 			if code != 1 {
 				t.Fatalf("exit %d, stderr %q; want 1", code, stderr)
 			}
-			// The refusal lists the profiles the files hold, as the GCP refusals list theirs.
 			wantNamedNotPrinted(t, "stderr", stderr, []string{"load your AWS sign-in: " + variable + " names a profile the shared config and credentials files do not hold (not printed); they hold: work"}, []string{secret}...)
 		})
 		t.Run("control: "+variable+" naming a profile the files hold", func(t *testing.T) {
@@ -247,8 +244,9 @@ func TestAnAWSProfileTheConfigDoesNotHoldIsNotPrinted(t *testing.T) {
 // person or a server could put one, and the form names the setting, the file call's reason, the
 // request's class or AWS's error code. The STS row is the control: AWS's code, which the server
 // wrote beside the echoed secret, still prints, so the check sees what AWS answered.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.SignInOnly; each row's t.Setenv of the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.SignInOnly; each row's t.Setenv of the AWS_ variables); it signals the test process or changes its signal handling (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runOnTheSDKsSignIn, main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	secret := "hunter2pw-" + "awssignin-" + "5c2e"
 	user := "tokuser" + "7d2a"
 	closing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -263,12 +261,9 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		_, _ = w.Write([]byte(`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>echo: ` + secret + `</Message></Error><RequestId>r1</RequestId></ErrorResponse>`))
 	}))
 	t.Cleanup(refusing.Close)
-	// refusingAs is an STS that refuses with code, which whoever answers there chooses.
 	refusingAs := func(t *testing.T, code string) string {
 		return refusingWith(t, code, "no")
 	}
-	// roleProfile signs in with the profile AWS_PROFILE=role, whose role_arn the SDK assumes with
-	// STS's AssumeRole under the static keys of its source_profile.
 	roleProfile := func(t *testing.T) {
 		dir := t.TempDir()
 		config, credentials := filepath.Join(dir, "config"), filepath.Join(dir, "credentials")
@@ -284,9 +279,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		t.Setenv("AWS_SHARED_CREDENTIALS_FILE", credentials)
 		t.Setenv("AWS_PROFILE", "role")
 	}
-	// expiredSSOSession is an sso_session profile, AWS_PROFILE=sso, whose cached token has expired
-	// and whose refresh IAM Identity Center refuses with InvalidGrantException at
-	// AWS_ENDPOINT_URL_SSO_OIDC, writing a made-up secret in its description.
 	expiredSSOSession := func(t *testing.T) {
 		oidc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -308,8 +300,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(cached), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		// The cached token's fields, the credential-looking names built from parts, so no line of
-		// this file reads as a token beside its value.
 		token, err := json.Marshal(map[string]string{
 			"access" + "Token": "expired-access", "expiresAt": "2020-01-01T00:00:00Z",
 			"refresh" + "Token": "made-up-refresh-1", "clientId": "made-up-client-1", "client" + "Secret": "made-up-registration-1",
@@ -334,9 +324,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 		}
 		return dir
 	}
-	// unparseable is an address with a user and a password that url.Parse refuses (its path holds
-	// the escape %zz), built with url.UserPassword so no line of this file spells a credentialed
-	// URL.
 	unparseable := func(host string) string {
 		return (&url.URL{Scheme: "http", User: url.UserPassword(user, secret), Host: host}).String() + "/%zz"
 	}
@@ -356,11 +343,6 @@ func TestTheAWSSDKsSignInFailurePrintsNoSetting(t *testing.T) {
 			t.Setenv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", filepath.Join(t.TempDir(), secret))
 		}, "read the file AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE names: open: no such file or directory"},
 		{"AWS_CONTAINER_CREDENTIALS_FULL_URI with a token in its query", func(t *testing.T) {
-			// The address drops each connection, as closing does, and counts the requests it
-			// took: the SDK's container-credentials endpoint client still makes every attempt of
-			// its own retryer, retry.DefaultMaxAttempts, with only the pause between them taken
-			// away (awstest.UseSDKLoading). The count is read once the address is closed, which
-			// ends every request it took.
 			var requests atomic.Int64
 			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				requests.Add(1)
@@ -495,8 +477,9 @@ func useSSOProfile(t *testing.T, legacy bool, token map[string]string, ssoURL st
 // STS's message, which whoever answers there writes, read as STS's refusal, neither as an expired
 // session nor as a sign-in with no role. Each server writes a made-up secret in its message. The
 // expired rows are the controls: the check sees an expired session where there is one.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (awstest.SignInOnly, main.useSSOProfile, and stsRefusing's t.Setenv of AWS_ENDPOINT_URL_STS); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysIt(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (awstest.SignInOnly, main.useSSOProfile, and stsRefusing's t.Setenv of AWS_ENDPOINT_URL_STS); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify); it sets a package variable the package's other tests read (main.runSecretOn, (*testStores).env, main.runChild, runningChildren).
 	planted := "hunter2pw-" + "ssoecho-" + "2b7e"
 	const expired = "the IAM Identity Center (SSO) session has expired or is invalid"
 	cachedToken := func(expiresAt string) map[string]string {
@@ -554,7 +537,6 @@ func TestAnIAMIdentityCenterFailureIsSaidOnlyWhereTheSDKOrIAMIdentityCenterSaysI
 			wantNamedNotPrinted(t, "stderr", stderr, []string{row.want}, planted)
 		})
 	}
-	// A store call's credential refresh that IAM Identity Center refused, as the SDK chains it.
 	refresh := func(code string) error {
 		sso := &smithy.OperationError{ServiceID: sso.ServiceID, OperationName: "GetRoleCredentials", Err: &smithy.GenericAPIError{Code: code, Message: "echo: " + planted}}
 		return &smithy.OperationError{ServiceID: secretsmanager.ServiceID, OperationName: "ListSecrets", Err: fmt.Errorf("failed to refresh cached credentials, %w", sso)}

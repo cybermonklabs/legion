@@ -14,11 +14,13 @@ import (
 
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -128,7 +130,8 @@ func (b prepushBound) deadline() int {
 	return b.bound - b.kill - 1
 }
 
-// kitOnce shares a kit across tests. Its fixture uses the outer test binary's deadline if set.
+// kitOnce shares a kit across tests. Its fixture uses the outer test binary's deadline if set, with
+// testwait.DefaultSpan as the span of each wait under it.
 type kitOnce struct {
 	once sync.Once
 	kit  *prepushKit
@@ -146,7 +149,7 @@ func (k *kitOnce) get(t *testing.T, sub string, how func(t *testing.T, dir strin
 		dir := filepath.Join(leakguard.PrepushHarnessDir, sub)
 		b := how(t, dir)
 		if end, ok := t.Deadline(); ok {
-			b.deadline = end.Format(time.RFC3339Nano)
+			b.deadline, b.span = end.Format(time.RFC3339Nano), testwait.DefaultSpan.String()
 		}
 		k.kit = buildKit(t, dir, b)
 	})
@@ -265,11 +268,12 @@ func gitStandIn(real string) string {
 		"exec " + shellprefix.Literal(real) + " \"$@\"\n"
 }
 
-// kitBuild configures the test deadline, the hook's optional prefix, the trusted list and the
-// script bound. Empty list and bound select the kit's own list and the production bound.
+// kitBuild configures the test deadline and the span of each wait under it, the hook's optional
+// prefix, the trusted list and the script bound. An empty deadline and span give the fixture none.
+// Empty list and bound select the kit's own list and the production bound.
 type kitBuild struct {
-	deadline, prefix, list string
-	bound                  prepushBound
+	deadline, span, prefix, list string
+	bound                        prepushBound
 }
 
 // buildKit sets up a kit's trusted list, hook and wrappers, and points it at the shared Legion
@@ -298,7 +302,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	config, err := json.Marshal(leakguardtest.PrepushFixture{TrustedList: list, Deadline: b.deadline})
+	config, err := json.Marshal(leakguardtest.PrepushFixture{TrustedList: list, Deadline: b.deadline, Span: b.span})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,8 +364,8 @@ func prepushFixture(t *testing.T) string {
 		command := exec.CommandContext(t.Context(), "go", "build", "-tags", "legion_prepush_fixture",
 			"-ldflags", leakguardtest.NoNetworkLinked, "-o", prepushExecutable.path, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = testcheckout.Dir(t)
-		if out, err := command.CombinedOutput(); err != nil {
-			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w\n%s", err, out)
+		if _, err := testgo.Output(command); err != nil {
+			prepushExecutable.err = fmt.Errorf("build the Legion fixture executable: %w", err)
 		}
 	})
 	if prepushExecutable.err != nil {

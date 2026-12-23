@@ -14,10 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -27,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -1026,16 +1030,18 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 // preparation runs once it is done, at most ceil(n / repositoryReads) × 4 × reads().attempt
 // later for n repositories.
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
-	after := w.recheckAfter
-	if after == nil {
-		after = time.After
+	ctx = githubrate.WithCaller(ctx, callerRepositoryRefresh)
+	clock := w.refresherClock()
+	clockNow := clock.Now
+	if w.refreshClock == nil && w.defaultBranches != nil {
+		clockNow = w.defaultBranches.now
 	}
 	w.prepareAtStart(ctx)
 	retry := w.reads().retry
 	var reread, recovery, heard, live, follow, listedWrites, issueReconcile retrying
 	liveFailed := false
 	for {
-		now := time.Now()
+		now := clockNow()
 		bad := w.badAnswers()
 		reread.stand(len(bad) != 0, now, retry)
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
@@ -1058,8 +1064,14 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 			}
 		}
 		var timer <-chan time.Time
-		if !next.IsZero() {
-			timer = after(max(0, next.Sub(now)))
+		var armed legionclock.Timer
+		switch {
+		case next.IsZero():
+		case w.recheckAfter != nil:
+			timer = w.recheckAfter(max(0, next.Sub(now)))
+		default:
+			armed = clock.NewTimer(max(0, next.Sub(now)))
+			timer = armed.C()
 		}
 		select {
 		case <-ctx.Done():
@@ -1079,7 +1091,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		case <-w.issueReconcileWake:
 			w.reconcileOwed(ctx)
 		case <-timer:
-			now := time.Now()
+			now := clockNow()
 			if isDue(reread.due, now) {
 				w.log.Info("workflow: reading GitHub again for the repositories whose last answer was bad",
 					"waiting", bad, "waited", reread.wait.String())
@@ -1122,7 +1134,17 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 				issueReconcile.ran(retry)
 			}
 		}
+		if armed != nil {
+			armed.Stop()
+		}
 	}
+}
+
+func (w *workflowRuntime) refresherClock() legionclock.Clock {
+	if w.refreshClock == nil {
+		return legionclock.Real()
+	}
+	return w.refreshClock
 }
 
 // republishHeard is the refresher's fourth job: it publishes the whole heard set again after
@@ -1226,7 +1248,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 
 // refreshLive is the refresher's sixth job, the live records read again: the cache set and the
 // repositories the live records name (refreshCacheRepositories), read in one transaction under the
-// lock every fact applies under (intake.SerializeFacts), so a record committed meanwhile is either
+// project barrier held exclusive (store.TransactScoped), so a record committed meanwhile is either
 // in the read or names its repository after it (hearRecorded), and then Dispatch's webhook App
 // checked on each repository the read added that no preparation checked (uncheckedLive), each
 // check bounded by reads().attempt and repositoryReads of them at once. Each write that can
@@ -1235,7 +1257,7 @@ func (w *workflowRuntime) rereadHeldBranches(ctx context.Context, now time.Time)
 func (w *workflowRuntime) refreshLive(ctx context.Context) error {
 	before := w.repositories.liveNames()
 	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	err := serializedTx(read, w.pool, "serialize the read of the live records with admission", func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(read, w.pool, "read the live records", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		return w.refreshCacheRepositories(ctx, tx)
 	})
 	cancel()
@@ -1281,7 +1303,7 @@ func (w *workflowRuntime) recoveryHoldLeft() (time.Duration, bool) {
 	if !waits {
 		return 0, false
 	}
-	return max(0, w.reads().holdBound-time.Since(w.recoveryHeldSince)), true
+	return max(0, w.reads().holdBound-w.refresherClock().Now().Sub(w.recoveryHeldSince)), true
 }
 
 // recoveringReasons is every repository still to recover, as the refresher logs what it waits on.
@@ -1361,7 +1383,7 @@ func (w *workflowRuntime) recoverRepositories(ctx context.Context) {
 	w.recoveringMu.Lock()
 	// A run that begins with the hold's bound passed is the run the bound was due for: the next
 	// one waits the backoff, whatever this one meets (recoveryHoldLeft).
-	if !w.recoveryHeldSince.IsZero() && time.Since(w.recoveryHeldSince) >= w.reads().holdBound {
+	if !w.recoveryHeldSince.IsZero() && w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound {
 		w.recoveryBoundChecked = true
 	}
 	repos := make(map[string]bool, len(w.recovering)+len(w.unread))
@@ -1598,9 +1620,9 @@ func (w *workflowRuntime) heldPastBound() bool {
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
 	if w.recoveryHeldSince.IsZero() {
-		w.recoveryHeldSince = time.Now()
+		w.recoveryHeldSince = w.refresherClock().Now()
 	}
-	return time.Since(w.recoveryHeldSince) >= w.reads().holdBound
+	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
 }
 
 // settleRecovery is, of names, the repositories a pass whose listing has applied recovered, with
@@ -2165,9 +2187,9 @@ func (w *workflowRuntime) heardAtBoot(ctx context.Context) ([]ghrepo.Repository,
 // record (workflow.Config.HearRepository), and the consumer's filters change once that
 // transaction has committed and never before (pg.OnCommit), so an admission rolled back
 // subscribes to nothing. That is what keeps the stream call out of the transaction and out of the
-// fact serializer as well (INFRA-3169): a commit hook runs after the commit returned the
-// connection to the pool and released the advisory lock the serializer holds for the
-// transaction's life (intake.ApplyFact, intake.SerializeFacts), so the call waits on JetStream
+// project barrier as well (INFRA-3169): a commit hook runs after the commit returned the
+// connection to the pool and released the project barrier the transaction held for its life
+// (intake.ApplyFact, store.TransactScoped), so the call waits on JetStream
 // holding neither. A write outside any commit scope — a test applying a record of its own —
 // changes nothing here; the boot's own set covers it (heardAtBoot).
 //
@@ -2521,10 +2543,9 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 }
 
 // issueRepository is the repository issue key works and its default branch, the narrow half of
-// issueLaunchRepository with no launch's preparation and no correction: what a working copy's
-// adoption mints its commit identity for (adoptIdentity) and what a tmux pane's credential
-// refresh reads (claimRepository). Each wants the repository and its branch alone, and neither
-// is a launch, so neither prepares a repository or reads a pull request.
+// issueLaunchRepository with no launch's preparation and no correction: what a tmux pane's
+// credential refresh reads (claimRepository). It wants the repository and its branch alone, and is
+// no launch, so it prepares no repository and reads no pull request.
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -2604,9 +2625,9 @@ func (w *workflowRuntime) recordWithLeftPullRequests(ctx context.Context, key st
 // Apps' installations under the name the rename rule serves it under, its name and default branch,
 // and Dispatch's webhook App. The answer is kept by issue key (keptRepository) for as long as the
 // issue holds its workspace, so every claim of the issue works one repository: its later
-// launches, its working copy's adoption and a tmux pane's credential refresh, which runs at every
-// refresh tick. The repository joins the cache set and the heard set (workLaunched) at every
-// answer, the kept one's too: a read of the live records replaces the cache set (refreshLive), and
+// launches and a tmux pane's credential refresh, which runs at every refresh tick. The repository
+// joins the cache set and the heard set (workLaunched) at every answer, the kept one's too: a read
+// of the live records replaces the cache set (refreshLive), and
 // no record of the issue names the repository there, so without it a later launch of the issue
 // would leave its repository's cache to be stamped and retired while the issue's pod works in it.
 //
@@ -2754,6 +2775,7 @@ func (w *workflowRuntime) prepareObserved(ctx context.Context, issue intake.Disp
 // caller asked for that the event would pass over (catchUpOwnWrites), so the event comes after
 // them as it did in Dispatch.
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
+	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
 	var recorded *record.Issue
 	var pending *intake.OwnWritePending
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -2810,6 +2832,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		}
 		event := issue
 		issue = intake.ObservedIssue(now)
+		if issue.CreatedAt.IsZero() {
+			issue.CreatedAt = event.CreatedAt
+		}
 		issue.Seq, issue.Delivered = max(delivered, issue.Seq), &event
 		// The view may show the root back in triage with the label, a person's move after the
 		// event: it is then the labelled triage root an event of that move would be, so it carries
@@ -3398,10 +3423,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 	}
 	writing, cancelWrite := context.WithTimeout(ctx, w.callBounds().attempt)
 	defer cancelWrite()
-	if err := store.Transact(pg.InClass(writing, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the follow of Dispatch's resolution with every fact: %w", err)
-		}
+	if err := store.TransactScoped(writing, w.pool, "follow Dispatch's resolution", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		current, err := w.records.Issues(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the records for the follow of Dispatch's resolution: %w", err)

@@ -18,12 +18,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	recordpkg "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -701,7 +704,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	sh.closed()
 
-	second := fake.NewRuntime()
+	second := &takenObservations{Runtime: fake.NewRuntime()}
 	var again built
 	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
 
@@ -724,11 +727,38 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive})
-	time.Sleep(100 * time.Millisecond)
+	alive := runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive}
+	second.Emit(alive, alive)
+	testwait.Eventually(t, "the restarted daemon to take both live observations", func() bool { return second.taken.Load() == 2 })
+	testwait.Receive(t, "the claim's machine to handle the reconnect and the first live observation", again.conns.(*stream.Listener).Drain(token))
 	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
+}
+
+type takenObservations struct {
+	*fake.Runtime
+	taken atomic.Int64
+}
+
+func (r *takenObservations) Observe(ctx context.Context) (<-chan runtime.Observation, error) {
+	observed, err := r.Runtime.Observe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	taken := make(chan runtime.Observation)
+	go func() {
+		defer close(taken)
+		for observation := range observed {
+			select {
+			case taken <- observation:
+				r.taken.Add(1)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return taken, nil
 }
 
 // A launch the previous daemon began and never finished has no process to re-adopt; boot launches
@@ -776,7 +806,7 @@ func TestRunLaunchesAgainALaunchThePreviousDaemonDidNotFinish(t *testing.T) {
 func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1322,7 +1352,7 @@ func readyClaimReporting(t *testing.T, d *daemon, rt *fake.Runtime, token claim.
 // in the state's projection.
 func admitIssue(t *testing.T, cfg config.Config, issue string, role claim.Role, token claim.Token) {
 	t.Helper()
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open state store: %v", err)
 	}
@@ -1383,8 +1413,10 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 				ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: 4}},
 		{stream.ToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4},
 			supervise.StreamToolStep{Claim: token, Tool: "bash", CallID: "toolu_turn1_0", End: true, ConnSequence: 4}},
-		{stream.PromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3},
-			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", AgentInvoked: true, Generation: 3}},
+		// The send id names the send a result or a refusal answers, which the worker lane records
+		// it under, and the launch names the process whose connection read the result.
+		{stream.PromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3},
+			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", SendID: "d1.s1", AgentInvoked: true, Generation: 3}},
 		{stream.PromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun},
 			supervise.StreamPromptResult{Claim: token, DeliveryID: "d1", Error: "no model", Outcome: runtime.OutcomeNoTurnRun}},
 		// Every member of the error object the machine decides on, Oh My Pi's class of the
@@ -1405,10 +1437,12 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			Outcome: runtime.OutcomeAgentBusy},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d1", Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
 				Outcome: runtime.OutcomeAgentBusy}},
-		{stream.LateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-			Replayed: true, ConnSequence: 3},
-			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
-				Replayed: true, ConnSequence: 3}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+			Unanswered: true, ConnSequence: 3},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", SendID: "d2.s1", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
+				Unanswered: true, ConnSequence: 3}},
+		{stream.LateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4},
+			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d3", SendID: "d3.s1", Error: "refused", Replayed: true, ConnSequence: 4}},
 		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
@@ -1451,7 +1485,7 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1575,32 +1609,23 @@ func TestAnArchitectsAddressingJoinsTheListedModelsInTheirOrder(t *testing.T) {
 	}
 }
 
-// Every architect is told, in its addressing, each role the deployment defines with the type of
-// its step and, where the settings give one, the model its agent starts with. An architect under
-// another deployment is told that deployment's roles and none of these, one under a deployment
-// that defines no role is told none of them, and no other launch is told the deployment's roles.
-// A root architect's addressing still ends with its design gate's line, then the project's
-// production check (ProductionCheckFragment), which every architect is told last. The test holds
-// the values the settings give, not the words that carry them.
-func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
+// Every architect, a tree's root and a child's, is told in its addressing each of Legion's roles a
+// step of its plan may name, `<name> (<type>)` in the order of the line (BuiltinRolesInOrder),
+// before the models a role of its plan can name (ModelsFragment). No other launch is told them.
+// TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository covers repository roles.
+func TestTheOwnersPromptListsLegionsBuiltinRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployed := []config.Role{
-		{Name: "checker", Type: "testing", PromptFile: "/etc/legion/checker.md", Model: "checker-model"},
-		{Name: "audit", Type: "security", PromptFile: "/etc/legion/audit.md"},
-	}
-	other := []config.Role{{Name: "critic", Type: "review", PromptFile: "/etc/legion/critic.md", Model: "critic-model"}}
-	gate := DesignGateFragment(config.DesignGateRootIssues.Steps())
-	addressing := func(roles []config.Role, issue string, role claim.Role) string {
+	addressing := func(issue string, role claim.Role) string {
 		t.Helper()
 		token, err := claim.NewToken("s1", issue, role)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, roles: roles,
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			designSteps: config.DesignGateRootIssues.Steps()}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role})
 		if err != nil {
@@ -1608,41 +1633,28 @@ func TestTheOwnersPromptListsTheDeploymentsRoles(t *testing.T) {
 		}
 		return spec.Prompt.Addressing
 	}
-	pair := func(role config.Role) string { return string(role.Name) + " (" + string(role.Type) + ")" }
-	every := slices.Concat(deployed, other)
-
-	for _, tc := range []struct {
-		name  string
-		roles []config.Role
-		issue string
-	}{
-		{"the root architect", deployed, "S1-1"},
-		{"a sub-architect", deployed, "S1-2"},
-		{"a sub-architect under another deployment", other, "S1-2"},
-		{"a sub-architect under a deployment that defines no role", nil, "S1-2"},
-	} {
-		got := addressing(tc.roles, tc.issue, claim.RoleArchitect)
-		for _, role := range every {
-			defined := slices.ContainsFunc(tc.roles, func(r config.Role) bool { return r.Name == role.Name })
-			if named := strings.Contains(got, pair(role)); named != defined {
-				t.Errorf("%s's addressing = %q: names %q %v, want %v", tc.name, got, pair(role), named, defined)
+	entries := []string{}
+	for _, role := range stepplan.BuiltinRolesInOrder() {
+		entries = append(entries, role.Name+" ("+string(role.Type)+")")
+	}
+	for _, owner := range []struct{ name, issue string }{{"the root architect", "S1-1"}, {"a sub-architect", "S1-2"}} {
+		got := addressing(owner.issue, claim.RoleArchitect)
+		at := 0
+		for _, entry := range entries {
+			found := strings.Index(got[at:], entry)
+			if found < 0 {
+				t.Fatalf("%s's addressing = %q, want %q after the roles before it", owner.name, got, entry)
 			}
-			if role.Model == "" {
-				continue
-			}
-			if named := strings.Contains(got, role.Model); named != defined {
-				t.Errorf("%s's addressing = %q: names the model %q %v, want %v", tc.name, got, role.Model, named, defined)
-			}
+			at += found + len(entry)
+		}
+		if models := strings.Index(got, ModelsFragment(nil)); models < at {
+			t.Errorf("%s's addressing = %q, want the models a role of its plan can name after its roles", owner.name, got)
 		}
 	}
-	root := addressing(deployed, "S1-1", claim.RoleArchitect)
-	if check := " " + gate + " " + ProductionCheckFragment(""); !strings.HasSuffix(root, check) {
-		t.Errorf("the root architect's addressing = %q, want it to end with %q", root, check)
-	}
-	tester := addressing(deployed, "S1-2", claim.RoleTester)
-	for _, role := range deployed {
-		if strings.Contains(tester, pair(role)) {
-			t.Errorf("a tester's addressing = %q, want no role of the deployment named, %q among them", tester, pair(role))
+	tester := addressing("S1-2", claim.RoleTester)
+	for _, entry := range entries {
+		if strings.Contains(tester, entry) {
+			t.Errorf("a tester's addressing = %q, want no role a step may name, found %q", tester, entry)
 		}
 	}
 }

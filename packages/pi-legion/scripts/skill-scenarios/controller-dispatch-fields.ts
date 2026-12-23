@@ -13,15 +13,13 @@ function exclusions(...groups: (readonly [fields: string, reason: string])[]) {
 }
 
 const ACTOR_MEMBERS =
-  "act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
+  "act.agent act.run act.scopes.[] act.session act.token_id act.token_name id kind origin.cwd origin.host origin.machine origin.pane origin.session_title origin.tmux owner project service";
 const under = (prefix: string, members: string) =>
   members
     .split(" ")
     .map((field) => `${prefix}.${field}`)
     .join(" ");
 
-// OpenAPI string fields that the scorer and T40 leave out. Match whole field paths; a known
-// object name does not exempt new members of that object.
 const BODY = exclusions(
   [
     "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
@@ -33,7 +31,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[]",
     "references to other records",
   ],
   [
@@ -49,7 +47,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] member_kind phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -58,7 +56,7 @@ const BODY = exclusions(
     "enum choices for workflow steps, results or plan source",
   ],
   [
-    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at newest_reply read_through snoozed_until started_at",
+    "cleared_before deployed_at dismiss_through ended_at expected_answer_at expected_edited_at expires_at newest_reply read_through snoozed_until started_at",
     "timestamps and cursors",
   ],
   [
@@ -127,6 +125,10 @@ const SCOPED_BODY = [
         "the attesting run's step record id and its handoff id, references to other records",
       ],
       ["source_head read_head", "commit ids, references to code"],
+      [
+        "task_block_id attester_block_id",
+        "the block identities of the attested and the attesting task in the plan, references to plan blocks",
+      ],
       ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
     ),
   },
@@ -135,10 +137,13 @@ const SCOPED_BODY = [
       ["PUT", "/api/v1/issues/{key}/plans/{id}"],
       ["PUT", "/api/v2/issues/{key}/plans/{id}"],
     ]),
-    fields: exclusions([
-      "tasks.[].attesters.[].task",
-      "the id of a plan task that attests another, a task identifier",
-    ]),
+    fields: exclusions(
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ],
+      ["tasks.[].block_id", "the task's block identity in the plan, a reference to a plan block"]
+    ),
   },
   {
     match: routes([
@@ -279,6 +284,16 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["PUT", "/api/v1/settings/new-issue"],
+      ["PUT", "/api/v2/settings/new-issue"],
+    ]),
+    fields: exclusions([
+      "label",
+      "the label the search bar's new issues carry, a deployment configuration selector",
+    ]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -336,12 +351,20 @@ const SCOPED_BODY = [
     ),
   },
   {
-    // The project daemon's outage write: its `last_error` is the start error the outage issue's
-    // comment quotes, a text field of the route (dispatch-routes.ts).
     match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
     fields: exclusions(
       ["action", "state or routing tags (join or end)"],
       ["subject", "references to other records (the obligation's subject)"]
+    ),
+  },
+  {
+    match: routes([["POST", "/api/v2/going-runs"]]),
+    fields: exclusions(
+      [
+        "continues context.block context.issue context.path context.project",
+        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+      ],
+      ["level line mode", "state or routing tags"]
     ),
   },
 ];

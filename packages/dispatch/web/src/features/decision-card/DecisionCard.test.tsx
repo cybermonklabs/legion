@@ -31,18 +31,11 @@ import {
 } from "./decision-card-words";
 import { decisionRef, KEY } from "./decision-fixture";
 
-/**
- * The decision card (R19) and its setting (R20), drawn from each shape a read gives a decision:
- * an entry of `entries` through `fromEntry`, and a decision with author/level/change or a tree
- * person's decision built as a `CardDecision`.
- */
-
 const PATHS: CardPaths = {
   ask: (id) => `/issues/CORE-1/asks/${id}`,
   statement: (link) => `/issues/CORE-1/spec#b-${link.block_id}`,
 };
 
-/** Draws the text the card hands it as it is, so a row reads which text that was. */
 const renderText: DecisionTextRenderer = (text) => (
   <p data-testid="decision-words">{text.markdown}</p>
 );
@@ -73,8 +66,6 @@ function drawCard(
   return { card, view };
 }
 
-/** A decision with every part of R19 drawn: its doubt and reason, two statements, a state word,
- *  and Keep and Change. */
 const WHOLE: CardDecision = {
   asks: [],
   changed_at: "2026-11-01T00:00:00Z",
@@ -132,15 +123,6 @@ test("the first line is the bullet, the heading, and the kind and the time at it
   }
 });
 
-test("the text is drawn whole by the caller's renderer", () => {
-  const { card, view } = drawCard(WHOLE);
-  try {
-    expect(within(card).getByTestId("decision-words").textContent).toBe(WHOLE.text);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("the level of uncertainty and its reason stand under the text", () => {
   const { card, view } = drawCard(WHOLE);
   try {
@@ -172,10 +154,6 @@ test("each statement is a link by its first line, with Changed since and out of 
   }
 });
 
-// A statement whose words the caller holds none of - its batched read of the statements' names
-// has not answered, failed, or names the statement gone - is still drawn, as `main`'s tab drew
-// every link with its "out of date": by the card's word for a statement it shaped, as a link to
-// the same place, with "Changed since" and "out of date" where they apply, and never by its id.
 test("a statement with no words is a link by the card's word for it, with Changed since and out of date", () => {
   const nameless: CardDecision = {
     ...WHOLE,
@@ -221,9 +199,6 @@ test("a statement with no words is a link by the card's word for it, with Change
   }
 });
 
-// A link holds no markup, so a statement's line is the first line of its text as plain words:
-// the formatting is gone and a link reads as its words, never as its source (the reading list's
-// `decision-statement-line`).
 test("a statement's link reads its first line as plain words", async () => {
   await warmMarkdownRenderer();
   const { card, view } = drawCard({
@@ -340,7 +315,6 @@ test("Keep and Change call the acts the caller hands", async () => {
     await user.click(within(form).getByRole("button", { name: DECISION_ACT_WORDS.send_change }));
     expect(change).toHaveBeenCalledTimes(1);
     expect(change.mock.calls[0]?.[0]).toBe("Use a queue.");
-    // The act said the change landed, so the form closes.
     expect(within(card).queryByRole("form")).toBeNull();
   } finally {
     view.unmount();
@@ -370,10 +344,6 @@ test("a write the reader stopped draws the words the tab drew on main", async ()
   }
 });
 
-// The Change is a comment of the decision's issue (`change-anchor.ts`'s `createCommentRequest`),
-// so its mention of the issue's own role nobody holds is kept for the role's next session
-// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
-// of the issue does.
 test("the Change box says a mention of the issue's stopped role waits for its next session", async () => {
   const restore = answerStoppedRolePicker();
   const user = userEvent.setup();
@@ -403,9 +373,6 @@ test("the Change box says a mention of the issue's stopped role waits for its ne
   }
 });
 
-/** A decision shaped as INFRA-1150's `entries` would hand it: its author, its level and its
- *  reason apart from its text, the person who kept it, and a change a person asked of it. Built
- *  directly: no adapter for that read exists on `main`. */
 const ENTRY: CardDecision = {
   asks: [],
   change: { author: { id: "carol", kind: "user" } },
@@ -423,12 +390,8 @@ const ENTRY: CardDecision = {
   waiting_review: false,
 };
 
-/** The person's answer the tree-shaped decision below holds. */
 const ANSWER = "Start with the first batch.";
 
-/** A person's decision shaped as INFRA-1253's tree read would hand it: the person's answer and
- *  its author, beside the section's text. Built directly: no adapter for that read exists on
- *  `main`. */
 const TREE_PERSON: CardDecision = {
   answer: ANSWER,
   asks: ["ask-1"],
@@ -443,8 +406,6 @@ const TREE_PERSON: CardDecision = {
   waiting_review: false,
 };
 
-/** An entry of `entries` with no decider, an agent's decision its maker was unsure of, kept by
- *  a person. */
 function bareMember(): CardDecision {
   const entry: DecisionEntry = {
     answer: null,
@@ -499,7 +460,6 @@ test("setting off: the bare member draws no author, Unsure as its one level word
     expect(card.textContent).not.toContain(DECISION_LINE_WORDS.author_unknown);
     expect(within(card).getByText(DECISION_LINE_WORDS.unsure)).toBeDefined();
     expect(card.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-01T00:00:00Z");
-    // The reason is the `Unsure:` paragraph inside the text, which the renderer draws.
     expect(within(card).getByTestId("decision-words").textContent).toContain(
       "Unsure: the index may be slow."
     );

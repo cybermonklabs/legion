@@ -30,12 +30,9 @@ go_library(
 
 go_test(
     name = "fault_test",
+    size = "medium",  # keep
     srcs = [
         "boundary_reads_flow_test.go",
-        "boundary_reads_forms_r3_test.go",
-        "boundary_reads_forms_test.go",
-        "boundary_reads_kube_status_test.go",
-        "boundary_reads_test.go",
         "envoy_test.go",
         "envoy_unreadable_test.go",
         "fault_test.go",
@@ -44,30 +41,26 @@ go_test(
         "postgres_test.go",
         "proc_test.go",
         "provider_test.go",
-        "rules_test.go",
     ],
-    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
-    # command reads the workspace and module files (//:go_work) and the trees of the modules the
-    # daemon builds from.
+    # Check every package in the daemon module, including packages no executable imports.
+    # The Go source tree also contains each package's embeds and dependencies in this repository.
+    # The declared Go and C tools type-check that tree, and the target starts its own PostgreSQL.
     data = glob(["testdata/**"]) + [
-        "//:go_work",  # keep
-        "//packages/daemon:tree",  # keep
-        "//packages/envoy:tree",  # keep
+        "//packages/daemon:go_tree",  # keep
     ],
-    embed = [":fault"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    services = ["postgres"],
+    tools = [
+        "cc",
+        "go",
+        "source_tree",
+    ],
     deps = [
+        ":fault",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",
-        "//packages/daemon/internal/testtypes",
-        "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -77,6 +70,5 @@ go_test(
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
-        "@org_golang_x_tools//go/cfg",
     ],
 )

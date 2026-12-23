@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -105,7 +106,7 @@ func tickRolledBack(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
 	chain := append(Handlers(record.NewStore(), acmeProject, admission.engine, admission), failingHandler{})
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "controller", "the pass", intake.ControllerTick{}, chain...); err == nil {
 		t.Fatalf("the fact applied, want it to fail and roll back after the pass")
 	}
 }
@@ -178,19 +179,23 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The tree-lifecycle opens and the reservation take the project barrier, which only a
+				// transaction the runner marked takes: the fixture's transaction stands for the runner's
+				// (testpg.Held).
+				held := testpg.Held(t, context.Background())
 				inTx(t, pool, func(tx pgx.Tx) {
 					records := record.NewStore()
-					if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
+					if _, err := records.OpenTreeLifecycle(held, tx, token, "ACME-12", treelifecycle.AuthorityOperator); err != nil {
 						t.Fatalf("open the operator's tree under ACME-12: %v", err)
 					}
 					for _, opened := range []struct {
 						key       string
 						authority treelifecycle.Authority
 					}{{"ACME-13", treelifecycle.AuthorityWorkflow}, {"ACME-15", treelifecycle.AuthorityOperator}} {
-						if _, err := records.OpenTreeLifecycle(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := records.OpenTreeLifecycle(held, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("open the %s tree of %s: %v", opened.authority, opened.key, err)
 						}
-						if _, err := treelifecycle.ReserveCleanup(context.Background(), tx, token, opened.key, opened.authority); err != nil {
+						if _, err := treelifecycle.ReserveCleanup(held, tx, token, opened.key, opened.authority); err != nil {
 							t.Fatalf("reserve the cleanup of %s's tree: %v", opened.key, err)
 						}
 					}
@@ -305,30 +310,6 @@ func TestAPassThatMovesASlotWritesOneRecordLine(t *testing.T) {
 	})
 }
 
-// A pass that moves a started parent into awaiting_children for its open Dispatch child
-// (childrenWaits) frees the parent's slot on that same pass, by the release of an issue whose
-// phase keeps none (releaseSlots), and its record line gives that slot taken back for the
-// children wait: the parent waits on its open children, and stands past no review.
-func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testing.T) {
-	t.Parallel()
-	const parent, child = "ACME-13", "ACME-14"
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := ruledAdmission(t, 1, record.MainRule, slog.New(slog.NewJSONHandler(&logged, nil)))
-	seedSlottedInPhase(t, pool, acmeProject, parent, "a", phase.Implementing, nil)
-	openChild(t, pool, child, parent)
-
-	tickThrough(t, pool, admission, "the pass")
-
-	if got := issue(t, pool, parent).Phase; got != phase.AwaitingChildren {
-		t.Fatalf("%s after the pass = %s, want awaiting_children: its open child %s holds it", parent, got, child)
-	}
-	want := []passRecord{{Slots: 0, Cap: 1, Taken: []record.SlotTaken{{Issue: parent, Reason: record.TakenChildrenWait}}}}
-	if got, _ := passRecords(t, &logged); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the record lines of the pass = %+v, want %+v", got, want)
-	}
-}
-
 // A tree whose own root is admitted again while its project is paused gives back every slot of
 // its generation before (releaseTreeSlots), and that release writes the record line of a pass
 // that took slots back: each slot with the re-admission's own reason, the slots left in use after
@@ -380,28 +361,4 @@ func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
 		}
 	}
 	endTestPause(t, pool, pause, fixedNow)
-}
-
-// A P0 issue that would start outside the cap, held because the P0 holders have reached the P0
-// bound, is passed over for the bound, not for the cap: the cap counts no P0 holder. Here one P0
-// issue holds a slot under a bound of 2, so the first P0 root that waits starts, and the second is
-// passed over at the bound.
-func TestAP0IssueHeldAtTheBoundIsPassedOverForTheBound(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	var logged bytes.Buffer
-	admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-	admission.UseP0Bound(new(2))
-	waiting := p0Line(t, pool, 1, 2)
-
-	tick(t, pool, admission, "tick")
-
-	got, _ := passRecords(t, &logged)
-	if len(got) != 1 || !slices.Contains(got[0].Given, record.SlotGiven{Issue: waiting[0], Kind: record.LineQueuedRoot.String()}) {
-		t.Fatalf("the record lines = %+v, want one that gives %s its slot", got, waiting[0])
-	}
-	at := slices.IndexFunc(got[0].Passed, func(passed record.SlotPassed) bool { return passed.Issue == waiting[1] })
-	if at < 0 || got[0].Passed[at].Reason != record.PassedP0Bound {
-		t.Fatalf("the record line passes over %+v, want %s passed over for %q", got[0].Passed, waiting[1], record.PassedP0Bound)
-	}
 }

@@ -75,7 +75,11 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	if err != nil {
 		t.Fatalf("subscribe the listener's granted reply inbox: %v", err)
 	}
-	defer sub.Unsubscribe()
+	defer func() {
+		if err := sub.Unsubscribe(); err != nil {
+			t.Errorf("unsubscribe the listener's reply inbox: %v", err)
+		}
+	}()
 	ctx := testnats.Context(t)
 	if err := listener.FlushWithContext(ctx); err != nil {
 		t.Fatalf("install the listener's reply-inbox subscription: %v", err)
@@ -110,9 +114,6 @@ func TestAListenerGrantReadsTheAssignedStreamNamesButASessionGrantIsRefused(t *t
 	}
 }
 
-// streamNamesServerGrant is grant in the server-authorization shape testnats.StartGranted takes.
-// It keeps all four lists, queue-scoped subscribes and deny entries included, so neither user is
-// granted more than natsgrant renders.
 func streamNamesServerGrant(grant natsgrant.Permissions) testnats.Grant {
 	return testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -120,9 +121,6 @@ func streamNamesServerGrant(grant natsgrant.Permissions) testnats.Grant {
 	}
 }
 
-// streamNamesConnection connects to uri as the nkey user seed signs for, named after the test and
-// role, and returns the connection with the channel its asynchronous errors, a permissions
-// violation among them, arrive on.
 func streamNamesConnection(t *testing.T, uri, seed, role string, opts ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 8)

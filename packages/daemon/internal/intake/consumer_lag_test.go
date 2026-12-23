@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -34,7 +36,7 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github, dispatch := githubConsumerName(spec.Project), dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, js, countedFixturePool(pool), spec)
+	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -120,7 +122,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -175,6 +177,22 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 			t.Fatalf("GitHub consumer = %+v, want 1 waiting and stalled kept, the oldest unknown and the deadline named", got)
 		}
 	})
+
+	standIn.getMsg = nil
+	streamName := stream.CachedInfo().Config.Name
+	if err := served.DeleteConsumer(ctx, streamName, github); err != nil {
+		t.Fatalf("delete the GitHub durable: %v", err)
+	}
+	if lag := lagNamed(t, consumers.Lag(ctx), github); !strings.Contains(lag.Unavailable, jetstream.ErrConsumerNotFound.Error()) {
+		t.Errorf("GitHub lag after deleting its durable = %+v, want consumer not found", lag)
+	}
+	if err := served.DeleteStream(ctx, streamName); err != nil {
+		t.Fatalf("delete the stream: %v", err)
+	}
+	dispatch := dispatchConsumerName(spec.Project)
+	if lag := lagNamed(t, consumers.Lag(ctx), dispatch); !strings.Contains(lag.Unavailable, jetstream.ErrStreamNotFound.Error()) {
+		t.Errorf("Dispatch lag after deleting its stream = %+v, want stream not found", lag)
+	}
 }
 
 // The oldest waiting message is read on many filters of a consumer at once (firstStoredAfter), so
@@ -183,15 +201,15 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 // and nothing is unavailable, though the first read of a filter that holds nothing waits out
 // consumerOldestBound. Read one filter after another, the read of the consumer's first filter,
 // which holds nothing, spent the whole bound and the oldest was unavailable.
+//
+//nolint:paralleltest // its reading holds only while the answering filter's read beats consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 func TestConsumerLagKnowsTheOldestWhileAFilterThatHoldsNothingDoesNotAnswer(t *testing.T) {
-	// Not parallel: its reading holds only while the answering filter's read beats
-	// consumerOldestBound, 1 s, a wall-clock bound the load of tests beside it can cross.
 	ctx := context.Background()
 	served, stream := testJetStream(t)
 	standIn := &lagStandIn{JetStream: served}
 	spec := consumerSpec(&lockedBuffer{})
 	github := githubConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -237,7 +255,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(ctx, jetStreamAs(t, uri, daemonSeed, "the daemon's user"), testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers as the daemon's user: %v", err)
 	}

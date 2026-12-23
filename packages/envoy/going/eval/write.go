@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // WriteSeed writes the seed into a migrated Dispatch database, in one transaction, as the rows a
@@ -77,9 +78,6 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 			return false, fmt.Errorf("eval: write the seed's %s: %w", step.name, err)
 		}
 	}
-	// The transaction is the document service's, as a create route's is (docs.Service.Join), so
-	// each document's first update is written with the rows and the service credits it once the
-	// ledger commits the transaction.
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	defer func() { _ = service.Shutdown(context.WithoutCancel(ctx)) }()
 	documentCtx, ledger := service.Join(ctx, tx)
@@ -106,8 +104,6 @@ func ItemID(kind, id string) string {
 	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32]
 }
 
-// artifactID is the uuid of the document or file of owner (an issue's or a project's key) and
-// slug, and of an issue's spec under the slug "spec".
 func artifactID(owner, slug string) string {
 	return ItemID("artifact", owner+"/"+slug)
 }
@@ -128,8 +124,6 @@ func RefuseOtherProjects(ctx context.Context, database *store.Store, seed *Seed)
 	return err
 }
 
-// holdsTheSeed reports whether the database already holds every project of the seed, and refuses a
-// database holding any project the seed does not.
 func holdsTheSeed(ctx context.Context, q store.Queryer, seed *Seed) (bool, error) {
 	rows, err := q.Query(ctx, `select key from projects order by key`)
 	if err != nil {
@@ -154,9 +148,6 @@ func holdsTheSeed(ctx context.Context, q store.Queryer, seed *Seed) (bool, error
 	return true, nil
 }
 
-// seedWriter is one run of WriteSeed: its transaction, the seed, which of the seed's names are
-// sessions, each with its title, the last event sequence written under each event owner, and each
-// document written, whose live state WriteSeed seeds once every row is written.
 type seedWriter struct {
 	tx        pgx.Tx
 	seed      *Seed
@@ -165,12 +156,10 @@ type seedWriter struct {
 	documents []seededDocument
 }
 
-// seededDocument is a document WriteSeed wrote: its id and the seed's markdown of it.
 type seededDocument struct {
 	id, markdown string
 }
 
-// actor is the stored actor of one of the seed's names: a session's, or a person's.
 func (w *seedWriter) actor(name string) model.Actor {
 	if _, session := w.sessions[name]; session {
 		return model.Actor{Kind: "session", ID: name}
@@ -178,17 +167,11 @@ func (w *seedWriter) actor(name string) model.Actor {
 	return model.Actor{Kind: "user", ID: name}
 }
 
-// actorJSON is actor's JSON, as a jsonb column holds it.
 func (w *seedWriter) actorJSON(name string) (string, error) {
 	encoded, err := json.Marshal(w.actor(name))
 	return string(encoded), err
 }
 
-// holderJSON is the JSON of session's actor as a claim it holds stores it, in the issue's row and
-// in its issue.claimed event. The claim route stores the request's actor whole (claimIssue), whose
-// origin carries the title the session runs under, so a read of a real claim names its holder by
-// title. The seed knows no host or folder of a session, only its title on the roster, so the
-// origin holds that title alone, and a session with no title stamps no origin.
 func (w *seedWriter) holderJSON(session string) (string, error) {
 	holder := w.actor(session)
 	if title := w.sessions[session]; title != "" {
@@ -198,14 +181,10 @@ func (w *seedWriter) holderJSON(session string) (string, error) {
 	return string(encoded), err
 }
 
-// creator is the person every seeded row with no author of its own is made by: the seed's first
-// person, who is also each project's default assignee.
 func (w *seedWriter) creator() string {
 	return w.seed.People[0].Login
 }
 
-// writePeopleAndProjects writes the seed's people as people who have signed in, which every
-// assignee and default assignee must be, and its projects.
 func (w *seedWriter) writePeopleAndProjects(ctx context.Context) error {
 	if len(w.seed.People) == 0 {
 		return errors.New("the seed holds no person to make its rows")
@@ -227,7 +206,6 @@ func (w *seedWriter) writePeopleAndProjects(ctx context.Context) error {
 	return nil
 }
 
-// earliest is the time of the seed's first issue, which its projects are dated at.
 func (w *seedWriter) earliest() time.Time {
 	first := w.seed.Now
 	for _, issue := range w.seed.Issues {
@@ -238,9 +216,6 @@ func (w *seedWriter) earliest() time.Time {
 	return first
 }
 
-// writeIssues writes every issue with its spec document, parents before children, so each row's
-// parent is there when it lands. The board ranks them in the seed's order. A spec's version is
-// written with the other documents (writeArtifacts).
 func (w *seedWriter) writeIssues(ctx context.Context) error {
 	written := map[string]bool{}
 	ranked := ""
@@ -300,8 +275,6 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 					return fmt.Errorf("the %s of issue %s: %w", holder.Role, issue.Key, err)
 				}
 			}
-			// Every issue holds its spec document, as the create route makes it. Its version, empty
-			// where the seed gives the spec no text, is written with the other documents.
 			if _, err := w.tx.Exec(ctx, `
 				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
 				values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4::jsonb, $5, 0)
@@ -318,7 +291,6 @@ func (w *seedWriter) writeIssues(ctx context.Context) error {
 	return nil
 }
 
-// issueNumber is the project and the number of an issue key.
 func issueNumber(key string) (string, int, error) {
 	project, number, found := strings.Cut(key, "-")
 	var value int
@@ -328,7 +300,6 @@ func issueNumber(key string) (string, int, error) {
 	return project, value, nil
 }
 
-// sessionRoute is the stored route to a session, "" for none.
 func sessionRoute(session string) string {
 	if session == "" {
 		return ""
@@ -336,7 +307,6 @@ func sessionRoute(session string) string {
 	return "session:" + session
 }
 
-// nullable is value, or nil for "".
 func nullable(value string) *string {
 	if value == "" {
 		return nil
@@ -344,9 +314,6 @@ func nullable(value string) *string {
 	return &value
 }
 
-// writeLinks writes each link between two issues: a blocks link as the blocker in the blocked
-// issue's blocked_by, and a relates link, which Dispatch has no field for, as a comment on the one
-// issue by the seed's first person that links the other, which the graph holds as a mention.
 func (w *seedWriter) writeLinks(ctx context.Context) error {
 	for _, link := range w.seed.Links {
 		from, _ := w.seed.Issue(link.From)
@@ -375,20 +342,15 @@ func (w *seedWriter) writeLinks(ctx context.Context) error {
 	return nil
 }
 
-// relatesComment is the comment a relates link is written as, without its author and time: on the
-// one issue, linking the other.
 func relatesComment(link Link) Comment {
 	return Comment{ID: "relates-" + link.From + "-" + link.To, Owner: link.From, Body: fmt.Sprintf("Related to dispatch://%s.", link.To)}
 }
 
-// owner is where an item of the seed lives: its issue, or the project document a reference
-// `<project>/artifact/<slug>` names.
 type owner struct {
 	issue    *string
 	artifact *string
 }
 
-// ownerOf reads an item's owner from the seed's reference to it.
 func ownerOf(reference string) owner {
 	if project, slug, found := strings.Cut(reference, "/artifact/"); found {
 		id := artifactID(project, slug)
@@ -397,10 +359,6 @@ func ownerOf(reference string) owner {
 	return owner{issue: &reference}
 }
 
-// writeArtifacts writes each issue's spec and each document and file of an issue or a project,
-// every one at one version dated at its creation. A spec the seed gives no text is version 1 of an
-// empty document, as the create route writes the spec of an issue created with none, so a route
-// that reads a spec's latest version (a reopen's, docs.Service.FollowClosedIssueVersions) finds it.
 func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 	creator, err := w.actorJSON(w.creator())
 	if err != nil {
@@ -445,10 +403,6 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 	return nil
 }
 
-// writeDocumentVersion writes version 1 of document id and indexes it as a version write does:
-// the markdown stored is the render of the seed's, with its blocks' ids and offsets, which is what
-// the block index reads; then the blocks, their windows, the document's references and their
-// excerpts, and for a spec its task progress, as cmd/dispatch-seed's writeDocument indexes one.
 func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown string, at time.Time, spec bool) error {
 	w.documents = append(w.documents, seededDocument{id: id, markdown: markdown})
 	tree, err := pmdoc.Parse(markdown)
@@ -463,22 +417,24 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	for index, offset := range offsets {
 		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
-	if _, err := w.tx.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, created_at)
-		values ($1, 1, $2, '[]', false, $3)
-	`, id, rendered, at); err != nil {
+	insert, args, err := versions.Insert(versions.InsertParams{
+		Columns:       "artifact_id, number, authors, named, created_at",
+		Values:        "$1, 1, '[]', false, $2",
+		Args:          []any{id, at},
+		Markdown:      rendered,
+		SchemaVersion: pmdoc.DocumentSince(tree),
+	})
+	if err != nil {
+		return fmt.Errorf("its version: %w", err)
+	}
+	if _, err := w.tx.Exec(ctx, insert, args...); err != nil {
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
-	// No block pointers and no typed facts, as cmd/dispatch-seed's writeDocument passes: the seed's
-	// documents hold no typed block (a decision, a reading or an ask), which is what both lists read.
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}
-	// The seed records no event of a document's version, so what the index stated in the node and
-	// tuple store carries the sentinel, the cause of a write no event recorded, as
-	// cmd/dispatch-seed's writeDocument records it.
 	if err := graphstore.Caused(ctx, w.tx, blockWrite, graphstore.NoEvent); err != nil {
 		return fmt.Errorf("record what its block index stated: %w", err)
 	}
@@ -497,16 +453,13 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 		return fmt.Errorf("index its references: %w", err)
 	}
 	if spec {
-		if err := docs.RecordTaskProgressMarkdown(ctx, w.tx, id, rendered); err != nil {
+		if err := docs.RecordTaskProgress(ctx, w.tx, id, tree); err != nil {
 			return fmt.Errorf("record its task progress: %w", err)
 		}
 	}
 	return nil
 }
 
-// writeEvalAsks writes each ask with its options and answer, indexes its parts as the routes that
-// write an ask do, and writes its opening event, which every read of an ask resolves: the ask as
-// it opened, under its owner's next sequence.
 func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 	for _, ask := range w.seed.Asks {
 		id := ItemID("ask", ask.ID)
@@ -570,9 +523,6 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if _, err := refs.WriteItemWindows(ctx, w.tx, refs.ItemAsk, id); err != nil {
 			return fmt.Errorf("write the windows of ask %s: %w", ask.ID, err)
 		}
-		// The ask's question map document, which every ask event a route writes names
-		// (model.AskEventPayload.ScopeArtifactID): its own document, else its issue's primary one,
-		// read as the create route reads it (refs.IssueSpec, refs.AskScopeOf).
 		var spec string
 		if err := w.tx.QueryRow(ctx, `select coalesce(`+refs.IssueSpec(`$1::text`)+`, '')`, where.issue).Scan(&spec); err != nil {
 			return fmt.Errorf("the question map document of ask %s: %w", ask.ID, err)
@@ -588,8 +538,6 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if answer == nil {
 			continue
 		}
-		// An answered ask was answered by its person, through the answer route, whose event
-		// carries the ask as the answer left it.
 		answered, err := json.Marshal(api.SeedAskAnsweredPayload(stored, model.ReferenceChanges{}, scope))
 		if err != nil {
 			return err
@@ -605,8 +553,6 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 	return nil
 }
 
-// writeEvent appends one published event under owner's next sequence, as a server that wrote it
-// and published it would leave it.
 func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, payload string, at time.Time) error {
 	key := "artifact:"
 	if where.issue != nil {
@@ -622,7 +568,6 @@ func (w *seedWriter) writeEvent(ctx context.Context, where owner, kind, actor, p
 	return err
 }
 
-// writeComments writes each comment of the seed (writeComment).
 func (w *seedWriter) writeComments(ctx context.Context) error {
 	for _, comment := range w.seed.Comments {
 		if err := w.writeComment(ctx, comment); err != nil {
@@ -632,21 +577,6 @@ func (w *seedWriter) writeComments(ctx context.Context) error {
 	return nil
 }
 
-// writeComment writes one comment, indexes its blocks and writes the mentions its body holds, as
-// the comment route leaves them, and its comment.created event under its owner's next sequence,
-// which an issue's log lists: the comment as it was written, its body cut as an event carries one
-// (model.EventBody), and for a project document's comment the document it is on.
-//
-// The comment is a node of the node and tuple store as a comment the server writes is, and as
-// cmd/dispatch-seed's writeComments writes one: before its row, since the row's (node_kind,
-// node_address) key is checked inside the statement that writes it, the comment's node, the
-// document that owns it where one does (graphstore.CommentFacts, by the document's ref_key), in
-// the project of its document or its issue, as the comment route and dispatch-seed state it, and
-// who wrote it (graphstore.AuthorFacts: the author's node and the comment's authored_by tuple).
-// The seed appends the comment's event after the row, so all of it takes the sentinel, the cause
-// of a write no event recorded, as the seed's do. Every comment of an author writes the author's
-// node again, so that node restates the author (graphstore.Node's Restates): the first comment
-// makes it, and a later one keeps what the store holds.
 func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	id := ItemID("comment", comment.ID)
 	where := ownerOf(comment.Owner)
@@ -712,10 +642,6 @@ func (w *seedWriter) writeComment(ctx context.Context, comment Comment) error {
 	return nil
 }
 
-// writeMessages writes each message of an issue's thread, to its session where it names one,
-// indexes its blocks, and writes its message.created event under its issue's next sequence, as
-// the message route leaves it: the message as it was written, its body cut as an event carries
-// one (model.EventBody).
 func (w *seedWriter) writeMessages(ctx context.Context) error {
 	for _, message := range w.seed.Messages {
 		id := ItemID("message", message.ID)
@@ -751,14 +677,6 @@ func (w *seedWriter) writeMessages(ctx context.Context) error {
 	return nil
 }
 
-// writeItemEvents writes the events each issue's and each document's history appended, each with
-// the payload its route builds (api's Seed*Payload): an issue's issue.created as it was created,
-// its issue.claimed where it holds a claim, at the claim's time, and its issue.closed where it is
-// done, at its close; and each document's and file's artifact.created. The seed holds only each
-// issue's end state, so an issue that is done was created todo, a claim was made before the close
-// (a seed with a claim made after its issue closed is refused), and the creator, who is each
-// project's default assignee, created every issue and item, and closed an issue nobody is
-// assigned.
 func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	creator, err := w.actorJSON(w.creator())
 	if err != nil {
@@ -840,12 +758,6 @@ func (w *seedWriter) writeItemEvents(ctx context.Context) error {
 	return nil
 }
 
-// orderEvents numbers each owner's events in the order they happened, as a server that wrote them
-// one by one would have: the writers above go kind by kind (issues, asks, comments, messages), so
-// a comment can be numbered before an earlier message. The first statement moves every number out
-// of the way of the unique (owner, seq) indexes, and the second numbers them by time. The third
-// writes into each issue event's payload the issue's last_seq as that event left it, its own
-// number, as the server's append does (model.IssueEventPayload.WithOwnerLastSeq).
 func (w *seedWriter) orderEvents(ctx context.Context) error {
 	for _, statement := range []string{
 		`update events set seq = -seq`,
@@ -862,8 +774,6 @@ func (w *seedWriter) orderEvents(ctx context.Context) error {
 	return nil
 }
 
-// indexItem indexes a comment's or a message's blocks with the server's indexer, writes their
-// windows, and writes the item's mentions, as cmd/dispatch-seed's writers do.
 func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body string, at time.Time) error {
 	located := text.ExtractAt(body, text.Origins{})
 	if _, err := refs.IndexItem(ctx, w.tx, kind, id, body, text.Origins{}, at, located, nil); err != nil {
@@ -887,9 +797,6 @@ func (w *seedWriter) indexItem(ctx context.Context, kind refs.ItemKind, id, body
 	return nil
 }
 
-// settleCounters brings each event owner's last sequence to the highest it carries and each
-// project's next issue number past its highest issue, so the first write a server makes to a
-// seeded item or project takes the next free number.
 func (w *seedWriter) settleCounters(ctx context.Context) error {
 	for _, statement := range []string{
 		`update issues i set last_seq = e.top

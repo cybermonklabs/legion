@@ -41,6 +41,7 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 	t.Parallel()
 	for _, api := range []apiCase{anthropicMessages, openaiResponses, openaiCompletions} {
 		t.Run(api.api, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, api)
 			before := len(r.stand.requests())
 			r.stand.then(
@@ -87,6 +88,7 @@ func TestAnswerContractOnEachAPI(t *testing.T) {
 // with no text) and then in it: the engine answers the first as an error result naming the rule it
 // broke, which the stand-in's next request holds, and takes the second.
 func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	before := len(r.stand.requests())
 	r.stand.then(
@@ -111,6 +113,7 @@ func TestAnswerReplyOutOfFormIsAnErrorResult(t *testing.T) {
 // calls the model again only once every call of the turn has its result, so the stand-in gets no
 // second request.
 func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, input, rule string
 	}{
@@ -118,6 +121,7 @@ func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
 		{name: "no kind", input: `{"text":"Perhaps.","needs":""}`, rule: "the reply has no kind or no text"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
 			before := len(r.stand.requests())
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, toolUse{id: "call_bad", name: "reply", input: tc.input})})
@@ -144,6 +148,7 @@ func TestAnswerReplyOutOfFormOnTheLastCallIsMalformed(t *testing.T) {
 // no count of the stand-in's requests. The stand-in answers such a request with no tokens, so the
 // answer's tokens are the refused call's alone, whichever comes first.
 func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
+	t.Parallel()
 	const refusal = `Oh My Pi refused the reply call on the answer's last allowed model call: Validation failed for tool "reply": Tool call arguments are not valid JSON.`
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
 	r.stand.then(step{body: anthropicStream("tool_use", standInUsage, anthropicToolUseCut(firstReply))}, pastTheBound(anthropicMessages))
@@ -169,6 +174,7 @@ func TestAnswerReplyOhMyPiRefusesOnTheLastCallIsMalformed(t *testing.T) {
 // requests. The stand-in answers such a request with no tokens, so the answer's tokens are the
 // failed call's alone, whichever comes first.
 func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
+	t.Parallel()
 	const stopped = "The stand-in stopped this response partway."
 	const overloaded = "The stand-in is overloaded."
 	for _, tc := range []struct {
@@ -187,6 +193,7 @@ func TestAnswerProviderFailureAfterAReplyCallOnTheLastCall(t *testing.T) {
 			body: responsesStreamFailed(openaiResponses.model, standInUsage, `{"code":"invalid_prompt","message":`+quote(stopped)+`}`, responsesFunctionCall("fc_0", firstReply))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, tc.api, withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 1 }))
 			r.stand.then(step{body: tc.body}, pastTheBound(tc.api))
 			reply := r.answer(r.request())
@@ -262,6 +269,7 @@ func TestAReplyIsHeldUntilItsTurnsOtherCallsHaveTheirResults(t *testing.T) {
 // the gh call's end instead: the gh call runs, and the answer ends with the reply after that one
 // model call, long before its time bound.
 func TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds(t *testing.T) {
+	t.Parallel()
 	const bound = 20 * time.Second
 	r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply, ghView)})
@@ -282,6 +290,7 @@ func TestAReplyBeforeAnotherCallOfItsTurnEndsOnceThatCallEnds(t *testing.T) {
 // all out of form (Malformed), and one with no reply call at all, only text (NoReply). Each run
 // returns its fault with Kind NotAnswered and no text of the model's.
 func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		steps func(api apiCase) []step
@@ -299,6 +308,7 @@ func TestAnswerWithoutAReplyInFormPostsNothing(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
 			r.stand.then(tc.steps(anthropicMessages)...)
 			reply := r.answer(r.request())
@@ -339,6 +349,7 @@ var secondPrice = config.AnswerPrice{Input: 1, Output: 5, CacheWrite: 1.25, Cach
 // call at its own model's price: the refused call's tokens at the session model's, the reply's at
 // the second model's.
 func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	before := len(r.stand.requests())
 	r.stand.then(refusal())
@@ -372,6 +383,7 @@ func TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain(t *testing.T) {
 // Each key names a different Anthropic model to follow the refused OpenAI call. The model request
 // that reaches the second provider must name the first key's model, even in reverse sorted order.
 func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
+	t.Parallel()
 	const plain = `"openai/gpt-5.2":["anthropic/claude-haiku-5-5"]`
 	const spaced = `" openai/gpt-5.2":["anthropic/claude-sonnet-5-5"]`
 	for _, tc := range []struct {
@@ -381,6 +393,7 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 		{name: "spaced before plain", chains: "{" + spaced + "," + plain + "}", model: "claude-sonnet-5-5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 				func(r *rig) {
 					routes, err := os.ReadFile(r.answers.RoutesFile)
@@ -436,6 +449,7 @@ func TestFallbackChainKeyOrderDecidesTiedModelSelection(t *testing.T) {
 // form, after two model calls. Without the assignment the refused call ends the answer
 // (ProviderError) after one.
 func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	work := filepath.Join(r.dir, "agent-work") // The working directory agentSession gave the session.
 	if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
@@ -469,6 +483,7 @@ func TestARoleKeyedChainReachesTheAnswerThroughTheRequestsRoleAssignment(t *test
 // OmpFailed. Here the first stand-in, for the session's own openai/gpt-5.2, replies in form after
 // one model call, and the second stand-in gets none.
 func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice))
 	before := len(r.stand.requests())
 	r.stand.then(step{body: openaiResponses.calls(standInUsage, firstReply)})
@@ -503,6 +518,7 @@ func TestAnAnswerAssignedTheDefaultRoleStartsOnTheSessionsModel(t *testing.T) {
 // at the pin), so the session's model matches plan's assignment rather than starting a chain on
 // default's different primary. The refused call has no routed fallback and ends ProviderError.
 func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	before := len(r.stand.requests())
@@ -534,7 +550,7 @@ func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
 		assertSettingsKeyOrder(t, "modelRoles", documents[0].ModelRoles, "plan", "default", "judge")
 		assertSettingsKeyOrder(t, "retry.fallbackChains", documents[0].Retry.FallbackChains, "default", "judge")
 	}()
-	reply := <-replies
+	reply := testwait.Receive(t, "the inherited-default answer's reply", replies)
 	if reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Text != "" || reply.Calls != 1 {
 		t.Errorf("reply = %+v; want provider_error after the one refused call, not an answer on default's primary", reply)
 	}
@@ -549,6 +565,7 @@ func TestAnAnswerInheritsTheDefaultChainThroughEveryAssignedRole(t *testing.T) {
 // TestAnExplicitEmptyRoleChainDoesNotInheritTheDefaultChain keeps plan's empty chain distinct from
 // an absent chain. Oh My Pi leaves it empty rather than copying default's Sonnet fallback.
 func TestAnExplicitEmptyRoleChainDoesNotInheritTheDefaultChain(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	before := len(r.stand.requests())
@@ -575,6 +592,7 @@ func TestAnExplicitEmptyRoleChainDoesNotInheritTheDefaultChain(t *testing.T) {
 // default chain (resolveRetryFallbackChainKey). Omitting plan instead permits default's Sonnet
 // primary. The answer and an independent agent run must make the same model calls.
 func TestAnArrayRoleMatchesTheAgentsReferenceRun(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 		withAgentRole("plan"), withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	compareFallbackWithReference(t, r, `{"default":["openai/no-route-model"]}`,
@@ -605,6 +623,7 @@ func TestAnArrayRoleMatchesTheAgentsReferenceRun(t *testing.T) {
 // Oh My Pi drops that role when normalizing the merged record, so its explicit Sonnet chain is
 // unreachable. Omitting null would restore the project's assignment and make that chain match.
 func TestANullRoleMatchesTheAgentsReferenceRun(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	writeFile(t, filepath.Join(r.dir, "agent-work", ".omp", "config.yml"), "modelRoles:\n  plan: openai/gpt-5.2\n")
@@ -654,7 +673,7 @@ func compareFallbackWithReference(t *testing.T, r *rig, chains, roles string, ob
 			observe(documents[0])
 		}
 	}()
-	reply := <-replies
+	reply := testwait.Receive(t, "the answer's reply", replies)
 	answerModels := modelCallSequence(t, r, beforeFirst, beforeSecond)
 	beforeFirst, beforeSecond = len(r.stand.requests()), len(r.second.requests())
 	r.stand.then(refusal())
@@ -711,6 +730,7 @@ func modelCallSequence(t *testing.T, r *rig, beforeFirst, beforeSecond int) []st
 // role's fallbacks; the second sends its role to Sonnet. Neither file holds the other's settings,
 // and the answers follow their own chains after both OpenAI calls are refused.
 func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice),
 		withBounds(func(b *config.AnswerBounds) { b.ModelCalls = 2 }))
 	secondSession, _ := r.anotherAgentSession()
@@ -782,10 +802,10 @@ func TestOverlappingAnswersKeepTheirOwnFallbackSettings(t *testing.T) {
 		}
 		r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	}()
-	if reply := <-replies[0]; reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
+	if reply := testwait.Receive(t, "the plan answer's reply", replies[0]); reply.Fault != ProviderError || reply.Kind != NotAnswered || reply.Calls != 1 {
 		t.Errorf("the plan answer = %+v; want provider_error after one call", reply)
 	}
-	if reply := <-replies[1]; reply.Fault != "" || reply.Kind != Answered || reply.Calls != 2 || !strings.HasPrefix(reply.Text, "FIRST:") {
+	if reply := testwait.Receive(t, "the build answer's reply", replies[1]); reply.Fault != "" || reply.Kind != Answered || reply.Calls != 2 || !strings.HasPrefix(reply.Text, "FIRST:") {
 		t.Errorf("the build answer = %+v; want Sonnet's answer after two calls", reply)
 	}
 	if got := len(r.stand.requests()) - before; got != 2 {
@@ -840,6 +860,7 @@ func assertSettingsKeyOrder(t *testing.T, name string, mapping yaml.Node, want .
 // model calls, with nothing to post. Its cost is the refused call's alone: the tokens Oh My Pi
 // reports of the unpriced call before its answer to the abort, if any, add none.
 func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, nil))
 	r.stand.then(refusal())
 	r.second.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
@@ -861,6 +882,7 @@ func TestAMoveToAModelAnswersPricesDoesNotPriceIsNoPrice(t *testing.T) {
 // model to move to, and it ends with ProviderError after that one call, with nothing to post and
 // nothing asked of the second stand-in.
 func TestARefusedCallWithNoChainIsAProviderError(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, &secondPrice))
 	before := len(r.stand.requests())
 	r.stand.then(refusal())

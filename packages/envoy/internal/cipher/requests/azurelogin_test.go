@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "azure-token")
@@ -36,7 +37,7 @@ func TestAzureLoginReleasesNoProjectedTokenWithoutAConfiguredSecret(t *testing.T
 		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
-	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false)
+	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret, false, "")
 	if value.Value != "" || !errors.Is(err, ErrMintFailed) || secrets.MintErrorClass(err) != "refused" {
 		t.Fatalf("release returned class %s, value present %t; want refused mint and no token", secrets.MintErrorClass(err), value.Value != "")
 	}
@@ -94,13 +95,12 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 				}
 			}
 			machine := &Machine{
-				Policy:  policytest.Current(t, local, fixtureService),
-				Secrets: local,
-				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
-				// As main wires it, beside the minter's SecretName.
+				Policy:           policytest.Current(t, local, fixtureService),
+				Secrets:          local,
+				Minters:          map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
 				AzureLoginSecret: "AZURE_LOGIN",
 			}
-			value, _, err := machine.release(t.Context(), granted, secret, false)
+			value, _, err := machine.release(t.Context(), granted, secret, false, "")
 			if row.allowed {
 				var got map[string]string
 				if err != nil || json.Unmarshal([]byte(value.Value), &got) != nil || got["federated_token"] != token {
@@ -119,12 +119,10 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 // and a person's approval releases it. Every other azure-login secret mints a token of its own
 // ServiceAccount and releases at the tier its owner chose: an agent-tier secret of the requester's
 // own releases on the policy's automatic grant, and its minter is asked for that stored secret.
+// If this test fails because it is brittle, delete it.
 func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 	t.Parallel()
 	const minted = "stand-in-azure-document"
-	// operator asks for and owns every row's secret. Its email's local part is the namespace of
-	// azure.example.probe, so the policy serves that dotted name as its own rather than refusing
-	// it (policy.ReasonNamespaceOwnerMismatch).
 	const operator = "example@example.com"
 	for _, row := range []struct {
 		name, secret, tier, decision string
@@ -158,7 +156,7 @@ func TestOnlyTheConfiguredAzureSecretNeedsAPersonsApproval(t *testing.T) {
 				}},
 				AzureLoginSecret: "AZURE_ADMIN",
 			}
-			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false)
+			value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: decision.Outcome}, secret, false, "")
 			if row.released {
 				if err != nil || value.Value != minted {
 					t.Fatalf("release of %s on decision %s = value %q, %v; want the minter's value", row.secret, row.decision, value.Value, err)
@@ -240,6 +238,7 @@ func TestAnAzureLoginSplitCarriesTheApplicationAndTenantItsDocumentNames(t *test
 // exchange to no empty id, so a document whose tenant or application is missing, empty or no
 // string is a shape refusal, released neither to the session nor to the proxy. The refusal
 // names the field and carries nothing the document holds.
+// If this test fails because it is brittle, delete it.
 func TestAnAzureLoginThatNamesNoApplicationOrTenantIsReleasedNowhere(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, value, field string }{

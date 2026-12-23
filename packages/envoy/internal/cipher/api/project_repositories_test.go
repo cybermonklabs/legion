@@ -245,8 +245,11 @@ func TestTheRepositoryAnswerIsOnlyForTheEdgeOfThatProject(t *testing.T) {
 // Dispatch's 503, a Dispatch that stalls past projectrepos.Timeout (the broker gives it 2 s,
 // driven on a fake clock), a body it cannot read, a project Dispatch does not hold, a Dispatch
 // refusing the broker's own token and a broker that reads no Dispatch at all.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
 func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
-	// Not parallel: it holds each answer to a wall-clock caller budget (`holdCallersTimeout`, `projectrepos.Timeout + time.Second`), which the load of the package's parallel tests could push past.
 	type repoAnswer struct {
 		status int
 		body   []byte
@@ -288,7 +291,6 @@ func TestAnUnreadableDispatchAnswerIsUnknown(t *testing.T) {
 			} else {
 				ts = newRepositoriesServer(t, reader)
 			}
-			// An answer read first, so a broker that kept it would have one to give.
 			status, body := ts.repositories(t, edgeAccount, "PRIV")
 			if !row.none {
 				requireRepositories(t, status, body, "PRIV", []string{"acme/pub", "acme/two"})
@@ -388,8 +390,11 @@ func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 // TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock: projectrepos.New (the constructor
 // cmd/cipherd uses) arms projectrepos.Timeout on the real clock through http.DefaultClient, so
 // every outbound read to Dispatch carries a context deadline within projectrepos.Timeout.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it replaces http.DefaultTransport, which the reader's default client reads.
 func TestTheRepositoryReaderBoundsItsReadOnTheDefaultClock(t *testing.T) {
-	// Not parallel: it replaces http.DefaultTransport, which the reader's default client reads.
 	dispatch := repositoriesDispatch(t)
 	parsed, err := url.Parse(dispatch.URL)
 	if err != nil {
@@ -480,8 +485,6 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 		d.EdgeListeners = edges
 		d.ProjectRepositories = dispatch
 	})
-	// Registered after the server's own cleanup, so it runs first: a row that fails with calls
-	// still held lets them go, and the server's close does not wait on them.
 	t.Cleanup(dispatch.let)
 	bearer := ts.accountToken(t, edgeAccount, "", time.Hour)
 	type result struct {
@@ -489,8 +492,9 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 		body   []byte
 		err    error
 	}
+	ctx := testwait.Context(t)
 	ask := func(results chan<- result) {
-		status, body, err := askRepositories(ts.URL, bearer, "PRIV")
+		status, body, err := askRepositoriesOn(ctx, ts.URL, bearer, "PRIV")
 		results <- result{status, body, err}
 	}
 	held := make(chan result, 16)
@@ -498,7 +502,7 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 		go ask(held)
 	}
 	for range 16 {
-		if project := <-dispatch.reached; project != "PRIV" {
+		if project := testwait.Receive(t, "a held repository call to reach Dispatch", dispatch.reached); project != "PRIV" {
 			t.Fatalf("Dispatch was asked about %s, want PRIV", project)
 		}
 	}
@@ -512,21 +516,29 @@ func TestTheSeventeenthRepositoryCallInFlightIsBusy(t *testing.T) {
 			t.Fatal(answer.err)
 		}
 		requireRefused(t, answer.status, answer.body, http.StatusServiceUnavailable, "REPOSITORIES_BUSY")
+	case <-ctx.Done():
+		t.Fatalf("the 17th call did not answer while the first 16 were held: %v", ctx.Err())
 	}
-	status, body := ts.repositories(t, otherEdgeAccount, "OTHER")
+	status, body, err := askRepositoriesOn(ctx, ts.URL, ts.accountToken(t, otherEdgeAccount, "", time.Hour), "OTHER")
+	if err != nil {
+		t.Fatal(err)
+	}
 	requireRepositories(t, status, body, "OTHER", []string{"acme/other"})
-	if project := <-dispatch.reached; project != "OTHER" {
+	if project := testwait.Receive(t, "the other listener's call to reach Dispatch", dispatch.reached); project != "OTHER" {
 		t.Fatalf("Dispatch was asked about %s, want OTHER", project)
 	}
 	dispatch.let()
 	for range 16 {
-		answer := <-held
+		answer := testwait.Receive(t, "a held repository call to finish", held)
 		if answer.err != nil {
 			t.Fatal(answer.err)
 		}
 		requireRepositories(t, answer.status, answer.body, "PRIV", []string{"acme/priv"})
 	}
-	status, body = ts.repositories(t, edgeAccount, "PRIV")
+	status, body, err = askRepositoriesOn(ctx, ts.URL, bearer, "PRIV")
+	if err != nil {
+		t.Fatal(err)
+	}
 	requireRepositories(t, status, body, "PRIV", []string{"acme/priv"})
 }
 
@@ -565,6 +577,7 @@ func TestAGoogleEdgeListenerIsAnsweredItsProjectsRepositories(t *testing.T) {
 // first issuer alone, as an entry naming none is read at load, is refused its token of the second
 // 403 NOT_AN_EDGE_LISTENER, as an account no edge-listener entry names is, the refusal saying its
 // entry does not name that issuer. No refusal reaches Dispatch.
+// If this test fails because it is brittle, delete it.
 func TestAnEdgeListenerIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 	t.Parallel()
 	const unnamedIssuer = "this account's edge-listener entry of BROKER_NATS_SERVICES does not name the issuer that signed its token"
@@ -639,7 +652,7 @@ func googleEdgeServer(t *testing.T, services string) (ts *testServer, dispatch *
 // or signs with google's keys itself.
 func googleEdgeServerOf(t *testing.T, google *oidctest.Issuer, services string) (*testServer, *projectaccesstest.Server) {
 	t.Helper()
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	keys, err := oidc.NewKeys(context.Background(), google.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

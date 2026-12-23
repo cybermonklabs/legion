@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The broker-caller container: its name, where it writes its token and the line each write logs;
-// and the tailnet sidecar's state volume and the directory it mounts at.
 const (
 	brokerCallerContainer   = "broker-caller"
 	tailnetStateVolume      = "tsnet-state"
@@ -28,19 +26,13 @@ const (
 	brokerCallerWrittenLine = "dispatch-broker-caller: token written"
 )
 
-// dispatchTargetGroup is the listener's target group: its ARN and its CloudWatch dimension.
 type dispatchTargetGroup struct {
 	arn, arnSuffix pulumi.StringOutput
 }
 
-// newService registers what Dispatch serves from: its log group, its task role's policies, its
-// task definition, the way in (the listener's target group and rule, or the tailnet sidecar), the
-// service, the Command that starts it when someone scaled it to zero, Cloud Map's alias, and the
-// alarms on its logs and targets.
 func (b *dispatchBuild) newService() error {
 	s, args := b.s, b.args
 	if !s.startService {
-		// Everything that runs Dispatch's own task, or watches it, waits for startService.
 		return b.newPrivateDns()
 	}
 	logs, err := b.logGroup("log-group", s.physical(""), 14, "")
@@ -64,6 +56,9 @@ func (b *dispatchBuild) newService() error {
 	}
 	if args.Tailnet != nil {
 		readArns = append(readArns, args.Tailnet.ClientSecretArn)
+	}
+	if args.EventStore != nil {
+		readArns = append(readArns, args.EventStore.SchemaPasswordSecretArn)
 	}
 	read, err := b.inlinePolicy("execution-secrets-read", b.roles.execution, pulumi.All(readArns...).ApplyT(func(v []any) string {
 		arns := make([]string, len(v))
@@ -92,8 +87,6 @@ func (b *dispatchBuild) newService() error {
 	if err != nil {
 		return err
 	}
-	// Meaning search embeds through Bedrock's US cross-region inference profile for Cohere Embed v4:
-	// the profile and the model in each region it routes to.
 	bedrock, err := b.inlinePolicy("task-bedrock-embed-access", b.roles.task, pulumi.All(b.account, b.region).ApplyT(func(v []any) string {
 		account, region := v[0].(string), v[1].(string)
 		resources := []string{"arn:aws:bedrock:" + region + ":" + account + ":inference-profile/us.cohere.embed-v4:0"}
@@ -183,10 +176,6 @@ func (b *dispatchBuild) newService() error {
 	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{b.service}))...); err != nil {
 		return err
 	}
-	// A new credentials version is a new password, which the bootstrap sets on the login, so the
-	// tasks that run must start again to read it. The Command's create does nothing: a deployment
-	// made new, or adopted, already runs tasks that read the version it applies. Only a later
-	// version changes update's script, and the apply runs that script once the bootstrap has run.
 	roll := pulumi.All(b.cluster, b.service.Name, b.region, b.credentialsVersion.VersionId).ApplyT(func(v []any) string {
 		return rollOnNewLoginScript(v[0].(string), v[1].(string), v[2].(string), v[3].(string))
 	}).(pulumi.StringOutput)
@@ -201,9 +190,6 @@ func (b *dispatchBuild) newService() error {
 	return b.newAlarms(logs)
 }
 
-// newTargetGroup registers <name>-target-group, the targets behind the listener with sticky
-// sessions, so a page's HTML and its chunks come from one build during a rollout, and
-// <name>-listener-rule forwarding the hostname to it.
 func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRule, error) {
 	s := b.s
 	group, err := lb.NewTargetGroup(b.ctx, s.logical("target-group"), &lb.TargetGroupArgs{
@@ -232,12 +218,8 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 	}, b.child...)
 }
 
-// containerDefinitions are Dispatch's task's containers: Dispatch itself; with broker, the
-// broker-caller; with tailnet, the Tailscale sidecar that serves it on the tailnet.
 func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.StringOutput {
 	s, args := b.s, b.args
-	// Every value the containers read from another resource, by name. A name the renderer reads and
-	// this map does not hold stops the preview, rather than render another value in its place.
 	inputs := pulumi.StringMap{
 		"logGroup": logs.Name, "natsUrl": args.NatsUrl, "credentials": b.credentials.Arn,
 		"signingKey": b.secrets.signingKey, "agentToken": b.secrets.agentToken, "envoyUrl": args.EnvoyUrl,
@@ -256,6 +238,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}
 	if args.Tailnet != nil {
 		inputs["tailnetSecret"] = args.Tailnet.ClientSecretArn
+	}
+	if es := args.EventStore; es != nil {
+		inputs["eventStoreUrl"], inputs["eventStoreUser"], inputs["eventStorePassword"] = es.Url, es.SchemaUser, es.SchemaPasswordSecretArn
 	}
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
@@ -294,6 +279,15 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if args.EventStore != nil {
+			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")
+			if err := refuseEventStoreValues(storeURL, storeUser); err != nil {
+				return "", fmt.Errorf("%s %s: %w", dispatchType, s.name, err)
+			}
+			env = append(env,
+				environment("DISPATCH_CLICKHOUSE_URL", storeURL),
+				environment("DISPATCH_CLICKHOUSE_SCHEMA_USER", storeUser))
+		}
 		mounts := []core.Object{}
 		if br := args.Broker; br != nil {
 			env = append(env,
@@ -311,6 +305,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 		secrets = append(secrets, secretFrom("DISPATCH_AGENT_TOKEN", str("agentToken")), secretFrom("ENVOY_TOKEN", str("envoyToken")))
 		if args.GithubAppPemSecretArn != nil {
 			secrets = append(secrets, secretFrom("DISPATCH_APP_PEM_B64", str("appPem")))
+		}
+		if args.EventStore != nil {
+			secrets = append(secrets, secretFrom("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD", str("eventStorePassword")))
 		}
 		containers := []core.Object{{
 			{Key: "name", Value: s.name},
@@ -364,9 +361,6 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 	}).(pulumi.StringOutput)
 }
 
-// tailnetSidecar serves a task on the tailnet: containerboot joins once as hostname with the
-// OAuth client's preauthorized key, as a node that outlives its task, keeping its state on the
-// tsnet-state volume, and serves HTTPS at its MagicDNS name, proxied to port in the task.
 func tailnetSidecar(image string, tags []string, hostname, secretArn, group, region string, port int) core.Object {
 	serve := `{"TCP":{"443":{"HTTPS":true}},"Web":{"${TS_CERT_DOMAIN}:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:` + strconv.Itoa(port) + `"}}}}}`
 	script := strings.Join([]string{
@@ -397,8 +391,6 @@ func tailnetSidecar(image string, tags []string, hostname, secretArn, group, reg
 	}
 }
 
-// newPrivateDns registers, with privateDns, the Cloud Map service named the hostname's first label
-// in the operator's namespace and its instance aliasing the listener's load balancer.
 func (b *dispatchBuild) newPrivateDns() error {
 	p, l := b.args.PrivateDns, b.args.Listener
 	if p == nil {
@@ -426,16 +418,12 @@ func (b *dispatchBuild) newPrivateDns() error {
 	return err
 }
 
-// logAlarm is one Dispatch log line that pages: its filter's part and pattern, its metric, its
-// alarm's part and description, and how the alarm reads the metric.
 type logAlarm struct {
 	filter, pattern, metric, alarm, description string
 	period, evaluations, datapoints             int
 	operator, missing                           string
 }
 
-// newAlarms registers the filters and alarms on Dispatch's log lines and, behind a listener, on its
-// targets' health.
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
@@ -515,7 +503,6 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	})
 }
 
-// alarm registers <name>-<part>, paging and clearing on the alarm topic.
 func (b *dispatchBuild) alarm(part string, args *cloudwatch.MetricAlarmArgs) error {
 	args.AlarmActions, args.OkActions, args.Tags = pulumi.Array{b.alarmTopic}, pulumi.Array{b.alarmTopic}, b.tags("")
 	_, err := cloudwatch.NewMetricAlarm(b.ctx, b.s.logical(part), args, b.child...)

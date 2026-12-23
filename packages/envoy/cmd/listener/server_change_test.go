@@ -1,24 +1,5 @@
 //go:build serverchange
 
-// The acceptance soak of INFRA-547: a message sent through an Envoy listener's POST
-// /v1/messages/publish reaches its recipient, or its sender gets an error, while the NATS servers
-// of the hub change under the recipient. It runs the real envoy-listener binary twice, the holder's
-// listener and the sender's, over a three-server cluster in this process (testnats.StartCluster),
-// and a session stand-in that holds its own NATS connection, as an Oh My Pi or Claude Code session
-// does, through gates (testnats.StartGate) the test can close. The stand-in takes every message
-// from the relay of its own session consumer (bus.DeliverSubject), as a session in consumer
-// delivery does, and answers each frame received and done; it holds no subscription of its own on
-// any topic. While three senders publish a role message, a team topic message and a WhatsApp topic
-// message every 250 ms for at least a minute, it moves the stand-in to another server by a
-// lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
-// window a plugin's reconnect wait leaves.
-//
-// Its own build tag, and its own Bazel target, listener_serverchange_test (BUILD.bazel), a plain
-// build with a 900 s deadline, because one run sends for a minute and then waits out each server's
-// restart and the JetStream catch-up after it, time the package's other targets should not carry:
-// listener_test and its parts run cmd/listener's untagged tests under -race and a
-// deadline of 1800 s, and listener_natslive_test runs only the package's natslive tests.
-
 package main
 
 import (
@@ -42,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -52,41 +34,21 @@ const (
 	serverChangeCaptured = "notifications.whatsapp.legion-test.server_change"
 	serverChangeReplicas = 3
 
-	// serverChangeSendInterval is how often each sender sends one numbered message.
-	serverChangeSendInterval = 250 * time.Millisecond
-	// serverChangeMinimumSending is the least time the senders send for, as the spec asks.
-	serverChangeMinimumSending = time.Minute
-	// serverChangeDisruptionsOfEachKind is the least number of lame ducks, and of kills, a run makes.
+	serverChangeSendInterval          = 250 * time.Millisecond
+	serverChangeMinimumSending        = time.Minute
 	serverChangeDisruptionsOfEachKind = 2
-	// serverChangeGateWindow is how long the stand-in is kept off the hub after its connection
-	// drops: the window a plugin's 2 s reconnect wait (reconnectTimeWait in
-	// packages/pi-envoy/extensions/envoy.ts) leaves before its next attempt.
-	serverChangeGateWindow = 1500 * time.Millisecond
-	// serverChangeReconnectWait is that plugin reconnect wait, which the stand-in keeps too.
-	serverChangeReconnectWait = 2 * time.Second
-	// serverChangeQuiet is the sending after each recovery, and before the first disruption, in which
-	// every message must be answered 200 and received (assertion 4).
-	serverChangeQuiet = 3 * time.Second
-	// serverChangeTail is how long the run waits, once every call has finished, for late frames.
-	serverChangeTail = 5 * time.Second
-	// serverChangeHeartbeat is how often the stand-in registers again, as a plugin heartbeats.
-	serverChangeHeartbeat = 30 * time.Second
+	serverChangeGateWindow            = 1500 * time.Millisecond
+	serverChangeReconnectWait         = 2 * time.Second
+	serverChangeQuiet                 = 3 * time.Second
+	serverChangeTail                  = 5 * time.Second
+	serverChangeHeartbeat             = 30 * time.Second
 
-	// serverChangeAttemptTimeout and serverChangeRetryDelay are envoy-client's publish attempt and
-	// the longest wait before its one retry (contracts.ListenerCallTimeout and
-	// contracts.ListenerCallRetryDelay, generated from LISTENER_CALL_TIMEOUT_MS and
-	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts). envoy-client draws that wait uniformly
-	// from half of it to all of it; this stand-in always waits all of it (publish).
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
 
-	// serverChangeRecovery bounds each wait of the run for the cluster, the stand-in or a listener:
-	// a member restarting and catching up its streams, a reconnect, a relay sending again after a
-	// pause.
 	serverChangeRecovery = time.Minute
 )
 
-// The three kinds of message a run sends, one sender each, indexing serverChangeKinds.
 const (
 	kindRole = iota
 	kindTeam
@@ -94,33 +56,19 @@ const (
 	kindCount
 )
 
-// serverChangeKinds names each kind and the topic its sender publishes to: a role topic the
-// stand-in holds, whose lane takes core NATS and whose forward the listener stores on the
-// holder's agent subject (startRoleForward); a team topic, the one namespace an agent names
-// itself; and a WhatsApp topic, a stream subject of its own beside the team topic. The publish
-// route refuses GitHub's lane and Dispatch's lane by name, so the third kind is on neither. The
-// stream stores the last two under the topic itself, and the stand-in's consumer filters on both,
-// so every kind reaches it through the relay of that consumer and none through a subscription of
-// its own.
 var serverChangeKinds = [kindCount]struct{ name, topic string }{
 	{"role", contracts.RoleTopicPrefix + serverChangeRole},
 	{"team", serverChangeTeam},
 	{"captured", serverChangeCaptured},
 }
 
-// soakMessage is one numbered message a sender sent, as one envoy-client publish call: a first
-// attempt and, on a 5xx or a transport error, one retry under the same idempotency key.
 type soakMessage struct {
 	kind, number int
 	sentAt       time.Time
-	// done closes once the call has its outcome; failure is written before it closes.
-	done chan struct{}
-	// failure is what the sender was told when the call failed, its retry included: an HTTP status
-	// and body, or a transport error. It is "" for a call answered 200.
-	failure string
+	done         chan struct{}
+	failure      string
 }
 
-// soakFrame is one copy of a message the stand-in received, as a frame on its relay subject.
 type soakFrame struct {
 	kind, number int
 	envelope     contracts.Envelope
@@ -128,39 +76,28 @@ type soakFrame struct {
 	at           time.Time
 }
 
-// soakOutage is one time the stand-in's connection was down: from its drop to its reconnect, and
-// the server it reconnected to.
 type soakOutage struct {
 	dropped, reconnected time.Time
 	server               string
 }
 
-// soakDisruption is one lame duck or kill of the server the stand-in was on (target), and the
-// outage it caused the stand-in.
 type soakDisruption struct {
 	kind   string
 	target string
 	outage soakOutage
 }
 
-// serverChangeSoak is one run: the cluster, the two listeners, the stand-in's gates and connection,
-// and everything the run records for its assertions.
 type serverChangeSoak struct {
 	cluster *testnats.Cluster
 	holder  *listenerProcess
 	sender  *listenerProcess
-	// via is the listener the senders publish through, S or H as the run's serverChangeRun says.
 	via     *listenerProcess
 	gates   []*testnats.Gate
 	standIn *natsgo.Conn
-	// js reads the stream and buckets' cluster state on a connection of the test's own.
-	js     natsgo.JetStreamContext
-	client *http.Client
-	// stopped closes when the test ends, so no background loop outlives it.
+	js      natsgo.JetStreamContext
+	client  *http.Client
 	stopped chan struct{}
 
-	// dropped and reconnected carry the stand-in's connection events to the disruption waiting for
-	// them; each holds one, and a disruption empties both before it starts.
 	dropped     chan time.Time
 	reconnected chan string
 	calls       sync.WaitGroup
@@ -176,50 +113,36 @@ type serverChangeSoak struct {
 	replyFailures     []string
 }
 
-// serverChangeRun is one way TestServerChange runs: whether the senders publish through the
-// holder's listener H rather than the sender's S.
 type serverChangeRun struct {
 	name              string
 	sendThroughHolder bool
 }
 
-// TestServerChange is the acceptance test of INFRA-547 (plan section "The acceptance test"). The
-// stand-in registers through the holder's listener H and claims the role there. Each disruption
-// closes the stand-in's gates, lame-ducks or kills the server it is on, opens the gates 1.5 s after
-// its connection drops, restarts the server, and waits for the cluster to be whole again before 3 s
-// of quiet sending. The assertions then say, by kind and message number, that no message was lost
-// without its sender's error, that each repeat carried its first copy's id, that the run did the
-// moves it claims, and that the route stays live when nothing moves.
-//
-// It runs twice, once through each listener: through the sender's listener S, so every message
-// crosses the hub, and through the holder's listener H, so the publish route runs on the machine
-// the stand-in registered through.
+// If this test fails because it is brittle, delete it.
 func TestServerChange(t *testing.T) {
-	// Not parallel: it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s
-	// after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each
-	// 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message
-	// received.
+	t.Parallel()
 	runs := []serverChangeRun{
 		{name: "senders through S"},
 		{name: "senders through H", sendThroughHolder: true},
 	}
 	for _, run := range runs {
-		t.Run(run.name, func(t *testing.T) { runServerChange(t, run) })
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			runServerChange(t, run)
+		})
 	}
 }
 
-// runServerChange is one run of TestServerChange: the cluster, both listeners started with run's
-// environment, the stand-in, at least a minute of sending through the listener run names with at
-// least two disruptions of each kind, and the assertions.
 func runServerChange(t *testing.T, run serverChangeRun) {
-	cluster := testnats.StartCluster(t, 3)
+	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
-	// Each listener lists the members in another order, so the two do not start on one member.
-	holder := startListenerProcess(t, binary, strings.Join([]string{urls[0], urls[1], urls[2]}, ","), "holder-host", env...)
+	holderURLs := strings.Join(urls, ",")
+	provisionListenerServer(t, holderURLs, env)
+	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
+	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	holder.waitHealthy(t)
-	sender := startListenerProcess(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	sender.waitHealthy(t)
 	via := sender
 	if run.sendThroughHolder {
@@ -297,7 +220,6 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	case <-time.After(2*serverChangeAttemptTimeout + serverChangeRetryDelay + 5*time.Second):
 		t.Fatalf("publish calls were still running past envoy-client's two attempts after the last send")
 	}
-	// The plan names this wait: late frames land in it.
 	time.Sleep(serverChangeTail)
 	s.awaitConsumerDrained(t)
 	stop()
@@ -306,11 +228,6 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	s.assert(t)
 }
 
-// startStandIn connects the session stand-in through one gate per member, subscribes it to the
-// relay subject of its own session consumer and to nothing else, registers it through H in
-// consumer delivery with the topics it follows, claims the role there, and starts its heartbeat.
-// Its consumer is created by that registration, and H's relay of it is the only way a message
-// reaches it.
 func (s *serverChangeSoak) startStandIn(t *testing.T) {
 	t.Helper()
 	gateURLs := make([]string, len(s.cluster.Servers))
@@ -356,15 +273,6 @@ func (s *serverChangeSoak) startStandIn(t *testing.T) {
 	go s.heartbeat(registration)
 }
 
-// postListenerUntilAccepted sends the stand-in's registration again until the listener accepts it
-// (200), while the listener answers 503 consumer_error: a session consumer's new group electing its
-// leader is answered that until a leader applies the assignment
-// (session_consumer_unanswered_registration_test, "the session's next heartbeat sets it"), which on a
-// loaded machine can lag the call. The stand-in's heartbeat tolerates that same 503; its first
-// registration must too, rather than fail the soak on a transient election. Each attempt waits
-// listenerWaitBound, so the listener's own answer is read, never a client timeout; it retries only a
-// 503 whose body names consumer_error and fails at once on any other answer (a real refusal is no
-// election); and it fails, naming the 503, if listenerWaitBound passes with the call never accepted.
 func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path string, body []byte) {
 	t.Helper()
 	bound := listenerWaitBound(t)
@@ -385,9 +293,6 @@ func (s *serverChangeSoak) postListenerUntilAccepted(t *testing.T, what, path st
 	}
 }
 
-// awaitStandInSeenBySenders waits until the listener the senders call (via) lists the stand-in
-// with both topics and names it the role's holder, so the first message is not refused for a
-// registration that listener has not read yet.
 func (s *serverChangeSoak) awaitStandInSeenBySenders(t *testing.T) {
 	t.Helper()
 	waitFor(t, "the senders' listener to list the stand-in with both topics and name it the role's holder", func() bool {
@@ -411,23 +316,15 @@ func (s *serverChangeSoak) awaitStandInSeenBySenders(t *testing.T) {
 	})
 }
 
-// receive is the stand-in's handler on its relay subject: it answers the frame received and then
-// done, as a session that wrote the message does, and records the copy. The answer goes out from
-// the handler itself, so a stand-in whose connection is up never keeps the relay waiting
-// relayReceiptWait for a receipt. The send route's connection probe (bus.ConnectionProbeHeader)
-// is no frame: it is answered done before anything is decoded, as a plugin answers it, and is
-// neither recorded nor a stray.
 func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 	if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 		if msg.Reply != "" {
-			// A probe answer that does not go out reads as the probe's silence, which is
-			// connected too, so it is no failure of the soak's.
 			_ = msg.Respond([]byte(relayReplyDone))
 		}
 		return
 	}
 	at := time.Now()
-	subject := msg.Header.Get(relayHeaderSubject)
+	subject := msg.Header.Get(bus.RelayHeaderSubject)
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 		s.mu.Lock()
@@ -436,8 +333,6 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 		return
 	}
 	for _, reply := range []string{relayReplyReceived, relayReplyDone} {
-		// An answer that does not go out leaves the message unacknowledged, and the relay's next
-		// restart at the ack floor sends it again; it is counted, not a failure of its own.
 		if err := msg.Respond([]byte(reply)); err != nil {
 			s.mu.Lock()
 			s.replyFailures = append(s.replyFailures, fmt.Sprintf("%s to %s on %s: %v", reply, envelope.EventID, subject, err))
@@ -448,8 +343,6 @@ func (s *serverChangeSoak) receive(msg *natsgo.Msg) {
 	s.record(envelope, subject, at)
 }
 
-// record files one received copy under its kind, read from its topic, and its number, read from
-// its message text; a frame that names neither is a stray, which the run reports.
 func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, at time.Time) {
 	kind := slices.IndexFunc(serverChangeKinds[:], func(k struct{ name, topic string }) bool { return k.topic == envelope.Topic })
 	fields := strings.Fields(envelope.PayloadSummary)
@@ -468,7 +361,6 @@ func (s *serverChangeSoak) record(envelope contracts.Envelope, subject string, a
 	s.frames = append(s.frames, soakFrame{kind: kind, number: number, envelope: envelope, subject: subject, at: at})
 }
 
-// onDrop records the stand-in's connection going down and tells a waiting disruption.
 func (s *serverChangeSoak) onDrop(at time.Time) {
 	s.mu.Lock()
 	s.outages = append(s.outages, soakOutage{dropped: at})
@@ -479,9 +371,6 @@ func (s *serverChangeSoak) onDrop(at time.Time) {
 	}
 }
 
-// onReconnect records where the stand-in's connection came back and tells a waiting disruption.
-// It asks the listener for nothing: the relay of the stand-in's consumer restarts at its ack
-// floor on its own and sends every message the stand-in has not answered.
 func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	s.mu.Lock()
 	if n := len(s.outages); n > 0 && s.outages[n-1].reconnected.IsZero() {
@@ -495,14 +384,6 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 	}
 }
 
-// awaitConsumerDrained waits until the stand-in's session consumer holds nothing: every message
-// the stream stored for it was relayed and acknowledged, so the assertions read every copy the
-// relay had to send. It waits serverChangeRecovery and not the tail, because a relay the last
-// outage paused sends again only after its backoff (relayPauseFirst, doubling to relayPauseMax).
-// It reads past a reading of the consumer's default state, which shows nothing waiting while
-// messages can still wait (consumerDrained).
-// A consumer that does not drain is logged, not fatal: the assertions then name the messages that
-// are actually missing.
 func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	t.Helper()
 	consumer, ok := bus.SessionConsumerName(serverChangeSession)
@@ -528,9 +409,6 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	}
 }
 
-// heartbeat registers the stand-in again through H every serverChangeHeartbeat, as a plugin keeps
-// its session and its role claim live. A heartbeat H refuses while the hub moves is recorded and
-// logged, not fatal: the session stays registered for minutes past a missed one.
 func (s *serverChangeSoak) heartbeat(registration []byte) {
 	ticker := time.NewTicker(serverChangeHeartbeat)
 	defer ticker.Stop()
@@ -549,8 +427,6 @@ func (s *serverChangeSoak) heartbeat(registration []byte) {
 	}
 }
 
-// sendEvery sends one numbered message of kind every serverChangeSendInterval until stop closes or
-// the test ends, each call on its own goroutine as envoy-client's callers make them.
 func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	ticker := time.NewTicker(serverChangeSendInterval)
 	defer ticker.Stop()
@@ -570,11 +446,6 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 	}
 }
 
-// publish sends message through the senders' listener's POST /v1/messages/publish (via) as
-// envoy-client's publish does: a UUID idempotency key, a 5 s timeout per attempt, and one retry
-// with the same key on a 5xx or a transport error. envoy-client draws its wait before that retry
-// uniformly from 125 to 250 ms; this stand-in always waits the longest, serverChangeRetryDelay.
-// Any other answer than 200 from the last attempt is the sender's error.
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
 	kind := serverChangeKinds[message.kind]
@@ -604,10 +475,6 @@ func (s *serverChangeSoak) publish(message *soakMessage) {
 	}
 }
 
-// call sends one request to a listener's /v1 as the test's shared-token caller, bounded by timeout,
-// and returns its status and body, or the transport error. Unlike callListener it fails no test, so
-// the senders, the heartbeat and the sweeper call it from their own goroutines and count a failure
-// as an outcome.
 func (s *serverChangeSoak) call(port int, method, path string, body any, timeout time.Duration) (int, []byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -639,17 +506,12 @@ func (s *serverChangeSoak) call(port int, method, path string, body any, timeout
 	return response.StatusCode, answer, nil
 }
 
-// quietSending lets the senders run serverChangeQuiet with nothing moving and records the window
-// for assertion 4, then waits for every call of the window to finish, so the next disruption cannot
-// cut one short. It fails the run when the stand-in's connection moved inside the window, since the
-// window would then not be quiet.
 func (s *serverChangeSoak) quietSending(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
 	outagesBefore := len(s.outages)
 	s.mu.Unlock()
 	from := time.Now()
-	// The plan names this time: 3 s of quiet sending after each recovery.
 	time.Sleep(serverChangeQuiet)
 	to := time.Now()
 	s.mu.Lock()
@@ -675,11 +537,6 @@ func (s *serverChangeSoak) quietSending(t *testing.T) {
 	}
 }
 
-// disrupt moves the stand-in off the server it is connected to by a lame duck or a kill of that
-// server. Its gates close first, so it cannot reconnect at once; they open 1.5 s after its
-// connection drops; once it has reconnected elsewhere the server starts again, and disrupt returns
-// when the meta group, the stream and every bucket are whole again (three current replicas) and
-// both listeners report healthy.
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	t.Helper()
 	kind := "kill"
@@ -697,10 +554,17 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	for _, gate := range s.gates {
 		gate.Close()
 	}
-	// The disruption runs on its own goroutine, since the stand-in's drop is awaited meanwhile, and
-	// reports its outcome here: testing allows FailNow only on the test's goroutine.
 	disrupted := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		if !lameDuck {
+			<-done
+			return
+		}
+		testwait.Receive(t, fmt.Sprintf("the lame duck of %s to return", target), done)
+	})
 	go func() {
+		defer close(done)
 		if lameDuck {
 			disrupted <- server.LameDuck()
 			return
@@ -714,8 +578,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the stand-in's connection to %s did not drop within %s of its %s", target, serverChangeRecovery, kind)
 	}
-	// The plan names this time: the stand-in is held off the hub for the window a plugin's reconnect
-	// wait leaves, counted from its drop.
 	time.Sleep(time.Until(dropped.Add(serverChangeGateWindow)))
 	for _, gate := range s.gates {
 		gate.Open()
@@ -747,7 +609,6 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 		kind, target, dropped.Format(time.StampMilli), after, outage.reconnected.Sub(outage.dropped).Round(time.Millisecond))
 }
 
-// drain empties a one-slot signal channel, so a wait reads only an event that comes after it.
 func drain[T any](signal chan T) {
 	select {
 	case <-signal:
@@ -755,16 +616,6 @@ func drain[T any](signal chan T) {
 	}
 }
 
-// awaitReplicated waits until the notification stream and every KV bucket's stream, the three the
-// listener cannot run without among them, are at three replicas with a leader and both other
-// replicas current and online (testnats.AwaitStreamCopies).
-//
-// Each wait ends on those copies, bounded only by the test's deadline: what it waits for is a
-// member that was killed or lame-ducked mid-write rejoining and catching its streams up while the
-// three senders keep publishing. The thirteen disruptions that passed in the merge-queue run that
-// reported this (job 127449806190) came 6.0 s to 9.1 s apart, the 3 s quiet window between them
-// included, so this wait over every stream took seconds there; on the fourteenth the notification
-// stream was still short of its third settled copy at testnats' 30 s, which no longer ends the wait.
 func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 	t.Helper()
 	names := []string{bus.Stream}
@@ -783,8 +634,6 @@ func (s *serverChangeSoak) awaitReplicated(t *testing.T) {
 	}
 }
 
-// assert logs what each kind did and checks the plan's four assertions, each failure naming the
-// kind and the message numbers.
 func (s *serverChangeSoak) assert(t *testing.T) {
 	t.Helper()
 	s.mu.Lock()
@@ -810,9 +659,6 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	for id := range copies {
 		slices.SortStableFunc(copies[id], func(a, b soakFrame) int { return a.at.Compare(b.at) })
 	}
-	// received is the receipt assertions 1 and 4 count: one copy of the message on the stand-in's
-	// relay subject, whatever its kind. Every kind reaches the stand-in that way now, so no kind
-	// is counted differently.
 	received := func(message *soakMessage) bool {
 		return len(copies[messageID{message.kind, message.number}]) > 0
 	}
@@ -836,14 +682,9 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 				repeats += len(got) - 1
 				longest = max(longest, got[0].at.Sub(message.sentAt))
 			}
-			// Assertion 1: no message is missing silently.
 			if message.failure == "" && !received(message) {
 				missing = append(missing, strconv.Itoa(message.number))
 			}
-			// Assertion 2: every copy after the first carries the first copy's event_id, or its
-			// dedupe_key where that key names the event. A role forward's key keeps the role lane's
-			// prefix on every copy, so the two keys compare as they arrived; the minted key pattern
-			// admits the prefix.
 			for _, repeat := range got[min(1, len(got)):] {
 				first := got[0].envelope
 				if repeat.envelope.EventID == first.EventID ||
@@ -864,7 +705,6 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 
-	// Assertion 3: the run did what it claims.
 	kinds := map[string]int{}
 	for _, disruption := range disruptions {
 		kinds[disruption.kind]++
@@ -893,7 +733,6 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 		}
 	}
 
-	// Assertion 4: liveness when nothing moves.
 	for kind := range kindCount {
 		var dead []string
 		for _, message := range messages {
@@ -916,7 +755,6 @@ func (s *serverChangeSoak) assert(t *testing.T) {
 	}
 }
 
-// lastLines is the last n lines of text, for a failure log that a whole run's output would bury.
 func lastLines(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")

@@ -116,24 +116,38 @@ func (c *Client) RedeliverHookDelivery(ctx context.Context, id int64) (Answer, e
 // NextCursor is the cursor of the page after answer's, which a listing of the App webhook's
 // deliveries names in the rel="next" link of its Link header, and false at the last page.
 func NextCursor(answer Answer) (string, bool) {
-	for _, value := range answer.Header.Values("Link") {
+	target, ok := nextLinkTarget(answer.Header)
+	if !ok {
+		return "", false
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return "", false
+	}
+	cursor := parsed.Query().Get("cursor")
+	return cursor, cursor != ""
+}
+
+// HasNext reports whether GitHub advertised another page in the Link header.
+// Numbered listings ask Cipher for the next page; they do not follow the URL.
+func HasNext(answer Answer) bool {
+	_, ok := nextLinkTarget(answer.Header)
+	return ok
+}
+
+func nextLinkTarget(headers http.Header) (string, bool) {
+	for _, value := range headers.Values("Link") {
 		for link := range strings.SplitSeq(value, ",") {
 			target, params, found := strings.Cut(strings.TrimSpace(link), ";")
 			if !found || !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") || !nextRelation(params) {
 				continue
 			}
-			parsed, err := url.Parse(strings.TrimSuffix(strings.TrimPrefix(target, "<"), ">"))
-			if err != nil {
-				return "", false
-			}
-			cursor := parsed.Query().Get("cursor")
-			return cursor, cursor != ""
+			return target[1 : len(target)-1], true
 		}
 	}
 	return "", false
 }
 
-// nextRelation is whether a link's parameters name rel="next" among its relation types.
 func nextRelation(params string) bool {
 	for param := range strings.SplitSeq(params, ";") {
 		name, value, found := strings.Cut(strings.TrimSpace(param), "=")
@@ -149,8 +163,6 @@ func nextRelation(params string) bool {
 	return false
 }
 
-// do sends body and answers GitHub's answer, the broker's refusal as a *RefusedError, or the
-// failure of the call itself: the caller's token unread, or no answer of the broker's.
 func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer, error) {
 	token, err := c.Account.Read()
 	if err != nil {

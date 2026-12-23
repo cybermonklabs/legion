@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
@@ -56,6 +57,11 @@ const ghKeyedLag = 180 * time.Second
 // ghKeyedSkew is the margin a look takes against GitHub's own clock: a comment or a run GitHub
 // stamped a little before this box's reading of the send is still looked at.
 const ghKeyedSkew = time.Minute
+
+var (
+	ghKeyedNow   = time.Now
+	ghKeyedSleep = backoff.Sleep
+)
 
 // ghKeyedJournalBound bounds a journal write made after gh has GitHub's answer, which gh's exit
 // must not cut short (the relay's close waits for this handler).
@@ -168,7 +174,7 @@ func newGhKeyedWrites(env map[string]string, stderr io.Writer) *ghKeyedWrites {
 	if session == "" || !filepath.IsAbs(base) {
 		return nil
 	}
-	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: time.Now,
+	return &ghKeyedWrites{dir: filepath.Join(base, "legion-gh", "writes"), session: session, uid: os.Getuid(), now: ghKeyedNow,
 		stderr: stderr, ownersDir: env["LEGION_GH_OWNERS_DIR"], opened: func() {}}
 }
 
@@ -695,7 +701,7 @@ func (w *ghKeyedWrites) update(ctx context.Context, sweep bool, change func(*ghK
 				continue
 			}
 			session, ok := strings.CutSuffix(entry.Name(), ".json")
-			if !ok || session == w.session || !sessionIDRule.MatchString(session) {
+			if !ok || session == w.session || !legionclaim.SessionIDRule.MatchString(session) {
 				continue
 			}
 			other, info, err := ghOpenPrivate(w.dir, entry.Name(), w.uid)
@@ -805,7 +811,7 @@ func (k *ghKeyedWrite) wait(ctx context.Context, until time.Time) error {
 	if rest <= 0 {
 		return nil
 	}
-	return backoff.Sleep(ctx, rest)
+	return ghKeyedSleep(ctx, rest)
 }
 
 // ghKeyedAnswer writes status and body, JSON where there is one, as the answer gh reads in place
@@ -964,8 +970,7 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
-	response, err := r.transport.RoundTrip(request)
-	r.owner.call.observe(r.kind, request, response, err)
+	response, err := r.roundTrip(request)
 	if err != nil {
 		return nil, errGhKeyedRead
 	}

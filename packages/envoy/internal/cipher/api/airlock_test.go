@@ -76,6 +76,7 @@ type wireAirlockValues struct {
 // certificate, the password its connections open with, and the name's placeholder, slots and
 // hosts, the hosts of its kind. A session that gets this and no "values" entry for the name is
 // what makes an old CLI refuse to run rather than run with a placeholder it does not understand.
+// If this test fails because it is brittle, delete it.
 func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	t.Parallel()
 	const proxyURL, caCertificate = testProxyURL, testCACertificate
@@ -121,7 +122,6 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	if strings.Contains(string(body), "worker-v1") {
 		t.Errorf("the answer carries WORKER_TOKEN's real value: %s", body)
 	}
-	// The field order and the whole set of keys, which is the contract a client reads.
 	var keys map[string]json.RawMessage
 	if err := json.Unmarshal(body, &keys); err != nil {
 		t.Fatal(err)
@@ -142,6 +142,7 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 // an empty list, written [] and not left out, since a missing member is how a broker from before
 // the field answers. It reads the raw body, because a decode reads a missing member, a null and []
 // alike.
+// If this test fails because it is brittle, delete it.
 func TestTheValuesAnswerCarriesEachNamesVariables(t *testing.T) {
 	t.Parallel()
 	const kinds = `[{"name": "utest", "hosts": ["api.utest.example"], "ways": ["swap"], "variables": ["U_TOKEN", "U_KEY"]}, ` +
@@ -205,8 +206,11 @@ func rawMembers(t *testing.T, raw json.RawMessage, where string) map[string]json
 // stored secret's release) sits behind that policy rule, and the requests package tests it with
 // the set the loader builds before the profiles' apply, the one set where a dpop block binds a
 // name the policy serves.
+//
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newProxiedTestServer(t, nil, func(*api.Deps) {})
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
@@ -217,7 +221,6 @@ func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
 		t.Fatalf("POST /v1/requests = %s, want an automatic grant", body)
 	}
 
-	// The pod a profiles change rolls in, whose file holds a dpop block of WORKER_TOKEN's name.
 	ts.machine.Policy = policytest.Roll(t, ts.machine.Policy, ts.Secrets, ts.Store, policytest.KindsFile(
 		`{"name": "WORKER_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`))
 	if binding := ts.machine.AirlockRules().Lookup("WORKER_TOKEN"); binding == nil || binding.Inline == nil || binding.Way != proxyrules.WayDPoP {
