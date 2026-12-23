@@ -286,6 +286,51 @@ func TestEngineWorkerLaunchUsesRepositoryDefaultBranch(t *testing.T) {
 	}
 }
 
+func TestLaunchReadsNoRoleFileFromGitHub(t *testing.T) {
+	work := t.TempDir()
+	t.Chdir(work)
+	path := filepath.Join(work, ".legion", "roles", "implementer.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const localRole = "Role text planted in the working copy."
+	const githubRole = "Role text planted on the legacy GitHub branch."
+	if err := os.WriteFile(path, []byte(localRole), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	github := newRoleFileGitHub(t, map[string]string{
+		"/repos/acme/widgets/contents/.legion/roles/implementer.md": githubRole,
+	})
+	files, _, _ := recordingRoleFiles(github)
+	builder := specs{
+		stateDir: work,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: repo, DefaultBranch: "trunk"}, nil
+		},
+		roleFile: files.read,
+	}
+	c := supervise.Claim{Issue: "LEGION-71", Tree: "LEGION-71", Role: claim.RoleImplementer}
+	start := runtime.SessionStart{Issue: c.Issue, Role: string(c.Role), Mode: "a2", RuntimeHandle: "rh_fixture"}
+	spec, err := builder.EngineSpawnSpec(t.Context(), c, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads, roles := github.branchReads(), github.contentsReads(); len(heads) != 0 || len(roles) != 0 {
+		t.Fatalf("handle-started launch read GitHub branch heads %v and %d role files", heads, len(roles))
+	}
+	if spec.Session.RuntimeHandle != start.RuntimeHandle {
+		t.Fatalf("launch passed runtime handle %q, want %q", spec.Session.RuntimeHandle, start.RuntimeHandle)
+	}
+	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Prompt.RepositoryRole != "" || strings.Contains(prompt, localRole) || strings.Contains(prompt, githubRole) {
+		t.Fatalf("daemon launch carried a role file instead of leaving it to the runtime: %q", prompt)
+	}
+}
+
 func TestEngineArchitectPromptIncludesDeploymentRolesAndPlanGuidance(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "plan-guidance.md")
