@@ -24,6 +24,14 @@ var depsFields = map[string]string{
 		"rollback, whose function answers an error. register wraps it as server.beforeDeliveryCommit, which each delivery write calls in its " +
 		"transaction before its commit and whose error it returns, so the write rolls back (delivery_intents.go, messages.go, broadcasts.go, " +
 		"comment_create.go, comment_actions.go)",
+	"api.DepsInput.ResultsGitHubTokenSource": "collectResultsGitHub (cmd/dispatch/github_read.go) stores the source brokertokens.NewRepositoryReader " +
+		"answers, or nothing, and appContextOptions (cmd/dispatch/startup_services.go) copies it into routes.AppContextOptions, which " +
+		"routes copies into DepsInput; NewDeps hands it to githubapp.NewRepositoryReader, whose client calls it in RepositoryToken. The source " +
+		"answers the one comparison repository's installation token, which it asks the secrets broker for anew within 30 seconds of its expiry " +
+		"(GitHubRepositoryGrant), and logs its use; it answers any other repository an error wrapping githubapp.ErrRepositoryUnreadable, and the " +
+		"broker's or the context's error otherwise. RepositoryToken returns that error, refuses a token that is empty or not live with an error of " +
+		"its own, and keeps a live one in the client's memory; repositoryRead wraps the error as delivery.ErrTokenMint, as it wraps an App " +
+		"key's failed mint (branch.go)",
 	"ciphertoken.Options.Address": "main sets it to auth.ForwardedAddress (cmd/dispatch/startup_auth.go, brokerTokenVerifier), which reads " +
 		"the request's address, returns no error and refuses nothing",
 	"outbox.Deps.Listen": "startupState.startOutbox (cmd/dispatch/startup_outbox.go) stores database.Pool.Listener, which obtains a " +
@@ -36,12 +44,13 @@ var depsFields = map[string]string{
 
 // Pin the startup writers so a changed callback cannot retain an unchecked depsFields reason.
 var mainHashes = map[string]string{
-	"agentloop.Endpoint.Token":          "28c029a555e67594",
-	"api.Deps.ResolveWriteDestinations": "ef75a7a20d1dcffa",
-	"api.Deps.BeforeDeliveryCommit":     "657d79afa72cff47",
-	"ciphertoken.Options.Address":       "eecc7d8556da72d2",
-	"outbox.Deps.Listen":                "7af09510f0611c41",
-	"pglisten.Hub.Dial":                 "ef75a7a20d1dcffa",
+	"agentloop.Endpoint.Token":               "28c029a555e67594",
+	"api.Deps.ResolveWriteDestinations":      "ef75a7a20d1dcffa",
+	"api.Deps.BeforeDeliveryCommit":          "657d79afa72cff47",
+	"api.DepsInput.ResultsGitHubTokenSource": "9192c9a2f3f32385",
+	"ciphertoken.Options.Address":            "eecc7d8556da72d2",
+	"outbox.Deps.Listen":                     "7af09510f0611c41",
+	"pglisten.Hub.Dial":                      "ef75a7a20d1dcffa",
 }
 
 // implementers lists, for each interface of the module whose values an assertion of any or of
@@ -338,26 +347,29 @@ var builtReads = map[SiteKey]BuiltRead{
 	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "1a15b7ace4793543",
 		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
 			"priority terms (issue_queries.go). asof.sqlList quotes each event type of a package-level slice of constants as a string literal, and " +
-			"documentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever those two leaves hold",
+			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it (inboxsql.AliasedVerificationRole and " +
+			"aliasedPlanRole hand \"a\"), so the text is a select whatever those two leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
 	{Function: "events.OpenedEventIDs", Form: "Query", Ordinal: 1}: {Code: "24d7946552e859bb",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "a121921271dd5234",
-		Reason: "at a cut, it reads the open approval requests of the documents: the select openApprovalAsksAtCutFor writes (reviews.go), or " +
-			"gateOpenAsksAtCutStatement (approval_gate.go). asof.sqlList quotes the event types of a slice of constants, and documentRolePredicate " +
-			"adds a dot to its alias, a constant each caller hands it, so the text is a select whatever those leaves hold",
+		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
+			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go). " +
+			"asof.sqlList quotes the event types of a slice of constants, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant " +
+			"each caller hands it, so the text is a select whatever those leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
 	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "821982494d63f12b",
-		Reason: "it reads the open approval requests of the documents: the select openApprovalAsksFor writes (reviews.go), or " +
-			"gateOpenAsksStatement (approval_gate.go). documentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text " +
-			"is a select whatever that leaf holds",
+		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
+			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go). " +
+			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
 		Leaves: []string{documentRoleAliasLeaf}},
-	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "67ef707fe5bb8faf",
-		Reason: "it reads the asks of an issue or a document: the select of askReadColumns from askReadFrom (ask_rows.go) each listIssueAsksQuery " +
-			"and listArtifactAsksQuery variable holds (asks.go). asks.answerKindsList quotes each answer kind AnswerKinds names, a list of constants, " +
-			"so the text is a select whatever that leaf holds",
+	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "da1a7a127d7e846e",
+		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
+			"(inbox/inboxsql/asks.go) each listIssueAsksQuery and listArtifactAsksQuery variable (asks.go), the open and answered ones with " +
+			"asks.NodeStateOf's state, and askThreadRowsQuery (thread_pages.go) hold. asks.answerKindsList quotes each answer kind AnswerKinds " +
+			"names, a list of constants, so the text is a select whatever that leaf holds",
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
 	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "b6300b375a908a09",
 		Reason: "it counts the edges into each asked ask: a select of the count backlink_counts stores for each ask whose row is exact, and, behind a " +
@@ -391,7 +403,7 @@ var builtReads = map[SiteKey]BuiltRead{
 const (
 	dispatchPath          = "github.com/sjawhar/envoy/internal/dispatch"
 	sqlListLeaf           = "strings.Join of a slice that is no literal in " + dispatchPath + "/asof.sqlList"
-	documentRoleAliasLeaf = "the parameter alias, which the body assigns in " + dispatchPath + "/api.documentRolePredicate"
+	documentRoleAliasLeaf = "the parameter alias, which the body assigns in " + dispatchPath + "/inbox/inboxsql.DocumentRolePredicate"
 	cutLiteralLeaf        = "the call c.t.Format in " + dispatchPath + "/asof.Cut.String"
 	openedEventIDsRead    = "it reads the lowest event id of each ask's opening events at the cut: a select over asof.AskEventsAtCut (identity.go). " +
 		"Cut.Literal formats a time as a quoted timestamp (asof.go), and asof.sqlList quotes the event types of a slice of constants, so the " +

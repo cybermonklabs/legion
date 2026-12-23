@@ -234,9 +234,10 @@ func documentRefKey(ctx context.Context, q queryer, id string, reads model.Viewe
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
-	statement, args := `select ref_key from artifacts a where a.id = $1::uuid`, []any{id}
+	const read = `select ref_key from artifacts a where a.id = $1::uuid`
+	statement, args := read, []any{id}
 	if !reads.All {
-		statement += ` and ` + access.DocumentClause("a", "$2")
+		statement = read + ` and ` + access.DocumentClause("a", "$2")
 		args = append(args, access.VisibilityArgument(reads))
 	}
 	var refKey string

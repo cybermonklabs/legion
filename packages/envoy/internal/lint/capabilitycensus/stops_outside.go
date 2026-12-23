@@ -190,6 +190,14 @@ var resultOnly = map[string]string{
 	"githubrate.graphQLQuotaInput.Read io.Reader.Read": "it reads the reader readGraphQLQuotaEnvelope wraps, cut at the read-ahead bound: the read end of " +
 		"the in-process pipe a GitHub GraphQL answer's body feeds (observeQuotaBody, through gzip.NewReader for a gzip answer), or a bytes.Reader " +
 		"over a refusal's buffered body (classifyGraphQLQuotaFailure, graphql_quota.go)",
+	"githubrate.quotaObservingBody.Read io.Reader.Read": "it reads the body it wraps: the body of a GitHub answer a quota observer watches, which " +
+		"observeQuotaBody puts the wrapper over (response.Body, graphql_quota.go:98) for ObserveGraphQLQuotaResponse and observeHTTPQuotaBody (quota.go)",
+	"githubrate.quotaObservingBody.Read io.PipeWriter.Write": "it hands the bytes it read to the in-process pipe observeQuotaBody makes (io.Pipe, " +
+		"graphql_quota.go:91), whose read end the goroutine there parses for the answer's quota; the pipe holds nothing outside the process",
+	"githubrate.quotaObservingBody.finish io.PipeWriter.Close": "it closes the write end of that in-process pipe, which ends the parsing " +
+		"goroutine's read (graphql_quota.go)",
+	"githubrate.quotaObservingBody.finish io.PipeWriter.CloseWithError": "it closes the write end of that in-process pipe with io.ErrClosedPipe, " +
+		"which ends the parsing goroutine's read (graphql_quota.go)",
 	"api.withReadViewer sync/atomic.Bool.Store": "it marks read, in the process's memory, the lazyViewer the call is handed, which its caller made " +
 		"for that context alone (withHeldViewer, the judge's held viewer; snapshotViewerOf; withRequestViewer, graph_reader.go), before it puts it on " +
 		"the context it answers",
