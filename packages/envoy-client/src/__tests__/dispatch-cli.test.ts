@@ -804,6 +804,7 @@ describe("operator project-update", () => {
     }) as typeof fetch;
     const result = await run([...args, "--proven-sessions", "on"], omp, "", { fetchImpl });
     expect(result.code).toBe(2);
+    expect(result.stdout).toStartWith("dispatch project-update was not called:");
     expect(result.stdout).toContain("--proven-sessions");
   });
 });
