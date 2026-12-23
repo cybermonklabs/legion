@@ -650,6 +650,68 @@ func TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain(t *testing.T) {
 	}
 }
 
+func TestANewerTimeOfAMarkedVerificationRunRepublishes(t *testing.T) {
+	for _, location := range []string{"primary", "secondary"} {
+		t.Run(location, func(t *testing.T) {
+			h := claimVerificationHead(t, WithVerificationApps([]string{windowApp, foreignApp}))
+			failure := verificationObservation(3, "completed", "failure", "2026-11-22T00:10:00Z", windowApp)
+			h.observe(t, failure)
+			runs := []contracts.CIObservation{h.ciOK, h.window, failure}
+			if location == "secondary" {
+				newer := verificationObservation(9, "completed", "success", "2026-11-22T00:20:00Z", foreignApp)
+				h.observe(t, newer)
+				runs = append(runs, newer)
+			}
+			h.answer(t, h.request, runs...)
+			h.pass()
+			if h.pub.count() != 1 {
+				t.Fatalf("settlements = %d, want the first verified settlement", h.pub.count())
+			}
+			first := h.settlement(t)
+			original := first.VerificationUpdates[failure.CheckRunID]
+			if original.Repo != recordRunsOwner+"/"+recordRunsRepo || original.Generation != first.Generation ||
+				original.ObservedAt != failure.ObservedAt || original.UpdatedAt == 0 {
+				t.Fatalf("initial ordering data = %+v, want the published record and GitHub time", original)
+			}
+			failure.ObservedAt = "2026-11-22T00:30:00Z"
+			if err := h.s.Record(t.Context(), failure); err != nil {
+				t.Fatal(err)
+			}
+			updated, _ := recordRunsStored(t, h.s)
+			if updated.SettledEmitted || updated.Generation <= first.Generation || updated.SettledHash != first.Snapshot {
+				t.Fatalf("new GitHub time did not re-arm the verified snapshot: settled=%v generation=%d hash=%q",
+					updated.SettledEmitted, updated.Generation, updated.SettledHash)
+			}
+			waitHeadCached(t, func(st State) bool { return st.Generation == updated.Generation }, h.s)
+			h.pass()
+			if rev, requested := heldRequest(t, h.s); requested || h.pub.count() != 2 {
+				t.Fatalf("request %d present=%v, settlements=%d; want no request and two settlements", rev, requested, h.pub.count())
+			}
+			last := h.settlement(t)
+			order := last.VerificationUpdates[failure.CheckRunID]
+			if order.Repo != original.Repo || order.Generation != last.Generation || order.Generation <= original.Generation ||
+				order.ObservedAt != failure.ObservedAt || order.UpdatedAt <= original.UpdatedAt || last.Snapshot != first.Snapshot {
+				t.Fatalf("second settlement's order = %+v; want the new GitHub time and generation on the original snapshot", order)
+			}
+			// A repeated observation, an alternative text for the same instant, and a stale time are not news.
+			for _, at := range []string{failure.ObservedAt, "2026-11-22T01:30:00+01:00", "2026-11-22T00:10:00Z"} {
+				failure.ObservedAt = at
+				if err := h.s.Record(t.Context(), failure); err != nil {
+					t.Fatal(err)
+				}
+				st, _ := recordRunsStored(t, h.s)
+				if st.Generation != last.Generation || !st.SettledEmitted {
+					t.Fatalf("timestamp %s re-armed the published result: generation=%d, settled=%v", at, st.Generation, st.SettledEmitted)
+				}
+			}
+			h.pass()
+			if h.pub.count() != 2 {
+				t.Fatalf("settlements = %d, want no third publication", h.pub.count())
+			}
+		})
+	}
+}
+
 func TestASecondaryMarkedVerificationRunRepublishesWithoutAnotherRequest(t *testing.T) {
 	for _, timing := range []string{"after_settlement", "during_publication"} {
 		t.Run(timing, func(t *testing.T) {

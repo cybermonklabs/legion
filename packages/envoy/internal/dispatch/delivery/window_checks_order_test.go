@@ -105,6 +105,49 @@ func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
 	}
 }
 
+func TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes(t *testing.T) {
+	t.Parallel()
+	const name = "Dispatch verification"
+	const older = "2026-11-22T00:10:00Z"
+	const newer = "2026-11-22T00:20:00Z"
+	for _, tc := range []struct {
+		name                    string
+		failureAt, successAt    string
+		failureStamp, passStamp int64
+		want                    string
+	}{
+		{"GitHub time before recorder time", older, newer, 300, 200, "success"},
+		{"old undated failure", "", newer, 100, 200, "success"},
+		{"later undated failure", "", older, 300, 200, "failure"},
+		{"unusable GitHub time", "invalid", older, 300, 200, "failure"},
+		{"equal recorder times", "", older, 200, 200, "failure"},
+		{"missing GitHub times", "", "", 100, 200, "success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := func(repo, conclusion, observed string, updated int64) cistore.State {
+				return cistore.State{Owner: "o", Repo: repo, Number: "1", SHA: "head",
+					Checks: map[string]cistore.Check{name: {Name: name, CheckRunID: 200, AppID: "5341305",
+						Status: "completed", Conclusion: conclusion, ObservedAt: observed,
+						Verification: true, VerificationUpdatedAt: updated}}}
+			}
+			failed := record("R", "failure", tc.failureAt, tc.failureStamp)
+			passed := record("r", "success", tc.successAt, tc.passStamp)
+			for _, pair := range [][2]cistore.State{{failed, passed}, {passed, failed}} {
+				view := reduceWindowChecks(nil, cistore.SummaryOf(pair[0], true))
+				view = reduceWindowChecks(&view, cistore.SummaryOf(pair[1], true))
+				ref := cistore.CheckRunRef{Name: name, ID: 200, AppID: 5341305, Conclusion: tc.want}
+				if !slices.Contains(windowAppRuns(view), ref) {
+					t.Errorf("window after %s then %s: got %+v, want %s",
+						pair[0].Repo, pair[1].Repo, windowAppRuns(view), tc.want)
+				}
+				if got := cistore.MergeStates(pair[:]...).Checks[name].Conclusion; got != tc.want {
+					t.Errorf("folded record after %s then %s: got %q, want %q", pair[0].Repo, pair[1].Repo, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 type windowChecksWriter struct {
 	name      string
 	preceding bool
