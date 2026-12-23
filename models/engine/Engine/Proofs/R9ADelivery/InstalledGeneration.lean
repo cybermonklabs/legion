@@ -1,6 +1,9 @@
 import Engine.Proofs.R9ADelivery.DrainOrigin
 import Engine.Proofs.Ownership.ModePhase
 import Engine.Proofs.R9.TerminalLifetime
+import Engine.Proofs.R9A.AuthoredStart
+import Engine.Proofs.R9A.FreshStart
+import Engine.Proofs.R9ADelivery.RunWindow
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -99,5 +102,67 @@ theorem activeIssueHasInstalledGeneration (r : Runner Original) {limits : Limits
 #print axioms ActiveIssueGenerationAt
 #print axioms activeCutsWithoutConclusionKeepGeneration
 #print axioms activeIssueHasInstalledGeneration
+
+/-- A running architect has a real earlier A2 launch on this issue run
+and its exact admitted reservation. A stale run key cannot seed history. -/
+theorem runningArchitectHasNativeLaunch (r : Runner Original) (b : Boundary) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey) (id : SessionId)
+    (running : (world (r.state n)).currentArchitect key id) :
+    ∃ launch < n, ∃ epoch res,
+      ActiveIssueGenerationAt (r.state launch) key.issue .a2 epoch ∧
+      (timed (r.state launch)).current key ∧ CutoverRunAt (r.state launch) key epoch res ∧
+      (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state launch)).grantReplies res.id = some (.committed grant)) := by
+  obtain ⟨ticket, known, sameKey, role⟩ :=
+    R9A.attemptTicketMatches r boot n id ⟨key, .architect, .running⟩ running.2
+  change ticket.key = key at sameKey
+  change ticket.role = .architect at role
+  obtain ⟨launch, earlier, writes⟩ := R9A.startTicketOrigin r boot n id ticket known
+  have submitted := R9A.writtenStartWasSubmitted r b limits configured launch id ticket writes
+  rcases submitted.2 with ⟨_, offered⟩ | ⟨worker, _⟩
+  · obtain ⟨wanted, _, owns⟩ := offered.1
+    rw [sameKey] at wanted owns
+    obtain ⟨row, found, _, native, phase, aligned⟩ := owns
+    obtain ⟨other, res, held, belongs, visible, rowKey, current, _, grant⟩ := wanted
+    have equal := Option.some.inj (visible.symm.trans found)
+    subst other
+    have mode : NativeDrain.issueMode row = .a2 := by simp [NativeDrain.issueMode, native]
+    exact ⟨launch, earlier, row.modeEpoch, res, ⟨⟨row, found, rfl, mode⟩, phase, aligned⟩,
+      ⟨row, found, rowKey.symm, current⟩, ⟨⟨row, found, rowKey, rfl⟩, held, belongs⟩, grant⟩
+  · cases role.symm.trans worker
+
+/-- When an old architect is still running under A1, the current legacy
+ownership follows the last real installing edge and the original slot. -/
+theorem runningLegacyArchitectHasInstallingSwitch (r : Runner Original) (b : Boundary) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey) (id : SessionId)
+    (running : (world (r.state n)).currentArchitect key id) (current : (timed (r.state n)).current key)
+    (legacy : ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).phase = .active .a1) :
+    ∃ m < n, ∃ installed res,
+      Ownership.Conclusion (r.state m) (r.state (m + 1)) (r.owner m) (r.event m) key.issue installed .a1 ∧
+      ∀ k, m < k → k ≤ n →
+        ActiveIssueGenerationAt (r.state k) key.issue .a1 installed ∧ CutoverRunAt (r.state k) key installed res := by
+  obtain ⟨launch, early, epoch, res, launched, firstCurrent, firstRun, paid⟩ :=
+    runningArchitectHasNativeLaunch r b boot configured n key id running
+  rcases activeIssueHasInstalledGeneration r configured launch n key.issue launched ⟨.a1, legacy⟩ with
+    unchanged | ⟨m, fromLaunch, beforeNow, installed, mode, conclusion, era⟩
+  · cases (unchanged n (Nat.le_of_lt early) (Nat.le_refl _)).2.1.symm.trans legacy
+  · have atN := era n beforeNow (Nat.le_refl _)
+    have modeEq := OpaqueModeDrain.Phase.active.inj (atN.2.1.symm.trans legacy)
+    subst mode
+    have exactCurrent := currentBetweenExactCuts r launch n key firstCurrent current
+    have exactSlot := admittedReservationThroughCurrentInterval r boot launch n key res
+      ⟨res, firstRun.2.1, firstRun.2.2, paid⟩ firstRun.2.1 firstRun.2.2 firstCurrent current
+    refine ⟨m, beforeNow, installed, res, conclusion, ?_⟩
+    intro k later upper
+    have lower := Nat.le_trans fromLaunch (Nat.le_of_lt later)
+    have atK := era k later upper
+    have fields := atK
+    obtain ⟨⟨row, found, stamp, _⟩, _⟩ := fields
+    obtain ⟨actual, visible, actualKey, _⟩ := exactCurrent k lower upper
+    have same := Option.some.inj (visible.symm.trans found)
+    subst actual
+    exact ⟨atK, ⟨row, found, actualKey.symm, stamp⟩, exactSlot k lower upper, firstRun.2.2⟩
+
+#print axioms runningArchitectHasNativeLaunch
+#print axioms runningLegacyArchitectHasInstallingSwitch
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

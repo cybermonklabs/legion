@@ -148,7 +148,8 @@ theorem carryProposalBelongsToFence (r : Runner Original) (boot : Boots r) {limi
   obtain ⟨prior, generation, earlier, real, history⟩ :=
     initialDrainingCutHasExactFence r boot configured m issue .a2 target phase
   have aligned := (history m earlier (Nat.le_refl _)).2
-  have sameEpoch : generation = old := by omega
+  have declared : ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch = old + 1 := stamp
+  have sameEpoch : generation = old := Nat.add_right_cancel (aligned.symm.trans declared)
   subst generation
   obtain ⟨active, modeEpoch, next, label⟩ := fenced
   have same := uniqueIssueFenceAtEpoch r configured

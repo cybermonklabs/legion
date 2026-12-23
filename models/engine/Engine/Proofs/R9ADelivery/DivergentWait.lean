@@ -706,7 +706,12 @@ private theorem finishesWithLateSource (merge : OpaqueMerge.State) :
     change 3 = id at exactId
     subst id
     cases pending
-  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 1 (ordinaryCoverage merge) noHeld
+  have noWorker : (withLateCheck merge).native.drain.workerCovered (withLateCheck merge).fleet 0 := by
+    intro worker held
+    change worker ∈ ([] : List NativeDrain.CommittedWorker) at held
+    cases held
+  have allOrdinary := NativeDrain.State.coveredAtSwitchOfNoneHeld (withLateCheck merge).native.drain
+    (withLateCheck merge).fleet 0 1 (ordinaryCoverage merge) noHeld noWorker
   exact .drain _ rfl (.finishSwitch _ _ 0 lateRow .a2 .a1 1
     rfl (by intro h; cases h) rfl rfl rfl allOrdinary) (by intro _ h; cases h)
     (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr (lateCheckLeavesTypedCoverage merge)))
@@ -721,14 +726,14 @@ private theorem lateCheckHasNoSnapshot (merge : OpaqueMerge.State) :
 private theorem lateCheckHasNoFinalRows (merge : OpaqueMerge.State) :
     (lateLegacy merge).native.dutyDrain.dispositions (0, 0, .work 9) = none ∧
     (lateLegacy merge).native.dutyDrain.successors (0, 0, .work 9) = none := by
-  have none := NativeDutyDrain.State.resolveWithoutProposal
+  have noResolution := NativeDutyDrain.State.resolveWithoutProposal
     (s := (withLateCheck merge).native.dutyDrain) (f := (withLateCheck merge).fleet)
     (i := 0) (epoch := 0) (duty := .work 9) rfl rfl
   change ((withLateCheck merge).native.dutyDrain.conclude (withLateCheck merge).fleet 0 .a2 0 .a1 1).dispositions
       (0, 0, .work 9) = none ∧
     ((withLateCheck merge).native.dutyDrain.conclude (withLateCheck merge).fleet 0 .a2 0 .a1 1).successors
       (0, 0, .work 9) = none
-  simp [NativeDutyDrain.State.conclude, none]
+  simp [NativeDutyDrain.State.conclude, noResolution]
 
 /-- A source born during the drain can first become executable after
 its legacy installation, without a typed carry under the old fence. -/
@@ -752,10 +757,10 @@ theorem lateDutyFirstEnablesAfterLegacyInstall (merge : OpaqueMerge.State) :
     | next _ edge ih => exact ih.next edge
   obtain ⟨boot, waits⟩ := divergentPrefix merge
   have source := (append boot waits).next (answerEdge _ 6 7 rfl rfl rfl ⟨rfl, rfl⟩)
-  have prefix := append (source.next (fenceEdge merge)) (completesOrdinary merge)
+  have beforeCheck := append (source.next (fenceEdge merge)) (completesOrdinary merge)
   obtain ⟨noFinal, noSuccessor⟩ := lateCheckHasNoFinalRows merge
   refine ⟨typedSettled merge, withLateCheck merge, lateLegacy merge, answered (lateLegacy merge) 5 8,
-    append prefix (completesProposals merge), rfl, rfl, lateCheckEdge merge, rfl, lateCheckHasNoSnapshot merge,
+    append beforeCheck (completesProposals merge), rfl, rfl, lateCheckEdge merge, rfl, lateCheckHasNoSnapshot merge,
     ?_, finishesWithLateSource merge, noFinal, noSuccessor, ?_,
     answerEdge _ 5 8 rfl rfl rfl ⟨rfl, rfl⟩, rfl, ?_, ⟨rfl, rfl⟩⟩
   · intro executable
