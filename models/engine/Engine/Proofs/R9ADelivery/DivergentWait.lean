@@ -313,17 +313,23 @@ private theorem completesOrdinary (merge : OpaqueMerge.State) :
   let b := completed a (.start, 3)
   let c := completed b (.executionGrant, 3)
   let d := completed c (.personAsk, 5)
-  refine .next (.next (.next (.next (.next .initial ?_) ?_) ?_) ?_) ?_
-  · exact completionEdge s (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
-      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
-  · exact completionEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
-      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
-  · exact completionEdge b (.executionGrant, 3) ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
-      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
-  · exact completionEdge c (.personAsk, 5) ⟨5, .personAsk, .a2, 0⟩ rfl rfl
-      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
-  · exact completionEdge d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
-      ⟨(by intro h; cases h), .a2, .a1, rfl⟩ ⟨rfl, rfl, rfl, (by intro h; cases h)⟩ rfl (by decide)
+  have openAddr {s : RuleRunner.State} {addr : NativeDrain.Addr} {effect : OpaqueModeDrain.Effect}
+      (stored : (s.native.drain.rows 0).effects addr = some effect)
+      (same : NativeDrain.address effect = addr)
+      (fresh : (s.native.drain.rows 0).dispositions addr = none)
+      (kind : effect.kind ≠ .mergeAuthorization) :
+      NativeDrain.Open s.native.drain 0 addr effect := ⟨stored, same, fresh, kind⟩
+  have aEdge := completionEdge s (.admissionGrant 0, 3) ⟨3, .admissionGrant 0, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+  have bEdge := completionEdge a (.start, 3) ⟨3, .start, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+  have cEdge := completionEdge b (.executionGrant, 3) ⟨3, .executionGrant, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+  have dEdge := completionEdge c (.personAsk, 5) ⟨5, .personAsk, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+  have eEdge := completionEdge d (.personAsk, 6) ⟨6, .personAsk, .a2, 0⟩ rfl rfl
+    ⟨(by intro h; cases h), .a2, .a1, rfl⟩ (openAddr rfl rfl rfl (by intro h; cases h)) rfl (Nat.zero_lt_succ 0)
+  exact .next (.next (.next (.next (.next .initial aEdge) bEdge) cEdge) dEdge) eEdge
 
 private def deliveredDebt : NativeDutyDrain.Debt := ⟨key, 0, 1, none⟩
 
@@ -431,7 +437,7 @@ private theorem supportsTypedCut (merge : OpaqueMerge.State) (duty : NativeDutie
     have eligible : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty = some debt := by
       change (NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty).orElse (fun _ => none) = some debt at found
       cases h : NativeDutyDrain.eligible (beforeFence merge).fleet 0 duty <;> simp [h] at found
-      exact found
+      exact congrArg some found
     have source := (NativeDutyDrain.eligibleSource eligible).1
     cases duty with
     | parent id => cases source

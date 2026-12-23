@@ -37,7 +37,7 @@ private theorem nativeActiveEntersDrain {d d' : NativeDrain.State} {f g : TimedF
              simp [NativeDrain.State.ledger, NativeDrain.State.setControl, put, ← epoch]⟩)
         | cases active.symm.trans draining
     · exact (controlledCannotEnterDrain (by simp [NativeDrain.State.setControl,
-        NativeDrain.State.handoverGrantsKeepsControl, put, exactIssue]) active draining).elim
+        NativeDrain.State.handoverGrantsKeepsControl, put, exactIssue] <;> rfl) active draining).elim
 
 private theorem attachedActiveEntersDrain {s t : RuleRunner.State} {p e limits}
     (actual : RuleRunner.Step Original s p (.mode e) t) (configured : s.native.limits = some limits)
