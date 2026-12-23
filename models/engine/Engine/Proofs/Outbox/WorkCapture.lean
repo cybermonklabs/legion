@@ -70,6 +70,7 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
           have reversed : reportId ≠ addressId := Ne.symm different
           simp [NativeDrain.captureCommit, sent, reversed] at observed
         subst addressId
+        change f.fleet.engine.world.dispatch.recordedReports reportId = none at fresh
         have belongs : r.key.issue = issue := by
           simpa [NativeDrain.captureCommit, sent, NativeDrain.world, TimedFleet.afterBaseFleet,
             Fleet.State.applyWork, fresh, put] using observed
@@ -80,21 +81,23 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
       expose_names
       cases kind <;> try (solve | simp [NativeDrain.captureCommit, sent] at observed)
       case workDecision =>
+        change f.fleet.engine.world.agents.decisions id_1 = some d at decision
+        change f.fleet.engine.world.dispatch.decided id_1 = none at uncommitted
         have exactId : addressId = id_1 := by
           apply Classical.byContradiction
           intro different
-          cases prior : (NativeDrain.world f).agents.decisions addressId <;>
+          cases prior : f.fleet.engine.world.agents.decisions addressId <;>
             simp [NativeDrain.captureCommit, sent, prior, NativeDrain.world,
-              TimedFleet.afterBaseFleet, Fleet.State.applyWork, put, different] at observed
+              TimedFleet.afterBaseFleet, Fleet.State.applyWork, Fleet.State.work, put, different] at observed
         subst addressId
         have scope : owed.key.issue = issue := by
           have read := observed
           simp [NativeDrain.captureCommit, sent, NativeDrain.world, decision, uncommitted,
-            TimedFleet.afterBaseFleet, Fleet.State.applyWork, put] at read
+            TimedFleet.afterBaseFleet, Fleet.State.applyWork, Fleet.State.work, put] at read
           exact read.1
         subst issue
-        rw [answers] at current
-        simpa only [answers] using CapturedWorkAuthor.decision _ _ _ decision current authority.2.2.2.1 uncommitted
+        rw [answers] at current ⊢
+        exact .decision _ _ _ decision current authority.2.2.2.1 uncommitted
 
 #print axioms workCaptureHasAuthor
 

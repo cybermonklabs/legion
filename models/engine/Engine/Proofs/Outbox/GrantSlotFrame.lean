@@ -87,14 +87,7 @@ private theorem nativeSlotChange {s t : RuleRunner.State} {p e} (move : RuleRunn
   case gap =>
     cases ‹GapControls.Step _ _ _ _ _› <;> try exact .unchanged rfl rfl
     case native => exact timedSlotChange (by assumption)
-    case retire =>
-      have actual := TimedFleet.projectsFleet ‹TimedFleet.Step _ _ (.base (.engine (.engine (.attemptEnded _)))) _›
-      cases actual
-      cases ‹V7.Step _ _ _ _›
-      cases ‹Move _ _ _ _›
-      exact .unchanged rfl rfl
-  case acceptReady => exact readySlotChange
-  case recoverReady => exact readySlotChange
+    case retire => exact timedSlotChange (by assumption)
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact .unchanged rfl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact .unchanged rfl rfl
   case drain =>

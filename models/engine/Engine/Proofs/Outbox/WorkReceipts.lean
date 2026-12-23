@@ -11,6 +11,9 @@ private theorem missingReportDoesNotCapture {f t : TimedFleet.State} {event : Ti
   cases event <;> try rfl
   case base action =>
     cases action <;> try rfl
+    case engine action =>
+      cases action <;> try rfl
+      all_goals cases ‹Engine.V6.Event› <;> rfl
     case work action =>
       cases action <;> try rfl
       case answer => simp [NativeDrain.captureCommit, missing]
@@ -21,15 +24,18 @@ private theorem missingDecisionDoesNotCapture {f t : TimedFleet.State} {event : 
   cases event <;> try rfl
   case base action =>
     cases action <;> try rfl
+    case engine action =>
+      cases action <;> try rfl
+      all_goals cases ‹Engine.V6.Event› <;> rfl
     case work action =>
       cases action <;> try rfl
       case answer transport =>
-        cases request : f.fleet.workRequests transport <;> try simp [NativeDrain.captureCommit, request]
+        unfold NativeDrain.captureCommit
+        cases request : f.fleet.workRequests transport <;> try rfl
         case some duty =>
-          cases duty <;> try simp [NativeDrain.captureCommit, request]
+          cases duty <;> try rfl
           case commit =>
-            cases authored : (NativeDrain.world f).agents.decisions id <;>
-              simp [NativeDrain.captureCommit, request, authored, missing]
+            cases authored : (NativeDrain.world f).agents.decisions id <;> simp_all
 
 private theorem afterAttachedReceipts (s : RuleRunner.NativeState) (f : TimedFleet.State) (owner issue : IssueId)
     (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
@@ -43,20 +49,24 @@ private theorem afterAttachedReceipts (s : RuleRunner.NativeState) (f : TimedFle
 private theorem drainKeepsReceipts {s t : NativeDrain.State} {f g p e owner}
     (move : NativeDrain.Step s f p e t g) (scopedOwner : e.cutoverIssue = some owner) (issue : IssueId) :
     (t.rows issue).receipts = (s.rows issue).receipts := by
-  cases move <;> try rfl <;> try (solve | simp only [NativeDrain.State.setRows]; split <;> rfl)
+  cases move <;> try rfl
   case fleet => cases scopedOwner
-  all_goals exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
+  all_goals first
+    | exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
+    | simp only [NativeDrain.State.setRows, NativeDrain.Rows.dispose]; split <;> first | rfl | (subst issue; rfl)
 
-private theorem uncapturedKeepsReceipts {s t : RuleRunner.State} {p e}
+theorem uncapturedKeepsReceipts {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (uncaptured : e.capturedFleet = none) (issue : IssueId) :
     (t.native.drain.rows issue).receipts = (s.native.drain.rows issue).receipts := by
-  cases move <;> try rfl <;> try (solve | cases uncaptured)
+  cases move <;> try rfl <;> try (solve | simp [RuleRunner.Event.capturedFleet] at uncaptured)
   case mode => exact afterAttachedReceipts _ _ _ _ _ _
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> try (solve | cases uncaptured)
+    cases ‹GapControls.Step _ _ _ _ _› <;> try (solve | simp [RuleRunner.Event.capturedFleet] at uncaptured)
     all_goals
       expose_names
-      cases configured : s.native.limits <;> simp [RuleRunner.NativeState.captureGap, configured]
+      cases configured : s.native.limits with
+      | none => simp [RuleRunner.NativeState.captureGap, configured]
+      | some _ => simp [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, configured]
   case ingress => cases ‹RuleRunner.Ingress› <;> rfl
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> rfl
   case drain => exact drainKeepsReceipts (by assumption) (by assumption) issue
@@ -74,7 +84,6 @@ private theorem workReceiptThrough (r : Runner Original) (boot : Boots r) (limit
     intro _
     obtain ⟨_, _, _, _, _, blank⟩ := boot
     rw [blank]
-    rfl
   | succ k ih =>
     intro missing
     have frame := keepWorkRowsAt r k
@@ -123,6 +132,7 @@ theorem decisionReceiptAbsent (r : Runner Original) (boot : Boots r) (limits : L
     ((r.state n).native.drain.rows issue).receipts (.workDecision, id) = none :=
   workReceiptThrough r boot limits configured n issue id false waiting
 
+#print axioms uncapturedKeepsReceipts
 #print axioms reportReceiptAbsent
 #print axioms decisionReceiptAbsent
 

@@ -147,24 +147,32 @@ private theorem readyBasis {s : TimedFleet.State} {id ticket w}
 private theorem trainBasis {flag s t f next p e} (move : NativeFinalization.StepWith flag s f p e t next) :
     IssueBasisFrame (NativeDrain.world f) (NativeDrain.world next) := by
   cases move <;> try exact issueTableUnchanged rfl
-  case select => exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
-  case approve => exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
+  case select =>
+    expose_names
+    exact issuePutAdvances found rfl (Or.inl rfl)
+  case approve =>
+    expose_names
+    exact issuePutAdvances found rfl (Or.inl rfl)
   case observeOpen =>
     unfold NativeFinalization.observeOpenFleet
     split
-    · exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
+    · expose_names
+      exact issuePutAdvances found rfl (Or.inl rfl)
     · exact issueTableUnchanged rfl
   case record =>
     unfold NativeFinalization.recordFleet
     split
-    · exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
+    · expose_names
+      exact issuePutAdvances found rfl (Or.inl rfl)
     · exact issueTableUnchanged rfl
 
 private theorem attachedBasis (f : TimedFleet.State) (issue : IssueId) (next : OpaqueModeDrain.State)
     (old : OpaqueModeDrain.State) (observes : RuleRunner.observeMode f issue old) :
     IssueBasisFrame (NativeDrain.world f) (NativeDrain.world (RuleRunner.reflectMode f issue next)) := by
   obtain ⟨row, found, _, _⟩ := observes
-  apply issuePutAdvances found _ (Or.inl rfl)
+  change (NativeDrain.world f).dispatch.issues issue = some row at found
+  apply issuePutAdvances (after := { row with modeEpoch := next.epoch, stepless := RuleRunner.modeIsA2 next })
+    found _ (Or.inl rfl)
   change put (NativeDrain.world f).dispatch.issues issue ((NativeDrain.world f).dispatch.issues issue |>.map _) = _
   rw [found]
   rfl
@@ -174,7 +182,9 @@ private theorem drainBasis {s t : NativeDrain.State} {f g p e owner}
     IssueBasisFrame (NativeDrain.world f) (NativeDrain.world g) := by
   cases move <;> try exact issueTableUnchanged rfl
   case fleet => cases scopedIssue
-  all_goals exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
+  all_goals
+    expose_names
+    exact issuePutAdvances found rfl (Or.inl rfl)
 
 theorem nativeStepAdvancesBasis {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
     IssueBasisFrame (world s) (world t) := by
@@ -213,7 +223,9 @@ theorem nativeStepAdvancesBasis {s t : RuleRunner.State} {p e} (move : RuleRunne
   case duties =>
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact issueTableUnchanged rfl
     case delivery => contradiction
-    case check => exact issuePutAdvances (by assumption) rfl (Or.inl rfl)
+    case check =>
+      expose_names
+      exact issuePutAdvances found rfl (Or.inl rfl)
     case finalized =>
       expose_names
       intro i x found

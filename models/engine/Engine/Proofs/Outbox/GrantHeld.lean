@@ -61,7 +61,7 @@ theorem grantReplyPersists (r : Runner Original) (n id : Nat) (reply : Admission
   | zero => exact saved
   | succ k ih => exact slotReplySticks (slotChangeAt r (n+k)) ih
 
-private theorem unansweredEarlier (r : Runner Original) {n m id : Nat} (before : m ≤ n)
+theorem unansweredGrantEarlier (r : Runner Original) {n m id : Nat} (before : m ≤ n)
     (unanswered : (fleet (r.state n)).grantReplies id = none) : (fleet (r.state m)).grantReplies id = none := by
   cases saved : (fleet (r.state m)).grantReplies id with
   | none => rfl
@@ -143,14 +143,15 @@ theorem successfulPendingGrantHeldThroughout (r : Runner Original) (boot : Boots
         have before : j ≤ n := by omega
         obtain ⟨row, current, exactRun, todo⟩ := frozen j (by omega) before
         exact heldSlotStaysAtTodo (slotChangeAt r j) (bootedUniqueSlots r boot j) res (ih after before)
-          row current exactRun todo (identity.symm ▸ unansweredEarlier r before unanswered)
+          row current exactRun todo (identity.symm ▸ unansweredGrantEarlier r before unanswered)
   refine ⟨source, earlier, label, ?_⟩
   intro j lower upper
   obtain ⟨row, current, sameRun, todo⟩ := frozen j (by omega) upper
   exact ⟨res, kept j lower upper, identity, rfl, route,
     (R9.canonicalRequestsPersist r (source+1)).1 id res allocated j lower,
-    unansweredEarlier r upper unanswered, row, current, sameRun, Or.inl todo⟩
+    unansweredGrantEarlier r upper unanswered, row, current, sameRun, Or.inl todo⟩
 
+#print axioms unansweredGrantEarlier
 #print axioms grantReplyPersists
 #print axioms successfulPendingGrantHeldThroughout
 

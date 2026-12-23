@@ -34,7 +34,8 @@ theorem quietLiveIssueRecurs (r : Runner Original) (boot : Boots r) (service : D
       ∃ m ≥ h, ((r.state m).native.drain.ledger (timed (r.state m)) issue).process = .crashed ∧
         (r.state m).keepsMode (r.state m).fleet ∧ (r.state m).native.pendingInput = none := by
     obtain ⟨m, after, quiet⟩ := R9.nextQuietSample r limits h configured
-    exact ⟨m, after, crashed m (past.trans after) quiet, keeps m (past.trans after), quiet⟩
+    have lower := Nat.le_trans past after
+    exact ⟨m, after, crashed m lower quiet, keeps m lower, quiet⟩
   by_cases attached : (r.state 0).modeIssue = some issue
   · have aligned (h : Nat) (past : k ≤ h) :
         ∃ m ≥ h, ((r.state m).native.drain.ledger (timed (r.state m)) issue).process = .crashed ∧
@@ -49,7 +50,7 @@ theorem quietLiveIssueRecurs (r : Runner Original) (boot : Boots r) (service : D
     have quiet := noBufferedBoot r m limits (configured m) (fun buf => by
       rw [label]
       cases buf <;> simp [RuleRunner.NativeUrgency.handles])
-    have impossible := crashed (m+1) (later.trans (Nat.le_succ m)) (buffer.trans quiet)
+    have impossible := crashed (m+1) (Nat.le_trans later (Nat.le_succ m)) (buffer.trans quiet)
     rw [recovered] at impossible
     cases impossible
   · obtain ⟨m, later, label, _, _, recovered⟩ := R9.fairDrainBoot r service k issue attached offered
@@ -59,7 +60,7 @@ theorem quietLiveIssueRecurs (r : Runner Original) (boot : Boots r) (service : D
     have step := r.nativeStepAt m _ label (by intro a bad; cases bad)
     have policy : r.policy m = Original := by simp [Runner.policy]
     rw [policy] at step
-    have impossible := crashed (m+1) (later.trans (Nat.le_succ m)) ((nativeBootKeepsBuffer step).trans quiet)
+    have impossible := crashed (m+1) (Nat.le_trans later (Nat.le_succ m)) ((nativeBootKeepsBuffer step).trans quiet)
     rw [recovered] at impossible
     cases impossible
 

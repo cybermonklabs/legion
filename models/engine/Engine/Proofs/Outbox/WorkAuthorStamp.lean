@@ -15,15 +15,15 @@ structure WorkWindowAt (s : RuleRunner.State) (issue : IssueId) (addr : NativeDr
   mode : NativeDrain.issueMode row = effect.mode
   undisposed : (s.native.drain.rows issue).dispositions addr = none
 
-private theorem authorWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
-    (configured : (r.state 0).native.limits = some limits) (source n issue : Nat)
-    (before : source < n) (addr : NativeDrain.Addr) (notGrant : ∀ gen, addr.1 ≠ .admissionGrant gen)
+theorem authorOpensWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (source issue : Nat)
+    (addr : NativeDrain.Addr)
     (effect : OpaqueModeDrain.Effect) (label : TimedFleet.Event)
     (actual : (r.event source).capturedFleet = some label)
     (queued : NativeDrain.captureQueue (r.state source).native.drain (timed (r.state source))
       (timed (r.state (source+1))) label issue addr = some effect)
-    (row : Issue) (current : (world (r.state n)).dispatch.issues issue = some row)
-    (epoch : row.modeEpoch = effect.epoch) : WorkWindowAt (r.state n) issue addr row effect := by
+    : ∃ row, (world (r.state (source+1))).dispatch.issues issue = some row ∧
+        WorkWindowAt (r.state (source+1)) issue addr row effect := by
   have enabled : (r.state source).native.limits.isSome = true := by
     rw [r.configurationIsImmutable, configured]
     rfl
@@ -44,11 +44,24 @@ private theorem authorWindow (r : Runner Original) (boot : Boots r) (limits : Li
   have written : ((r.state (source+1)).native.drain.rows issue).effects addr = some effect := by
     rw [after]
     simp [NativeDrain.State.afterFleet, queued]
+  exact ⟨next, stored, written, nativePhase.trans phase, nativeStamp.trans nativeEpoch,
+    nextEpoch.trans oldEpoch, modes.trans mode, sameDisposition.trans empty⟩
+
+private theorem authorWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
+    (configured : (r.state 0).native.limits = some limits) (source n issue : Nat)
+    (before : source < n) (addr : NativeDrain.Addr) (notGrant : ∀ gen, addr.1 ≠ .admissionGrant gen)
+    (effect : OpaqueModeDrain.Effect) (label : TimedFleet.Event)
+    (actual : (r.event source).capturedFleet = some label)
+    (queued : NativeDrain.captureQueue (r.state source).native.drain (timed (r.state source))
+      (timed (r.state (source+1))) label issue addr = some effect)
+    (row : Issue) (current : (world (r.state n)).dispatch.issues issue = some row)
+    (epoch : row.modeEpoch = effect.epoch) : WorkWindowAt (r.state n) issue addr row effect := by
+  obtain ⟨first, found, initial⟩ := authorOpensWindow r boot limits configured source issue addr effect label actual queued
   obtain ⟨window, currentMode⟩ := activeWorkWindowPersists r limits configured addr notGrant effect.mode
-    (Nat.succ_le_of_lt before) stored current (epoch.trans (nextEpoch.trans oldEpoch).symm) (nativePhase.trans phase)
-  exact ⟨R9.queuedEffectPersists r (source+1) issue addr effect written n (Nat.succ_le_of_lt before),
-    window.1.trans (nativePhase.trans phase), window.2.1.trans (nativeStamp.trans nativeEpoch),
-    epoch, currentMode.trans (modes.trans mode), window.2.2.trans (sameDisposition.trans empty)⟩
+    (Nat.succ_le_of_lt before) found current (epoch.trans initial.rowEpoch.symm) initial.active
+  exact ⟨R9.queuedEffectPersists r (source+1) issue addr effect initial.queued n (Nat.succ_le_of_lt before),
+    window.1.trans initial.active, window.2.1.trans initial.epoch,
+    epoch, currentMode.trans initial.mode, window.2.2.trans initial.undisposed⟩
 
 theorem reportKeepsWorkWindow (r : Runner Original) (boot : Boots r) (limits : Limits)
     (configured : (r.state 0).native.limits = some limits) (n issue id : Nat) (report : AuthoredReport) (row : Issue)

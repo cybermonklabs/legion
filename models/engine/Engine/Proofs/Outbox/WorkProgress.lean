@@ -82,10 +82,11 @@ private theorem recurringWorkReply (r : Runner Original) (boot : Boots r) (servi
   obtain ⟨issue, scope⟩ := fixedReplyIssue r j duty (ready j after quiet).1
   obtain ⟨m, bound, unbuffered, live⟩ := quietLiveIssueRecurs r boot service limits configured j issue (by
     intro m bound
-    exact keeps m (later.trans (starts.trans (after.trans bound))))
-  have past : k ≤ m := starts.trans (after.trans bound)
-  exact ⟨m, past, workReadyOnQuietIssue r boot limits (configured 0) m id issue duty (stored m (later.trans past))
-    (unanswered m past) (keeps m (later.trans past)) unbuffered (scope m bound) live⟩
+    exact keeps m (by omega)
+  have past : k ≤ m := by omega
+  have lower := Nat.le_trans later past
+  exact ⟨m, past, workReadyOnQuietIssue r boot limits (configured 0) m id issue duty (stored m lower)
+    (unanswered m past) (keeps m lower) unbuffered (scope m bound) live⟩
 
 theorem workRepliesProgress (r : Runner Original) (boot : Boots r) (service : DispatchService r)
     (limits : Limits) (configured : ∀ n, (r.state n).native.limits = some limits)
