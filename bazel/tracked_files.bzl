@@ -38,6 +38,7 @@ def _tracked_files_impl(rctx):
         ["bash", reader, str(workspace), str(rctx.path("listing"))],
         environment = {"TRACKED_FILES_WATCH_PATHS": str(watch_paths)},
         timeout = 300,
+        working_directory = str(workspace),
     )
 
     # The reader prints the index's path first, also where the listing then fails (a submodule),
