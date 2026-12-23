@@ -27,27 +27,28 @@ private theorem afterAttachedDutyDrainKeepsInheritance (rules : Rules) (s : Rule
   cases event <;> first | rfl | exact afterDutyDrainKeepsInheritance _ _ _ _ _ _
 
 private theorem inheritDifferent (s : NativeDutyDrain.State) (f : TimedFleet.State)
-    (issue epoch allocated : Nat) (address : NativeDrain.Addr) (cut : NativeDutyDrain.Address)
-    (different : cut.2.2 ≠ .work allocated) :
-    (s.inherit f issue epoch allocated address).inherited cut = s.inherited cut := by
-  have notAddress : cut ≠ (issue, epoch, .work allocated) :=
-    fun equal => different (congrArg (fun a : NativeDutyDrain.Address => a.2.2) equal)
+    (issue epoch allocated : Nat) (address : NativeDrain.Addr) (query generation id : Nat)
+    (different : id ≠ allocated) :
+    (s.inherit f issue epoch allocated address).inherited (query, generation, .work id) =
+      s.inherited (query, generation, .work id) := by
+  have notAddress : (query, generation, .work id : NativeDutyDrain.Address) ≠ (issue, epoch, .work allocated) :=
+    fun equal => different (NativeDuties.Duty.work.inj (congrArg (fun a : NativeDutyDrain.Address => a.2.2) equal))
   simp [NativeDutyDrain.State.inherit, put, notAddress]
 
 private theorem afterNativeDutyDrainKeepsExistingInheritance {rules : Rules} {s : RuleRunner.State}
     {i : IssueId} {f g : TimedFleet.State} {p e next}
     (move : NativeDrain.Step s.native.drain f p e next g) (issue epoch id : Nat)
-    (present : (NativeDuties.world f).dispatch.obligations id ≠ none) :
+    (present : (NativeDrain.world f).dispatch.obligations id ≠ none) :
     (rules.afterNativeDutyDrain s i g e).inherited (issue, epoch, .work id) =
       s.native.dutyDrain.inherited (issue, epoch, .work id) := by
-  cases move <;> try rfl <;> try exact congrFun (afterDutyDrainKeepsInheritance _ _ _ _ _ _) _
+  cases move <;> simp only [RuleRunner.Rules.afterNativeDutyDrain] <;> try rfl <;>
+    try exact congrFun (afterDutyDrainKeepsInheritance _ _ _ _ _ _) _
   case transfer =>
     expose_names
     have different : id ≠ id_1 := fun equal => present (by simpa only [equal] using fresh)
-    unfold RuleRunner.Rules.afterNativeDutyDrain
     split
     · rfl
-    · exact inheritDifferent _ _ _ _ _ _ _ (fun equal => different (NativeDuties.Duty.work.inj equal))
+    · exact inheritDifferent _ _ _ _ _ issue epoch id different
   case cancelWorkerReservation =>
     expose_names
     cases successor with
@@ -55,11 +56,10 @@ private theorem afterNativeDutyDrainKeepsExistingInheritance {rules : Rules} {s 
     | some allocated =>
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, fresh, _, _⟩ := allowed
       have different : id ≠ allocated := fun equal => present (by simpa only [equal] using fresh)
-      unfold RuleRunner.Rules.afterNativeDutyDrain
       split
       · rfl
-      · unfold NativeDutyDrain.State.seedWorkerNudge
-        split <;> exact inheritDifferent _ _ _ _ _ _ _ (fun equal => different (NativeDuties.Duty.work.inj equal))
+      · cases nudge : source.nudge <;> simp only [NativeDutyDrain.State.seedWorkerNudge, nudge] <;>
+          exact inheritDifferent _ _ _ _ _ issue epoch id different
 
 private theorem stepKeepsExistingInheritance {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (issue epoch id : Nat)
