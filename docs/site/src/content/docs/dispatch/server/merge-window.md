@@ -33,8 +33,9 @@ So at its cutover a repository's other pull requests hold no read of the check: 
 When adding pull request draft or stack fields, roll their listener before Dispatch.
 The listener's pull request payload carries `draft`, `stack_read` and the pull request's stack (`stack_number`, `stack_base_ref`, `stack_position`, `stack_size`), and it publishes each merge group GitHub asks checks of or destroys on `notifications.github.<owner>.<repo>.merge_group`.
 A payload of an older listener carries no `draft` and no `stack_read`: Dispatch then keeps the pull request's state unread and its stack as it was until the reconcile reads them.
-With the window off, or for a repository outside it, the delivery intake does not decode a review (`intakeKey`), so none holds one of its in-flight slots.
-The window reads no checks settlement of the listener: it takes a head's checks from Dispatch's CI record (below).
+The delivery intake decodes reviews only for repositories in the window (`intakeKey`).
+In legacy serving it also reads the listener's check settlements for those repositories.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/), the window uses Dispatch's CI record instead.
 The delivery intake decodes a merge group of a repository that `DISPATCH_MERGE_WINDOW_REPOS` or `DISPATCH_MERGE_GROUP_CANCELS` names [Merge-group cancel](/legion/dispatch/server/merge-group-cancel/), and records the window's facts of a merge group only for a repository of the window.
 
 Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_REPOS`:
@@ -120,7 +121,7 @@ A read that fails on its own, its bound among the reasons, records its failure, 
 a read cut off by the end of file reads, a rate limit, or the catch-up allowance keeps its place.
 The end of the file reads stops them where they stand and is no failure of the pass, so a backlog of file lists never keeps a repository's read from completing;
 a rate limit ends that repository's file reads and is a failure of the pass.
-The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because the page or list reached a bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance.
+The pass log counts completed repository reads (`complete`), whole lists recorded (`files_read`), lists recorded unread because GitHub counts more files than the 3,000 it lists or a page passes the bound (`files_capped`), failed file reads (`files_failed`), and chosen lists left unread (`files_left`), including those held by the catch-up allowance.
 It gives the time spent choosing lists (`files_choosing`) and the longest read that recorded a list (`files_longest`).
 Changes to reviews, window facts, checks, repository facts, and merge groups notify the evaluator on `dispatch_merge_window`.
 Base invalidation wakes it when the branch has an open pull request or saved files.
@@ -163,7 +164,8 @@ The omitted case includes an approval from an account that cannot write.
 
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
-The window's view of a head's checks (`cievents.WindowView`) is Dispatch's CI record of the head, the record the [CI intake](/legion/dispatch/server/ci-intake/) builds from GitHub's events, judged as GitHub judges a required check.
+In legacy serving, the window reads the listener's settlements and key-value CI record; a sparse settlement preserves failed checks it omits.
+In event serving the window's view of a head's checks (`cievents.WindowView`) comes from Dispatch's CI record, which the [CI intake](/legion/dispatch/server/ci-intake/) builds from GitHub's events.
 Each check name's newest run, the highest id across every workflow and App, decides: a pass, a failure or a run not completed, once the verdict rule has left out a `tester`, `architect` or `legion-verdict` run that `DISPATCH_VERDICT_APP_ID` does not admit.
 Each context's newest commit status, in any state, merges with the runs of its name: a failure or an error fails the name, a `pending` status runs a name nothing failed, and a success passes a name no run decides and leaves every other name as its runs decide it.
 A name that a gap of the record touches reads unread, never passed, whatever its runs and status say, and the window's own checks are left out (`windowOwnCheck`).
@@ -282,9 +284,8 @@ A run of that name by another App is read again at each pass while the head's ch
 Approval-check repair adds no reads in review mode or with no check configured, and without that configuration its selection remains the selection of a window without the check.
 The mergeability repair is independent of approval-check mode.
 A reconcile write does not replace head or review facts an event wrote after the read began.
-Dispatch's CI record supplies the checks of approved heads, each one failed, passed, still running or unread, without a GitHub check rollup.
-It also supplies the checks of a head with a run of the approval check read there.
-A head whose record holds no row, and a failed read of the record, do not establish readiness.
+Reconcile takes the checks of approved heads, and of heads with a run of the approval check, from the listener's CI bucket in legacy serving or Dispatch's CI record in event serving, without a GitHub check rollup.
+A head with no usable record, or a failed read of that record, does not establish readiness.
 
 A queue read failure keeps the last known membership unread and leaves the request pending.
 A partial queue response establishes only the entries it identifies.

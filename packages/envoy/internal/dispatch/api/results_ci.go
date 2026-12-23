@@ -33,16 +33,16 @@ import (
 // (issueCIHeads), from the issue's attributed pull requests. A check that names
 // the repository its CI runs in (`ci_repo`) takes its heads from the issue's pull requests in
 // that repository alone, compared without case (R3), and no check run of another repository is
-// read for it. Each check is decided at each head from Dispatch's CI record of the head
-// (cievents.Read through Deps.CIEvidence, written only by the CI-lane intake from GitHub's events),
-// never from GitHub, by one selection (cichecks.Select): every run of the name `ci_check` names and
-// of each name the CI checks map of its repository gives it in its place (.dispatch/ci-checks.yaml:
-// the version the repository's row of ci_check_map_heads names), of every App, with the facts of
-// each GitHub Actions suite the record holds, and a name a gap of the record touches reads unread.
-// The results routes, the check-state settler and the merge bot gate's read read the same
-// record through the same reader and decide by the same selection (ciSelect), so all of them answer
-// alike. A derived result comes from the run or runs the selection chose (ciAnswerOfSelection). The
-// same comparisonReader judges where derived and recorded results stand.
+// read for it. Before cutover and after rollback, GitHub or the merge bot's snapshot supplies the
+// check runs (readLegacyCIHeads). While the CI record serves, the CI-lane intake writes the record
+// from GitHub events. One selection (cichecks.Select) considers every App's runs named by
+// `ci_check` or mapped to it by the repository's CI checks map (.dispatch/ci-checks.yaml, at the
+// version named by ci_check_map_heads), together with the GitHub Actions suites the record holds.
+// A name a gap touches reads unread.
+// In event mode the results routes, the check-state settler and the merge bot gate read the same
+// record through the same reader and decide by the same selection (ciSelect). A derived result
+// comes from the run or runs the selection chose (ciAnswerOfSelection). The comparisonReader
+// judges where derived and recorded results stand.
 
 // ciResultRole is the role a derived result names: the producer, never a role that recorded it.
 const ciResultRole = "ci"
@@ -98,10 +98,9 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
-// resultsCaller is the caller kind of every call to GitHub a results route's read makes
-// (readIssueChecks), apart from the route's other calls. A caller that already has a narrower kind,
-// such as the merge bot, keeps that kind.
-const resultsCaller = "results"
+// ResultsCaller is the caller kind for GitHub reads made by the results routes. A caller that
+// already has a narrower kind, such as the merge bot, keeps that kind.
+const ResultsCaller = "results"
 
 // ciOKEvidenceEndText is contracts.CIOKEvidenceEnd, from which a run of ci-ok's proves no check
 // (cichecks), as the route descriptions write it: 2026-12-19T02:00:00Z.
@@ -151,11 +150,11 @@ func (g *ciGate) noteAbsent(check string, ciOK bool) {
 // at the heads of the issue's pull requests in that repository alone, compared without case
 // (R3): a head of another repository is no head of the check, and no check run is read there for
 // it. Its comparison reads the same scope from the check's `ci_repo` (ciRepoScope), so the heads
-// a check is read at are the heads its comparison names. Checks share one read of Dispatch's CI
-// record per repository and commit (readCIRecordAt); a head whose record could not be read is
-// unread for read_failed, while a failed read of the heads returns an error. With gate, the merge
-// bot gate's read decides only the heads it takes, and a check the record cannot decide reads
-// record_undecided where a route's read answers read_failed.
+// a check is read at are the heads its comparison names. Checks share one read per repository and
+// commit, from GitHub or the merge bot's snapshot before cutover and after rollback, otherwise
+// from Dispatch's CI record. A head whose record could not be read is unread for read_failed,
+// while a failed read of the heads returns an error. With gate, the merge bot gate decides only
+// the heads it takes; a check the record cannot decide is record_undecided rather than read_failed.
 //
 // ciAt selects the top-level CI answer. Where Dispatch cannot order the merged heads in
 // scope, the check has no CI head and answers unread for read_failed. Where its scope holds no

@@ -45,6 +45,7 @@ def dispatch_test_servers():
             "//packages/daemon/internal/testbuild:__pkg__",
             "//packages/envoy:__pkg__",
             "//packages/pi-legion:__pkg__",
+            "//scripts:__pkg__",
         ],
     )
     for name, stamp in STAMPED.items():

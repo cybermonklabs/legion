@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "natsgrant_test",
+    size = "small",
     srcs = [
         "ci_lane_grant_test.go",
         "ci_repairs_test.go",

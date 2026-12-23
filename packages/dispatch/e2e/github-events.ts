@@ -357,12 +357,15 @@ const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
  *  whole; after one, a fact whose GitHub source time (a check run's or check suite's
  *  `check_suite.created_at`, a workflow run attempt's `run_started_at`) is not more than 5 minutes
  *  after it, or unknown, reads incomplete. Without it every name a row feeds reads unread for
- *  read_failed. A row records it before it posts any CI; each row starts with none, since the reset
- *  empties the lane's controls with the record (e2e/reset.ts). */
+ *  read_failed. The browser rows exercise the event reader, not the cutover, so each seeds an
+ *  already-serving generation instead of running the backfill. The reset empties the lane's controls. */
 export async function activateCILane(): Promise<void> {
   await sql(
-    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-     values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0, 'lane-control:1:e2e-long-ago', '{}')`
+    `insert into ci_lane_controls
+       (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+     values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:e2e-long-ago', '{}', clock_timestamp(), true)`,
+    `select pg_notify('dispatch_ci_serving', '')`
   );
 }
 

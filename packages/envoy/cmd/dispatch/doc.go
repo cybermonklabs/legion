@@ -87,8 +87,8 @@
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// The first three loops are off without the App private key, and webhook redelivery also requires
-// NATS. No process runs the CI reconcile, so ci_reconcile is always off.
+// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
+// require NATS. CI reconcile is off when the CI lane serves the event-fed record.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -266,10 +266,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// envoy_dispatch_mention_sends_held and envoy_dispatch_mention_send_held_oldest_seconds report the
-// count and oldest wait of mention sends behind an earlier event.
 // envoy_dispatch_outbox_fallback_copies_held and
-// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds do the same for fallback copies. These
+// envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
+// fallback copies behind an earlier event. These
 // gauges omit owner labels because owner keys are private and unbounded.
 //
 // A held mention copy has no wait deadline. At MentionCopyHeldWarnAfter it logs one warning with
@@ -375,6 +374,11 @@
 // github_quota_inspection_gap records response identity and time when the body cannot be
 // classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
+//
+// envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
+// process publishes (githubRatePass in githubrate_events.go): result stored (the notification
+// stream took it), duplicate (the stream held a message under its id already) or failed (no stream
+// confirmed a copy; the message's seq is then a gap a reader sees).
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to

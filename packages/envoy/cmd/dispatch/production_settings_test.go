@@ -38,6 +38,9 @@ var notGitHubLoopSettings = map[string]string{
 	"DISPATCH_GITHUB_LINK_CALLBACK_URL":  "the GitHub account link's callback: a person's link request reads it, no loop",
 	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": "the GitHub account link's client secret: a person's link request reads it, no loop",
 	"DISPATCH_DEV_SIGNIN":                "a loopback dev server's sign-in, refused beside production's sign-in",
+	gitHubReadProfileSetting:            "the broker-backed result comparison route alone uses this profile",
+	gitHubReadRepositorySetting:         "the broker-backed result comparison route alone reads this repository",
+	gitHubReadServiceSetting:            "the broker-backed result comparison route alone uses this service identity",
 }
 
 // testSuppliedSettings are the GitHub loop settings productionGitHubLoopsFile leaves to the test

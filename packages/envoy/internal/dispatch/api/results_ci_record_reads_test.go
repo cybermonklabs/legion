@@ -82,10 +82,10 @@ func (k *gitHubCallKinds) count() int {
 // a check CI proves that Dispatch's record passes at #7's head, and k1, whose recorded pass is at
 // an older commit, which the read compares with the head through GitHub. The read makes at least one
 // call to GitHub (else the counter shows nothing of it and the test fails rather than pass on an
-// empty count), and every call it makes counts under the caller kind results (resultsCaller), none
+// empty count), and every call it makes counts under the caller kind results (ResultsCaller), none
 // under api (GitHubCaller, the route table's kind), so the rate reading and /metrics tell the
 // results reads apart. The calls the test's own writes made before the read are left out. Mutant:
-// readIssueChecks no longer tagging its context with resultsCaller (its calls count as api; fails).
+// readIssueChecks no longer tagging its context with ResultsCaller (its calls count as api; fails).
 func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	t.Parallel()
 	for _, route := range ciReadsRoutes {
@@ -116,8 +116,8 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 				t.Fatalf("%s: the read made no call to GitHub that the counter saw, so it cannot say under which kind the read's calls count", route.name)
 			}
 			for _, caller := range callers {
-				if caller != resultsCaller {
-					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, resultsCaller)
+				if caller != ResultsCaller {
+					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, ResultsCaller)
 				}
 			}
 		})

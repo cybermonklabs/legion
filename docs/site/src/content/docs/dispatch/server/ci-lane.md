@@ -18,6 +18,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 - The copies: those published deliveries. A listener replica publishes them only where its setting `ENVOY_GITHUB_CI_COPIES` is on.
 - The CI intake: the part of the Dispatch server that reads the lane and alone writes the CI record.
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI. A head is a commit a pull request points to; it reads whole when the record can show all of its CI.
+- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs for the results routes. It keeps both legacy polling loops where NATS and a GitHub App key are configured. This remains the default until `ci-lane serve`.
 - A control: an activation or a suspension. The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
 ## Activations and suspensions

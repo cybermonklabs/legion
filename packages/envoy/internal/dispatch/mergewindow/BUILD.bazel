@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",

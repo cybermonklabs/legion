@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -23,6 +24,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -164,7 +167,14 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
-	return comparison.Status == "behind" || comparison.Status == "identical", nil
+	holds := comparison.Status == "behind" || comparison.Status == "identical"
+	if c.repositoryTokens != nil {
+		if id := accesslog.LogID(ctx); id != "" {
+			slog.InfoContext(ctx, "dispatch: broker-backed GitHub comparison answered",
+				"log_id", id, "repository", owner+"/"+repo, "base", branch, "head", sha, "holds", holds)
+		}
+	}
+	return holds, nil
 }
 
 // compareNotAvailable reports whether body is GitHub's answer that it cannot build a comparison's

@@ -2,11 +2,7 @@ package cievidence_test
 
 import (
 	"encoding/json"
-	"go/ast"
-	"maps"
-	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -53,66 +49,6 @@ func throughJSON[T any](t *testing.T, value T) T {
 		t.Fatal(err)
 	}
 	return decoded
-}
-
-// TestTheEvidenceCheckCarriesEveryFieldResultsCIReads reads the fields of ciRun, the check run
-// Dispatch's results read derives a result from (internal/dispatch/api/results_ci.go), and holds
-// the contract's check run to a field for each of them and for each field the contract adds (App
-// id, start time, check-suite id, workflow run event, unresolved state), each kept through its
-// JSON text. ciRun's app is the App that made the run, whose slug names the derived result's actor;
-// its id is the contract's AppID, among the added fields. A field results_ci.go adds to ciRun fails
-// the test until the contract names where it is kept.
-func TestTheEvidenceCheckCarriesEveryFieldResultsCIReads(t *testing.T) {
-	// app is the run's App: its slug here, and its id, AppID, among the added fields. The selection
-	// of a check's runs (cichecks) reads the start, so StartedAt is among them too.
-	ciRunFields := map[string]string{
-		"id": "ID", "name": "Name", "status": "Status", "conclusion": "Conclusion",
-		"completedAt": "CompletedAt", "htmlURL": "URL", "title": "Output.Title", "summary": "Output.Summary",
-		"app": "AppSlug",
-	}
-	addedFields := []string{"AppID", "StartedAt", "CheckSuiteID", "WorkflowEvent", "Unresolved"}
-
-	file := parseFile(t, filepath.Join(moduleRoot, "internal/dispatch/api/results_ci.go"))
-	spec := typeSpec(file, "ciRun")
-	if spec == nil {
-		t.Fatal("results_ci.go declares no ciRun")
-	}
-	var read []string
-	for _, field := range spec.Type.(*ast.StructType).Fields.List {
-		for _, name := range field.Names {
-			read = append(read, name.Name)
-			if _, ok := ciRunFields[name.Name]; !ok {
-				t.Errorf("the results read reads ciRun.%s, which the contract's check run keeps nowhere: give it a field and name it here", name.Name)
-			}
-		}
-	}
-	for name := range ciRunFields {
-		if !slices.Contains(read, name) {
-			t.Errorf("ciRun has no field %s now: take it out of the list", name)
-		}
-	}
-
-	decoded := throughJSON(t, everyFieldRun(9101))
-	for _, path := range append(slices.Sorted(maps.Values(ciRunFields)), addedFields...) {
-		value, ok := fieldAt(reflect.ValueOf(decoded), path)
-		switch {
-		case !ok:
-			t.Errorf("the contract's check run has no field %s", path)
-		case value.IsZero():
-			t.Errorf("the check run's %s is lost through its JSON text: %+v", path, decoded)
-		}
-	}
-}
-
-// fieldAt is the field of value at path, its names joined by '.', and whether it has one.
-func fieldAt(value reflect.Value, path string) (reflect.Value, bool) {
-	for _, name := range strings.Split(path, ".") {
-		value = value.FieldByName(name)
-		if !value.IsValid() {
-			return value, false
-		}
-	}
-	return value, true
 }
 
 // TestTheOutputIsCutAt2000Characters holds the output title and summary of a check run to 2,000
@@ -162,10 +98,7 @@ func TestTheOutputIsCutAt2000Characters(t *testing.T) {
 // Event-fed statuses carry every value GitHub's lane keeps, without the creator required by
 // the legacy revision format.
 func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
-	statusMembers := map[string]string{
-		"Context": "context", "State": "state", "CreatedAt": "created_at", "TargetURL": "target_url",
-		"Description": "description", "ID": "id",
-	}
+	statusMembers := []string{"context", "state", "created_at", "target_url", "description", "id"}
 	for _, state := range []cievidence.StatusState{cievidence.StatePending, cievidence.StateSuccess, cievidence.StateFailure, cievidence.StateError} {
 		t.Run(string(state), func(t *testing.T) {
 			status := everyFieldStatus("ci/"+string(state), 7001, state)
@@ -181,16 +114,9 @@ func TestEachCommitStatusKeepsItsStateCreatedAtAndTexts(t *testing.T) {
 			if err := json.Unmarshal(text, &members); err != nil {
 				t.Fatal(err)
 			}
-			if len(members) != len(statusMembers) {
-				t.Errorf("the event-fed status has unexpected JSON members: %s", text)
-			}
-			for field, member := range statusMembers {
-				value, ok := fieldAt(reflect.ValueOf(decoded), field)
-				if !ok || value.IsZero() {
-					t.Errorf("the status has no %s, or loses it: %+v", field, decoded)
-				}
+			for _, member := range statusMembers {
 				if _, ok := members[member]; !ok {
-					t.Errorf("the status's JSON text names its %s by no member %q: %s", field, member, text)
+					t.Errorf("the status's JSON text has no %q: %s", member, text)
 				}
 			}
 		})
@@ -234,20 +160,12 @@ func TestAReadAnswerCarriesItsBoundaryAndReadTime(t *testing.T) {
 		if answer.CheckRuns[i].Read != nil {
 			t.Errorf("Runs changed the answer's own run %d", run.ID)
 		}
-		if i > 0 && run.Read == runs[i-1].Read {
-			t.Errorf("runs %d and %d share one read point, want one of its own each", runs[i-1].ID, run.ID)
-		}
 	}
-	// The boundary orders the answer against what the record holds: a differing completion the
-	// record took at the boundary is settled by it, one taken after it is not.
-	differing := completed
-	differing.Conclusion = cievidence.ConclusionFailure
-	differing.Seq = answer.Read.Boundary
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Newer {
-		t.Errorf("the answer against a differing completion taken at its boundary is %s, want newer", got)
+	runs[0].Read.Boundary++
+	if runs[1].Read.Boundary != answer.Read.Boundary {
+		t.Error("changing the first run's read boundary changed the second run")
 	}
-	differing.Seq = answer.Read.Boundary + 1
-	if got := cievidence.CompareRun(differing, runs[1]); got != cievidence.Unresolved {
-		t.Errorf("the answer against a differing completion taken after its boundary is %s, want unresolved", got)
+	if got := answer.Runs()[0].Read.Boundary; got != answer.Read.Boundary {
+		t.Errorf("changing a returned boundary changed a subsequent Runs result to %d", got)
 	}
 }

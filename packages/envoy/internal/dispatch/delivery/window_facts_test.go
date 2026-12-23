@@ -127,6 +127,56 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
+// A pull request whose last read of its stack failed (mergewindow.UnreadStack on its facts) may
+// land on the default branch whatever trunk the stack stored at its head and base names, since
+// the evaluator takes its trunk as not read (stackReadNow); so the window answers it as one with a
+// stack not known. #1 to #4 target release, and each event's stack read at its head and base found
+// no stack, so its trunk is its base, release; the last stack reads of #1 and #2 failed. ReadWindow
+// answers approved #1, and the read of a repository whose merge bot is on also answers unapproved
+// #2; neither answers #3, approved, or #4. Fails where a stored stack counts as read after a failed
+// read: #1 or #2 is left out, and holds nothing on main.
+func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 4; n++ {
+		sha, ref := fmt.Sprintf("head-%d", n), fmt.Sprintf("branch-%d", n)
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: n, HeadSHA: sha, HeadRef: ref, BaseRef: "release", State: "open"}); err != nil {
+			t.Fatalf("seed #%d: %v", n, err)
+		}
+		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(n),
+			"head_sha": sha, "head_ref": ref, "base_ref": "release", "draft": "false", "stack_read": "true"})
+		if n%2 == 1 {
+			seedWriterApproval(t, ctx, pool, n, "alice", sha)
+		}
+	}
+	if _, err := pool.Exec(ctx, `
+		update pull_request_window_facts set unread = array_append(unread, $1) where repo = 'acme/widgets' and number in (1, 2)`,
+		mergewindow.UnreadStack); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		every bool
+		want  string
+	}{{false, "1"}, {true, "1 2"}} {
+		read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, row.every)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var numbers []string
+		for _, p := range read.PullRequests {
+			numbers = append(numbers, fmt.Sprint(p.Head.Number))
+		}
+		if got := strings.Join(numbers, " "); got != row.want {
+			t.Errorf("the read of every pull request %t answered #%s, want #%s", row.every, got, row.want)
+		}
+	}
+}
+
 // recordWindowPayload records one envelope payload of acme/widgets for the window, failing the
 // test on an error.
 func recordWindowPayload(t *testing.T, ctx context.Context, pool *store.Pool, payload map[string]any) {

@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -33,9 +34,9 @@ const gitHubReadsSigningKey = "github-reads-signing-key"
 // listing 503 with a body of about 4 KiB, the entry reads failed, with its time and its first
 // failure: the client's own text of that answer, cut to 1,024 bytes on a rune boundary though a
 // three-byte character straddles byte 1,024 of it, and ended with how long it was. The probe still
-// answers 200 with ok true, and the three reads that sent nothing (no architecture source, no
-// delivery settings, no project's default repository) read no_attempt. Once GitHub answers the
-// listing, the entry reads succeeded, with no cause and a later time. A process of the same
+// answers 200 with ok true. Architecture import and delivery reconcile read no_attempt because
+// they had nothing to read; the legacy CI reconcile is off in event serving. Once GitHub answers
+// the listing, the entry reads succeeded, with no cause and a later time. A process of the same
 // binary on the same database with no GitHub App names no read: github is null.
 //
 // The first sweep can meet NATS still connecting and record nothing, so each wait polls. Each
@@ -46,6 +47,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	// Two Dispatch processes at once: the one with no App runs while the App's process starts.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	_, natsURL := testnats.Start(t)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
@@ -111,7 +113,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		}
 	}
 	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
-		t.Errorf("%s, which no process runs, is not off: %s", githubreads.CIReconcile, failed.body)
+		t.Errorf("%s, which is disabled in event serving, is not off: %s", githubreads.CIReconcile, failed.body)
 	}
 
 	failure.Store(nil)
@@ -143,7 +145,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 // settings and a loopback GitHub that answers every request 503, and a database holding what makes
 // each loop send a request (the delivery settings and one enabled architecture source), names all
 // three failed, each with a cause that names a request of its own loop, and the CI reconcile's
-// read, which no process runs, off. A loop left without its recorder leaves its entry no_attempt,
+// read, disabled in event serving, off. A loop left without its recorder leaves its entry no_attempt,
 // and two loops given each other's names put a cause under the wrong key; either fails naming the
 // entry.
 //
@@ -152,6 +154,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');

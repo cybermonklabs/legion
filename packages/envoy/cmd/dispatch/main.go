@@ -35,9 +35,9 @@ func runDispatch(startup *startupState) {
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	// Deferred before the later cleanup defers so the close runs after them, on every return
-	// including a boot return before the server starts. Dispatch's GitHub loops are not waited
-	// for, so an attempt one of its installation-token clients makes after the close is refused
-	// by the counter rather than sent without a receipt.
+	// including a boot return before the server starts. GitHub loops other than legacy CI are not
+	// all joined, so the counter refuses any later installation-token call rather than sending it
+	// without a receipt.
 	defer startup.gitHubCalls.ReceiptStream().Close()
 	startup.openLeasePool()
 	startup.reserveLeases()
@@ -48,13 +48,21 @@ func runDispatch(startup *startupState) {
 		return
 	}
 	startup.startIssuers()
-	startup.startOutbox()
+	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
 	stopGitHubLoops := startup.startGitHubLoops()
-	defer stopGitHubLoops()
+	// Stop the rate publisher once serving has stopped, after the HTTP drain and the intakes' stop
+	// (deferred below, so run before this), and join it before closing its NATS connection. Its
+	// final flush ends by the serving exit deadline (githubrateevents.Config.StopBy), and within
+	// githubrateevents.ShutdownGrace on a stop before serving began.
+	defer func() {
+		startup.cancel()
+		stopGitHubLoops()
+		startup.stopGitHubRate()
+	}()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
@@ -63,6 +71,7 @@ func runDispatch(startup *startupState) {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()
+	startup.startOutbox(outboxPool)
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }

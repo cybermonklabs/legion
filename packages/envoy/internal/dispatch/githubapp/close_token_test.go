@@ -211,8 +211,9 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
 		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
 		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "Ref": true, "RegisterInstallationToken": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
-		"TokenScope": true, "UpdateCheckRunOutput": true,
+		"PullRequestCommitMessages": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "ScanCommitCheckRuns": true, "CommitStatuses": true,
+		"Ref": true, "RegisterInstallationToken": true, "ReportCallerHold": true, "RepositoryInstallation": true, "RequestDeadline": true,
+		"SecondaryUntil": true, "SeeInstallation": true, "TokenScope": true, "UpdateCheckRunOutput": true,
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
 		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
 		"WorkflowJobJSON":        true,
@@ -276,9 +277,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		}},
 		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
-		}},
-		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })

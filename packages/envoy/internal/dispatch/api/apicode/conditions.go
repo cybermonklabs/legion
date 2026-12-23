@@ -189,6 +189,8 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// SettingValueInvalid is a settings write with a missing or invalid value.
+	SettingValueInvalid = Condition{"setting value invalid"}
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
@@ -299,6 +301,11 @@ var (
 	// issue. Each is answered again by the same write once the other has landed, so its answer
 	// releases the request key rather than being kept for a repeat under it.
 	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -359,8 +366,6 @@ var (
 	QuoteAmbiguous = Condition{"quote ambiguous"}
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
-	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
-	MessageTargetMoved = Condition{"message target changed"}
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}
@@ -624,6 +629,8 @@ var (
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
+	// GoingPlanMissing names an owned run that has not proposed a plan.
+	GoingPlanMissing = Condition{"going plan missing"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
@@ -957,6 +964,54 @@ var (
 	// ReaderWordsOfAnotherPerson is a person signed in at a browser who reads the recorded words
 	// of another person.
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
+)
+
+// The conditions of who may see a project and who changes that: a project's access record, the
+// deployment's members, the secrets broker's access answers, and the projects a personal token
+// lists.
+var (
+	// AccessInputInvalid is an access write naming neither an owner nor a visibility, a visibility
+	// that is neither public nor private, or a person by no email.
+	AccessInputInvalid = Condition{"project access input invalid"}
+	// AccessNotOwned is an access write by a caller who is neither an administrator nor the
+	// project's owner, each a full member.
+	AccessNotOwned = Condition{"project access written by neither its owner nor an administrator"}
+	// AccessOwnerNotAllowed is a transfer to an owner who is no full member who has signed in.
+	AccessOwnerNotAllowed = Condition{"new project owner no full member"}
+	// DefaultAssigneeNotOwner is a project create, of a key no project holds, whose default assignee,
+	// who becomes its owner, is no full member who has signed in: a login nobody has signed in with
+	// and a restricted member's are one condition, whose one answer does not tell them apart (GET
+	// /api/v1/users, which lists everyone who has signed in, does).
+	DefaultAssigneeNotOwner = Condition{"default assignee no full member who has signed in"}
+	// AccessListAtCapacity is a person added to an access list that names its most already.
+	AccessListAtCapacity = Condition{"project access list full"}
+	// MachineApprovalPending is a removal that owes a person's machine logins a revocation while an
+	// approval of theirs is being relayed to the secrets broker.
+	MachineApprovalPending = Condition{"machine login approval in flight during an access removal"}
+	// AdminMissing is a member route called by a person who is no administrator.
+	AdminMissing = Condition{"caller no administrator"}
+	// MemberInputInvalid is a member write naming a person by no email, or a kind that is neither
+	// full nor restricted.
+	MemberInputInvalid = Condition{"member input invalid"}
+	// MemberUnknown is a member write naming an email nobody has signed in with.
+	MemberUnknown = Condition{"member nobody signed in as"}
+	// MemberStillOwns is a person made restricted while they own a project or an access group.
+	MemberStillOwns = Condition{"member still owns a project or a group"}
+	// AccessAccountMissing is an access answer read by a caller that is no verified service
+	// account DISPATCH_ACCESS_ACCOUNTS names.
+	AccessAccountMissing = Condition{"caller no access account"}
+	// AccessPersonMissing is a read of a person's access answer that names no person.
+	AccessPersonMissing = Condition{"access answer names no person"}
+	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project
+	// the minting credential does not see, or on a read-only token.
+	TokenProjectsInvalid = Condition{"token projects invalid"}
+	// TokenProjectsMissing is a restricted member's personal token that lists no project.
+	TokenProjectsMissing = Condition{"restricted member's token lists no project"}
+	// PrivateSwitchOff is a switch of a project to private, refused in every release before E6b's.
+	PrivateSwitchOff = Condition{"switch to private not available"}
+	// RestrictedMemberOff is a person made a restricted member, refused in every release before
+	// E6b's.
+	RestrictedMemberOff = Condition{"restricted member not available"}
 )
 
 // Conditions specific to the lens write and its whole-chain read.

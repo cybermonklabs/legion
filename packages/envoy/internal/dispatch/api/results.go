@@ -379,14 +379,11 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// commit no repository the result may name holds. That refusal answers the linked repository
 	// the commit is taken to be of, if any, and the read-through of the pull requests GitHub
 	// names for that commit reads after the write through it, or through this one. It is
-	// nil when there is nothing to ask GitHub about — a deployment with no App key, an issue that
-	// resolves to no repository, and a read of Dispatch's own row of the issue's repository that
-	// failed, which is logged; with no repository to ask about, none of the refusals below is
-	// asked, and the result is stored, as with no App key. A failed read of Dispatch's own rows of
-	// the issue's links is another read, which the
-	// refusal below makes where there is a repository to ask about and GitHub does not say it
-	// holds the commit, and it refuses the record with 500 and stores nothing
-	// (refuseUnknownCommit, results_linked.go).
+	// nil when there is nothing to ask GitHub about — a deployment with no results reader, an
+	// issue that resolves to no repository, or a failed read of Dispatch's own repository row.
+	// In those cases the result can be stored without a GitHub read.
+	// A failed read of the issue's links when GitHub has not confirmed the commit refuses the
+	// record with 500 and stores nothing (refuseUnknownCommit, results_linked.go).
 	//
 	// It is the check's issue's repository, not the recording issue's, and refuseUnknownCommit
 	// reads the links of the check's issue too: the results read resolves check_issue_key, and a
@@ -395,9 +392,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// through (issue_repo.go, checkIssueRepository), so the refusal asks GitHub about the
 	// repository the read reads the commit from.
 	//
-	// The App key is checked here and not in the helper: every use of the answer below is a
-	// GitHub round trip, while the results read needs the repository even with no App key, for
-	// the default-branch answers it reads from Dispatch's own stored rows.
+	// The reader is checked here and not in the helper: every use of the answer below is a
+	// GitHub round trip, while the results read needs the repository even without GitHub access,
+	// to read default-branch answers from Dispatch's own stored rows.
 	//
 	// The helper says whether its resolve answered at all, which the results read needs to tell
 	// a check that compares with nothing from one it could not compare (results_comparison.go,
@@ -406,10 +403,9 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// earn one answer here anyway. Only GitHub's proof that the repository holds no such commit,
 	// a read of a linked repository that did not answer and a failed read of the issue's links
 	// refuse a record, and none of them is asked of a nil repository, so a resolve that did not
-	// answer stores the result, exactly as a deployment with no App key and an issue with no
-	// repository do.
+	// answer stores the result as it would with no repository to read.
 	var checkRepo *string
-	if s.deps.GitHub != nil {
+	if s.deps.resultsGitHub() != nil {
 		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
 
@@ -674,10 +670,10 @@ type issueCheckResults struct {
 // attribute writes them (docs.CheckBlockOf). An issue with no Verification document has no checks
 // and no error.
 //
-// A check CI proves carries `ci` too, read from GitHub at each open pull request head, or where
-// none is open at the final head of the merged one that merged last, and its results are the one
-// derived from the run its `ci_check` names at each head (deriveCIResults), each judged as a
-// recorded result is. A reader of one result of such a check finds the derived one by its id
+// A check CI proves carries `ci` too, read at each open pull request head, or where none is open,
+// at the final head of the merged one that merged last. Its results are derived from the run its
+// `ci_check` names at each head (deriveCIResults), each judged as a recorded result is. A reader
+// of one result of such a check finds the derived one by its id
 // (ci-run:<check run id>). Such a check that names the repository its CI runs in (`ci_repo`) is
 // read at the heads of the issue's pull requests in that repository alone, compared without case
 // (R3): its open ones there, or where none is open there the one that merged last there. Those
@@ -685,12 +681,12 @@ type issueCheckResults struct {
 // issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are, where the issue has no open pull request, the read of a
-// merged one Dispatch holds no time of merge for (fillMergeTimes), which orders the merged heads.
-// A check CI proves is read from Dispatch's CI record, never from GitHub (deriveCIResults), at each
-// head of the check a read naming no commit selects, and at the named commit too in each repository
-// where it heads an open or a merged pull request of the issue (issueCIHeads), of the check's
-// repository alone where it names one in `ci_repo`: the derived result of each is that head's, and
+// A merged pull request can require a GitHub read for its merge time (fillMergeTimes). The CI
+// results come from GitHub before cutover and after rollback, and from Dispatch's CI record while
+// it serves (deriveCIResults). They are read at each head a read naming no commit selects and at
+// the named commit in each repository where it heads an open or merged pull request of the issue
+// (issueCIHeads), or only in the repository named by `ci_repo` if the check names one. Each
+// derived result is that head's, and
 // stands at the named commit only where that commit is the head. Where no pull request is open and
 // Dispatch cannot order the merged ones, issueCIHeads returns before it joins the named commit's
 // heads, so Dispatch decides no check at any head or at the named commit, and every check CI proves
@@ -746,14 +742,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // check CI proves is then decided at that commit alone, a check the record cannot decide reads
 // record_undecided (deriveCIResults), and the open heads of the pull request's repository come
 // from the issue's explicit claims (gateOpenHeads). A read that is no gate's is a results route's:
-// every call it makes to GitHub counts under the caller kind results (resultsCaller), where the
+// every call it makes to GitHub counts under the caller kind results (ResultsCaller), where the
 // route's own kind tags it. trees is the request's own reader of the checks' trees, nil for a
 // caller that asked for none (checkBlocksIn); the caller resolves it. At a cut it reads the checks
 // of the Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub,
 // derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, resultsCaller)
+		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
@@ -806,7 +802,7 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
-		if s.deps.GitHub != nil {
+		if s.deps.resultsGitHub() != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
 				return issueCheckResults{}, nil, err
 			}
@@ -1466,9 +1462,8 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 // commit is taken to be of: the linked repository refuseUnknownCommit answered before the write
 // (results_linked.go), and else the repository the check's issue resolves to. So the pull
 // request of a linked repository is learned from that repository, not from the one the issue
-// resolves to, which does not hold the commit. A nil repo — a deployment with no App key, an
-// issue resolving to no repository, or a resolve that failed — leaves nothing to read through,
-// and it is answered before the database is read, since no head this read found could be used.
+// resolves to, which does not hold the commit. A nil repo — no results reader, no issue repository,
+// or a resolve that failed — leaves nothing to read through and returns before reading the database.
 //
 // It never fails the record: the row is written, and a head Dispatch could not learn leaves
 // the result read exactly as it would have been without the call.
@@ -1485,7 +1480,7 @@ func (s *server) readThroughPullRequests(ctx context.Context, checkIssueKey, sha
 		return
 	}
 	if _, _, err := s.deps.Attributor.ReadThroughCommitPulls(
-		ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, *repo, sha, time.Now()); err != nil {
+		ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, *repo, sha, time.Now()); err != nil {
 		slog.Info("dispatch: GitHub named no pull request for a recorded result's commit",
 			"repo", *repo, "commit", sha, "error", err)
 	}

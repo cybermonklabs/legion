@@ -259,8 +259,8 @@ func (l *forwardCountLive) feedCheckRun(number int, branch, head, name string, p
 // activateCILaneLongAgo records in the Dispatch database the connection string database names an
 // activation of the CI lane, generation 1, long before any GitHub time a run delivers, where
 // ci_lane_controls holds no row, as Dispatch's CI intake writes one but for its time, which the
-// intake takes from the database's clock. Until the lane is active, and for a fact GitHub made not
-// more than five minutes after its activation, Dispatch's CI record reads no head whole.
+// intake takes from the database's clock. These proofs exercise the event reader, not the
+// cutover, so the fixture starts the generation in serving mode.
 func activateCILaneLongAgo(t *testing.T, database string) {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), database)
@@ -268,11 +268,16 @@ func activateCILaneLongAgo(t *testing.T, database string) {
 		t.Fatalf("connect to Dispatch's database: %v", err)
 	}
 	defer conn.Close(context.Background())
-	if _, err := conn.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		select 1, 'activate', 'daemon-live-long-ago', 'daemon-live', '2000-01-01T00:00:00Z', 0, 0, 'lane-control:1:daemon-live-long-ago', '{}'
+	if _, err := conn.Exec(t.Context(), `insert into ci_lane_controls
+		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		select 1, 'activate', 'daemon-live-long-ago', 'daemon-live', '2000-01-01T00:00:00Z', 0, 0,
+			'lane-control:1:daemon-live-long-ago', '{}', clock_timestamp(), true
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`); err != nil {
 		t.Fatalf("record the CI lane's activation in Dispatch's database: %v", err)
+	}
+	if _, err := conn.Exec(t.Context(), `select pg_notify('dispatch_ci_serving', '')`); err != nil {
+		t.Fatalf("wake Dispatch's CI polling: %v", err)
 	}
 }
 

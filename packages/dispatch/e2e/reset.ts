@@ -34,6 +34,10 @@ const tables = [
   "legion_reads",
   "legion_settings",
   "delivery_settings",
+  // The search bar's new-issue label and session (migration 20261222194901), which overrides the
+  // server's environment once a row is stored: a row a scenario left would route the next
+  // scenario's new issues to its session.
+  "new_issue_settings",
   "delivery_changes",
   // The change log's outbox (migration 20261117100001), whose pending rows a drain moves into
   // delivery_changes: a row a scenario left pending would land in the next scenario's log.
@@ -143,6 +147,11 @@ const tables = [
   // foreign key, so the closure below does not reach it from comments or messages: a row a
   // scenario left would outlive the post it names.
   "kept_delivery_expiries",
+  // The delivery intents the posts commit (migration 20261222210717_delivery_intents). Each names
+  // its post, its attempt and its event by id without a foreign key, so the closure below does
+  // not reach it from comments, messages or broadcasts: an intent a scenario left pending would
+  // be relayed into the next one.
+  "delivery_intents",
   "asks",
   "doc_checkpoints",
   "doc_snapshots",
@@ -609,8 +618,8 @@ const kept: Readonly<Record<string, string>> = {
 // the reset's to end. A terminate returns once its signal is sent, before the backend has ended.
 // The lock loop after it is what waits for it: a backend lets go of its locks only as it ends, so
 // a try that meets one of them waits for that table, and holds none while it does. This is the
-// one account of the abandoned reset; e2e/psql.ts, e2e/no-browser-rows.ts and the row that stands
-// one up, e2e/reset.e2e.ts, point here.
+// one account of the abandoned reset; e2e/psql.ts and the row that stands one up,
+// e2e/reset.e2e.ts, point here.
 //
 // The deletes check foreign keys one row at a time: each row the graph_nodes delete takes is
 // looked up in document_blocks, block_refs and comments, one query per row and key. A session

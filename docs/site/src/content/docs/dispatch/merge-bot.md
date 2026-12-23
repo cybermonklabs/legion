@@ -63,9 +63,6 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
-- `DISPATCH_MERGE_BOT_RETRY_RECORD` is off unless explicitly set to `on`.
-  Off reads no flaky-test confirmation and admits no flaky-test retry. The row describes its activation
-  prerequisite and the refusal for an invalid value.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. Dispatch trades its purpose account's identity token for a session the broker serves as
@@ -114,7 +111,7 @@ the [Envoy infrastructure guide](https://github.com/cybermonklabs/legion/blob/ma
 
 A candidate needs an affirmative mergeability answer for its current head and base branch, not
 merely the window's readiness from being in the queue. Its current head needs strict success for
-each check main's ruleset requires, `ci-ok` first, at a stacked layer as at any other; no
+each check main's ruleset requires, the whole-CI check (`ci-ok` or `ci`) first, at a stacked layer as at any other; no
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
@@ -207,12 +204,11 @@ admits current ready members or re-read beyond-size heads, not a head excluded b
 
 ### Where the bot's CI evidence comes from
 
-The bot reads a pull request's issue results only after Ready passed at the head its checks were
-read at. For each `before_merge` check that CI proves (`ci_check`), that read answers from
-Dispatch's own CI record of that head, by the same selection that the results routes and the
-stored check states apply, and asks GitHub for no check run. Only the [CI intake](/legion/dispatch/server/ci-intake/)
-writes that record, from GitHub's `check_run`, `check_suite`, `workflow_run` and `workflow_job`
-events, with Dispatch's repairs of them and the backfill:
+The bot reads a pull request's issue results only after Ready passed at the head its checks were read at.
+In legacy serving, the bot uses the merge window's snapshot of that head's checks, not a separate GitHub listing.
+After [`ci-lane serve`](/legion/dispatch/server/ci-lane/) switches readers, each `before_merge` check that CI proves (`ci_check`) instead reads Dispatch's CI record of that head.
+It uses the same selection as the results routes and the stored check states and makes no GitHub check-run listing.
+Only the [CI intake](/legion/dispatch/server/ci-intake/) writes that record, from CI deliveries, repairs and backfill:
 
 - only a run of the App that the repository's `.dispatch/ci-checks.yaml` gives the name counts
   (else its `app_id`, else GitHub Actions), so a passing run of the same name by another App,
@@ -259,7 +255,7 @@ A fork's claim decides the fork's own issue, rank and readiness, and an unlinked
 For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
 If neither supplies a fact, the stored branch stays eligible.
 All three treat a pull request they know comes from a fork as having no branch.
-The routes, `?at=` included, read the same record and answer a name it cannot decide `read_failed`.
+In event serving the results routes, `?at=` included, read the same record and answer a name it cannot decide `read_failed`.
 
 ## Mergeability freshness
 
@@ -321,10 +317,10 @@ branches, on `ci-route.sh`'s `group` route, measured from the staged tree's merg
 The bot lists the push runs at the staged commit and binds the lowest one on the push's own
 branch; a run of another branch is not the push's run, and the bot starts and cancels no workflow
 run, so it needs no Actions write. It reads attempt 1 even after a human reruns the run. The judge
-reads the run's completed jobs, `ci-ok` once at the staging head, and whether GitHub ended the run
-in success. A run GitHub ended failed is red even without its verdict, so a failed
-`private-names` job, which ends the run failed, turns the staging red; so does a timed-out job or
-a test that failed where the run's groups run. A push whose run no listing shows within
+reads the completed jobs and the exact verdict at the staging head: `ci-ok` when present, otherwise
+`ci` only when it is the run's sole job.
+A run GitHub ended failed is red even without a verdict.
+A push whose run no listing shows within
 **10 database-time minutes** of its send takes the `start` restart below.
 Before a verdict, the bot records the selected run's completion using database time and
 requires fresh readiness for the exact built heads.
@@ -337,6 +333,33 @@ cooldown-blocked half stays pending, and another eligible half can proceed. Fres
 failures also leave the half pending while the latest group's ready members can be considered.
 A half whose heads are proven changed or closed is retired under version-fenced publication
 locks.
+
+When the bot consumes a half, each member that the half's selection or a fresh read of its head
+left out leaves the split with a `not_ready` departure. The bot tells the member's issue. The
+departure is no exclusion. The bot writes it in the same transaction as the consume: the start of
+the half's staging, the consume of a half emptied by eligibility, or the retirement of an obsolete
+half. A half that stays pending records nothing. One case is the fallback to the latest group's
+members after unreadable heads. Its members are judged again when the half is consumed.
+
+The departure's test names the cause. It is one of these:
+
+- the group's left-out reason and fact at that head;
+- the group's evidence at that head (`verdicts`): the window's rendered verdict, whatever it is,
+  or, for a draft or a pull request whose trunk is not the default branch, that snapshot fact
+  (the window judges neither);
+- a new head, with the old and new heads;
+- a unit hold or cooldown;
+- a fresh read that failed (the error goes to the log, not to the issue);
+- the layer below, which left;
+- an excluded head (`left_staging`);
+- for a pull request absent from the window's read, that the read behind the group did not
+  include it.
+
+A member that closed or merged is not told. The group keeps evidence only for the members of
+in-flight stagings and pending halves. A half is part of a staging that was in flight until its
+split, so a half consumed with a group recorded before the split still finds its members'
+evidence. The evidence and each left-out row's head are part of the group: a pass that changes
+either records a new group. A line that changes for any other open pull request does not.
 
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),
@@ -396,31 +419,31 @@ merge queue, ci-ok reads the same file, so an infrastructure failure that no mem
 ci-ok, and GitHub removes the group's pull request from the queue rather than merge it on a run
 that did not test it.
 
-The reader finds a failed job's file only in an artifact named `bazel-failed-<check run id>` that
-holds `failed-targets.json`. `ci.yaml`'s test legs upload it on a merge group and on the bot's
-staging run, from a step that runs once an earlier step of the leg has failed (`failure()`;
-`.github/ci-notes/ci-job-test-arm64.md`, "The failed targets"). Without that file from each failed
-job, a red run's cause is unknown: the group splits, and a one-unit group ends `unknown`. Flaky-test retries need each failed target's input
-keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
-and setup-only work runs again without the file, since the job listing alone shows those.
+In the split workflow, the reader takes each failed test leg's `failed-targets.json` from the
+`bazel-failed-<check run id>` artifact.
+In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
+It can report failed tests and targets that failed to build.
+Their labels alone cannot identify which member broke them.
+Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
+The bot keeps the cause unknown if a signal ended a test and Bazel did not report a pass for
+that test in the same configuration. A summary from a different configuration or an incomplete
+summary cannot clear the signal, even when the same invocation reported a compile error.
+A build failure caused by infrastructure or a signal, or one without a failure class and
+diagnostic, also stays unknown.
+Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
+For one unit, a known failed test or target action ends the staging as `failed_alone` only if
+`oom-kills.json` in the same archive reports at least one readable count and no increase.
+The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.before` and
+`cgroup.after` for the job. A count the runner cannot read is null, not zero.
+This describes the staging result, not a file-based match to a member.
+Neither a cache hit nor a main push's target result supplies a failed input key.
+The checker may show a failed target also observed in a prior main CI push.
+This does not prove identical inputs or authorize a merge.
+Setup and cancellation recovery use the job listing; they do not need a target artifact.
 
-The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
-reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
-target needs at least one failed input key, every key must be confirmed, and no such target may
-already have been retried in that staging. The `main-record` row must match repository, target and
-input key, its confirmation must be no later than the original failed attempt's start, and that
-run must not be an excluded evidence run. The first run/start context is persisted and reused.
-A missing or unreadable record admits no retry.
-
-A retry preserves the staging commit, tree and members. [admitRetry](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
-accepts its pass only when the entire run is green and every retry pair has a complete
-executed-target record at the same input key. A first retry needs an actually executed
-non-cache-hit spawn; a pass at another key, a first retry's cached pass or incomplete execution
-evidence does not erase the original failure. Recovery pushes preserve the pairs still owed.
-On a `runs_again` or `outside_cancel` restart, a `PASSED` cache hit at the pair's exact key is
-accepted only with `PassedRun` from an earlier push of that same staging; without that provenance
-it ends `retry_unproven`, with no pass authority, departure, blame or hold, and the group is
-eligible to stage again immediately.
+The live bot does not start or continue keyed retries. A staging with a stored retry ends
+`retry_unproven`, without a pass or blame. A landing that had already accepted a retry does not
+start another merge. The staging report keeps the original records for historical inspection.
 
 Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
@@ -869,9 +892,10 @@ inputs, evidence and refusal rules. Exit statuses are 0 PASS, 1 FAIL, 2 invalid 
 3 UNKNOWN for unreadable or empty evidence. `--from-file` reads recorded JSON and `--record`
 retains the collected evidence, including an unsuccessful check.
 
-- `required-set` checks that ruleset 12331919 requires `ci-ok` and `pr-title`
-  from App 15368 and `merge-bot` from App 5341240. It accepts `Dispatch verification`
-  from App 5341305. The ruleset must require one approving review with or without
+- `required-set` checks that ruleset 12331919 requires `ci` from App 15368 for the one-job workflow,
+  or `ci-ok` and `pr-title` from App 15368 for the split workflow.
+  It requires `merge-bot` from App 5341240 and accepts `Dispatch verification` from App 5341305.
+  The ruleset must require one approving review with or without
   `Dispatch verification`, or zero approving reviews with `Dispatch verification`.
   With zero approving reviews, both the ruleset and the rules GitHub applies to `main`
   must require the check from App 5341305.

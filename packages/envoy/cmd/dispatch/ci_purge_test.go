@@ -146,6 +146,34 @@ func TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer(t *testing.T) {
 	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
 		t.Fatalf("empty consumer: code %d, %s", code, output)
 	}
+	const subject = "notifications.github.o.r.ci.check_run.completed"
+	ack, err := js.Publish(subject, []byte("read before purge"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := js.PullSubscribe("notifications.github.*.*.ci.check_run.>", "", nats.Bind(bus.Stream, "dispatch-ci"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	ctx := testnats.Context(t)
+	msgs, err := sub.Fetch(1, nats.Context(ctx))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("fetch the stored copy: count=%d, err=%v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := js.ConsumerInfo(bus.Stream, "dispatch-ci", nats.Context(ctx))
+	if err != nil || consumer.AckFloor.Stream != ack.Sequence {
+		t.Fatalf("the durable acknowledgement floor did not reach %d: %v, err=%v", ack.Sequence, consumer, err)
+	}
+	if _, err := js.GetMsg(bus.Stream, ack.Sequence, nats.Context(ctx)); err != nil {
+		t.Fatalf("the acknowledged copy should still be stored under Limits retention: %v", err)
+	}
+	if code, output := run(); code != 0 || !strings.Contains(output, "no pending") {
+		t.Fatalf("acknowledged but still stored: code %d, %s", code, output)
+	}
 	var count int
 	if err := db.Pool.QueryRow(context.Background(), `select count(*) from ci_event_gaps`).Scan(&count); err != nil || count != 0 {
 		t.Fatal(fmt.Sprintf("gaps %d: %v", count, err))

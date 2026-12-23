@@ -3,13 +3,19 @@ package mergebot
 import (
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// CIOKCheck is the name of the check run that reports the whole of a head's CI
-// (.github/workflows/ci.yaml), which main's ruleset requires today; the bot requires it at a head
-// while the ruleset does, and reads it as the verdict of its own push runs.
-const CIOKCheck = "ci-ok"
+const (
+	CIOKCheck = contracts.CIOKJob
+	CICheck   = contracts.CIJob
+)
+
+// VerdictJobName chooses between the split and one-job workflow layouts.
+func VerdictJobName(hasCIOK, onlyCI bool) string {
+	return contracts.CIVerdictJob(hasCIOK, onlyCI)
+}
 
 const PrivateNamesCheck = "private-names"
 

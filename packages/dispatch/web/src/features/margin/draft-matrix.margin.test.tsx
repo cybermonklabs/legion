@@ -90,9 +90,8 @@
  *
  * The reload rows end the whole page, as any reload does (`endAsAReload`), and load it again over
  * the same tab: a new query client and write store over the tab's `sessionStorage`, with the
- * reader signed in as before. They are the lifetimes the census finds (`lifetime.ts`) of a
- * thread's reply and of the margin's compose, which no page the reload loads has open: the margin
- * draws what it held on its document as it arrives there, as after a lapse. A closed issue's
+ * reader signed in as before. The reload opens neither the reply nor the composer. The margin
+ * draws its draft when the reader returns to its document. A closed issue's
  * document takes no mark, so a compose there names its words by quote and which reading of it
  * the reader selected (`quoteAnchor`), and the send the reader stopped there is kept with that
  * anchor: the closed issue's reload row is that stopped send, back in its compose at its words.
@@ -109,11 +108,6 @@
  * | A thread opened over it, then Back (hidden)    | cell  | cell    | cell    |
  *
  * (hidden) marks a host move that keeps the compose mounted but out of sight.
- *
- * The numbered reasons - the moves this host cannot make; the moves, the forms and the address
- * prop the composer census found that the rows above do not make; and the move it found above the
- * margin, in the shell - are `REASONS` in `draft-matrix.margin.coverage.ts`, which holds each
- * census item this file answers for to a test above or to one of them.
  */
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";

@@ -11,11 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The rows of ci_reconcile_passes (migration 20261110030133_ci_reconcile_passes) are written only
-// by a build that runs the CI reconcile pass, one row per pass, opened when the pass starts and
-// closed when it ends. This build runs no such pass, but while a release rolls the build before it
-// serves the same database and still writes them, so GET /api/v1/ci-reconcile/passes and GET
-// /api/v2/ci-reconcile-passes read the table as that build reads it.
+// Legacy CI reconcile opens one row in ci_reconcile_passes when it starts a pass and closes
+// that row when it ends. Event-serving mode stops the pass but keeps its history readable
+// through GET /api/v1/ci-reconcile/passes and GET /api/v2/ci-reconcile-passes.
 const (
 	// ciPassWindow is how far back the routes read where no window is named: the passes of the
 	// last day.
