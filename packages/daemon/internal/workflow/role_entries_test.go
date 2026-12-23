@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim whose agent works steps of two roles is weighed against each role's entry alone. The
-// tester's claim, given the tester's entry 4, is owed the reviewer's entry 1 while it records none
-// of the reviewer's, and is owed nothing of it once it records the reviewer's entry 1; a queued
-// start of the tester's entry 4 holds back no start of the reviewer's entry 1, while one of the
-// reviewer's own entry still does.
 func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-801", Tree: "LEGION-801", Generation: 7}
@@ -43,10 +38,6 @@ func TestOwedEntryWeighsARoleAgainstItsOwnEntries(t *testing.T) {
 	}
 }
 
-// A task of another role on the root architect's claim, the implementer's of the owner's retro, is
-// superseded by no entry of the architect's row: it is a start's task the claim holds untaken, so
-// the sweep's start of the architect's entry 2 is held back behind it, as the claim's machine holds
-// that start's task (supervise's Machine.supersedes).
 func TestArchitectStartPendingSupersedesNoTaskOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	root := record.Issue{Key: "LEGION-802", Tree: "LEGION-802", Generation: 7}

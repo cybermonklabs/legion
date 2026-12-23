@@ -19,22 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// results_settled_check.go reads the checks of Verification documents with what the block index
-// (document_blocks) holds of each: the one check a result names (resolveCheck), and every check of
-// one document with the version its words last changed in and their digest (checkBlocksOf).
-
-// resolveCheck finds the check a result names among the Verification documents of the recording
-// issue and of every issue above it. The value is a block id, or the canonical block reference
-// (`dispatch://KEY/artifact/verification-md#b-<id>`) that names one document when a block id is
-// not unique in that set: an id two documents share is 409 CHECK_AMBIGUOUS, and an id no
-// Verification document of the set holds — or one that is not a `check` block — is 400
-// UNKNOWN_CHECK.
-//
-// caller is the one project the request's credential names, empty for a credential that names
-// none. Such a caller does not see a check of an issue of a private project that the credential
-// does not name, so resolveCheck leaves out each such check before it counts the matches (seenBy):
-// a private check alone is 400 UNKNOWN_CHECK, the answer of a check that does not exist, and a
-// 409 CHECK_AMBIGUOUS names no issue that the caller does not see.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
@@ -45,8 +29,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	blockID, artifactFilter := value, ""
 	var pin int
 	if ref, ok := text.CanonicalBlockRef(value); ok {
-		// A block of a document carries its document's fields and no Item; a block of a comment
-		// or a message names that item in Item and is no check.
 		if ref.Item != "" || ref.IssueKey == "" || ref.ID == "" || ref.Block == "" {
 			return resolvedCheck{}, unknownCheck(value)
 		}
@@ -65,7 +47,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	indexJoin := "join"
 	latest := "0"
 	if pin != 0 {
-		// The document can already hold a check that its index has not seen.
 		indexJoin = "left join"
 		latest = resultLatestStoredSQL
 	}
@@ -84,8 +65,6 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	// matchedCheck is one check the value matches, with its document's slug, which its reference
-	// names, and its issue's project and whether that project is private.
 	type matchedCheck struct {
 		check         resolvedCheck
 		slug, project string
@@ -140,11 +119,8 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	return check, nil
 }
 
-// Reconciliation runs every 30 seconds. One short wait can catch a pass already in progress.
 const resultIndexWait = time.Second
 
-// Only an owed index can get one more read. The initial resolution and later refreshes share
-// the request's wait, and neither holds the owner locks while the index catches up.
 func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, read func() (T, error)) (T, error) {
 	result, err := read()
 	refusal, ok := err.(*apiError)
@@ -159,25 +135,18 @@ func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, r
 	return read()
 }
 
-// Read the newest stored version alongside the index stamp: separate reads can make a check
-// look owed even when a save updated both in one commit.
 const (
 	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
 	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
 	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
 )
 
-// Only use this after resolving a document the caller may see. Missing and hidden documents
-// must not disclose a current version.
 func unknownResultPin(value string, latest int) error {
 	return errorf(apicode.UnknownCheck,
 		"%s names a missing version or does not name the check's current words. Read the check before retrying: the current document version is v%d",
 		value, latest)
 }
 
-// A pin must agree with both the newest stored words and the words the index can stamp on a
-// result. A large version can commit before reconciliation updates the block's index row.
-// Read the immutable versions with one renderer so a change in spelling alone cannot move a pin.
 func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBlockRef, indexed indexedCheck, latest, pin int, value string) (checkResolution, error) {
 	if latest == 0 {
 		return checkResolution{}, unknownCheck(value)
@@ -227,12 +196,6 @@ func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBloc
 	}, nil
 }
 
-// checkBlocksOf is checkBlocksIn with each block's reference and issue filled in (addressChecks),
-// and from the block index the version its words last changed in and their digest. A check that
-// the index does not hold keeps neither. The reference is built from the document's own slug,
-// which is a property of the artifacts row and not of a block row, so a Verification document
-// whose blocks the index does not hold yet still answers a reference every check can be
-// addressed by.
 func (s *server) checkBlocksOf(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	checks, err := s.checkBlocksIn(ctx, artifact.ID, trees)
 	if err != nil {
