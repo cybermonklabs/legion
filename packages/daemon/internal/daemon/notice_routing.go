@@ -75,6 +75,9 @@ var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 // approval followed that a clear of its generation dropped (record.Store.DropOutboxRows).
 var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
 
+// errDesignGateReminderObsolete means the root no longer owes this reminder.
+var errDesignGateReminderObsolete = errors.New("the design-gate reminder no longer applies")
+
 // changesSuperseded is a changes request the person's approval followed: the gates stillOwed read
 // record an approval of the document reviewed, at the version the request reviewed or a later
 // one, given after the review (workflow.NoticeSuperseded). approved is the version approved,
@@ -194,6 +197,7 @@ type recomposedCatchUp struct {
 // still the person's word), row's issue and the tree's route (readNoticeRoute), then the fence. A
 // row deleted under its lease is errNoticeRowGone, a changes request the person's approval
 // followed is changesSuperseded, and a notice it cannot route is errNoticeUnroutable.
+// An obsolete design-gate reminder is errDesignGateReminderObsolete.
 // For a close-wait notice (closeWaitHolds) it keeps whether the notice holds of row's issue as
 // this read holds it, with that issue's phase and status and the runner's clock just after that
 // read (treeSnapshot.phaseRead), which the delivery judges the notice on.
@@ -230,6 +234,18 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		var err error
 		if issue, tree.noticeRoute, err = r.readNoticeRoute(ctx, tx, row.Issue, map[string]noticeRoute{}); err != nil {
 			return err
+		}
+		if payload.Kind == record.DesignGateOverdueNotice {
+			if issue.Key != tree.root.Key || issue.Phase != phase.Admitted || issue.TreeRun() != payload.TreeGeneration {
+				return errDesignGateReminderObsolete
+			}
+			gates, err := r.records.GatesOf(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			if len(gates) != 0 {
+				return errDesignGateReminderObsolete
+			}
 		}
 		// The snapshot was taken at the transaction's first statement (stillOwed's), so every write
 		// it holds committed before this moment of the runner's clock.

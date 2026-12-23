@@ -43,10 +43,10 @@ func stallMarks(stalls []architectStall) []record.ArchitectStall {
 	return marks
 }
 
-// architectStalls reads each root's stalls in state order. The sweep and admission pass ask
-// only for overdue design reports; state also reads the two handshake stalls. These two arms
-// can hold for roots without slots. The design report arm reads an admitted root without a
-// registered design-gate step, and uses its slot's admission time.
+// architectStalls reads each root's stalls in state order. The sweep and admission pass read
+// only the overdue design-gate arm; state also reads the two handshake stalls. Those can hold
+// for roots without slots. The design-gate arm reads an admitted root without a registered
+// design-gate step, and uses its slot's admission time.
 //
 // The caller does not read stalls while the project is paused and passes the last pause's end
 // as floor. The design report arm also reads the pause's architect let-outs and the first
@@ -157,18 +157,12 @@ func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stall
 	return letOuts, nil
 }
 
-// count is the moment a wait of the project counts its bound from, given the moment the wait
-// names (since): since, or the floor where the floor is later. Each arm counts its bound so, and
-// the stalled-tree notice a tree's quiet time (tellStalledTrees); the second arm hands the
-// floor's moment to workflow.ArchitectRelaunchOf, which counts a queued start's age from no
-// earlier than it. said is what the arm's reason adds where the floor is later, and "" where it
-// is not, so the reason keeps naming the moment the arm names and says where the count began.
-func (f stallFloor) count(since time.Time) (from time.Time, said string) {
-	if !f.at.After(since) {
-		return since, ""
+// count returns when a wait starts counting: since, or the end of the latest pause if later.
+func (f stallFloor) count(since time.Time) time.Time {
+	if f.at.After(since) {
+		return f.at
 	}
-	return f.at, fmt.Sprintf(" That time is counted from the end of pause %d at %s, which held the project.",
-		f.pause, f.at.UTC().Format(time.RFC3339))
+	return since
 }
 
 // ArchitectStallArms returns each root's current arms in reading order. The state route
@@ -264,13 +258,15 @@ func (a *Admission) remindOverdueDesigns(ctx context.Context, tx pgx.Tx, stalls 
 			continue
 		}
 		reason := stall.why
-		payload := record.Notice{Kind: record.DesignGateOverdueNotice, Role: claim.RoleArchitect, Reason: reason}
+		generation := stall.root.TreeRun()
+		payload := record.Notice{Kind: record.DesignGateOverdueNotice, Role: claim.RoleArchitect,
+			TreeGeneration: generation, Reason: reason}
 		if err := a.enqueue(ctx, tx, stall.root.Key, payload, stall.at); err != nil {
 			return err
 		}
 		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: queued an overdue design gate reminder",
-				"issue", stall.root.Key, "phase", stall.root.Phase, "generation", stall.root.TreeRun(), "reason", reason)
+				"issue", stall.root.Key, "phase", stall.root.Phase, "generation", generation, "reason", reason)
 		})
 	}
 	return nil
@@ -304,10 +300,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 	if !counted {
 		return false, nil
 	}
-	if floor.at.After(since) {
-		since = floor.at
-	}
-	if now.Sub(since) <= workflow.StrandedReleaseWake {
+	if now.Sub(floor.count(since)) <= workflow.StrandedReleaseWake {
 		return false, nil
 	}
 	return a.architectServed(ctx, tx, root, row, run)
@@ -411,11 +404,7 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return false
 	}
-	since := row.RaisedAt
-	if floor.at.After(since) {
-		since = floor.at
-	}
-	return now.Sub(since) > workflow.StrandedReleaseWake
+	return now.Sub(floor.count(row.RaisedAt)) > workflow.StrandedReleaseWake
 }
 
 // architectSlowBeforeGate is the third arm: the root stands at phase.Admitted with no step of
@@ -468,7 +457,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	if since.IsZero() {
 		return ""
 	}
-	from, _ := floor.count(since)
+	from := floor.count(since)
 	if letOut.After(from) {
 		from = letOut
 	}
@@ -479,7 +468,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	if now.Sub(from) <= workflow.ArchitectGateWake {
 		return ""
 	}
-	return fmt.Sprintf("It is more than %d minutes since %s, and %s has no step of its design gate registered, so its work cannot start. "+
-		"If the person has approved the spec and the Verification document, register each gated step with register_gate; if not, ask for their approval with dispatch request-approval.",
-		int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), root.Key)
+	return fmt.Sprintf("%s has waited more than %d minutes (since %s) with no step of its design gate registered, so its work cannot start. "+
+		"For each step on your Design gate steps line, register it with register_gate once the person approves its document, and ask for any approval still missing with dispatch request-approval.",
+		root.Key, int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339))
 }

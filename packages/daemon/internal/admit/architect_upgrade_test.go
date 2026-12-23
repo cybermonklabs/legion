@@ -141,9 +141,8 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // up again.
 //
 // The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake). The arm reads an admitted root that has not reported design
-// completion, which is what two of these three roots are. The mark the fill wrote keeps that
-// reading from waking either architect.
+// (workflow.ArchitectGateWake). Two of the roots are admitted with no design-gate step registered.
+// The mark the fill wrote keeps either architect from receiving a reminder.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -389,7 +388,7 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	assertDesignGateOverdue(t, pool, root, 0, "the re-admitted root is inside its own bound")
 	sweepAt(t, pool, admission, "readmitted-past", fixedNow.Add(pastTheGate))
 
-	assertDesignGateOverdue(t, pool, root, 1, "the new run has stood at admitted without reporting design complete for its own ninety minutes")
+	assertDesignGateOverdue(t, pool, root, 1, "the new run has spent ninety minutes at admitted without a registered design-gate step")
 	if marks := architectWakeMarks(t, pool, root, 2); !slices.Equal(marks, []record.ArchitectStallArm{record.ArchitectSlowBeforeGate}) {
 		t.Fatalf("the arms the re-admitted %s is marked told for = %v, want the gate arm once for its own run", root, marks)
 	}

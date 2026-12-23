@@ -123,9 +123,10 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// An architect-stalled controller notice is only read from older outbox rows. Its Role is
-// architect, and its Reason names the original arm, root and facts. The outbox publishes it
-// without changing the recipient or reason.
+// kept for one release: architect-stalled
+// Older daemons' queued architect-stalled notices still publish to the controller with their
+// original reasons. Remove this compatibility path once no daemon can queue these notices and
+// none remain in the outbox.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime

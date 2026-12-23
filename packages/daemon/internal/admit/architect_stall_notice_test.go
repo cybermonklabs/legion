@@ -45,7 +45,7 @@ func TestArchitectDesignReminderDoesNotRequireAController(t *testing.T) {
 		t.Fatalf("state stall arms for %s = %v, want %v", root, arms, want)
 	}
 	if !entrySweepGateOpens(t, pool, admission) {
-		t.Error("the entry sweep did not open for the overdue design report")
+		t.Error("the entry sweep did not open for the overdue design gate")
 	}
 	applySweep(t, pool, admission, "overdue-design-1")
 	applySweep(t, pool, admission, "overdue-design-2")
@@ -54,7 +54,7 @@ func TestArchitectDesignReminderDoesNotRequireAController(t *testing.T) {
 	if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
 		t.Fatalf("notices for %s = %+v, want one overdue design gate reminder for its architect", root, notices)
 	}
-	if !strings.HasPrefix(notices[0].Reason, "It is more than 90 minutes since "+since.UTC().Format(time.RFC3339)+", and "+root+" has no step") {
+	if !strings.HasPrefix(notices[0].Reason, root+" has waited more than 90 minutes (since "+since.UTC().Format(time.RFC3339)+")") {
 		t.Errorf("reminder reason for %s = %q, want the admission time and the root", root, notices[0].Reason)
 	}
 	if entrySweepGateOpens(t, pool, admission) {

@@ -246,7 +246,7 @@ func assertDesignGateOverdue(t *testing.T, pool *pgxpool.Pool, root string, coun
 		t.Fatalf("overdue design notices for %s = %+v, want %d: %s", root, notices, count, why)
 	}
 	for _, notice := range notices {
-		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, root+" has no step of its design gate registered") ||
+		if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, root+" has waited more than 90 minutes") ||
 			!strings.Contains(notice.Reason, "register_gate") {
 			t.Errorf("overdue design gate notice for %s = %+v, want it to name the root and the next step and go to its architect: %s", root, notice, why)
 		}
@@ -370,7 +370,7 @@ func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
 				t.Fatalf("state names %v for %s, want %v", arms, slow, want)
 			}
 			if !entrySweepGateOpens(t, pool, admission) {
-				t.Error("the entry sweep did not open for the root architect's overdue design report")
+				t.Error("the entry sweep did not open for the root with no design-gate step registered")
 			}
 			applySweep(t, pool, admission, "overdue-design-1")
 			applySweep(t, pool, admission, "overdue-design-2")
@@ -378,11 +378,11 @@ func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
 			notices := gateNotices(t, pool, slow, record.DesignGateOverdueNotice)
 			if len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
 				t.Errorf("outbox notices for %s = %+v; want one overdue design gate notice for its architect", slow, notices)
-			} else if !strings.HasPrefix(notices[0].Reason, "It is more than 90 minutes since "+since.UTC().Format(time.RFC3339)+", and "+slow+" has no step") {
+			} else if !strings.HasPrefix(notices[0].Reason, slow+" has waited more than 90 minutes (since "+since.UTC().Format(time.RFC3339)+")") {
 				t.Errorf("outbox reason for %s = %q; want the recorded admission time and the root", slow, notices[0].Reason)
 			}
 			if wakes := architectWakes(t, pool, slow); len(wakes) != 0 {
-				t.Errorf("controller notices for %s = %q; want none for its overdue design report", slow, wakes)
+				t.Errorf("controller notices for %s = %q; want none for its overdue design gate", slow, wakes)
 			}
 			if marks := architectWakeMarks(t, pool, slow, architectWakeGeneration); !slices.Equal(marks, want) {
 				t.Errorf("stall marks for %s = %v; want %v", slow, marks, want)
@@ -947,7 +947,7 @@ func TestTheArchitectWakeBoundStartsAgainWhenARootIsReadmitted(t *testing.T) {
 	seedArchitectWakeRoot(t, pool, fixture)
 
 	applySweep(t, pool, admission, "readmit-1")
-	assertDesignGateOverdue(t, pool, root, 1, "the root stood at admitted past the bound without reporting design complete")
+	assertDesignGateOverdue(t, pool, root, 1, "the root stood at admitted past the bound without a registered design-gate step")
 
 	// The re-admission: the next generation of the tree, a slot taken now and the entry its
 	// promotion raised now, which is what the record carries after promoteHolds. Its clear of the

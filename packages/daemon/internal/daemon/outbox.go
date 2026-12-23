@@ -3282,6 +3282,11 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"version", payload.Version, "approved", superseded.approved)
 		return nil
 	}
+	if errors.Is(err, errDesignGateReminderObsolete) {
+		r.log.Info("outbox design-gate reminder finished without publishing: no longer owed",
+			"row", row.ID, "issue", row.Issue, "generation", payload.TreeGeneration)
+		return nil
+	}
 	if errors.Is(err, errNoticeUnroutable) {
 		r.log.Error("outbox notice finished undelivered: it has no architect", "row", row.ID, "kind", payload.Kind, "issue", row.Issue, "error", err)
 		return r.noReaderNoticeEnded(ctx, row, payload, store.NoReaderArchitect, "not delivered: the issue has no architect the notice can reach")
@@ -3353,7 +3358,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	// tellOwner), and a later version of the plan can change the text of its task's block while the
 	// row waits, so the Reason takes the text the plan in force gives now for the run's own task
 	// (record.NoticeStep.Task) in its owners part (withTextInForce) before Published, and the
-	// publish and the copy noticeAnswered holds again carry one text. A notice records no
+	// publish and the copy noticeAnswered holds again carry one text. An owner-step notice records no
 	// generation (record.Notice), so the read is held to the issue's generation as readNoticeTree
 	// read it at the start of this delivery, before ownerStepRuns' own read; a new generation ends
 	// the run, so a notice of an earlier generation is stopped by that run check. A failed read
