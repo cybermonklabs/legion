@@ -50,6 +50,23 @@ private theorem reserveOfObserved {s t : TimedFleet.State} {e res}
     (fresh : res ∈ t.fleet.occupied ∧ res ∉ s.fleet.occupied) : False := by
   cases step <;> exact fresh.2 fresh.1
 
+private theorem finalizationKeepsOccupied {allow s f p e next t}
+    (step : NativeFinalization.StepWith allow s f p e next t) :
+    t.fleet.occupied = f.fleet.occupied := by
+  cases step <;> try rfl
+  · unfold NativeFinalization.observeOpenFleet
+    split <;> rfl
+  · unfold NativeFinalization.recordFleet
+    split <;> rfl
+
+private theorem dutiesKeepOccupied {s f z p e next t z'}
+    (step : NativeDuties.Step s f z p e next t z') :
+    t.fleet.occupied = f.fleet.occupied := by
+  cases step <;> try rfl
+  case delivery => cases ‹NativeDuties.Duty› <;> rfl
+  case finalized =>
+    exact finalizationKeepsOccupied ‹NativeFinalization.Step _ _ _ _ _ _›
+
 private theorem reserveOfNative {s t : RuleRunner.State} {p event res}
     (edge : RuleRunner.Step Original s p event t)
     (fresh : res ∈ (fleet t).occupied ∧ res ∉ (fleet s).occupied) :
@@ -81,11 +98,18 @@ private theorem reserveOfNative {s t : RuleRunner.State} {p event res}
     first
     | (cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
     | (cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
-    | (cases ‹NativeDrain.Step _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
-    | (cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
-    | (cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
-    | (cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _› <;> exact (fresh.2 fresh.1).elim)
-    | (expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault)
+    | (cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
+        | exact (fresh.2 fresh.1).elim
+        | exact reserveOfTimed ‹TimedFleet.Step _ _ _ _› fresh)
+    | exact (fresh.2 ((dutiesKeepOccupied ‹NativeDuties.Step _ _ _ _ _ _ _ _›) ▸ fresh.1)).elim
+    | (cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> first
+        | exact (fresh.2 fresh.1).elim
+        | exact (fresh.2 ((dutiesKeepOccupied ‹NativeDuties.Step _ _ _ _ _ _ _ _›) ▸ fresh.1)).elim)
+    | (cases ‹NativeFinalization.Intake _ _ _ _ _ _› <;> first
+        | exact (fresh.2 fresh.1).elim
+        | exact (fresh.2 ((finalizationKeepsOccupied ‹NativeFinalization.Step _ _ _ _ _ _›) ▸ fresh.1)).elim)
+    | exact (fresh.2 ((finalizationKeepsOccupied ‹NativeFinalization.StepWith _ _ _ _ _ _ _›) ▸ fresh.1)).elim
+    | (expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault)
     | contradiction
 
 /-- On an original composed run, every new reservation comes from its

@@ -505,16 +505,20 @@ theorem receiveRefusedGrant (s : RuleRunner.State) (id : Nat) (reservation : Adm
     rw [recorded]
     intro h
     cases h
+  have nonWork (other : Nat) : req ≠ .work other := by
+    change RuleRunner.RequestRef.grant id ≠ .work other
+    intro impossible
+    cases impossible
   let offered : RuleRunner.SenderState := { offered := put (fun _ => none) req (some ()) }
   let arrived : RuleRunner.SenderState := { offered with arrived := put offered.arrived req (some ()) }
   have sent := RuleRunner.SenderStep.offer (s := s) {} req
-    (fun _ impossible => by cases impossible) written (by rw [durable]; intro h; cases h) rfl rfl
+    nonWork written (by rw [durable]; intro h; cases h) rfl rfl
   have taken := RuleRunner.SenderStep.arrive (s := s) offered req
-    (fun _ impossible => by cases impossible) (by simp [offered, put]) rfl rfl
+    nonWork (by simp [offered, put]) rfl rfl
   have stored := RuleRunner.SenderStep.receive (s := s) arrived req (.grant (.refused reason))
-    (fun _ impossible => by cases impossible) written durable rfl
+    nonWork written durable rfl
     (by simp [arrived, offered, put]) (by simp [arrived, put])
-  exact ⟨_, _, _, sent, taken, stored, by simp [put]⟩
+  exact ⟨_, _, _, sent, taken, stored, by simp [put, req]⟩
 
 #print axioms receiveRefusedGrant
 
