@@ -1,16 +1,24 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // twoRequirements is a spec marking two requirements, r1 and r2.
@@ -167,6 +175,86 @@ func TestCoverageFlagsAMissingPlanTaskOnlyOnceTheIssueHasAPlan(t *testing.T) {
 	if !slices.Equal(after.Gaps, []string{"r2 has no plan task"}) {
 		t.Fatalf("gaps with a plan = %q, want r2's missing plan task alone", after.Gaps)
 	}
+}
+
+// contentVersionsCorpus is pmdoc's directory of the shapes a reader is shown and no writer stores,
+// which holds the corpus of typed blocks whose content follows a wider rule than their type's own:
+// a list in a requirement, a check, a plan task or a reading.
+const contentVersionsCorpus = "../pmdoc/testdata/corpus-display"
+
+// contentVersionsShape is one file of contentVersionsCorpus that holds one typed block: its
+// markdown, and the block's body, what stands between its opening line and its closing fence.
+func contentVersionsShape(t *testing.T, name string) (markdown, body string) {
+	t.Helper()
+	read, err := os.ReadFile(filepath.Join(contentVersionsCorpus, name))
+	if err != nil {
+		t.Fatalf("read the corpus file %s: %v", name, err)
+	}
+	markdown = string(read)
+	_, inside, opened := strings.Cut(strings.TrimSuffix(markdown, "\n"), "\n")
+	body, closed := strings.CutSuffix(inside, "\n:::")
+	if !opened || !closed {
+		t.Fatalf("the corpus file %s is %q, not one typed block", name, markdown)
+	}
+	return markdown, body
+}
+
+// createStaged makes this process create what its manifest reads and does not create yet
+// (pmdoc.CreateStagedForTest), so a test can write a list into a typed block, as a store of the
+// release that creates it can hold, until restore is called or the test ends. The hook is
+// process-wide, so a test that calls it does not run in parallel, and it restores the hook before
+// its reads, which then run as this build reads.
+func createStaged(t *testing.T) (restore func()) {
+	t.Helper()
+	restore = pmdoc.CreateStagedForTest()
+	testcleanup.Add(t, restore)
+	return restore
+}
+
+// listMarker is what opens a line of a list item: its indentation, its bullet or its number, and
+// a task item's box.
+var listMarker = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?`)
+
+// listWords is the words of body, as Dispatch's corpus writes a block's body, in order and joined
+// by single blanks, as blockWords reads a block: each line's words, an item's without its marker.
+func listWords(body string) string {
+	var words []string
+	for _, line := range strings.Split(body, "\n") {
+		words = append(words, strings.Fields(listMarker.ReplaceAllString(line, ""))...)
+	}
+	return strings.Join(words, " ")
+}
+
+// requireListTree fails unless tree, the text_tree a read answers for what, is the display tree
+// of body read alone, which holds a bullet list, and holds late, a word of the list's last item.
+func requireListTree(t *testing.T, what string, tree displaymodel.DisplayTree, body, late string) {
+	t.Helper()
+	if got, want := sameShape(t, json.RawMessage(tree)), sameShape(t, pmdoc.DisplayJSON(body, pmdoc.DisplayLatest)); !bytes.Equal(got, want) {
+		t.Errorf("%s is\n\t%s\nwant the tree of the block's body %q\n\t%s", what, got, body, want)
+	}
+	if !bytes.Contains(tree, []byte(`"bullet_list"`)) || !bytes.Contains(tree, []byte(late)) {
+		t.Errorf("%s holds no bullet_list or no %q:\n\t%s", what, late, tree)
+	}
+}
+
+// A requirement whose body is a nested list with a task item is read whole by the coverage read:
+// its `text` is every item's words, at every depth and in order, the last nested item's word among
+// them, and its `text_tree` is the tree of that list.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
+func TestCoverageReadsEveryWordOfAListInARequirement(t *testing.T) {
+	handler := newTestHandler(t)
+	markdown, body := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	restore := createStaged(t)
+	issue := createInteractionIssue(t, handler, "COVL", "A listed requirement", markdown)
+	restore()
+
+	coverage := decodeBody[displaymodel.IssueCoverage](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/coverage", true))
+	requirement := requirementOf(t, coverage, "r-nested-list")
+	if want := listWords(body); requirement.Text != want || !strings.HasSuffix(requirement.Text, "late-requirement-3.") {
+		t.Errorf("r-nested-list's text = %q, want every item's words in order, %q", requirement.Text, want)
+	}
+	requireListTree(t, "r-nested-list's text_tree", requirement.TextTree, body, "late-requirement-3")
 }
 
 // approvalAnswer is what POST /api/v1/artifacts/{id}/approval-requests answers, as far as the

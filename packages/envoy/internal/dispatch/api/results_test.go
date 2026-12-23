@@ -213,6 +213,40 @@ func checkOf(t *testing.T, read issueResults, blockID string) displaymodel.Check
 	return displaymodel.CheckBlock{}
 }
 
+// A check whose claim is a paragraph then a list, and one whose claim is a nested list with a task
+// item, are each read whole by the results read: its `text` is every word of the claim, at every
+// depth and in order, the last item's word among them, and its `text_tree` is the tree of the
+// claim, its lists kept.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
+func TestResultsReadEveryWordOfAListInACheck(t *testing.T) {
+	handler := newTestHandler(t)
+	issue := createInteractionIssue(t, handler, "RESLIST", "A listed check", "A spec\n")
+	checks := []struct{ file, id, late string }{
+		{"content-versions-check-paragraph-then-list.md", "c-paragraph-then-list", "late-check-1"},
+		{"content-versions-check-nested-list.md", "c-nested-list", "late-check-3"},
+	}
+	bodies := make([]string, len(checks))
+	var verification strings.Builder
+	for index, c := range checks {
+		markdown, body := contentVersionsShape(t, c.file)
+		bodies[index] = body
+		verification.WriteString(markdown + "\n")
+	}
+	restore := createStaged(t)
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", verification.String())
+	restore()
+
+	read := decodeBody[issueResults](t, treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/results", true))
+	for index, c := range checks {
+		check := checkOf(t, read, c.id)
+		if want := listWords(bodies[index]); check.Text != want || !strings.HasSuffix(check.Text, c.late+".") {
+			t.Errorf("%s's text = %q, want every word of its claim in order, %q", c.id, check.Text, want)
+		}
+		requireListTree(t, c.id+"'s text_tree", check.TextTree, bodies[index], c.late)
+	}
+}
+
 // writeHead stores one pull request head row directly, as the intake's write of a
 // `pull_request` envelope would leave it, on the base branch `main` that a call site saying
 // nothing about a base branch means. An empty issueKey is a pull request the attribution

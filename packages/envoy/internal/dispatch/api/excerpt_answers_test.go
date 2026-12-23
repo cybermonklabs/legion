@@ -496,6 +496,47 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	assertMention("behind latest version after reconciliation", behindRef, behindDoc.RefKey, "artifact", behindDoc.ID, newBehindBlock, behindNew)
 }
 
+// A mention of a block shows that block's stored excerpt, its first refs.BlockExcerptRunes runes
+// (refs/heads.go), and a requirement whose body is a nested list is cut by that bound as any
+// block is: both references routes answer the mention of it with its text from its opening line
+// into its list, item after item, up to the bound, which falls before the last nested item's
+// word that the block's whole text holds.
+//
+//nolint:paralleltest // createStaged's hook is process-wide.
+func TestAnExcerptOfABlockHoldingAListKeepsItsBound(t *testing.T) {
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	markdown, _ := contentVersionsShape(t, "content-versions-requirement-nested-list.md")
+	restore := createStaged(t)
+	issue := createInteractionIssue(t, handler, "EXCL", "A listed requirement", markdown)
+	restore()
+	createReferenceAPIProject(t, handler, "OPS")
+	block := "dispatch://" + issue.Key + "/spec#b-r-nested-list"
+	citing := createProjectDocument(t, handler, "OPS", "Citing", "# Citing\n\nThe list stands in "+block+" and nowhere else.\n")
+
+	whole := []rune(storedBlockText(t, database, issue.PrimaryArtifactID, "r-nested-list"))
+	if len(whole) <= refs.BlockExcerptRunes || !strings.Contains(string(whole[refs.BlockExcerptRunes:]), "late-requirement-3") {
+		t.Fatalf("r-nested-list's whole text is %q, want its last nested word past its first %d runes", string(whole), refs.BlockExcerptRunes)
+	}
+	want := string(whole[:refs.BlockExcerptRunes])
+
+	citingRef := "dispatch://" + citing.Project + "/artifact/" + citing.Slug
+	answer := readBothReferencesRoutes(t, handler, "alice", url.Values{"from": {citingRef}})
+	var mentions []model.GraphEdge
+	for _, edge := range answer.Edges {
+		if edge.Kind == "mentions" {
+			mentions = append(mentions, edge)
+		}
+	}
+	if answer.Status != http.StatusOK || len(mentions) != 1 {
+		t.Fatalf("the references of %s: status=%d edges=%#v, want one mention", citingRef, answer.Status, answer.Edges)
+	}
+	mention := mentions[0]
+	if mention.Node.Kind != "block" || mention.Node.BlockID != "r-nested-list" || mention.Excerpt == nil || mention.Excerpt.Text != want {
+		t.Fatalf("the mention of %s is %#v with the excerpt %#v, want the block r-nested-list with its first %d runes %q",
+			block, mention.Node, mention.Excerpt, refs.BlockExcerptRunes, want)
+	}
+}
+
 type apiRefsUpdate struct {
 	FromKind       string
 	FromID         string
