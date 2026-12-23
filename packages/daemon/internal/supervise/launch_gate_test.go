@@ -656,12 +656,12 @@ func TestReviewerWaitKeepsTheLaunchOwnerAfterARearmedWake(t *testing.T) {
 // A Claude Code start the launch gate refuses forgets nothing: a claim whose recorded session ran
 // another role profile than this launch is to forget that session and start fresh
 // (SessionLossProfileChanged), and the forget is written only once the gate admits the try. Here
-// an operator's stop ended the start row the spawn serves, so the gate refuses the try, and the
-// claim still records its session for the next launch to resume.
+// the claim's issue left the workflow, which only the gate reads, so the gate refuses the try
+// (ErrStartLeft), and the claim still records its session for the next launch to resume.
 //
 // The negative control is the gate read after the forget is written, under which the refused try
 // leaves the claim with its session forgotten.
-func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
+func TestAClaudeStartTheGateRefusesOnAnotherProfileForgetsNothing(t *testing.T) {
 	t.Parallel()
 	r := newProfileRig(t, runtime.BackendClaude, "legacy")
 	r.reach(StateReady)
@@ -670,9 +670,12 @@ func TestAFencedClaudeStartOnAnotherProfileForgetsNothing(t *testing.T) {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	r.must(RequestStop{Claim: r.token, By: AskedByOperator, Asked: true})
+	r.store.setIssueStatus(queuedClaim().Issue, "backlog")
 	r.profiles.set("rebuilt")
 
-	_ = r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(7)})
+	if err := r.handle(RequestSpawn{Claim: r.token, Start: startOfPhase, From: WorkflowLaunch(7)}); !errors.Is(err, ErrStartLeft) {
+		t.Fatalf("the spawn over the issue that left the workflow answered %v, want the gate's ErrStartLeft", err)
+	}
 	r.wantStarts(r.token, 1)
 	if stored := r.store.load(r.token); recorded == "" || stored.Session != recorded || stored.State != StateQueued {
 		t.Fatalf("after the refused start the store holds %s with session %q, want it queued still recording %q", stored.State, stored.Session, recorded)
