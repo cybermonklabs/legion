@@ -115,6 +115,36 @@ private theorem releaseAt (r : Runner Original) (n : Nat) :
     have same := ((r.senderMoveAt n action).mp tag).2.1
     exact Or.inl ⟨congrArg (fun s => (fleet s).release) same, congrArg (fun s => (timed s).releaseActor) same⟩
 
+/-- The same release gap stays open until the actual next pause. No
+other transition can rewrite its episode number. -/
+theorem readyReleasePersistsUntilPause (r : Runner Original) (n episode : Nat)
+    (ready : (fleet (r.state n)).release = .ready episode)
+    (noPause : ∀ next, ¬ Seen r n (.beginRelease next)) :
+    (fleet (r.state (n + 1))).release = .ready episode := by
+  rcases releaseAt r n with same | ⟨_, next, _, begins, _⟩ | ⟨_, _, wasActive, _⟩
+  · exact same.1.trans ready
+  · exact (noPause next begins).elim
+  · cases ready.symm.trans wasActive
+
+theorem readyReleaseInterval (r : Runner Original) (n m episode : Nat)
+    (after : n ≤ m) (ready : (fleet (r.state n)).release = .ready episode)
+    (noPause : ∀ k, n ≤ k → k < m → ∀ next, ¬ Seen r k (.beginRelease next)) :
+    (fleet (r.state m)).release = .ready episode := by
+  have persist (offset : Nat)
+      (noEdge : ∀ k, n ≤ k → k < n + offset → ∀ next, ¬ Seen r k (.beginRelease next)) :
+      (fleet (r.state (n + offset))).release = .ready episode := by
+    induction offset with
+    | zero => exact ready
+    | succ d earlier =>
+      have previous := earlier (fun k lo hi => noEdge k lo (by omega))
+      exact readyReleasePersistsUntilPause r (n + d) episode previous
+        (noEdge (n + d) (by omega) (by omega))
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le after
+  exact persist offset noPause
+
+#print axioms readyReleasePersistsUntilPause
+#print axioms readyReleaseInterval
+
 /-- While the exact episode is active, its actor and phase persist unless the
 runner takes that episode's finish edge. No other edge can reopen starts. -/
 theorem activeReleasePersistsUntilFinish (r : Runner Original) (n episode : Nat)

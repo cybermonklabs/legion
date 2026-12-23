@@ -77,6 +77,23 @@ theorem pausedCannotExpireQueue (r : Runner Original) (input : InputTrace) (n ep
   obtain ⟨_, openGate⟩ := queueExpiryNeedsOpen step
   cases active.symm.trans openGate
 
+/-- An unsent ticket protected by the ordered gap cannot be discharged by
+queue expiry, even after the queue timer becomes due. -/
+theorem protectedGapTicketCannotExpire (r : Runner Original) (input : InputTrace) (n id : Nat)
+    (protected : (r.state n).native.releasePending id ≠ none ∨ (r.state n).native.releaseDebt.issued id) :
+    ¬ (project r input).queueExpired n id := by
+  intro expired
+  obtain ⟨_, move⟩ := (projectedQueueExpiry r input n id).mp expired
+  have outside {rules : Rules} {s t : RuleRunner.State} {p : Part} (step : RuleRunner.Step rules s p (.queueExpired id) t) :
+      s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id := by
+    cases step
+    assumption
+  rcases protected with marked | inherited
+  · exact marked (outside move).1
+  · exact (outside move).2 inherited
+
+#print axioms protectedGapTicketCannotExpire
+
 #print axioms laterPauseCannotOvertakeOwedStart
 #print axioms pausedCannotExpireQueue
 
