@@ -135,6 +135,7 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { searchable } from "./search";
+import { navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { expandedState, settledState, settledValue } from "./settled";
 import {
