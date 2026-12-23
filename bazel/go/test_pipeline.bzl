@@ -108,4 +108,3 @@ def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadl
             tags = public_tags,
             **run_attrs
         )
-
