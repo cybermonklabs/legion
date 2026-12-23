@@ -291,9 +291,6 @@ bun_test(
 
 _CONTROLLER_P0_TICK = "controller-p0 T36: "
 
-# label-texts.sh checks that its five fixture sources exist even when it runs the prebuilt test
-# binaries, and T36 compares the controller's system prompt with roles/controller.md's first
-# heading, so T36's lane takes those six files alone.
 tree_files(
     name = "controller_p0_fixture_sources",
     testonly = True,
@@ -313,9 +310,6 @@ tree_files(
     ],
 )
 
-# Under Bazel the rig runs the prebuilt programs alone (SKILL_SCENARIOS_REQUIRE_PREBUILT), so these
-# lanes take no Go tool or package sources: the runner copies and git-indexes every declared file
-# before Bun starts, inside the lane's 60 s.
 [bun_test(
     name = name,
     size = "small",

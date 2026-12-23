@@ -178,14 +178,8 @@ beforeAll(async () => {
 
 const RIG_SHELL_BOUND_S = 900;
 
-// Under Bazel a rig shell ends this long before LEGION_DEADLINE_END (bazel/sh/deadline.sh), itself
-// 5 s before the TERM of deadline.sh and of Bazel's own timer: what is left holds the shell's
-// cleanup after its TERM (RIG_SHELL_GRACE_S), the row's checks after the shell, dropRunDatabases,
-// Bun's exit and the stop of the target's servers.
 const RIG_SHELL_MARGIN_S = 6;
 
-// rig.sh's trap (stop_run, stop_batch) cleans its process group's work after the TERM; a shell
-// still running this long after it is sent KILL.
 const RIG_SHELL_GRACE_S = 3;
 
 function rigShellBound(): { readonly seconds: number; readonly of: string } {
@@ -342,9 +336,6 @@ interface TranscriptEntry {
   message?: { role?: string; content?: unknown };
 }
 
-// Far below pi-envoy's 30 s: were the daemon stand-in's start never sent, or sent after the cap,
-// the kept tick's wake would begin the session's first turn 3 s after the start-turn mark, and the
-// row would fail on that first turn rather than wait 30 s for it.
 const T36_STARTUP_TURN_CAP_MS = "3000";
 
 test.skipIf(skip)(

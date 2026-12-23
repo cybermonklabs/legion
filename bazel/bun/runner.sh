@@ -103,9 +103,6 @@ stop_setup_watch() {
 }
 if [ -n "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   trap stop_setup_watch EXIT
-  # deadline.sh sends TERM 5 s after LEGION_DEADLINE_END, and Bazel's own timer, which started
-  # before deadline.sh, ends at about the same moment: the setup stops early enough that this
-  # runner's exit and the stop of the target's servers fit before both.
   setup_margin=2
   setup_end=$((10#$LEGION_DEADLINE_END - setup_margin))
   setup_overran() {
@@ -128,8 +125,6 @@ if [ -n "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
     sleep "$((left > 0 ? left : 0))" &
     sleeper=$!
     wait "$sleeper"
-    # The trap is pending before the step's processes end, so the shell runs it before it reads
-    # the step's status: no fallback of the step starts.
     kill -USR1 $$
     # shellcheck disable=SC2046 # one process id a word
     kill -TERM $(descendants $$ "$watch_pid") 2>/dev/null || :
