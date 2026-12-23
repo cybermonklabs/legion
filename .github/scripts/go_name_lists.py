@@ -74,6 +74,7 @@ Usage: go_name_lists.py   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
 """
 
+from functools import cache
 import itertools
 import json
 import re
@@ -194,6 +195,13 @@ def module_of(directory: Path) -> Path:
     raise ValueError(f"{directory} is in no Go module")
 
 
+@cache
+def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
+    """Parse each compiled source once for the declared and build-specific name checks."""
+    code = go_code_only(path.read_text(errors="replace"))
+    return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
+
+
 def declared_by_package(packages: set) -> tuple:
     """({package: frozenset of declared test names}, {package: frozenset of declared benchmark
     names}) for each package of `packages` (rules 1 and 4).
@@ -215,9 +223,9 @@ def declared_by_package(packages: set) -> tuple:
         names, benches = set(), set()
         for path in sorted(Path(package).glob("*_test.go")):
             if str(path.resolve()) in built:
-                code = go_code_only(path.read_text(errors="replace"))
-                names |= {name for _, name in tests_of(code)}
-                benches |= set(GO_BENCHMARK_FUNC.findall(code))
+                tests, benchmarks_in_file = file_test_names(path)
+                names.update(tests)
+                benches.update(benchmarks_in_file)
         declared[package] = frozenset(names)
         benchmarks[package] = frozenset(benches)
     return declared, benchmarks
@@ -236,16 +244,13 @@ def built_tests(builds: set) -> dict:
         dirs.setdefault(key, set()).add(Path(package))
     listed = {key: compiled(key[0], GOOS, GOARCH, list(key[1]), sorted(held), CGO_ENABLED="1")
               for key, held in dirs.items()}
-    names_in: dict = {}
     tests = {}
     for build in builds:
         names = set()
         for path in sorted(Path(build[0]).glob("*_test.go")) if build in listing else ():
             resolved = str(path.resolve())
             if resolved in listed[listing[build]]:
-                if resolved not in names_in:
-                    names_in[resolved] = {name for _, name in tests_of(go_code_only(path.read_text(errors="replace")))}
-                names |= names_in[resolved]
+                names.update(file_test_names(path)[0])
         tests[build] = frozenset(names)
     return tests
 
