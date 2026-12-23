@@ -86,13 +86,11 @@ func seedPlanCorpus(t *testing.T, f projectAccessFixture) {
 			seedExec(t, f.database, "the plan corpus' vectors", `
 				insert into embeddings (kind, id, project_key, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				select z.kind, z.id, z.project_key, 'Routine', 'routine', 'routine', $1,
-				       (select ('[' || string_agg(case when d = 1 then z.similarity::text
-				                                       when d = 3 + z.n % ($2 - 3) then sqrt(1 - z.similarity * z.similarity)::text
-				                                       else '0' end, ',' order by d) || ']')::vector
-				          from generate_series(1, $2) d),
+				       ('[' || z.similarity::text || ',' || repeat('0,', z.axis - 2)
+				            || sqrt(1 - z.similarity * z.similarity)::text || repeat(',0', $2 - z.axis) || ']')::vector,
 				       now(), array['b1']
-				  from (select r.*, row_number() over (order by r.id) as n, 0.05 + (row_number() over (order by r.id) % 89) / 1000.0 as similarity
-				          from (`+rows+`) r) z
+				  from (select r.*, (3 + n % ($2 - 3))::int as axis, 0.05 + (n % 89) / 1000.0 as similarity
+				          from (select source.*, row_number() over (order by source.id) as n from (`+rows+`) source) r) z
 				on conflict (kind, id) do update set project_key = excluded.project_key, model = excluded.model, embedding = excluded.embedding,
 					embedded_at = excluded.embedded_at, embedded_hash = excluded.embedded_hash, covers = excluded.covers`,
 				f.served.deps.Embedder.Identity(), embed.Dimension)
@@ -321,7 +319,7 @@ func readPlanCorpusStatement(t *testing.T, connection *pgxpool.Conn, name string
 		run, arguments = "execute plan_corpus_read("+strings.Join(literals, ", ")+")", nil
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+run, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, timing off, format json) "+run, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %s: %v", name, err)
 	}
 	var plans []struct {
@@ -444,6 +442,14 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	}
 	for _, statement := range planCorpusStatements(t, f, viewer, named) {
 		t.Run(statement.name, func(t *testing.T) {
+			t.Parallel()
+			// Use one session for all comparisons of this statement. Other subtests only read
+			// the corpus; none changes the catalogs, planner statistics, or visibility map.
+			connection, err := f.database.Pool.Acquire(t.Context())
+			if err != nil {
+				t.Fatalf("acquire a connection for %s: %v", statement.name, err)
+			}
+			defer connection.Release()
 			if !strings.Contains(statement.sql, searchAccessTestMarker) {
 				t.Fatalf("%s binds no access test, so this check reads it beside itself", statement.name)
 			}

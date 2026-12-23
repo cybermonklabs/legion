@@ -9,11 +9,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// Every want below is Python 3.12's own output for the same value: json.dumps with the options
-// named, or shlex.quote and shlex.join.
 func TestPyJSON(t *testing.T) {
 	t.Parallel()
-	// Built out of sorted order, so the sort_keys rows show the sort at every depth.
 	nested := core.Object{
 		{Key: "b", Value: core.Object{{Key: "z", Value: 1}, {Key: "a", Value: []any{"x", true, nil, -7}}}},
 		{Key: "a", Value: "v"},
@@ -73,8 +70,6 @@ func TestPyJSON(t *testing.T) {
 	}
 }
 
-// A Go map has no key order, so it is no Python dict, and the refusal names the type that is one; a
-// float has no Go spelling that is always Python's repr. Both are the caller's error, not data.
 func TestPyJSONRefusesWhatItCannotSpellAsPython(t *testing.T) {
 	t.Parallel()
 	requirePanicNaming(t, "core.PyJSON: map[string]interface {} has no key order; build a core.Object",
@@ -84,9 +79,6 @@ func TestPyJSONRefusesWhatItCannotSpellAsPython(t *testing.T) {
 	requirePanicNaming(t, "float64", func() { core.PyJSON([]any{1.5}, core.PyJSONOptions{}) })
 }
 
-// An Object is a Python dict built in a known order: PyJSON writes its keys in that order, or
-// sorted under SortKeys, as json.dumps writes a dict. Every want is Python 3.12's own output for the
-// dict with the same insertion order.
 func TestPyJSONObject(t *testing.T) {
 	t.Parallel()
 	ordered := core.Object{
@@ -121,7 +113,6 @@ func TestPyJSONObject(t *testing.T) {
 	}
 }
 
-// A dict holds each key once, so an Object naming a key twice has no Python counterpart.
 func TestPyJSONRefusesAnObjectWithARepeatedKey(t *testing.T) {
 	t.Parallel()
 	requirePanicNaming(t, `"name"`, func() {
@@ -129,7 +120,6 @@ func TestPyJSONRefusesAnObjectWithARepeatedKey(t *testing.T) {
 	})
 }
 
-// requirePanicNaming requires f to panic with a value whose text contains want.
 func requirePanicNaming(t *testing.T, want string, f func()) {
 	t.Helper()
 	defer func() {

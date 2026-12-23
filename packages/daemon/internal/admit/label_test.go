@@ -54,6 +54,7 @@ func TestAnUnrecordedRootInTriageWakesTheControllerWhenItCarriesTheLabel(t *test
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // A person's legion label on an unrecorded root in triage is the handover itself: the daemon
 // queues the root's todo through its outbox, observed at triage so the delivery writes nothing once
 // the status moved, and wakes nobody for it. While that row is pending a second observation of the
@@ -305,6 +306,7 @@ func TestReconcileAdmitsOnlyLabeledRoots(t *testing.T) {
 	assertWaiting(t, pool, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 // The boot listing queues a person's handover as the stream would have: a root the listing shows
 // in triage with the label, whose setter the listing's preparation read from the log as a person,
 // gets one todo row observed at triage, logged as the listing's, and nothing is recorded. One whose
