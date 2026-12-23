@@ -41,6 +41,7 @@ go_test(
         "gcs_test.go",
         "s3_server_test.go",
         "s3_test.go",
+        "sdk_line_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/files/files_test.tsv",
     data = [
@@ -56,7 +57,10 @@ go_test(
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/tests3",
+        "@com_github_aws_smithy_go//logging",
         "@org_golang_google_api//option",
     ],
 )
