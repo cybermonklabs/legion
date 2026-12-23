@@ -27,7 +27,7 @@ const PROMPT = "Reply with one short sentence about the task.";
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** One typed turn, including the hidden check and its continuation when the switch is on. */
 async function runSession(binary: string, disabled?: "environment" | "file"): Promise<Request[]> {

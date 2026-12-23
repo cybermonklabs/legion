@@ -1245,7 +1245,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       base = fresh("base");
       writeSources(base);
       init(base);
-    }, timeout);
+    }, 35_000);
 
     async function live(dir: string, params: Params, extra: Env = {}) {
       const cwd = process.cwd();
@@ -1305,9 +1305,9 @@ for (const { label, warning, ...terminal } of terminalModes)
           [{ action: "unlock" }, dir, "CodeGraph not initialized", NO_INDEX, 0],
         ]);
       },
-      timeout
+      35_000
     );
-    test("02 indexed and clean", () => probe(base, readerProbes), timeout);
+    test("02 indexed and clean", () => probe(base, readerProbes), 35_000);
     test(
       "03 empty index",
       async () => {
@@ -1315,7 +1315,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         init(dir);
         await probe(dir, [[fileParams, "No files indexed.", EMPTY_INDEX]]);
       },
-      timeout
+      35_000
     );
     test(
       "04 modified, added, and removed files",
@@ -1345,7 +1345,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           ...readerProbes.slice(6),
         ]);
       },
-      timeout
+      35_000
     );
     test(
       "05 file lock held by a live process",
@@ -1355,7 +1355,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         writeFileSync(lock, String(process.pid));
         await probe(dir, [[{ action: "sync" }, `PID ${process.pid}`, lock], ...readerProbes]);
       },
-      timeout
+      35_000
     );
     test(
       "06 unlock removes a stale file lock",
@@ -1369,7 +1369,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         expect(unlocked).not.toContain("You can now run indexing again.");
         expect(existsSync(lock)).toBe(false);
       },
-      timeout
+      35_000
     );
     test(
       "07 oversized WAL",
@@ -1393,7 +1393,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           expect(text.split("\n")).toContain(`${warning} ${OVERSIZED_WAL}`);
         });
       },
-      timeout
+      35_000
     );
     test(
       "08 build in progress",
@@ -1408,7 +1408,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           [{ action: "index" }, "Failed to index:", BUILD_RUNNING],
         ]);
       },
-      timeout
+      35_000
     );
     for (const [state, fact] of states)
       test(
@@ -1421,7 +1421,7 @@ for (const { label, warning, ...terminal } of terminalModes)
             [{ action: "init" }, "index is incomplete", fact, INCOMPLETE_INDEX],
           ]);
         },
-        timeout
+        35_000
       );
     test(
       "10 older engine",
@@ -1438,7 +1438,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           [{ action: "sync" }, "built by an older CodeGraph engine", INCOMPLETE_INDEX],
         ]);
       },
-      timeout
+      35_000
     );
     test(
       "11 index of uninitialized child names the indexed parent",
@@ -1450,7 +1450,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           [{ action: "index" }, child, `The nearest initialized project is ${parent}`, NO_INDEX],
         ]);
       },
-      timeout
+      35_000
     );
     test(
       "12 unsafe home root without force",
@@ -1468,7 +1468,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           expect(existsSync(indexDir(dir))).toBe(false);
         }
       },
-      timeout
+      35_000
     );
     test(
       "13 pending references",
@@ -1490,7 +1490,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           ],
         ]);
       },
-      timeout
+      35_000
     );
     for (const count of [1, 2])
       test(
@@ -1508,7 +1508,7 @@ for (const { label, warning, ...terminal } of terminalModes)
             ],
           ]);
         },
-        timeout
+        35_000
       );
     test(
       "15 frameworks changed",
@@ -1521,7 +1521,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         );
         await probe(dir, [[{ action: "status" }, "added react", "removed vue", INCOMPLETE_INDEX]]);
       },
-      timeout
+      35_000
     );
     test(
       "16 foreign database",
@@ -1531,7 +1531,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         writeFileSync(database(dir), "not a sqlite db");
         await probe(dir, [[{ action: "init" }, database(dir), "is not a SQLite database"]]);
       },
-      timeout
+      35_000
     );
     test(
       "17 corrupt SQLite database",
@@ -1546,7 +1546,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         }
         await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
       },
-      timeout
+      35_000
     );
     test(
       "18 linked Git worktree shares parent index",
@@ -1595,7 +1595,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           ],
         ]);
       },
-      timeout
+      35_000
     );
     test(
       "19 watching disabled for fresh non-Git project",
@@ -1608,7 +1608,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           { CODEGRAPH_NO_WATCH: "1" }
         );
       },
-      timeout
+      35_000
     );
     test(
       "20 nested Git repo excluded by gitignore",
@@ -1629,7 +1629,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           ],
         ]);
       },
-      timeout
+      35_000
     );
     for (const action of maintenance)
       test(
@@ -1637,7 +1637,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         async () => {
           await probe(base, [[{ action, project_path: "--help" }, MAINTENANCE_ONLY]]);
         },
-        timeout
+        35_000
       );
   });
 

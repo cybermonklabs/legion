@@ -23,7 +23,7 @@ import {
 // reaches its own `finally`, so the real clock comes back here too, before the next row.
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 210_000);
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;

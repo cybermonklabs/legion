@@ -14,7 +14,7 @@ afterEach(() => {
       process.kill(pid, "SIGKILL");
     } catch {}
   }
-});
+}, 200_000);
 
 // The shell's view of what it was handed: its traps on SIGPIPE and SIGXFSZ (`trap -p` names an
 // ignored signal as `trap -- ''`), LC_CTYPE, its blocked and ignored signals, a digest of its whole

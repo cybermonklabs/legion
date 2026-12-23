@@ -194,8 +194,6 @@ bun_test(
         "extensions/envoy.test.ts",
         "-t",
         "\"NATS path freezes\"",
-        "--timeout",
-        "310000",
     ],
     data = _STALL_DATA,
     deadline = 900,

@@ -352,6 +352,10 @@ for name in ("go-sum.txt", "module-bazel-lock.txt"):
     f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
 base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
+if any("--junit" in graph.values(name, "args") for name in tests):
+    from casecap.bun_timeouts import check as check_bun_timeouts
+
+    check_bun_timeouts(graph, scratch, base)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1

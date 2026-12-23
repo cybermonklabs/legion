@@ -16,7 +16,7 @@ import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 // reaches its own `finally`, so the real clock comes back here too, before the next row.
 afterEach(() => {
   setSystemTime();
-});
+}, 210_000);
 
 const implementer = {
   sessionID: "ses_implementer",

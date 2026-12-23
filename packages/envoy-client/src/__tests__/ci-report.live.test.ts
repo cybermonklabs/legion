@@ -860,7 +860,7 @@ describe.skipIf(!dispatchStackEnabled)(
           stored: [at(FOUR[0])],
         });
       },
-      GATED_ROW_GUARD_MS
+      180_000
     );
 
     // The control leaves the grant live. Each write is stored and the step exits 0.
@@ -887,7 +887,7 @@ describe.skipIf(!dispatchStackEnabled)(
           stored: FOUR.map(at),
         });
       },
-      GATED_ROW_GUARD_MS
+      180_000
     );
   }
 );

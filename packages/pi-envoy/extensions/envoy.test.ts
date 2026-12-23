@@ -1,3 +1,9 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/pi-envoy:bun_test": 266000,
+  "//packages/pi-envoy:bun_test_stall": 310000
+});
+
 import {
   afterAll,
   afterEach,
@@ -187,7 +193,7 @@ useExtensionHarness();
 restoreEnvironment(["ENVOY_ASK_NUDGE"]);
 beforeEach(() => {
   delete process.env.ENVOY_ASK_NUDGE;
-});
+}, caseHookBudget1);
 
 /** The Dispatch token a row hands the session in DISPATCH_TOKEN. */
 const DISPATCH_TOKEN = fixtureSecret("dsp");
@@ -19142,7 +19148,7 @@ describe("envoy OMP extension", () => {
         for (const directory of workDirectories.splice(0)) {
           rmSync(directory, { recursive: true, force: true });
         }
-      });
+      }, caseHookBudget1);
 
       /** The user messages this session's live stream carried. */
       const streamFrames = () =>
@@ -26939,7 +26945,7 @@ describe("envoy OMP extension", () => {
         "default port are skipped. Every other row of this file still runs."
     );
   }
-  afterAll(() => dialProbe?.stop());
+  afterAll(() => dialProbe?.stop(), caseHookBudget1);
 
   for (const { slug, name, configure, why } of [
     {
@@ -28449,10 +28455,10 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
   let stack: EnvoyStack | undefined;
   beforeAll(async () => {
     stack = await startEnvoyStack({ work: stackDirectory });
-  });
+  }, caseHookBudget1);
   afterAll(async () => {
     await stack?.stop();
-  });
+  }, caseHookBudget1);
 
   // The session runs on nats.js's real ping and dial timers and a real listener, so each wait
   // polls the real clock until its condition holds or its deadline passes.

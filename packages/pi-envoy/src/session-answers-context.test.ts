@@ -1691,7 +1691,7 @@ afterEach(() => {
   // A row that holds Bun's fake clock and is ended by the command's guard never reaches its own
   // `finally`, so the real clock comes back here too, before the next row.
   jest.useRealTimers();
-});
+}, 266_000);
 
 /** A Dispatch state root of a row's own, for the reads whose cache it holds. */
 const stateRoot = temporaryDirectories("session-answers-context");

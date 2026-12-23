@@ -35,7 +35,7 @@ setDefaultTimeout(libRowBoundMs);
 
 afterEach(() => {
   closeServers();
-});
+}, 200_000);
 
 const T = "acme/widgets";
 const O = "zeta/tools";

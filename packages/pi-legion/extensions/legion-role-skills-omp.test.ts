@@ -51,7 +51,7 @@ const COLD_PANE_GUARD_MS = 600_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 600_000);
 
 /** The line superpowers' Oh My Pi extension puts in the start text it adds to every request
  *  (`.pi/extensions/superpowers.ts`, BOOTSTRAP_MARKER, at the release pi-legion pins). */
@@ -242,5 +242,5 @@ test.skipIf(guard.skip)(
       expect(taskAgents(turn), role).toEqual(catalog);
     }
   },
-  COLD_PANE_GUARD_MS
+  600_000
 );

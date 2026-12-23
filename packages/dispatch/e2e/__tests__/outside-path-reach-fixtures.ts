@@ -91,7 +91,7 @@ const rowTimeout = 109_000;
 
 /** One row of `rowTimeout`'s kind: `test.skipIf(skip)` with `rowTimeout`. */
 export function row(skip: boolean) {
-  return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, rowTimeout);
+  return (name: string, body: () => Promise<void>) => test.skipIf(skip)(name, body, 109_000);
 }
 
 /** The timeout of a row that reaches the probes. It only stops a run that hangs: no row reads how
@@ -110,7 +110,7 @@ const probingRowTimeout = 435_000;
 /** One row that reaches the probes, as `row` with `probingRowTimeout`. */
 export function probingRow(skip: boolean) {
   return (name: string, body: () => Promise<void>) =>
-    test.skipIf(skip)(name, body, probingRowTimeout);
+    test.skipIf(skip)(name, body, 435_000);
 }
 
 /** The bound every run here gives each of the script's reads of its origin, its probe in each

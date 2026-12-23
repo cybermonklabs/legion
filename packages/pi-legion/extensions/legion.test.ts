@@ -319,7 +319,6 @@ let setLegionStallProcessesForTests: typeof SetLegionStallProcessesForTests;
  * which transpiles them and every module they reach, and the template's `jj git init`. A plain
  * `bun test` of this file keeps Bun's 5 s hook timeout (package.json's "//" note), and a fresh
  * clone's first run in a build Job comes near it. */
-const COLD_LOAD_GUARD_MS = 60_000;
 
 beforeAll(async () => {
   await writeFile(envoyConfigFile, "{}\n");
@@ -351,7 +350,7 @@ beforeAll(async () => {
   for (const key of environmentKeys) {
     if (key !== "HOME") delete process.env[key];
   }
-}, COLD_LOAD_GUARD_MS);
+}, 60_000);
 
 type RegisteredCommand = {
   readonly name: string;
@@ -452,11 +451,11 @@ beforeAll(async () => {
     { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
     ["git", "init", jjTemplate]
   );
-}, COLD_LOAD_GUARD_MS);
+}, 60_000);
 beforeEach(() => {
   if (skip) return;
   process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
-});
+}, 300_000);
 
 afterAll(async () => {
   // The template was never built when the file skipped, and there is nothing to remove.
@@ -464,7 +463,7 @@ afterAll(async () => {
   // The stand-in dial is the process's, not this file's: the next file of this `bun test` run
   // gets nats.js's own `connect` back. It is undefined when the `beforeAll` above never ran.
   resetNatsConnectForTests?.();
-});
+}, 300_000);
 
 beforeEach(async () => {
   // A suite run from inside a Legion pane inherits that pane's LEGION_*/DISPATCH_* launch
@@ -476,7 +475,7 @@ beforeEach(async () => {
   temporaryPaths.push(dispatchState);
   process.env.DISPATCH_STATE_DIR = dispatchState;
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
-});
+}, 300_000);
 
 afterEach(async () => {
   // A row that holds Bun's fake clock, or pins the system time, and is ended by the command's
@@ -510,7 +509,7 @@ afterEach(async () => {
   await Promise.all(
     temporaryPaths.splice(0).map((directory) => rm(directory, { force: true, recursive: true }))
   );
-});
+}, 300_000);
 
 /** A custom entry as OMP stores what `pi.appendEntry` persisted, and as `getBranch()` returns it
  * to a resumed session. */
@@ -6297,10 +6296,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   let retryDraw: { mockRestore(): void } | undefined;
   beforeEach(() => {
     retryDraw = spyOn(Math, "random").mockReturnValue(1 - Number.EPSILON);
-  });
+  }, 300_000);
   afterEach(() => {
     retryDraw?.mockRestore();
-  });
+  }, 300_000);
 
   // Oh My Pi holds every send a session_start handler makes and drains them at the end of its
   // startup, and an Envoy card starts its own turn, so a role claim made there would let a card
@@ -9945,7 +9944,7 @@ describe("the stall watch the plugin's entry arms", () => {
   };
   afterEach(() => {
     setSystemTime();
-  });
+  }, 300_000);
 
   /** Hands the entry one call that starts and never returns, and then moves the clock past the
    * bound that judges it. */

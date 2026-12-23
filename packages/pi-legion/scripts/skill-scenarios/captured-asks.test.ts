@@ -35,7 +35,7 @@ let repository: DispatchBlocks;
 beforeAll(
   ...rowWithLimit(() => {
     repository = repositoryParser();
-  }, PARSER_BUILD)
+  }, PARSER_BUILD), 300_000
 );
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");

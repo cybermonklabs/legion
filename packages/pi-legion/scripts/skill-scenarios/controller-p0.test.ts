@@ -314,7 +314,7 @@ beforeAll(
       stderr: command.stderr,
       lines: stdoutLines(command.stdout),
     };
-  }, SCRIPT_RUN)
+  }, SCRIPT_RUN), 300_000
 );
 
 function check(id: string, options: Planted) {

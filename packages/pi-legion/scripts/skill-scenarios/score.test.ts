@@ -85,7 +85,7 @@ beforeAll(async () => {
   // A staging may queue another (the pushed-code run below queues its scenario once the
   // repository is built), so the queue is drained until it is empty rather than in one pass.
   for (let stage = stagings.shift(); stage !== undefined; stage = stagings.shift()) await stage();
-});
+}, 1_000_000);
 
 /**
  * Runs `command` to its exit and resolves to what it printed and its exit code. The exit is
@@ -610,7 +610,7 @@ beforeAll(async () => {
     mapRuns,
   ]);
   out = scored.stdout;
-});
+}, 1_000_000);
 
 test("a tester-proof run with its daemon log inside its original 16-hex directory still passes", () => {
   const row = (name: string) => out.split("\n").find((line) => line.startsWith(`${name}\t`));
@@ -771,7 +771,7 @@ beforeAll(() => {
   mkdirSync(path.join(liveSkills, "demo", "references"), { recursive: true });
   mkdirSync(liveLogs, { recursive: true });
   writeFileSync(path.join(liveSkills, "demo", "references", "notes.md"), notesText);
-});
+}, 1_000_000);
 
 test("live-read refuses a skill target outside its skills directory and accepts a valid nested path", async () => {
   const run = path.join(work, "live-path-run");

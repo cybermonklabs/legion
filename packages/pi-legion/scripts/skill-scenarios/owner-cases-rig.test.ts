@@ -51,7 +51,7 @@ function guardedScenario(name: string, run: () => void | Promise<void>): void {
       useRowGuard(SCENARIO_ROW_GUARD_MS);
       return run();
     },
-    SCENARIO_ROW_GUARD_MS
+    300_000
   );
 }
 

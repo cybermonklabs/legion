@@ -74,7 +74,7 @@ beforeAll(async () => {
   } finally {
     await probe.close();
   }
-});
+}, 266_000);
 
 /** How often one session may put its context usage on the wire in these cases, the interval the
  *  check names (`ENVOY_CONTEXT_FRAME_INTERVAL_MS`). */
@@ -96,7 +96,7 @@ const DEFAULT_SHELL_LIMIT_MS = 120_000;
 const cleanup: Cleanup = [];
 afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** Runs every step of `steps`, the last registered first, whichever step failed before it, and
  *  throws the failures once every step has run: one as it is, several together. A step that fails
@@ -120,7 +120,7 @@ async function runSteps(steps: Cleanup): Promise<void> {
  *  is a whole Oh My Pi, 630 to 800 MiB resident in an issue pod, and the cases that start one of
  *  their own would otherwise hold every one of them to the file's end. */
 const caseCleanup: Cleanup = [];
-afterEach(() => runSteps(caseCleanup));
+afterEach(() => runSteps(caseCleanup), 266_000);
 
 function text(reply: string): Block {
   return { type: "text", text: reply };

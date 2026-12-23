@@ -649,7 +649,7 @@ for (const [invariant, statement] of invariants) {
         shortest: broken.shortest.map((v) => `${v.sequence}: ${v.invariant} ${v.read}`),
       }).toEqual({ sequences: 0, shortest: [] });
     },
-    explorationTimeout
+    1_100_000
   );
 }
 
@@ -662,5 +662,5 @@ test(
   async () => {
     expect((await exploration()).judged).toBe(186_538);
   },
-  explorationTimeout
+  1_100_000
 );

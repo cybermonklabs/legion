@@ -24,7 +24,7 @@ useScratchDirectory();
 
 afterEach(() => {
   closeServers();
-});
+}, 200_000);
 
 describe("a failed Dispatch read never prints the bearer", () => {
   test("done against a 404'd issue fails without the Dispatch token anywhere in stdout or stderr", async () => {

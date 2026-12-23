@@ -87,7 +87,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 /** Whether a Messages request is the subagent's own: only its system prompt carries the body of
  * agents/deep-worker.md, which the pane loads from this package's root. The body tells the
@@ -484,6 +484,6 @@ for (const role of ROLES) {
         )
       ).toEqual([]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }

@@ -86,7 +86,7 @@ const tmuxDirectory = temporaryDirectories(TMUX_PREFIX, {
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /**
  * Runs one tmux command on the case's server, resolving with its stdout and failing on its

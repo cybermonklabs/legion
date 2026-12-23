@@ -16,7 +16,7 @@ function user(timestamp: number, text: string) {
 
 beforeEach(() => {
   resetEnvoyPluginInterfaceForTests();
-});
+}, 210_000);
 
 /**
  * The record of the turns envoy.ts sent in, which the stream's tag and Legion's phase-stall check

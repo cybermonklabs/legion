@@ -54,7 +54,7 @@ beforeAll(() => {
       },
     })
   );
-});
+}, 200_000);
 
 // A session whose Dispatch credential is the secrets broker's: DISPATCH_TOKEN_BROKER says this
 // machine's own identity is the credential, so no bearer is read from any file or variable and

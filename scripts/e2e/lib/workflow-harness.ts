@@ -35,7 +35,7 @@ export function workflowHarness(
   const dir = temporaryDirectory(prefix);
   beforeAll(() => {
     writeFileSync(join(dir, "gh"), gh, { mode: 0o755 });
-  });
+  }, 200_000);
   let runs = 0;
   return (script, env = {}) => {
     const work = join(dir, `run-${++runs}`);

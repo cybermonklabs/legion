@@ -129,7 +129,7 @@ let planned = "";
 const readOf = fakeDispatchRead(script, dir, [key]);
 beforeAll(async () => {
   planned = await plans();
-});
+}, 200_000);
 const read = (
   steps: string,
   args?: string[],

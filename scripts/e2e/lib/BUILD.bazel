@@ -115,7 +115,7 @@ bun_test(
     srcs = ["unread-proc-sudo.test.ts"],
     bun_args = [
         "--timeout",
-        "200000",
+        "60000",
         "scripts/e2e/lib/unread-proc-sudo.test.ts",
     ],
     data = [

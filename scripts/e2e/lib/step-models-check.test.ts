@@ -101,7 +101,7 @@ beforeAll(() => {
   const log = readFileSync(daemonLog, "utf8").split("\n");
   log[5] = log[5].slice(0, 200);
   writeFileSync(cutLog, log.join("\n"));
-});
+}, 200_000);
 
 const readOf = fakeDispatchRead(script, dir, []);
 // The run needs bun on its PATH beside the fake, for lib/step-models-check.ts.

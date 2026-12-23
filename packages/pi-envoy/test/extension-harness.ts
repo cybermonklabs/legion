@@ -1,3 +1,9 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//packages/pi-envoy:bun_test": 266000,
+  "//packages/pi-envoy:bun_test_stall": 310000
+});
+
 // The harness every test file under `extensions/` that calls `useExtensionHarness()` shares: the
 // host modules the suites mock, the reset every row starts and ends with, and the helpers the
 // suites call. The NATS stand-in the extension dials, the fetch that records every registration
@@ -517,9 +523,9 @@ export function useExtensionHarness(): void {
   // stand-in. `setUpRow` sets it before every row, with the stand-in's own plan
   // (`resetFileState`), so a row that gave it a plan of its own decides no later row's dial.
   // Every row builds its own instance in its own body.
-  afterAll(() => resetNatsConnectForTests());
-  beforeEach(setUpRow);
-  afterEach(tearDownRow);
+  afterAll(() => resetNatsConnectForTests(), caseHookBudget1);
+  beforeEach(setUpRow, caseHookBudget1);
+  afterEach(tearDownRow, caseHookBudget1);
 }
 
 /** One stand-in host and its records, as `createPi` builds it. */

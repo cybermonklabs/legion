@@ -47,10 +47,10 @@ describe("the skills this plugin ships and the prepack manifest contract", () =>
     let staged = "";
     beforeAll(() => {
       staged = stageSkills(manifest.name);
-    });
+    }, 300_000);
     afterAll(() => {
       if (staged !== "") rmSync(path.dirname(staged), { recursive: true, force: true });
-    });
+    }, 300_000);
 
     test("are the Legion skills the role skill table's rows name, and no other skills", () => {
       expect(readdirSync(staged).sort()).toEqual([...everyRowSkills().legion]);

@@ -74,7 +74,7 @@ beforeAll(() => {
     path.join(scratch, "Ablate_X.patch"),
     readFileSync(path.join(scratch, "ablate-x.patch"), "utf8")
   );
-});
+}, 300_000);
 
 /** label-checkouts.sh on the fixture, its scratch directories under a TMPDIR of the row's own, so
  * each row reads only its own labels.tsv. `missingTmpdir` leaves that TMPDIR unmade, where

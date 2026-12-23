@@ -54,7 +54,7 @@ describe("registerPlanAnswer", () => {
 
 describe("plan-answer.ts", () => {
   const dir = mkdtempSync(join(tmpdir(), "plan-answer-"));
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }), 200_000);
   const run = (file: string) => {
     const proc = Bun.spawnSync([process.execPath, join(import.meta.dir, "plan-answer.ts"), file]);
     return { code: proc.exitCode, out: proc.stdout.toString() };

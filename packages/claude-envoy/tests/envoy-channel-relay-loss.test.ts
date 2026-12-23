@@ -40,7 +40,7 @@ isolatePaneEnvironment()
 const scratchState = useScratchState()
 afterEach(() => {
   jest.useRealTimers()
-})
+}, 150_000)
 
 /** nats.js's error for a server's refusal, as it reaches a subscription or the closed connection. */
 function serverRefusal(code: string, text: string): Error {
@@ -463,7 +463,7 @@ test(
       await session.shutdown()
     }
   },
-  WINDOW_ROW_MS,
+  30_000,
 )
 
 // The same window opened during the handoff read itself: the connection is live as a heartbeat
@@ -541,7 +541,7 @@ test(
       await session.shutdown()
     }
   },
-  WINDOW_ROW_MS,
+  30_000,
 )
 
 // A relay subscription that ends while a heartbeat's registration is still on the wire queues a

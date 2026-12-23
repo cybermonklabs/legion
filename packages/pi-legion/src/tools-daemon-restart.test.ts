@@ -60,7 +60,7 @@ const RETRY_CHANGED =
 const stops: Array<() => void> = [];
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
-});
+}, 300_000);
 
 /** The daemon after its restart: it answers each route from the golden fixtures, or `refuse`'s
  * status and body for the route it names, and records the path of every request it answered. */

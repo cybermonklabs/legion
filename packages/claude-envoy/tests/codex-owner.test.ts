@@ -377,7 +377,7 @@ describe("the owner of a codex process's Envoy session", () => {
         abort.abort()
       }
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 
   test(
@@ -436,7 +436,7 @@ describe("the owner of a codex process's Envoy session", () => {
         abort.abort()
       }
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 
   test.skipIf(asRoot)(
@@ -495,7 +495,7 @@ describe("the owner of a codex process's Envoy session", () => {
       }
       expect(await waited).toBeUndefined()
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 
   test(
@@ -556,7 +556,7 @@ describe("the owner of a codex process's Envoy session", () => {
       }
       expect(await waited).toBeUndefined()
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 
   test(
@@ -639,7 +639,7 @@ describe("the owner of a codex process's Envoy session", () => {
         }
       }
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 })
 
@@ -702,7 +702,7 @@ describe("watching the record", () => {
       }
       expect(seen[0]).toEqual(["s-1", true])
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 })
 
@@ -1064,7 +1064,7 @@ describe("the shared Codex mutation gate", () => {
         await next?.catch(() => undefined)
       }
     },
-    WAITING_ROW_TIMEOUT_MS,
+    60_000,
   )
 })
 

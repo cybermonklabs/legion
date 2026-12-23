@@ -275,7 +275,7 @@ test.each([
   async ({ client, life, ...bounds }) => {
     await run(client, life, Date.now(), bounds);
   },
-  ROW_MS
+  120_000
 );
 
 // Under a minute of life every trade refreshes, plain or read, by the minute every trade keeps
@@ -291,7 +291,7 @@ test(
     const read = await run(READ, 30, start, bounds);
     expect(read.refreshes).toBeLessThanOrEqual(plain.refreshes);
   },
-  ROW_MS
+  120_000
 );
 
 // A file an older build rewrote keeps no life, so a read trade spends a token with the minute
@@ -310,5 +310,5 @@ test.each([
   async ({ client, ...bounds }) => {
     await run(client, 120, Date.now(), bounds);
   },
-  ROW_MS
+  120_000
 );

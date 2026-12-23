@@ -95,7 +95,7 @@ const server = Bun.serve({
 const scratch = temporaryDirectory("claude-envoy-send")
 afterAll(() => {
   server.stop(true)
-})
+}, 150_000)
 
 /** A lower-case UUID, the idempotency key the client mints for a send. */
 const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/

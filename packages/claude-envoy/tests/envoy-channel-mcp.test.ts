@@ -28,7 +28,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const entry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 
 // Marks each row's start for the dial row's `untilTheGuard` MCP requests (`./row-deadline.ts`).
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 
 /**
  * Aborted by the file's `afterEach` once the row running now has ended, at its guard included,
@@ -39,7 +39,7 @@ let rowEnd = new AbortController()
 afterEach(() => {
   rowEnd.abort(new Error("the row ended"))
   rowEnd = new AbortController()
-})
+}, 150_000)
 
 /**
  * The SDK owns the child; its close callback reports when the transport is gone. `untilServed` is

@@ -149,13 +149,13 @@ describe("running a person's command", () => {
   // file.
   beforeEach(() => {
     procmgr.__resetShellConfigCacheForTests();
-  });
+  }, 266_000);
   // A row that holds its run on Bun's fake clock and is ended by the command's guard never
   // reaches its own `finally`, so the real clock comes back here too, before the next row.
   afterEach(() => {
     jest.useRealTimers();
     procmgr.__resetShellConfigCacheForTests();
-  });
+  }, 266_000);
 
   test("answers with what it printed, and names no status for one that exited 0", async () => {
     const directory = scratch();

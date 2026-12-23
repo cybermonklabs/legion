@@ -302,7 +302,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await restarted.stop()
     }
-  })
+  }, 150_000)
 
   test("keeps every older row out of the replay and names a cursor for them", () => {
     const replayed = rows(replay.frames)

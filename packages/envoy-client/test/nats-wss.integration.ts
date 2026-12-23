@@ -272,7 +272,7 @@ test(
       await proxy.close();
     }
   },
-  HANDSHAKE_GUARD_MS
+  15_000
 );
 
 describe("session NATS transports against nats-server", () => {
@@ -536,7 +536,7 @@ describe("session NATS transports against nats-server", () => {
         }
       }
     },
-    ROLL_GUARD_MS
+    150_000
   );
 
   test("WSS refuses an untrusted server certificate", async () => {

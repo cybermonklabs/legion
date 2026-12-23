@@ -1,3 +1,9 @@
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
+const caseHookBudget1 = caseHookTimeout({
+  "//scripts/e2e/lib:bun_test": 200000,
+  "//scripts/e2e/lib:bun_test_unread_proc_sudo": 200000
+});
+
 import { beforeEach, setDefaultTimeout } from "bun:test";
 import { readFileSync } from "node:fs";
 
@@ -37,7 +43,7 @@ export function rowWaits(rowBoundMs: number): RowWaits {
   let start: number | undefined;
   beforeEach(() => {
     start = performance.now();
-  });
+  }, caseHookBudget1);
   const end = () => {
     if (start === undefined) {
       throw new Error("rowWaits: no row has started, so its beforeEach has not run");

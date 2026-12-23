@@ -8,7 +8,7 @@ import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { codexDispatchClient } from "../src/codex/codex-server"
 
-afterEach(() => jest.useRealTimers())
+afterEach(() => jest.useRealTimers(), 150_000)
 
 // The Codex accept client names its budget as its own deadline: a write Dispatch is still running
 // at its end is then answered as still running, naming its key, rather than as a failure or held

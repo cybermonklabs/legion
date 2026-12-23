@@ -162,7 +162,7 @@ printf '{"implement":"example-implement[bot]","review":"example-review[bot]"}'`
     if (path !== null) symlinkSync(path, join(bin, name));
   }
   writeFileSync(keyFile, "sk-test\n", { mode: 0o600 });
-});
+}, 200_000);
 
 host.test(
   "the prerequisites reach both Apps' credentials and never ask the box's own secrets store",

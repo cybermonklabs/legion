@@ -52,7 +52,7 @@ const fresh = temporaryDirectories("rebuild");
 const servers: Server<undefined>[] = [];
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
-});
+}, 300_000);
 
 function listen(fetch: (request: Request) => Response | Promise<Response>): string {
   const server = Bun.serve({ hostname: loopbackHost(), port: 0, fetch });

@@ -22,7 +22,7 @@ import { unresolvedNames } from "./unresolved-names"
 const servers: { stop: (closeActive?: boolean) => void }[] = []
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true)
-})
+}, 150_000)
 const tempDir = temporaryDirectories("envoy-send-url")
 const preloadDir = temporaryDirectories("envoy-send-url-preload", { root: bunModuleRoot() })
 const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
@@ -31,7 +31,7 @@ const command = path.join(import.meta.dir, "..", "bin", "envoy-send.ts")
 // by name before the hang guard this file sets as its rows' default (`ROW_GUARD_MS`, 120 s, `./row-deadline.ts`). A fixed 20 s
 // decided the 401 row before: its child wrote Bun's transpiler cache into its empty HOME first
 // (`./transpiler-cache.ts`), and at a load of about 900 it had not reached the listener in 20 s.
-beforeEach(rowStarted)
+beforeEach(rowStarted, 150_000)
 setDefaultTimeout(ROW_GUARD_MS)
 
 async function send(

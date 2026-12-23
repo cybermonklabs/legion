@@ -53,7 +53,7 @@ const work = temporaryDirectory("not-dumpable-preload");
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 300_000);
 
 interface Run {
   readonly exit: number;

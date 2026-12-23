@@ -225,7 +225,7 @@ beforeAll(async () => {
     render(beforeCounts(answer)),
   ]);
   line42 = whole.find((line) => line.startsWith(`${key} `)) ?? "";
-});
+}, 200_000);
 
 function printed(lines: string[] = whole): string {
   return `${lines.join("\n")}\n`;

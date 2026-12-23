@@ -23,7 +23,7 @@ describe("a row's releases", () => {
   afterEach(() => {
     expect(ran).toEqual(["added last", "added first"])
     expect(releases).toEqual([])
-  })
+  }, 150_000)
   reportReleaseFailures(releases)
 
   test("run once the row's body has ended, the last added first", () => {

@@ -130,7 +130,7 @@ type StopAnswer = "snapshot" | "unavailable" | "hold";
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** A directory of a row's own, outside the case's root, for what the row hands omp before omp
  *  starts: row (c)'s count of stop passes. */

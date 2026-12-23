@@ -37,13 +37,13 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 // random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
+}, 410_000);
 
 // A live draft belongs to an open view, so the rows open its row (`LiveViews.keepOpen`); the
 // list it is kept in for a reload is the tab's, which no other row of this file reads.
 afterEach(() => {
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
-});
+}, 410_000);
 
 /** A message the tabs of this browser post to each other, naming `login`, from whichever tab. */
 const about = (field: string, login: string) => expect.objectContaining({ [field]: login });

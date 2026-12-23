@@ -654,7 +654,7 @@ describe.skipIf(!envoyStackEnabled)(
           await hub.stop();
         }
       },
-      RECONNECT_ROW_MS
+      180_000
     );
 
     /** The bound of the row below, passed to it; its wait for the reconnect is bounded by it. */
@@ -744,7 +744,7 @@ describe.skipIf(!envoyStackEnabled)(
           await hub.stop();
         }
       },
-      REVOKED_ROW_MS
+      120_000
     );
 
     /** The bound of the row below, passed to it; its hub's start is bounded by it. */
@@ -802,7 +802,7 @@ describe.skipIf(!envoyStackEnabled)(
           await hub.stop();
         }
       },
-      SWITCH_ROW_MS
+      120_000
     );
 
     /** The bound of the row below, passed to it; its natsd's start is bounded by it. */
@@ -863,7 +863,7 @@ describe.skipIf(!envoyStackEnabled)(
           await stopProcess(natsd, "SIGTERM");
         }
       },
-      NO_AUTH_ROW_MS
+      120_000
     );
   }
 );

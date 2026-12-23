@@ -398,7 +398,7 @@ beforeAll(async () => {
     { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
     1_794_614_358_500,
   )
-})
+}, 150_000)
 
 const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
 /** This checkout: the test's, its fixtures' and its expected rows'. */
@@ -506,7 +506,7 @@ beforeAll(async () => {
     await host.nats.close()
     await restart.nats.close()
   }
-})
+}, 150_000)
 
 describe("the Codex conversation while a viewer watches", () => {
   test.each(cases)("shows only the conversation rows for $label", ({ index, rows, id }) => {

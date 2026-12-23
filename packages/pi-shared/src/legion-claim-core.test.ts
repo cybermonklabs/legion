@@ -19,7 +19,7 @@ import type { ClaimCapability } from "./legion-phase-ops";
 // `finally`, so the real clock comes back here too, before the next row.
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 210_000);
 
 /** A contract the test's client states on every request. */
 const CONTRACT = 60;

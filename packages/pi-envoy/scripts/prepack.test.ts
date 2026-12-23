@@ -38,10 +38,10 @@ describe("omp.skills / prepack manifest contract", () => {
     let staged = "";
     beforeAll(() => {
       staged = stageSkills(manifest.name);
-    });
+    }, 266_000);
     afterAll(() => {
       if (staged !== "") rmSync(path.dirname(staged), { recursive: true, force: true });
-    });
+    }, 266_000);
 
     test("are exactly this plugin's partition: the Dispatch and Envoy skills every session uses", () => {
       expect(readdirSync(staged).sort()).toEqual([
@@ -156,11 +156,11 @@ describe("the dispatch CLI the package ships", () => {
       );
       chmodSync(path.join(bin, "bun"), 0o755);
       noInstallPath = `${bin}:${process.env.PATH ?? ""}`;
-    });
+    }, 266_000);
 
     afterAll(async () => {
       for (const [file, mode] of plantedModes) await chmod(file, mode);
-    });
+    }, 266_000);
 
     // The control for the row below: the same bin/dispatch over a bundle that imports a package it
     // does not carry fails under that PATH, where plain bun would install the package and pass.

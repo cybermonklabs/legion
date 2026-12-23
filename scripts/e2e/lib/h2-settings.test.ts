@@ -39,11 +39,11 @@ beforeAll(() => {
   ]);
   if (made.exitCode !== 0) throw new Error(`openssl: ${made.stderr.toString()}`);
   tlsFiles = { cert: readFileSync(certFile), key: readFileSync(keyFile) };
-});
+}, 200_000);
 
 afterEach(() => {
   for (const close of closers.splice(0)) close();
-});
+}, 200_000);
 
 async function listen(server: net.Server): Promise<number> {
   const listening = Promise.withResolvers<void>();

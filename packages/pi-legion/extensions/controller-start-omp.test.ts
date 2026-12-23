@@ -243,7 +243,7 @@ await connection.close();`,
     );
     expect(silentBounded).not.toMatch(noRespondersCause);
   },
-  RELAY_ROW_GUARD_MS
+  72_000
 );
 
 /**

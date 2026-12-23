@@ -30,7 +30,7 @@ type Step = { readonly prompt: string } | { readonly compact: true };
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, 266_000);
 
 /** How many times a Messages request carries the injected skill. */
 function markers(request: Request): number {

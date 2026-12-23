@@ -39,7 +39,7 @@ afterAll(() => {
     }
   }
   rmSync(scratch, { recursive: true, force: true });
-});
+}, 300_000);
 
 const log: StallWatchdogLog = { debug: () => {}, warn: () => {} };
 
