@@ -346,8 +346,10 @@ private theorem heartbeatSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .
 
 private theorem retentionSharedCut (merge : OpaqueMerge.State) : SharedWorkCut .retention merge := by
   intro n early
-  change n ≤ 21 at early
-  split_work_sample n <;> first | omega | exact ⟨rfl, rfl⟩
+  have le : n ≤ 23 := Nat.le_trans early (by decide : 21 ≤ 23)
+  obtain ⟨a, sa⟩ := RetainedHistory.retentionStateFrame false merge le
+  obtain ⟨b, sb⟩ := RetainedHistory.retentionStateFrame true merge le
+  exact ⟨a.trans b.symm, sa.trans sb.symm⟩
 
 private theorem earlyWorkLabel (kind : Case) (n : Nat) (early : n < kind.triggerAt) :
     workEvent kind false n = workEvent kind true n := by

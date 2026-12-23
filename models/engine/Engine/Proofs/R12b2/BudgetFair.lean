@@ -20,8 +20,9 @@ served the open obligation. The running worker is not declared quiescent. -/
 def view (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) : Cut :=
   let s := base fault merge
   let now := s.fleet.now + n
-  ⟨{ s with fleet := { s.fleet with now := now },
-      native := { s.native with spent := NativeTiming.meters s.fleet s.native.spent now } },
+  ⟨{ s with
+    fleet := { s.fleet with now := now }
+    native := { s.native with spent := NativeTiming.meters s.fleet s.native.spent now } },
     (budgetReceiptedPrefix fault merge).sender 29⟩
 
 private theorem attempts (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat) :
@@ -59,9 +60,11 @@ private theorem noPending (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat
   have found := pending.2.2
   rw [attempts] at found
   split at found
-  · cases found
+  · have phase := congrArg Attempt.phase (Option.some.inj found)
+    cases phase
   · split at found
-    · cases fault <;> cases found
+    · have phase := congrArg Attempt.phase (Option.some.inj found)
+      cases fault <;> cases phase
     · cases found
 
 private theorem liveWorker (fault : Bool) (merge : OpaqueMerge.State) (n id : Nat) (k : EscalationKey)
@@ -137,12 +140,13 @@ private theorem attemptOffers (fault : Bool) (merge : OpaqueMerge.State) (n : Na
     cases move; cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; expose_names
     obtain ⟨rfl, rfl, rfl⟩ := liveWorker fault merge n _ _ running
     have seq : since = 0 := by
-      by_contra apart
-      have blank : s.native.workers.due (7, since) = none := by
-        change put (fun _ => none) (7, 0) (some key) (7, since) = none
-        simp [put, apart]
-      rw [blank] at emitted
-      cases emitted
+      by_cases atStart : since = 0
+      · exact atStart
+      · have blank : s.native.workers.due (7, since) = none := by
+          change put (fun _ => none) (7, 0) (some key) (7, since) = none
+          simp [put, atStart]
+        rw [blank] at emitted
+        cases emitted
     subst since
     exact unconsumed 10 rfl
 
@@ -179,11 +183,14 @@ private theorem noLaunch (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) {e
       obtain ⟨hit, _⟩ := foundRoot fault merge n _ _ found
       rw [hit] at committed
       have same : request = WorkCommit.workKey := by
-        by_contra away
-        have blank : (world s).dispatch.work 0 request = none := by
-          cases fault <;>
-            change put (fun _ => none) WorkCommit.workKey (some WorkCommit.workRequest) request = none <;> simp [put, away]
-        rw [blank] at committed; cases committed
+        by_cases atWork : request = WorkCommit.workKey
+        · exact atWork
+        · have blank : (world s).dispatch.work 0 request = none := by
+            cases fault <;>
+              change put (fun _ => none) WorkCommit.workKey (some WorkCommit.workRequest) request = none <;>
+              simp [put, atWork]
+          rw [blank] at committed
+          cases committed
       subst request
       have idSeven : id = 7 := by cases fault <;> cases committed <;> exact attemptId.symm
       subst id
@@ -240,22 +247,22 @@ private theorem noAuthoredOpen (fault : Bool) (merge : OpaqueMerge.State) (n id 
 
 private theorem noIdleScope (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey)
     (current : (view fault merge n).state.fleet.current k)
-    (openFree : ∀ duty, ¬ NativeDuties.Open (view fault merge n).state.fleet k duty) : False := by
+    (openFree : ¬ NativeDuties.Open (view fault merge n).state.fleet k (.work 10)) : False := by
   obtain ⟨x, found, same, _⟩ := current
-  obtain ⟨_, rfl⟩ := foundRoot fault merge n _ _ found
-  have keyEq : k = key := by
-    rcases k with ⟨i, e⟩
-    change (⟨i, e⟩ : EscalationKey) = ⟨i, 0⟩ at same
-    cases same
-    have rootId : i = 0 := (foundRoot fault merge n _ _ found).1
-    cases rootId; rfl
+  obtain ⟨onRoot, rfl⟩ := foundRoot fault merge n _ _ found
+  have keyEq : k = key := same.trans (by rcases k; cases onRoot; rfl)
   subst k
-  exact openFree (.work 10) ⟨owed, (by cases fault <;> rfl), rfl, (by cases fault <;> rfl)⟩
+  exact openFree ⟨owed, (by cases fault <;> rfl), rfl, (by cases fault <;> rfl)⟩
 
 private theorem noChoice (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) (k : EscalationKey) (since : Nat) :
     ¬ (view fault merge n).state.native.choice.candidate k since := by
-  cases fault <;> rintro (⟨_, idle⟩ | ⟨⟨idle, _⟩, _⟩) <;>
-    exact noIdleScope _ merge n k idle.1 idle.2.2.2.2
+  let prior := (retentionCutPrefix merge).state 20
+  let nudged := (retentionCutPrefix merge).state 21
+  have capture : (view fault merge n).state.native.choice = prior.native.choice.capture prior.fleet nudged.fleet := by
+    cases fault <;> rfl
+  rw [capture]
+  rintro (⟨_, idle⟩ | ⟨⟨idle, _⟩, _⟩) <;>
+    exact noIdleScope fault merge n k idle.1 (idle.2.2.2.2 (.work 10))
 
 private theorem noProcessPause (fault : Bool) (merge : OpaqueMerge.State) (n i : Nat) :
     let s := (view fault merge n).state
@@ -265,7 +272,8 @@ private theorem noProcessPause (fault : Bool) (merge : OpaqueMerge.State) (n i :
   have blank : (view fault merge n).state.native.drain.control i = none := by cases fault <;> rfl
   unfold NativeDrain.State.ledger
   rw [blank]
-  cases (world (view fault merge n).state).dispatch.issues i <;>
+  generalize (NativeDrain.world (view fault merge n).state.fleet).dispatch.issues i = current
+  cases current <;>
     exact ⟨(by intro h; cases h), (by intro _ _ h; cases h)⟩
 
 private theorem tables (fault : Bool) (merge : OpaqueMerge.State) (n : Nat) :

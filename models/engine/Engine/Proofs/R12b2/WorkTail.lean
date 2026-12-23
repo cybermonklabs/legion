@@ -35,7 +35,8 @@ noncomputable def tracePrefix (kind : Case) (fault : Bool) (merge : OpaqueMerge.
   | .report, true => LateReport.reportMutantSettledPrefix merge
   | .heartbeat, false => WorkerClockControls.heartbeatOriginalSettledPrefix merge
   | .heartbeat, true => WorkerClockControls.heartbeatFaultSettledPrefix merge
-  | .retention, fault => RetainedHistory.retentionSettledPrefix fault merge
+  | .retention, false => RetainedHistory.retentionSettledPrefix false merge
+  | .retention, true => RetainedHistory.retentionSettledPrefix true merge
 
 private noncomputable def final (kind : Case) (fault : Bool) (merge : OpaqueMerge.State) : Cut :=
   let p := tracePrefix kind fault merge

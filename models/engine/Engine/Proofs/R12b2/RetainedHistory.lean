@@ -496,6 +496,23 @@ noncomputable def retentionSettledPrefix (fault : Bool) (merge : OpaqueMerge.Sta
     (by cases fault <;> exact ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩)
     (by cases fault <;> rfl)
 
+theorem retentionStateFrame (fault : Bool) (merge : OpaqueMerge.State) {n : Nat} (early : n ≤ 23) :
+    (retentionSettledPrefix fault merge).state n = (retentionCutPrefix merge).state n ∧
+    (retentionSettledPrefix fault merge).sender n = (retentionCutPrefix merge).sender n := by
+  have exit := WorkStop.appendExitFrame (retentionVariant fault) (retentionRetiredPrefix fault merge) 21
+    (freeAfterRetention fault merge)
+    (by cases fault <;> exact ⟨(by intro h; cases h), rfl, (by intro h; cases h), rfl⟩)
+    (by cases fault <;> rfl) (Nat.le_trans early (by decide : 23 ≤ 28))
+  have stop := WorkStop.appendStopFrame (retentionVariant fault) (selectedPrefix fault merge)
+    (submitAfterRetention fault merge) (answerAfterRetention fault merge) (Nat.le_succ_of_le early)
+  have prefixState :
+      (selectedPrefix fault merge).state n = (retentionCutPrefix merge).state n ∧
+      (selectedPrefix fault merge).sender n = (retentionCutPrefix merge).sender n := by
+    cases fault <;> exact ⟨ite_eq_left early, ite_eq_left early⟩
+  exact ⟨exit.1.trans (stop.1.trans prefixState.1), exit.2.trans (stop.2.trans prefixState.2)⟩
+
+#print axioms retentionStateFrame
+
 #print axioms retentionSettledPrefix
 
 private def takeRetainedDuty (s : RuleRunner.State) : RuleRunner.State :=
