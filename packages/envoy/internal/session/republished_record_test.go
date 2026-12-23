@@ -516,7 +516,8 @@ func TestPutClearingGapDecidesFromEachPassRecord(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
 	r := openBindingRegistry(t, client)
-	ctx := testwait.Context(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
 	const sessionID = "ses_clear_perpass"
 	if _, _, err := r.PutWithin(ctx, sessionID, SessionEntry{MachineID: "edge-a", Projects: []string{"PRIV"}, Delivery: DeliveryConsumer, Epoch: "e1", ConsumerStart: 5}, nil); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
