@@ -22,3 +22,5 @@ import Engine.Proofs.R9A.ReleaseQueuedHistory
 import Engine.Proofs.R9A.ReleaseTicketExit
 import Engine.Proofs.R9A.ReleaseDebtSnapshot
 import Engine.Proofs.R9A.ReleaseGapProof
+import Engine.Proofs.Outbox.StartResultFrame
+import Engine.Proofs.Outbox.TodoTicketProgress
