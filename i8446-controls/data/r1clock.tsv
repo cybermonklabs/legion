@@ -1,0 +1,49 @@
+# r1clock	head=b20d63f0047f7497e34eb0bbf975b40741a40191	base=e6d6f70756c332e16af9e10268b509ab3ee97457	52 changed Go files at the head, 57 functions added, 171 altered (by syntax tree)
+site	function	change	origin	call	hint
+packages/envoy/cmd/listener/missing_buckets_open_test.go:81	TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart	altered	new-wait: the select or loop around it is new	time.Sleep(50 * time.Millisecond)	judge
+packages/envoy/cmd/listener/missing_buckets_open_test.go:100	TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart	altered	new-wait: the select or loop around it is new	time.After(3 * bucketWaitInterval)	judge
+packages/envoy/cmd/listener/missing_buckets_open_test.go:120	TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart	altered	kept	time.After(15 * time.Second)	judge
+packages/envoy/cmd/listener/relay_socket.go:987	relaySocket.end	altered	kept	time.AfterFunc(time.Until(deadline), func() { _ = socket.conn.Close() })	judge
+packages/envoy/cmd/listener/relay_socket.go:1007	relaySocket.watch	altered	kept	time.NewTimer(socket.expires.Sub(socket.sockets.now()))	judge
+packages/envoy/cmd/listener/relay_socket.go:1136	relaySocketCheckContext	added	new	context.WithTimeout(context.Background(), relaySocketCheckWait)	judge
+packages/envoy/cmd/listener/relay_socket_caller_test.go:85	TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget	altered	kept	testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { for i, socket := range sockets { if frames, _ := socket.held(); !socket.ended.Load() ...	judge
+packages/envoy/cmd/listener/relay_socket_caller_test.go:85	TestOnePersonsSocketsHoldNoMoreThanTheirShareOfTheBudget	altered	kept	listenerWaitBound(t)	judge
+packages/envoy/cmd/listener/relay_socket_control_writes_test.go:77	controlWrites.write	added	new	conn.WriteControl(kind, data, deadline)	judge
+packages/envoy/cmd/listener/relay_socket_control_writes_test.go:84	controlWrites.write	added	new	conn.WriteControl(kind, data, deadline)	judge
+packages/envoy/cmd/listener/relay_socket_fixture_test.go:587	relaySocketClient.pingInWait	added	new	c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(testwait.UntilGiveUp(c.t)))	give-up
+packages/envoy/cmd/listener/relay_socket_fixture_test.go:624	relaySocketClient.next	altered	new-wait: the select or loop around it is new	time.After(within)	judge
+packages/envoy/cmd/listener/relay_socket_fixture_test.go:668	relaySocketClient.closeCode	altered	new-wait: the select or loop around it is new	time.After(within)	judge
+packages/envoy/cmd/listener/relay_socket_fixture_test.go:683	relaySocketClient.stillOpen	altered	new-wait: the select or loop around it is new	time.After(window)	judge
+packages/envoy/cmd/listener/relay_socket_join_test.go:24	joinWorker	added	new	time.After(testwait.CleanupShare)	judge
+packages/envoy/cmd/listener/relay_socket_live_test.go:605	TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant	altered	new-wait: the select or loop around it is new	time.After(time.Until(until))	judge
+packages/envoy/cmd/listener/relay_socket_live_test.go:702	TestAProbeOfASocketSessionReadsConnected	altered	new	client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t)))	give-up
+packages/envoy/cmd/listener/relay_socket_live_test.go:744	TestAnOpenSocketClosesWhenItsTokenExpires	altered	kept	listenerWaitBound(t)	judge
+packages/envoy/cmd/listener/relay_socket_live_test.go:844	TestAnOpenSocketClosesWhenItsPersonLosesTheProject	altered	new-wait: the select or loop around it is new	time.Sleep(time.Second)	judge
+packages/envoy/cmd/listener/relay_socket_test.go:255	TestAProbeOfASocketIsNeitherForwardedNorAnswered	altered	new	client.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t)))	give-up
+packages/envoy/cmd/listener/relay_socket_test.go:665	TestARelaySocketWhoseWriteFailsIsDroppedAtOnce	altered	kept	time.NewTicker(200 * time.Millisecond)	judge
+packages/envoy/cmd/listener/relay_socket_test.go:683	TestARelaySocketWhoseWriteFailsIsDroppedAtOnce	altered	kept	testwait.Holds(within, 10*time.Millisecond, func() bool { return rig.holds(session) == 0 })	judge
+packages/envoy/cmd/listener/relay_socket_test.go:816	TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame	altered	kept	conn.WriteControl(websocket.PongMessage, []byte(data), time.Time{})	judge
+packages/envoy/cmd/listener/relay_socket_test.go:951	TestARelaySocketsReplicaHoldsNoMoreThanItsBudget	altered	kept	time.After(time.Millisecond)	judge
+packages/envoy/cmd/listener/relay_socket_test.go:981	TestARelaySocketsReplicaHoldsNoMoreThanItsBudget	altered	kept	conns[i].SetReadDeadline(time.Now().Add(listenerWaitBound(t)))	judge
+packages/envoy/cmd/listener/relay_socket_test.go:981	TestARelaySocketsReplicaHoldsNoMoreThanItsBudget	altered	kept	listenerWaitBound(t)	judge
+packages/envoy/cmd/listener/relay_socket_test.go:1011	TestARelaySocketPastTheListenersCapIsRefused503	altered	new	first.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(testwait.UntilGiveUp(t)))	give-up
+packages/envoy/cmd/listener/relay_socket_test.go:1014	TestARelaySocketPastTheListenersCapIsRefused503	altered	kept	testwait.Holds(listenerWaitBound(t), 10*time.Millisecond, func() bool { return rig.holds("ses_edge_cap_a") == 0 })	judge
+packages/envoy/cmd/listener/relay_socket_test.go:1014	TestARelaySocketPastTheListenersCapIsRefused503	altered	kept	listenerWaitBound(t)	judge
+packages/envoy/cmd/listener/relay_socket_test.go:1105	TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose	altered	kept	raw.SetReadDeadline(time.Now().Add(3 * time.Second))	judge
+packages/envoy/cmd/listener/relay_socket_test.go:1294	TestARelaySocketHandlesASubWholeBeforeItReadsTheNextFrame	altered	kept	time.After(listenerWaitBound(t))	judge
+packages/envoy/cmd/listener/relay_socket_test.go:1294	TestARelaySocketHandlesASubWholeBeforeItReadsTheNextFrame	altered	kept	listenerWaitBound(t)	judge
+packages/envoy/cmd/listener/relay_socket_transport_test.go:144	heldConn.SetDeadline	added	new	c.Conn.SetDeadline(at)	judge
+packages/envoy/cmd/listener/relay_socket_transport_test.go:149	heldConn.SetWriteDeadline	added	new	c.Conn.SetWriteDeadline(at)	judge
+packages/envoy/cmd/listener/relay_socket_transport_test.go:171	heldConn.Write	added	new	c.Conn.SetWriteDeadline(deadline.Add(time.Since(reached)))	judge
+packages/envoy/cmd/listener/relay_socket_transport_test.go:189	heldConn.writeByDeadline	added	new	time.NewTimer(time.Until(deadline))	judge
+packages/envoy/internal/bus/async.go:442	window.request	altered	kept	context.WithDeadline(ctx, deadline)	judge
+packages/envoy/internal/bus/async.go:489	window.request	altered	kept	time.NewTimer(time.Until(deadline))	judge
+packages/envoy/internal/bus/every_send_payload_test.go:113	checkOrdinaryPayloadRefusal	added	new	context.WithDeadline(testwait.Context(t), time.Unix(0, 0))	judge
+packages/envoy/internal/bus/keeper_test.go:83	closeClient	altered	new	time.After(testwait.CleanupShare)	judge
+packages/envoy/internal/bus/publish_unacknowledged_test.go:59	TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend	altered	kept	context.WithDeadline(context.Background(), time.Now().Add(-time.Second))	judge
+packages/envoy/internal/bus/publish_unacknowledged_test.go:357	TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend	altered	new-wait: a statement using ctx, which it sets, is new	context.WithTimeout(context.Background(), 500*time.Millisecond)	judge
+# kept judge: 20
+# new give-up: 4
+# new judge: 10
+# new-wait: a statement using ctx, which it sets, is new judge: 1
+# new-wait: the select or loop around it is new judge: 7
