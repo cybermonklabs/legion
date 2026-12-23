@@ -42,7 +42,7 @@ theorem actualDrainDischargesArchitectOwed (r : Runner Original) (boot : Boots r
   have newEpoch : row.modeEpoch = old + 1 := epoch.symm.trans starts.2
   have notTerminal : ¬ CutoverTerminalExit r m key row.modeEpoch res := by
     intro terminal
-    obtain ⟨_, finalRow, finalAt, _, stopped | closed, _⟩ := terminal
+    obtain ⟨finalRow, finalAt, _, stopped | closed⟩ := terminal.2.1
     apply noReplacement (m + 1) (by omega) ⟨finalRow, finalAt, ?_⟩
     · obtain ⟨_, stop, belongs, _, saved, _⟩ := stopped
       exact Or.inr (Or.inl ⟨stop, saved, belongs⟩)
@@ -57,7 +57,7 @@ theorem actualDrainDischargesArchitectOwed (r : Runner Original) (boot : Boots r
     m, by omega, abort, ?_, actual, sameSlot, ?_⟩
   · intro j lower upper
     have preserved := through j (Nat.succ_le_of_lt lower) upper
-    simpa only [newEpoch] using preserved
+    simpa only [newEpoch, IssueDrainPhase] using preserved
   · obtain ⟨⟨currentRow, known, identifies, stamp⟩, still, belongs⟩ := sameSlot
     have atCut := actual.2.2.2.2.2.1
     have era := actual.2.2.2.2.2.2.1

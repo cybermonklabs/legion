@@ -32,8 +32,10 @@ theorem endedWakeTicketHasExactDrainOrigin (r : Runner Original) (boot : Boots r
   have owned := selectedWakeKeepsOwnership r wake key ask seen limits (configured wake) registered
   obtain ⟨_, _, _, _, activeAtWake, _⟩ := owned
   have afterWake : wake + 1 ≤ fence := by
-    by_contra premature
+    apply Classical.byContradiction
+    intro premature
     have drainedAtWake := (window (wake + 1) (by omega) later).1
+    unfold IssueDrainPhase at drainedAtWake
     cases activeAtWake.symm.trans drainedAtWake
   obtain ⟨_, _, _, _, _, row, found, rowKey, active⟩ := registered
   have dispatch := (selectedWakeKeepsDebtAndReader r wake key.issue seen).2.1

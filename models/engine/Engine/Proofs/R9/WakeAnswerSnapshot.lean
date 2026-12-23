@@ -2,6 +2,7 @@ import Engine.Proofs.R9.WakeLedgerFrame
 import Engine.Proofs.R9.WakeAnswerSource
 import Engine.Proofs.Outbox.TodoDrainCoverage
 import Engine.Proofs.R9ADelivery.SwitchExit
+import Engine.Proofs.R9BSilent.DrainNudgeFrame
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -77,6 +78,44 @@ theorem oldWakeAnswerSnapshotPersists (r : Runner Original) (limits : Limits)
           omega
         rw [written]
         cases previousMode <;> simpa [NativeDutyDrain.State.fence, distinct] using prior
+
+/-- The fence and its draining window keep the answer's original nudge
+value, including none. The fact concerns this exact durable answer row. -/
+theorem wakeAnswerNudgeStaysThroughDrain (r : Runner Original) {limits : Limits}
+    (config : (r.state 0).native.limits = some limits) (fence m owed : Nat)
+    (key : EscalationKey) (record : OwedRecord) (keyOfRecord : record.key = key)
+    (event : IssueFenceEvent r key.issue fence .a1)
+    (stored : (world (r.state fence)).dispatch.obligations owed = some record)
+    (later : fence < m)
+    (window : ∀ j, fence < j → j < m → IssueDrainPhase (r.state j) key.issue .a2 .a1) :
+    (world (r.state m)).daemon.nudged owed = (world (r.state fence)).daemon.nudged owed := by
+  have afterFence : (world (r.state (fence + 1))).daemon.nudged owed =
+      (world (r.state fence)).daemon.nudged owed := by
+    apply Classical.byContradiction
+    intro changed
+    rcases R9BSilent.workNudgeChangeHasWriter r fence owed changed with ordinary | ⟨attempt, inherited⟩
+    · change timedEvent (r.event fence) = some (.base (.engine (.engine (.nudgeArchitect owed)))) at ordinary
+      rcases event with selected | ⟨_, selected⟩ <;> rw [selected] at ordinary <;> cases ordinary
+    · rcases event with selected | ⟨_, selected⟩ <;> rw [selected] at inherited <;> cases inherited
+  have persists (d : Nat) : fence + 1 + d ≤ m →
+      (world (r.state (fence + 1 + d))).daemon.nudged owed = (world (r.state fence)).daemon.nudged owed := by
+    induction d with
+    | zero => intro _; exact afterFence
+    | succ d prior =>
+      intro upper
+      let j := fence + 1 + d
+      have after : fence < j := by dsimp [j]; omega
+      have before : j < m := by dsimp [j]; omega
+      have storedNow := (recordedWakeRowsPersist r fence j (Nat.le_of_lt after)).2.2 owed record stored
+      have phase := window j after before
+      have same := R9BSilent.frozenWorkNudgeStays r j owed record .a2 .a1 limits
+        ((r.configurationIsImmutable j).trans config) storedNow (by rw [keyOfRecord]; exact phase)
+      exact same.trans (prior (Nat.le_of_lt before))
+  obtain ⟨d, exactCut⟩ := Nat.exists_eq_add_of_le (Nat.succ_le_of_lt later)
+  rw [exactCut]
+  exact persists d (by omega)
+
+#print axioms wakeAnswerNudgeStaysThroughDrain
 
 #print axioms oldWakeAnswerSnapshotPersists
 #print axioms fenceRecordsWakeAnswer
