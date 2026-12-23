@@ -230,6 +230,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"existingDatabaseInstance", func(a *gcp.DispatchArgs) { a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName) }},
 		{"existingNetwork", func(a *gcp.DispatchArgs) { a.ExistingNetwork = pulumi.StringRef(exampleExistingNetwork) }},
 		{"replicas", func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) }},
+		{"roles", func(a *gcp.DispatchArgs) {
+			a.Roles = []gcp.DispatchRoleArgs{{Name: a.Hostname, Roles: []string{"all"}, Replicas: pulumi.IntRef(2)}}
+		}},
 		{"frontDoorReplicas", func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(2) }},
 		{"listenerReplicas", func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(1) }},
 		{"preStopSeconds", func(a *gcp.DispatchArgs) { a.PreStopSeconds = pulumi.IntRef(5) }},

@@ -24,13 +24,15 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// openServerStore opens the server's database (store.Open), applying any test-only pool options
-// boot carries: DISPATCH_TEST_POOL_BUDGET (store.WithPoolBudget), whose scaled pool sizes
-// (store.PoolSizes) it logs so a test can read them, and DISPATCH_TEST_POOL_IDLE
-// (store.WithMaxConnIdleTime). When neither is set it passes no options and keeps production's
-// pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and 1m.
-func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	var opts []store.OpenOption
+// openServerStore opens the server's database (store.Open) with the pools of boot's roles at
+// boot's pool sizes, on the lease callers reserveLeases reserved (nil reserves them on first
+// use), applying any test-only pool options boot carries: DISPATCH_TEST_POOL_BUDGET
+// (store.WithPoolBudget), whose scaled pool sizes (store.PoolLimits) it logs so a test can read
+// them, and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it keeps the
+// roles' pool sizes and DATABASE_URL's idle time and health-check period, else pgxpool's 30m and
+// 1m.
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers) (*store.Store, error) {
+	opts := []store.OpenOption{store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes), store.WithLeaseCallers(leaseCallers)}
 	if boot.PoolBudget > 0 {
 		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
@@ -69,7 +71,7 @@ func (startup *startupState) openDatabase() {
 	// process migrates here and runs the release passes below, before it listens.
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -81,7 +83,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			os.Exit(1)
@@ -133,7 +135,7 @@ func (startup *startupState) openDatabase() {
 	var searchIndexesInBackground bool
 	if !boot.MigrateStep {
 		// Boot pass.
-		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, &startup.runner, boot.SearchIndexBackground)
 	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The

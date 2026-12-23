@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -112,14 +113,14 @@ func EmbeddedVersions() ([]pgmigrate.Migration, error) {
 	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
 }
 
-// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
-// ceiling from production's sizes or a test budget, not the connection string. Silently
-// ignoring a connection string's pool size would leave the operator tuning a number nobody
-// reads.
+// poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses each pool's
+// ceiling from its roles' defaults, its pool-size settings (DISPATCH_POOL_SIZE_SHARED for the
+// shared pool) or a test budget, not the connection string. Silently ignoring a connection
+// string's pool size would leave the operator tuning a number nobody reads.
 //
 // The other pool parameters are not refused because they are not ignored: the shared pool
 // keeps whatever minimums the connection string sets, and every separate pool resets both
-// minimums to zero (Pool.openSeparateLocked).
+// minimums to zero (Pool.separateConfig).
 const poolSizeParam = "pool_max_conns"
 
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
@@ -129,15 +130,34 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
+	roles              roles.Set
+	sizes              PoolSizes
+	leaseCallers       *LeaseCallers
 	budget             int
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
 }
 
+// WithRoles opens pools for set. Without this option Open serves all roles.
+func WithRoles(set roles.Set) OpenOption {
+	return func(o *openOptions) { o.roles = set }
+}
+
+// WithPoolSizes overrides configurable pools' sizes for the selected roles.
+func WithPoolSizes(sizes PoolSizes) OpenOption {
+	return func(o *openOptions) { o.sizes = sizes }
+}
+
+// WithLeaseCallers attaches a registry prepared before Open.
+func WithLeaseCallers(callers *LeaseCallers) OpenOption {
+	return func(o *openOptions) { o.leaseCallers = callers }
+}
+
 // WithPoolBudget scales the pools Open creates so a test process opens no more than budget
 // connections to Postgres in all (ScaledPoolSizes), so the Dispatch processes a test suite starts
-// fit a test server too small for production's sizes. cmd/dispatch passes it only under
+// fit a test server too small for production's sizes. Each pool opens at the lesser of its scaled
+// size and the size its roles and WithPoolSizes give. cmd/dispatch passes it only under
 // DISPATCH_TEST_HOOKS=1 with DISPATCH_TEST_POOL_BUDGET set, which no deployment sets. A budget
 // below MinBudget is refused.
 func WithPoolBudget(budget int) OpenOption {
@@ -159,43 +179,51 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
-// Open connects to databaseURL and verifies the database is reachable. The pool's size is
-// sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
-// string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
-// PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
-// as every connection opened from Pool.Config does; each also adds each statement and each wait
-// for a connection a request makes to that request's access-log line (requestTimer), and gives
-// back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
-// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// Open connects to databaseURL and verifies the database is reachable. Each pool's size is its
+// roles' default or the size WithPoolSizes gives (PoolSizes.Check refuses one below its floor or
+// for a pool the roles do not open): how many connections Dispatch may hold is a property of
+// Dispatch, not of the string that names its database, unless WithPoolBudget scales a test
+// process's pools. Its pool is PoolConfig's, so every connection it opens scans timestamptz in
+// UTC and carries sessionSettings, as every connection opened from Pool.Config does; each also
+// adds each statement and each wait for a connection a request makes to that request's
+// access-log line (requestTimer), and gives back a large statement's encoded arguments when it
+// returns to its pool (argumentReleaser). The pools Pool.separate copies from its configuration do
+// all four, and inherit MaxConnIdleTime and HealthCheckPeriod when WithMaxConnIdleTime sets them.
+// A URL holding an "@" after its user part, where a password holding an "@" or a "/" leaves part
+// of itself, is refused by DSNSetting alone before anything connects (pgdsn.Refusal), and every
+// failure to parse, open or reach the database is named without the URL's password
+// (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too), since Dispatch logs
+// it.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
+	options := openOptions{roles: roles.All}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
 		}
 	}
-	sizes := productionPoolSizes
+	if err := options.sizes.Check(options.roles); err != nil {
+		return nil, err
+	}
+	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+		return nil, err
+	}
+	sizes := options.sizes.effective(options.roles)
 	if options.hasBudget {
-		var err error
-		sizes, err = ScaledPoolSizes(options.budget)
+		scaled, err := ScaledPoolSizes(options.budget)
 		if err != nil {
 			return nil, err
 		}
+		sizes = sizes.within(scaled)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, options, sizes)
 }
 
-// open is Open with each pool PoolSizes names at sizes and, when maxConnIdleTime is positive,
-// idle retirement applied before the shared pool is created.
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+// open is Open with each pool at sizes and, when options give a positive idle time, idle
+// retirement applied before the shared pool is created.
+func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -205,17 +233,17 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter",
-			poolSizeParam, sizes.Shared)
+			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.Shared
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	config.MaxConns = int32(sizes[sharedPool])
+	if options.maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -226,7 +254,19 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	wrapped := &Pool{
+		pool:        pool,
+		roles:       options.roles,
+		poolSizes:   sizes,
+		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+	}
+	if options.leaseCallers != nil {
+		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
+			wrapped.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

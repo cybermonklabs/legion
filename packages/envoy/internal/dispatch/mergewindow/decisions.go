@@ -161,8 +161,9 @@ func (e *Evaluator) fillDecided(ctx context.Context, lease *pgxpool.Conn, repo s
 }
 
 // RunJournalPrune runs PruneJournal at once and then every PassInterval until ctx ends. Every
-// process runs it, whether or not its window runs: two processes delete the same rows, so no lease
-// orders them, and a process whose evaluator does not run still bounds the tables.
+// process whose roles include worker runs it (cmd/dispatch/roles.go), whether or not its window
+// runs: a second worker's delete finds the rows already gone, so no lease orders them, and a worker
+// whose evaluator does not run still bounds the tables.
 func RunJournalPrune(ctx context.Context, pool *store.Pool, log *slog.Logger) {
 	ticker := time.NewTicker(PassInterval)
 	defer ticker.Stop()

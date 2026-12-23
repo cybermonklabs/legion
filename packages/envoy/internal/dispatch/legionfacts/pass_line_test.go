@@ -51,7 +51,7 @@ func TestEachPassLogsItsStartAndItsEndWithItsEventsCursorAndTheAgeOfItsOldestEve
 		readings = append(readings, at)
 		return at
 	})
-	retry := heldBackoff()
+	retry := heldBackoff(PassRetry)
 	// loopPass is one pass as the loop runs it, on the lines' clock, once the horizon has passed
 	// every event written before it: the records logged while it ran, the readings of the clock
 	// taken while it ran, and the due time it answered.
@@ -229,7 +229,7 @@ func TestAPassWhoseFeedReadFailsLogsTheEventsCursorItRead(t *testing.T) {
 		readings = append(readings, at)
 		return at
 	})
-	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), lines)
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(PassRetry), lines)
 	if due.IsZero() {
 		t.Fatal("the pass whose read of the observations fails asks for no next pass, so it did not fail")
 	}

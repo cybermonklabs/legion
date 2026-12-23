@@ -124,7 +124,7 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 	}
 	service := newExcerptService(t, database, nil)
 	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
+	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil, 0) })
 
 	for name, document := range map[string]string{
 		"no freshness row": withoutFreshness,
@@ -483,7 +483,7 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 	counted := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	service := newExcerptService(t, counted, nil)
 	leases := excerptLeases(t, counted)
-	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil) })
+	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, nil, 0) })
 
 	waitFor(t, 15*time.Second, "every owed excerpt stored", func() bool { return len(owedMentions(t, database)) == 0 })
 	storetest.AwaitQuiet(t, counter, time.Second, 10*time.Second)
@@ -526,7 +526,7 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	service := newExcerptService(t, counted, nil)
 	leases := excerptLeases(t, counted)
 	started := time.Now()
-	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, wake) })
+	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, wake, 0) })
 	testwait.Receive(t, "the hub to connect", connected)
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
 	time.Sleep(time.Until(started.Add(referenceExcerptSchedule.minGap + time.Second)))

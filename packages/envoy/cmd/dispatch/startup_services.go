@@ -34,7 +34,7 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 }
 
 func (startup *startupState) prepareServices() {
-	boot, dataDir := startup.boot, startup.dataDir
+	boot, dataDir, runner := startup.boot, startup.dataDir, &startup.runner
 	database, serverURL := startup.database, startup.serverURL
 	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
 	// service-account token verifier each discover their issuer in the background once
@@ -42,7 +42,7 @@ func (startup *startupState) prepareServices() {
 	// OIDC_ISSUER_UNAVAILABLE) while everything else serves; /healthz reports each as `signin` and
 	// `service_tokens`.
 	signIn := signInFlow(boot)
-	if signIn != nil {
+	if signIn != nil && runner.allows(jobSignIn) {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
 	}
 
@@ -72,6 +72,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	// The leased wording restoration can schedule settlements, whose version writes carry
 	// approvals. Set the gate before the repairs start; the API judges with this same form.
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
@@ -168,8 +169,10 @@ func (startup *startupState) configureRuntime() {
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
+	// Every role runs the stream: it writes the receipts of this process's own calls, which any
+	// role's GitHub client can make.
 	// Per-process worker.
-	go receipts.Run(ctx)
+	startup.runner.startJob(jobGitHubCallReceipts, func() { receipts.Run(ctx) })
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
@@ -334,8 +337,9 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
-	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	// A process whose roles include worker runs the search items worker (startStoreLoops,
+	// api.RunSearchItemsWorker) for the whole database, so no search in any process, whatever its
+	// roles, drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)

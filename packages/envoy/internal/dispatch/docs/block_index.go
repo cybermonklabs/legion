@@ -1,9 +1,11 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -26,14 +28,16 @@ import (
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
-// blockIndexStep is the wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the wait
-// once none is. The owed reads go through partial indexes (document_block_versions_owed,
-// document_block_versions_store_owed, block_grammar_owed_enqueued, comment_block_state_owed,
-// message_block_state_owed, ask_block_state_owed), and the window arm's reads through the
-// markers' own (document_block_versions_windows_owed, comment_block_state_windows_owed,
-// message_block_state_windows_owed, ask_block_state_windows_owed), so a tick that finds
-// nothing owed reads nothing else.
+// blockIndexStep is the default wait before the next tick while any batch was full,
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation and
+// RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
+// test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
+// after an attempt that did not run. The owed reads go through partial indexes
+// (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
+// comment_block_state_owed, message_block_state_owed, ask_block_state_owed), and the window arm's
+// reads through the markers' own (document_block_versions_windows_owed,
+// comment_block_state_windows_owed, message_block_state_windows_owed,
+// ask_block_state_windows_owed), so a tick that finds nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
 	blockIndexItemBatch         = 200
@@ -118,23 +122,28 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
-// One tick per lease, at start, then every blockIndexStep while a batch is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends.
+// One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
+// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
 //
 // The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
-// is full and the full interval once none is, so a tick inside it is one some process already
-// made. A tick whose lease another process holds, or whose period that process has already served,
-// waits the full interval: that process is doing this work.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
-	ctx = poolguard.WithTransactionTracking(ctx)
+// that pass returned, and so is the period each runs under: a tick inside it is one some process
+// already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
+// With a nonzero interval, it waits that interval instead.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
+	})
+}
+
+func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
+		return cmp.Or(interval, tick(ctx))
 	})
 }
 

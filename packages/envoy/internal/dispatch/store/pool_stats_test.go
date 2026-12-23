@@ -36,7 +36,15 @@ func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {
 	if err := database.Pool.OpenRelay(); err != nil {
 		t.Fatalf("open relay pool: %v", err)
 	}
-	if _, err := database.Pool.Leases(); err != nil {
+	leases, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatalf("get lease callers: %v", err)
+	}
+	lease, err := leases.For("pool stats test")
+	if err != nil {
+		t.Fatalf("reserve a lease connection: %v", err)
+	}
+	if _, err := lease.Pool(); err != nil {
 		t.Fatalf("open leases pool: %v", err)
 	}
 	listener, err := database.Pool.Listener(ctx)

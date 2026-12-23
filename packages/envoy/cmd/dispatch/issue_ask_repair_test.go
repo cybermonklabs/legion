@@ -94,7 +94,7 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(loop, api.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry)
+		api.RunIssueAskRepair(loop, api.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry, 0)
 	}()
 	testwait.Eventually(t, "the first repair's summary", func() bool {
 		return strings.Contains(logs.String(), "repaired the asks of closed and reopened issues")
@@ -180,7 +180,7 @@ func TestTheFirstLeasedIssueAskRepairLogsNoDocumentText(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry)
+		api.RunIssueAskRepair(loop, deps, leases, bootRepairRetry, 0)
 	}()
 	testwait.Eventually(t, "the first leased repair's refusal", func() bool {
 		for _, record := range logs.Records() {

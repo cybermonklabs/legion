@@ -13,7 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -22,10 +24,12 @@ import (
 
 type bootConfig struct {
 	DatabaseURL string
+	Roles       dispatchroles.Set
+	PoolSizes   store.PoolSizes
 	// ConnectionBudget is DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES as
-	// collectConnectionBudget read them: a budget whose processes, at store.ConnectionsPerProcess
-	// each, fit it, for resolveBootConfig refuses one they pass before anything connects. The zero
-	// value is neither set: no budget. main logs it once (logConnectionBudget).
+	// collectConnectionBudget read them: the budget holds the process count at this role set's
+	// pool sizes, or resolveBootConfig refuses before anything connects. The zero value is neither
+	// set: no budget. main logs it once (logConnectionBudget).
 	ConnectionBudget connectionBudget
 	// MigrateStep makes the server wait for release work instead of running it at boot.
 	MigrateStep bool
@@ -141,6 +145,7 @@ type bootConfig struct {
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
 	TestHooksEnabled bool
+	ExtraLeaseCaller string
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
@@ -214,6 +219,8 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
+	// LeaseInterval overrides the pace of leased background loops without their own interval hook.
+	LeaseInterval time.Duration
 	// ParentPullRequestReadEvery is how long the delivery reconcile leaves an open pull request of
 	// a fork's parent after its last read, zero for delivery.ParentPullRequestReadEvery's hour; only
 	// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY, under the test hooks, sets it, since no

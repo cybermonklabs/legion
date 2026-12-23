@@ -2095,11 +2095,12 @@ func (a *keyedAnswer) deliver() {
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
-// sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,
-// and every row a process that died left in flight with it.
+// sweepRequestKeys deletes expired keys, including unfinished writes, in batches that each
+// commit before the next starts.
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from request_keys where created_at < now() - make_interval(secs => $1)
-	`, contracts.IdempotencyKeyTTL.Seconds())
-	return err
+	return deleteSweepBatches(ctx, pool, `
+		delete from request_keys where ctid in (
+			select ctid from request_keys where created_at < now() - make_interval(secs => $1) limit $2
+		)
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

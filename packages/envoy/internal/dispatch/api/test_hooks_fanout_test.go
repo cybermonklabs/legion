@@ -16,11 +16,51 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestPublishFrameFanoutAppliesOnlyToAPIPeers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		set       roles.Set
+		withRelay bool
+		want      int
+	}{
+		{"rooms", roles.Set(roles.Rooms), false, http.StatusOK},
+		{"worker", roles.Set(roles.Worker), false, http.StatusOK},
+		{"api with relay", roles.Set(roles.API), true, http.StatusOK},
+		{"api without relay", roles.Set(roles.API), false, http.StatusServiceUnavailable},
+		{"default", 0, false, http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			peer := server{deps: Deps{ProcessRoles: row.set}}
+			if row.withRelay {
+				peer.deps.AgentStream = agentstream.NewMemory()
+			}
+			const session, frame = "peer-session", `{"frames":[]}`
+			status, body := peer.runTestHook(t.Context(), testHookCall{
+				Hook: hookPublishFrame, As: "replay", Session: session, Frame: frame,
+			})
+			if status != row.want {
+				t.Fatalf("peer acknowledged the frame with %d (%s), want %d", status, body, row.want)
+			}
+			if status == http.StatusServiceUnavailable && !strings.Contains(string(body), "STREAM_UNAVAILABLE") {
+				t.Errorf("API peer without a stream returned %s, want STREAM_UNAVAILABLE", body)
+			}
+			if row.withRelay {
+				got, err := peer.deps.AgentStream.Replay(t.Context(), session)
+				if err != nil || string(got) != frame {
+					t.Fatalf("API peer's replay = %s (%v), want %s", got, err, frame)
+				}
+			}
+		})
+	}
+}
 
 // secondHookProcess is a second server process on database: a pool of its own (and so a listening
 // connection and a lock of its own), its own document service and its own in-process conversation

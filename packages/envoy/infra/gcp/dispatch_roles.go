@@ -1,0 +1,360 @@
+package gcp
+
+import (
+	"fmt"
+	"iter"
+	"math"
+	"slices"
+
+	"github.com/pulumi/pulumi-go-provider/infer"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+)
+
+// DispatchRoleArgs configures one Deployment of envoy-dispatch.
+type DispatchRoleArgs struct {
+	Name            string                  `pulumi:"name"`
+	Roles           []string                `pulumi:"roles"`
+	Replicas        *int                    `pulumi:"replicas,optional"`
+	Autoscaler      *DispatchAutoscalerArgs `pulumi:"autoscaler,optional"`
+	Cpu             *string                 `pulumi:"cpu,optional"`
+	Memory          *string                 `pulumi:"memory,optional"`
+	PdbMinAvailable *int                    `pulumi:"pdbMinAvailable,optional"`
+	MaxSurge        *int                    `pulumi:"maxSurge,optional"`
+	PoolSizes       *DispatchPoolSizesArgs  `pulumi:"poolSizes,optional"`
+}
+
+func (*DispatchRoleArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchRole") }
+
+// DispatchAutoscalerArgs bounds a Deployment's replicas and sets its target CPU utilization.
+type DispatchAutoscalerArgs struct {
+	MinReplicas          int `pulumi:"minReplicas"`
+	MaxReplicas          int `pulumi:"maxReplicas"`
+	TargetCpuUtilization int `pulumi:"targetCpuUtilization"`
+}
+
+func (*DispatchAutoscalerArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchAutoscaler") }
+
+// DispatchPoolSizesArgs overrides the sizes of pools opened by the Deployment's roles.
+type DispatchPoolSizesArgs struct {
+	Shared       *int `pulumi:"shared,optional"`
+	Rooms        *int `pulumi:"rooms,optional"`
+	RoomAppends  *int `pulumi:"roomAppends,optional"`
+	Compaction   *int `pulumi:"compaction,optional"`
+	EventHorizon *int `pulumi:"eventHorizon,optional"`
+	Outbox       *int `pulumi:"outbox,optional"`
+	TextTrees    *int `pulumi:"textTrees,optional"`
+	Leases       *int `pulumi:"leases,optional"`
+}
+
+func (*DispatchPoolSizesArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchPoolSizes") }
+
+type dispatchRole struct {
+	name             string
+	roles            roles.Set
+	autoscaler       *DispatchAutoscalerArgs
+	strategyReplicas int
+	maxSurge         int
+	pdbMinAvailable  int
+	cpu, memory      string
+	poolSizes        *DispatchPoolSizesArgs
+}
+
+func (r dispatchRole) hasAPI() bool { return r.roles.Has(roles.API) }
+
+func (r dispatchRole) runsWorker() bool { return r.roles.Has(roles.Worker) }
+
+// newDispatchRoles resolves the named app Deployments before anything registers.
+func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatchRole, error) {
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	resolved := make([]dispatchRole, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	var covered roles.Set
+	for i := range entries {
+		entry := &entries[i]
+		refuse := func(format string, args ...any) error {
+			return core.InputErrorf("roles", "roles[%d] %q: %s", i, entry.Name, fmt.Sprintf(format, args...))
+		}
+		if !dnsLabel(entry.Name) {
+			return nil, refuse("name must be a DNS label")
+		}
+		if _, duplicate := seen[entry.Name]; duplicate {
+			return nil, refuse("name repeats an earlier entry")
+		}
+		seen[entry.Name] = struct{}{}
+		switch entry.Name {
+		case s.hostname + "-listener", s.hostname + "-tailnet", dispatchMergeWindowName(s):
+			return nil, refuse("name is reserved for another workload")
+		}
+		mask, badWord, err := roles.ParseWords(slices.Values(entry.Roles))
+		if err != nil {
+			if badWord < 0 {
+				return nil, refuse("%v", err)
+			}
+			if entry.Roles[badWord] == "" {
+				return nil, refuse("roles[%d]: empty role word", badWord)
+			}
+			return nil, refuse("roles[%d]: %v", badWord, err)
+		}
+		r := dispatchRole{name: entry.Name, roles: mask, autoscaler: entry.Autoscaler, maxSurge: dispatchDefaultMaxSurge}
+		switch {
+		case r.hasAPI() && !mask.Has(roles.Rooms):
+			return nil, refuse("api requires rooms in the same entry")
+		case mask.Has(roles.Rooms) && !r.hasAPI():
+			return nil, refuse("rooms requires api in the same entry")
+		case r.hasAPI() && covered.Has(roles.API):
+			return nil, refuse("an earlier entry already runs api")
+		case r.hasAPI() && entry.Name != s.hostname:
+			return nil, refuse("the api entry must be named %q to match hostname", s.hostname)
+		case (entry.Replicas == nil) == (entry.Autoscaler == nil):
+			return nil, refuse("set exactly one of replicas or autoscaler")
+		}
+		covered |= mask
+		var limit string
+		if a := entry.Autoscaler; a != nil {
+			switch {
+			case a.MinReplicas < minDispatchReplicas:
+				return nil, refuse("autoscaler.minReplicas %d must be at least %d", a.MinReplicas, minDispatchReplicas)
+			case a.MaxReplicas < a.MinReplicas:
+				return nil, refuse("autoscaler.maxReplicas %d must be at least minReplicas (%d)", a.MaxReplicas, a.MinReplicas)
+			case a.TargetCpuUtilization < 1 || a.TargetCpuUtilization > 100:
+				return nil, refuse("autoscaler.targetCpuUtilization %d must be from 1 to 100", a.TargetCpuUtilization)
+			}
+			if err := refuseAboveInt32(refuse, "autoscaler.maxReplicas", a.MaxReplicas); err != nil {
+				return nil, err
+			}
+			r.strategyReplicas = a.MinReplicas
+			limit = "autoscaler.minReplicas"
+		} else {
+			if *entry.Replicas < minDispatchReplicas {
+				return nil, refuse("replicas %d must be at least %d", *entry.Replicas, minDispatchReplicas)
+			}
+			if err := refuseAboveInt32(refuse, "replicas", *entry.Replicas); err != nil {
+				return nil, err
+			}
+			r.strategyReplicas = *entry.Replicas
+			limit = "replicas"
+		}
+		if surge := entry.MaxSurge; surge != nil {
+			if *surge < 1 {
+				return nil, refuse("maxSurge %d must be at least 1", *surge)
+			}
+			if err := refuseAboveInt32(refuse, "maxSurge", *surge); err != nil {
+				return nil, err
+			}
+			r.maxSurge = *surge
+		}
+		if budget := entry.PdbMinAvailable; budget != nil {
+			if *budget < 1 || *budget > r.strategyReplicas {
+				return nil, refuse("pdbMinAvailable %d must be from 1 to %s (%d)", *budget, limit, r.strategyReplicas)
+			}
+			r.pdbMinAvailable = *budget
+		}
+		resources := &s.appResources
+		r.cpu, r.memory = resources.appCPU, resources.appMemory
+		if entry.Cpu != nil || entry.Memory != nil {
+			cpu, memory := entry.Cpu, entry.Memory
+			if cpu == nil {
+				cpu = &resources.appCPU
+			}
+			if memory == nil {
+				memory = &resources.appMemory
+			}
+			sized, err := newDispatchCPUAndMemory("cpu", "memory", cpu, memory, &resources.proxyCPU, &resources.proxyMemory)
+			if err != nil {
+				return nil, refuse("%v", err)
+			}
+			r.cpu, r.memory = sized.appCPU, sized.appMemory
+		}
+		if err := dispatchPoolSizes(mask, entry.PoolSizes, refuse); err != nil {
+			return nil, err
+		}
+		r.poolSizes = entry.PoolSizes
+		resolved[i] = r
+	}
+	for _, role := range [...]roles.Role{roles.API, roles.Rooms, roles.Worker} {
+		if !covered.Has(role) {
+			return nil, core.InputErrorf("roles", "roles must include an entry that runs %s", roles.Set(role))
+		}
+	}
+	return resolved, nil
+}
+
+// dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
+// TestDispatchConnectionsPerPodIsTheServers holds it to store.ConnectionsPerProcess.
+const dispatchConnectionsPerPod = 131
+
+const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
+
+type dispatchPoolRow struct {
+	name         string
+	roles        roles.Set
+	configurable bool
+	setting      string
+	defaultSize  int
+	floor        int
+	field        func(*DispatchPoolSizesArgs) **int
+}
+
+// dispatchPoolTable mirrors store.PoolTable without linking the server store into the plugin.
+var dispatchPoolTable = [...]dispatchPoolRow{
+	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"health", roles.All, false, "", 1, 0, nil},
+	{"health retirement", roles.All, false, "", 1, 0, nil},
+	{"registry", roles.All, false, "", 1, 0, nil},
+	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
+	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
+	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
+	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 39, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
+	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
+	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
+	{"GitHub bulk GraphQL", roles.Set(roles.Worker), false, "", 4, 0, nil},
+	{"GitHub targeted GraphQL", roles.Set(roles.API | roles.Worker), false, "", 4, 0, nil},
+	{"HNSW freeze", roles.Set(roles.Worker), false, "", 1, 0, nil},
+	{"listener: hub", roles.All, false, "", 1, 0, nil},
+	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
+	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
+	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
+	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
+}
+
+// leaseCallersFor mirrors store.LeaseCallersFor.
+func leaseCallersFor(mask roles.Set) int {
+	count := 0
+	if mask.Has(roles.API) {
+		count += 2 // keyword fill and its renewal
+	}
+	if mask.Has(roles.Worker) {
+		count += 37 // 26 local, 6 delivery, 3 Legion intake and 2 CI intake callers
+	}
+	return count
+}
+
+func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
+	if sizes == nil || !row.configurable {
+		return nil
+	}
+	return *row.field(sizes)
+}
+
+func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func(string, ...any) error) error {
+	if sizes == nil {
+		return nil
+	}
+	for _, row := range &dispatchPoolTable {
+		size := row.override(sizes)
+		if size == nil {
+			continue
+		}
+		if mask&row.roles == 0 {
+			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
+		}
+		floor := row.floor
+		if row.setting == dispatchLeasePoolSetting {
+			floor = leaseCallersFor(mask)
+		}
+		if *size < floor {
+			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
+		}
+		if err := refuseAboveInt32(refuse, fmt.Sprintf("pool %s (%s) size", row.name, row.setting), *size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseAboveInt32 refuses value, which field names, above math.MaxInt32: what takes it downstream
+// holds it in 32 bits (a Deployment's replicas and maxSurge, an HPA's maxReplicas, pgxpool's
+// MaxConns), so a larger value could only fail at apply or at the server's boot.
+func refuseAboveInt32(refuse func(string, ...any) error, field string, value int) error {
+	if value <= math.MaxInt32 {
+		return nil
+	}
+	return refuse("%s %d exceeds the maximum of %d", field, value, math.MaxInt32)
+}
+
+func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
+	total := 0
+	for _, row := range &dispatchPoolTable {
+		if mask&row.roles == 0 {
+			continue
+		}
+		switch size := row.override(sizes); {
+		case size != nil:
+			total += *size
+		case row.setting == dispatchLeasePoolSetting:
+			total += leaseCallersFor(mask)
+		default:
+			total += row.defaultSize
+		}
+	}
+	return total
+}
+
+type dispatchRoleConnectionTerm struct {
+	Name              string
+	PodsAtOneTime     uint64
+	ConnectionsPerPod int
+	// MigrateJobConnections is the migrate Job's demand, which counts in the budget of the entry
+	// that runs api, whose pod the Job runs; it is 0 for every other entry and without migrateStep.
+	// The Job runs beside the earlier build's pods before the roll, and can run beside a roll that
+	// an earlier apply left unfinished, so it counts under every update rule.
+	MigrateJobConnections int
+}
+
+// dispatchRolePods counts the replicas at their maximum and takes the update strategy from
+// their minimum and maxSurge. A rolling update can keep the terminating replicas and surge pods
+// alive beside the new replicas. Recreate (also under the writer hold) never overlaps old and new.
+func dispatchRolePods(minimum, maximum, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
+	strategy := heldReplacementStrategy
+	if !replaceUnderHold {
+		strategy = dispatchStrategyFor(minimum, maxSurge)
+	}
+	return dispatchPodCounts{replicas: maximum, rolling: strategy.rollingUpdate}
+}
+
+type dispatchPodCounts struct {
+	replicas int
+	rolling  *dispatchRollingUpdate
+}
+
+func (p dispatchPodCounts) total() uint64 {
+	replicas := uint64(p.replicas)
+	if p.rolling == nil {
+		return replicas
+	}
+	// The legacy app's surge is 1, so even twice the largest int plus it fits in uint64; a roles
+	// entry's replicas and surge are each at most math.MaxInt32 (refuseAboveInt32).
+	return 2*replicas + uint64(p.rolling.maxSurge)
+}
+
+// dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment, and
+// the migrate Job beside the Deployment of the entry that runs api.
+func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
+	return func(yield func(dispatchRoleConnectionTerm) bool) {
+		if len(s.roles) == 0 {
+			pods := dispatchRolePods(s.replicas, s.replicas, dispatchDefaultMaxSurge, s.replaceUnderHold)
+			yield(dispatchRoleConnectionTerm{s.hostname, pods.total(), dispatchConnectionsPerPod, s.migrateJobConnections})
+			return
+		}
+		for _, entry := range s.roles {
+			maximum := entry.strategyReplicas
+			if entry.autoscaler != nil {
+				maximum = entry.autoscaler.MaxReplicas
+			}
+			pods := dispatchRolePods(entry.strategyReplicas, maximum, entry.maxSurge, s.replaceUnderHold)
+			var migrateJob int
+			if entry.hasAPI() {
+				migrateJob = s.migrateJobConnections
+			}
+			if !yield(dispatchRoleConnectionTerm{entry.name, pods.total(), dispatchRoleDemand(entry.roles, entry.poolSizes), migrateJob}) {
+				return
+			}
+		}
+	}
+}

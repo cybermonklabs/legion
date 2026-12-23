@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -11,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SettlementResumeInterval is how often the server arms the settlements documents still owe that no
-// settlement committed.
+// SettlementResumeInterval is the default interval at which the server arms the settlements
+// documents still owe that no settlement committed. RunSettlementResumption uses it with a zero
+// interval. A nonzero interval, which only a test sets (the server's
+// DISPATCH_TEST_LEASE_INTERVAL), replaces the ticker and lease period, not settlementResumeAge.
 const SettlementResumeInterval = time.Minute
 
 const settlementResumeAge = time.Minute
@@ -22,16 +25,17 @@ const settlementResumeBatch = 50
 const settlementResumptionLease = "settlement-resumption"
 
 // RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every SettlementResumeInterval,
-// until ctx ends (resumeOwedSettlements). Each pass runs under settlementResumptionLease for the
-// period SettlementResumeInterval (duty.RunLeased), so one of the envoy-dispatch processes serving
+// at most settlementResumeBatch of them in a pass, at start and every interval until ctx ends
+// (resumeOwedSettlements). A zero interval uses SettlementResumeInterval. Each pass runs under
+// settlementResumptionLease for that period (duty.RunLeased), so one of the processes serving
 // the database runs it per period, in that process, and the next pass may run in another. A
 // document nobody opens therefore settles too, whether or not its issue is closed: its ask blocks
 // reach the open asks, or are saved resolved on a closed issue, without anyone loading it.
 // It picks untried documents first and then the oldest tried_at, recording each try in
 // doc_settlements_pending.tried_at so the next lease holder reads the same order.
-func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, SettlementResumeInterval, duty.TickAtStart, func(ctx context.Context) {
+func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
+	interval = cmp.Or(interval, SettlementResumeInterval)
+	duty.RunLeasedTo(ctx, s.logger, leases, settlementResumptionLease, interval, duty.TickAtStart, func(ctx context.Context) {
 		if err := s.resumeOwedSettlements(ctx, settlementResumeAge); err != nil && ctx.Err() == nil {
 			s.log().Error("dispatch: resume owed document settlements", "error", err)
 		}
