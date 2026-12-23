@@ -964,12 +964,14 @@ func TestAStoppedFrameWithNoEvidenceIsUndecidedNotWithdrawn(t *testing.T) {
 	r := startRig(t, readAhead, clock, "-p", "--session-id", sessionID)
 	w := r.idleWatch()
 	inbox := r.dialInbox()
-	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,gate:stopped,result:none:0,cancelled"))
+	inbox.writeLine(marked("send", dispatchUUID, "script queued,started,init,line:send-started,gate:stopped,result:none:0,cancelled"))
 	turn := w.turnState("watch", true)
 	r.expect("agent_start", nil)
-	// The Send is written before the stop, so its step, not its handover's record, is what the
-	// stop meets.
-	r.waitFor("Claude Code to read the Send", func() bool { return r.writes(dispatchUUID) == 1 })
+	// The stop meets the Send's step, not its handover's record, and meets the Send started: a stop
+	// the bridge takes before it reads the Send's started row cancels the Send ahead of its
+	// interrupt, as a frame Claude Code has not started (unstarted), and this fake, held at its
+	// gate, answers no cancel and reads no line past it.
+	r.logged(notJSONLogged("send-started"))
 	c := r.requestStop("stop", turn)
 	r.waitInterrupts(1)
 	r.release("stopped")
