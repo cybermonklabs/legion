@@ -143,8 +143,8 @@ func (m *projectMove) checkDelivery(t *testing.T, rd *moveRelease) {
 	m.awaitMovedRole(t, token)
 	// This role gets no boot task. Once the listener reports its live holder,
 	// move that role's first-turn clock without putting it into a turn.
-	m.noticeReady.Store(&token)
-	defer m.noticeReady.Store(nil)
+	m.deliveryReady.Store(&token)
+	defer m.deliveryReady.Store(nil)
 	role := string(architect.role)
 	idleRigEventually(t, "the delivery reaching "+m.clean.name+"'s architect", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindNotice, "reason", moveDeliveryText)
@@ -177,8 +177,8 @@ func (m *projectMove) checkRoleMessage(t *testing.T, rd *moveRelease) {
 	m.awaitMovedRole(t, token)
 	// The held-row assertion ran before the listener had a holder. Now this
 	// stand-in's session has its role, so elapse its first-turn wait as for the notice.
-	m.noticeReady.Store(&token)
-	defer m.noticeReady.Store(nil)
+	m.deliveryReady.Store(&token)
+	defer m.deliveryReady.Store(nil)
 	// The session holds its role now; make its delayed row eligible for the normal sweep.
 	idleRigEventually(t, "the role message's row leaving the outbox", func() bool {
 		m.makeMoveDeliveryDue(t, record.OutboxKindRoleMessage, "body", moveRoleMessageBody)

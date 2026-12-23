@@ -1,3 +1,4 @@
+# gazelle:exclude move_fixture.go
 # gazelle:exclude prepush_fixture.go
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")

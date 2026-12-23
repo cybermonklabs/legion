@@ -42,10 +42,10 @@ const moveOtherAccount = "legion-worker-before"
 const moveRefusal = "Unknown command: read-unpushed"
 
 type projectMove struct {
-	rig         *idleWakeRig
-	legion      string
-	boundClock  *clocktest.Fake
-	noticeReady *atomic.Pointer[claim.Token]
+	rig           *idleWakeRig
+	legion        string
+	boundClock    *clocktest.Fake
+	deliveryReady *atomic.Pointer[claim.Token]
 	// The issues, one pod each:
 	//   - push: unpushed commits and a working-copy change, whose role pushes them and answers;
 	//   - answer: an unpushed commit, whose role answers with no push;
@@ -80,15 +80,16 @@ func newProjectMove(t *testing.T) *projectMove {
 	t.Setenv("LEGION_TEST_MOVE_FAST_POLL", "1")
 	implementer := []claim.Role{claim.RoleImplementer}
 	boundClock := clocktest.New(time.Now())
-	var noticeReady atomic.Pointer[claim.Token]
+	var deliveryReady atomic.Pointer[claim.Token]
 	rig := newIdleRigWith(t, idleRigOptions{
 		holdAPIPort: true, Clock: supervise.RealClock{}, workspaces: true, secondCluster: true,
 		podLoadSettle: idleRigFastPodLoadSettle,
+		noWakeJitter:  true,
 		releaseTiming: projectReleaseTiming{
 			boundClock: boundClock,
 			deliveryNow: func(token claim.Token) time.Time {
 				at := time.Now()
-				if ready := noticeReady.Load(); ready != nil && *ready == token {
+				if ready := deliveryReady.Load(); ready != nil && *ready == token {
 					return at.Add(config.ClaimFirstTurnBound + roleTakenMargin)
 				}
 				return at
@@ -99,6 +100,9 @@ func newProjectMove(t *testing.T) *projectMove {
 		orphanSweep: 2 * time.Second, entrySweep: 2 * time.Second,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
+			// The move asserts that the boot queues starts, not the production
+			// interval between them. One start per 50 ms still queues the wave.
+			cfg.WorkerWakesPerMinute = 1200
 			// A round past its bound replaces its pod at the next sweep, whatever its roles
 			// answered, and the rig's configuration leaves pod_update_grace_minutes at zero, so
 			// a round's bound has come as it opens. The rounds of the move stay open until a
@@ -117,7 +121,7 @@ func newProjectMove(t *testing.T) *projectMove {
 		idleRigSeed{name: "unstarted", roles: implementer, heldBack: true},
 		idleRigSeed{name: "restarting", roles: implementer},
 	)
-	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, noticeReady: &noticeReady,
+	m := &projectMove{rig: rig, legion: buildLegion(t), boundClock: boundClock, deliveryReady: &deliveryReady,
 		push: rig.issue("push"), answer: rig.issue("answer"), silent: rig.issue("silent"), clean: rig.issue("clean"),
 		turn: rig.issue("turn"), stopped: rig.issue("stopped"), held: rig.issue("held"), old: rig.issue("old"),
 		unstarted: rig.issue("unstarted"), restarting: rig.issue("restarting"), resumes: map[string]chan idleRigCommand{}}

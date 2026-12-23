@@ -205,6 +205,7 @@ type idleRigOptions struct {
 	// settling delay for stand-in processes. Zero keeps the production delay.
 	podLoadSettle time.Duration
 	releaseTiming projectReleaseTiming
+	noWakeJitter  bool
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -900,6 +901,7 @@ func (r *idleWakeRig) boot() {
 		podStartClock: supervise.RealClock{},
 		podLoadSettle: r.options.podLoadSettle,
 		releaseTiming: r.options.releaseTiming,
+		noWakeJitter:  r.options.noWakeJitter,
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)

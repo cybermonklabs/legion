@@ -131,7 +131,11 @@ func realEnd(t *testing.T, grace, delay time.Duration) string {
 	if err != nil {
 		t.Fatalf("this test binary: %v", err)
 	}
+	// The caller waits for this child's exit. Keep race detection, but do not
+	// spend its one-second exit delay after the helper has finished its work.
+	gorace := strings.TrimSpace(os.Getenv("GORACE") + " atexit_sleep_ms=0")
 	return "export " + endEnv + "=1 " + graceEnv + "=" + grace.String() + " " + delayEnv + "=" + delay.String() + "\n" +
+		"export GORACE=" + shellprefix.Literal(gorace) + "\n" +
 		"exec " + shellprefix.Literal(self) + "\n"
 }
 
