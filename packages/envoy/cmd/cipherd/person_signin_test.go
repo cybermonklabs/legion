@@ -59,8 +59,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	googleKey := google.PublishKey(t, "google-key")
 
-	// Two boxes of the one person, each with a box key of its own, as two real machines have:
-	// a sign-in is told from the person's others by that key alone.
 	firstBox, secondBox := proofKey(t), proofKey(t)
 	firstJKT, err := proof.Thumbprint(&firstBox.PublicKey)
 	if err != nil {
@@ -82,8 +80,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 		}
 	})
 
-	// The machine both boxes run on: a listed fleet whose entry pins its Compute Engine project
-	// and instance name, so the actor token is held to that box as well as to that account.
 	machineToken := func() string {
 		return mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName)
 	}
@@ -122,7 +118,6 @@ func TestTheBinaryTakesAPersonsSignInOnAMachine(t *testing.T) {
 		}
 	})
 
-	// The negative controls on the sign-in grant, each the trade that works but for one thing.
 	said := map[string]string{}
 	for _, refusal := range []struct {
 		name   string

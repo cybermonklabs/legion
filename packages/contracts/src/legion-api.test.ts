@@ -583,53 +583,6 @@ const schemas: Record<string, z.ZodType> = {
     endedBy: z.array(z.enum(LEGION_PROJECT_RELEASE_ENDERS)),
     ended: z.array(z.enum(LEGION_RELEASED_CLAIM_ENDS)),
   }),
-  // Nor this one: the code of a completion refused for its phase entry and the words that
-  // refusal tells the worker to act on (`StaleEntryCode` and `StaleEntryInstruction` in
-  // `internal/intake/facts.go`), written by `internal/api`'s TestStaleEntryInstructionGolden so
-  // that `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's
-  // description for that code to the daemon's own text, word for word.
-  "stale-entry.json": z.strictObject({
-    code: z.literal("HANDOFF_STALE_ENTRY"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion read against a run a later owed start supersedes and
-  // the words that refusal tells the worker to act on (`RunSupersededInstruction` in
-  // `internal/core/workflow/words.go`), written by `internal/api`'s
-  // TestRunSupersededInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
-  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
-  "run-superseded.json": z.strictObject({
-    code: z.literal("HANDOFF_RUN_SUPERSEDED"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
-  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
-  // `internal/record/record_holds.go`), written by `internal/api`'s
-  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
-  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
-  "plan-sinks-held.json": z.strictObject({
-    code: z.literal("PLAN_SINKS_HELD"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the code of a completion that is not of its task's own current run at the place
-  // the task stands at and the words that refusal tells the worker to act on
-  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
-  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
-  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
-  // that code to the daemon's own text, word for word.
-  "not-current-step.json": z.strictObject({
-    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
-    instruction: z.string().min(1),
-  }),
-  // Nor this one: the rules for ending a child (`record.EndChildRule` in
-  // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
-  // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,
-  // written by `internal/api`'s TestTheEndChildRuleGolden so that
-  // `packages/pi-legion/src/tools.test.ts` can hold the `legion` tool's description to the
-  // daemon's own text, word for word.
-  "end-child-rule.json": z.strictObject({
-    rule: z.string().min(1),
-    notTakenYet: z.string().min(1),
-  }),
   // `api.HandoffCompleteRequest` as the completion that ends the retro sends it, rated: the one
   // request of the route that carries the rating the retro asks for, written by `internal/api`'s
   // TestHandoffCompleteRequestRatedGolden from Go's own struct. The request schema is strict, so

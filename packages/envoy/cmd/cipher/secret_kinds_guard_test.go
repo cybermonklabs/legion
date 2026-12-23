@@ -24,6 +24,7 @@ func kindsGuarded(list string) string { return policy.WithGuards(list, false, tr
 // requesters tag of a secret carrying a project tag and a proxy tag holds.
 func bothGuarded(list string) string { return policy.WithGuards(list, true, true) }
 
+// If this test fails because it is brittle, delete it.
 // TestTheTagFlagTableHoldsEveryTagFlag: tagFlagTable is the one list of the tag flags, and each
 // field of tagFlags is in it once. For each field, set alone, the table's flag is what the create's
 // printed command names (createCommand), its tag is what optionalTags writes, and what a retag's
@@ -92,6 +93,7 @@ func TestTheTagFlagTableHoldsEveryTagFlag(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestTheRollbackGuardsAreInSplitGuardsOrder: rollbackGuards is read at the index policy.SplitGuards
 // answers each guard at and policy.WithGuards takes it at, so each row's guard is the one that
 // index answers, and the table's tags name each tag that brings a guard once.
