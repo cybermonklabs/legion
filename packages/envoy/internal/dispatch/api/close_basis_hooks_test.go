@@ -51,7 +51,6 @@ func TestVerificationApprovalCarryRefreshesLiveCloseBasis(t *testing.T) {
 	approveVersion(t, rig.handler, artifactID, "alice", 1)
 	seedCloseBasisDelivery(t, rig, key, 2)
 
-	// Store the restored text separately so this transaction changes only the approval.
 	ctx := t.Context()
 	if _, err := rig.database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select artifact_id, 2, markdown, authors from artifact_versions where artifact_id=$1 and number=1`, artifactID); err != nil {

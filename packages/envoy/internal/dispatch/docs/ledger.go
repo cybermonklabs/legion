@@ -793,8 +793,6 @@ func commitLedgers(ctx context.Context, tx pgx.Tx, ledgers ...*Ledger) error {
 	captures := make([]roomCapture, 0, size)
 	for _, ledger := range ledgers {
 		captures = ledger.appendCommitCaptures(captures)
-		// Advance under the document's advisory lock; a writer taking it after commit
-		// must see the new cursor. A failed commit invalidates the affected rooms.
 		ledger.takeRoomCursors()
 	}
 	err := ledgers[0].service.commitConsuming(ctx, tx, captures, func(error) {

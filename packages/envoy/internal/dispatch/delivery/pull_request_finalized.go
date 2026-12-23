@@ -126,7 +126,6 @@ func LockDeliverySet(ctx context.Context, tx pgx.Tx, issue string, bindings []en
 		if slices.Equal(before, current) {
 			return save.Commit(ctx)
 		}
-		// A binding or receipt changed before we held all of its locks.
 		if err := save.Rollback(ctx); err != nil {
 			return err
 		}
@@ -178,7 +177,6 @@ func StorePullRequestBinding(ctx context.Context, tx pgx.Tx, issue string, pr en
 		if *occupied {
 			return true, nil
 		}
-		// The stored owner can have lost authority since it wrote its set.
 		if _, err := tx.Exec(ctx, `update work_pr_bindings set claims_receipt=false
 			where repo=$1 and number=$2 and claims_receipt and issue_key<>$3`,
 			pr.Repo, pr.Number, issue); err != nil {
@@ -378,9 +376,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	default:
 		return nil, nil
 	}
-	// Rejudge old proposals under the repository lock. An effective existing claimant
-	// keeps the slot; a unique newly effective proposal can claim it. If there are
-	// multiple unclaimed matches, keep Dispatch's own attribution instead.
 	var claimant *string
 	if task != nil {
 		claimant = issue
@@ -414,7 +409,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 			_, err := tx.Exec(ctx, `update work_pr_finalized set task_id=$3 where repo=$1 and number=$2`, repo, number, task)
 			return nil, err
 		}
-		// A later close observation must not replace the proven merge.
 		outcome, base, mergedCommit = previous, previousBase, previousCommit
 	}
 	var written []model.Event
@@ -467,7 +461,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if mode == "a2" {
 		sourceID := fmt.Sprintf("%s#%d:%s", repo, number, outcome)
 		if ownerRevision != 0 {
-			// A receipt that returns to an issue owes a new answer, not a replay of its cancelled one.
 			sourceID += fmt.Sprintf(":%d", ownerRevision)
 		}
 		id, event, err := broker.OpenWorkObligation(ctx, tx, finalizedActor, engineevent.EngineWorkObligation{

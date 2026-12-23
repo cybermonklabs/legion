@@ -127,7 +127,6 @@ func openChildItems(children []parentStatusConflictIssue, visible func(parentSta
 		}
 	}
 	if len(children) != 0 && len(items) == 0 {
-		// The rule still blocks the close. This is not an issue key and reveals no child's identity.
 		items = append(items, engineevent.EngineCloseCondition{Condition: "open_child", Ref: "hidden"})
 	}
 	return items

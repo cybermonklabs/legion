@@ -114,8 +114,7 @@ type issueWriteCall struct {
 	outageEnd      *outageEndWrite
 	writeID        string
 	rankVisibility []byte
-	// Engine requests have already authorized the close and locked the event owners.
-	heldClose *issueCloseCoreAttempt
+	heldClose      *issueCloseCoreAttempt
 }
 
 type issueWriteCallStep struct {

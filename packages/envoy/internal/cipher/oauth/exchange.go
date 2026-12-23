@@ -1170,7 +1170,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	read := oauthstore.NarrowedRequest(request)
 	if claims.LegionRuntime && read {
-		// Runtime credentials stay bound to the workload's proof and cannot carry a cut.
 		request.SetRequestedScopes(slices.DeleteFunc(request.GetRequestedScopes(), func(scope string) bool {
 			return scope == oauthwire.ScopeRead
 		}))

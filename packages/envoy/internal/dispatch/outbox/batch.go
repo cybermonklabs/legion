@@ -790,8 +790,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 			deps.countPublishFailure("refused")
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
-			// Engine subscribers recover a refused projection from the replay endpoint.
-			// An ordinary stand-in would publish a different wire format on the engine topic.
 			if contracts.IsDispatchEngineTopic(send.dest.subject) {
 				send.state = refused
 				break

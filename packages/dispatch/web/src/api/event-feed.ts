@@ -195,7 +195,6 @@ export function useEventFeed({
           queueRefresh(unknownEventTargets(raw));
           return;
         }
-        // The cursor still advances, but no dashboard read or activity entry uses these facts.
         if (isQuietWorkFact(type)) return;
         const event = raw as DispatchEvent;
         if (event.type === "github_repository.invalidated") {

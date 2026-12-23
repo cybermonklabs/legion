@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Live daemon cases need the single-node rig's operator session, services and test repository.
-# The Dispatch tier needs scratch PostgreSQL and the pinned listener, NATS and test driver.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)

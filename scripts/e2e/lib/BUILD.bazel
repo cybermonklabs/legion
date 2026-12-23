@@ -245,7 +245,6 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The proof runner builds the command by its source path; Bazel only needs the tests.
 # keep
 go_test(
     name = "engine_tap_test",

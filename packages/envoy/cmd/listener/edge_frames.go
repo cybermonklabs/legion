@@ -62,7 +62,6 @@ func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects
 	if err != nil {
 		return frameKeyWithheld(err)
 	}
-	// A project's session token does not carry its daemon's grant.
 	if contracts.IsDispatchEngineTopic(subject) || contracts.IsDispatchEngineTopic(topic) {
 		return frameDrops(withheldEngineFeed)
 	}

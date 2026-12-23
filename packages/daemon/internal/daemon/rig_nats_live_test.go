@@ -37,7 +37,6 @@ const (
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
 )
 
-// rigGrants holds the production user grants at the pin and the engine proof's local fixtures.
 type rigGrants struct {
 	Machine           string                         `json:"machine"`
 	Listener          natsGrant                      `json:"listener"`

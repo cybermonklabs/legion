@@ -90,8 +90,6 @@ async function newCloseBody(context: CommandContext, requestID: string): Promise
   return JSON.stringify(body);
 }
 
-// Dispatch checks the original body as well as the ID. Save the exact bytes before sending,
-// since rereading the revisions after a committed close would create a different request.
 export async function workCloseCommand(context: CommandContext): Promise<DispatchToolResult> {
   const requestID = (
     optionalString(context.args, "request_id") ?? crypto.randomUUID()

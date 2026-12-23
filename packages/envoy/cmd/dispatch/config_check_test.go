@@ -317,9 +317,6 @@ func groupWithout(group map[string]string, name string) map[string]string {
 
 // These rows do not refuse a value in their boot reader. Some are flags whose
 // reader only tests equality; others are paths the caller reads at use time, or
-// a secret taken as written. Browser RUM turns off with a warning when its set is incomplete.
-// Dispatch ignores both engine test lists with a warning unless DISPATCH_TEST_HOOKS=1.
-// DISPATCH_SIGNIN_WORKSPACE_DOMAINS, DISPATCH_NATIVE_REMOVAL_STEP and DISPATCH_PUSH_VAPID_KEY have no reader.
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION

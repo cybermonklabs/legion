@@ -347,7 +347,6 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		panic("listener delivery handler built without its followed-topic wake memo (followedWakes)")
 	}
 	return func(message deliveryMessage) {
-		// Engine notifications have a different envelope and no ordinary session recipient.
 		if message.msg != nil && contracts.IsDispatchEngineTopic(message.msg.Subject) {
 			message.finalize(false)
 			return

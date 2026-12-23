@@ -36,7 +36,6 @@ func (s *server) postSessionFact(w http.ResponseWriter, r *http.Request) {
 func (s *server) requireWorkFactDaemon(w http.ResponseWriter, r *http.Request, req engineRequest) bool {
 	caller, resolved := s.brokerCredentialActor(r)
 	key := r.PathValue("key")
-	// The recorded requester does not retain the daemon scope, so check the scope before replay.
 	if !resolved || caller.Project == nil || *caller.Project != legionProjectOf(key) ||
 		!provesIssueDaemon(caller.Credential, key) || caller.Credential.ReadOnly || caller.Credential.Delegated {
 		WriteJSON(w, http.StatusForbidden, engineRequesterRefusal(req, engineIssue{}, "writer_not_permitted"))
@@ -103,7 +102,6 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 }
 
 func bindRunningWorkAttempt(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineSessionFactRequest) (bool, error) {
-	// A second running receipt for an earlier attempt cannot replace its successor.
 	updated, err := tx.Exec(ctx, `
 		update work_session_requests r
 		set current_attempt = $3::text::uuid, session_id = $4,
