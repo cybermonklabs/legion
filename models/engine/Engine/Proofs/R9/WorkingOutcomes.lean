@@ -2,6 +2,7 @@ import Engine.Proofs.R9.WakeLedgerFrame
 import Engine.Proofs.R9.WakePendingResult
 import Engine.Proofs.R9A.ReleasePhase
 import Engine.Proofs.R9A.SentPendingProgress
+import Engine.Proofs.R9.WakeTicketSettlement
 
 namespace Engine.V7.Contracts.Proofs.R9
 
@@ -49,6 +50,19 @@ theorem sentPendingAttemptClassifies (r : Runner Original) (input : InputTrace) 
     R9A.sentPendingSettlesAtExactCut r input boot causal temporal config n id ticket still sent
   exact ⟨k, after, outcome⟩
 
+theorem exactPendingAttemptClassifies (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (temporal : Temporal r) (n id : Nat) (key : EscalationKey) (role : Role)
+    (pending : (world (r.state n)).daemon.attempts id = some ⟨key, role, .pending⟩) :
+    ExecutableDuty r (project r input) n key := by
+  have config : (r.state 0).native.limits = some input.limits := by
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, exactConfig⟩ := causal.1
+    exact exactConfig
+  apply pendingAttemptClassifies r boot input n id key role pending
+  intro ticket still due
+  obtain ⟨k, after, _, outcome⟩ := settlementDueHasExactCut r input boot causal temporal config n id ticket still due
+  exact ⟨k, after, outcome⟩
+
+#print axioms exactPendingAttemptClassifies
 #print axioms sentPendingAttemptClassifies
 #print axioms unansweredOpenWaitClassifies
 #print axioms activeReleaseClassifies

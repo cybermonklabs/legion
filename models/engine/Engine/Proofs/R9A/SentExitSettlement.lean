@@ -127,7 +127,7 @@ theorem unsentPendingExactExitSettles (r : Runner Original) (input : InputTrace)
 
 #print axioms unsentPendingExactExitSettles
 
-private theorem exactSentExit (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
+theorem exactSentExit (r : Runner Original) (input : InputTrace) (boot : Boots r) (causal : CausalInputs r input)
     {limits : Limits} (cfg : (r.state 0).native.limits = some limits) (n id : Nat) (ticket : StartClock)
     (pending : (timed (r.state n)).pending id ticket) (sent : (timed (r.state n)).sent id = some ())
     (exit : PendingExit id ticket (r.event n)) : StartSettled r (project r input) n id ticket := by
@@ -184,6 +184,7 @@ theorem sentPendingExitSettles (r : Runner Original) (input : InputTrace) (boot 
   obtain ⟨m, later, _, settled⟩ := sentPendingExactExitCut r input boot causal cfg n id ticket pending sent leaves
   exact ⟨m, later, settled⟩
 
+#print axioms exactSentExit
 #print axioms sentPendingExactExitCut
 #print axioms sentPendingExitSettles
 
