@@ -85,13 +85,12 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftUnreadableShape, Reason: "A recorded shape this daemon cannot read says nothing it can " +
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +
-		"built with, and every one of them keeps working in it. A role the deployment defined since, or an " +
-		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
-		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
-		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. " +
-		"So the drift opens a round only where a start or a claim " +
-		"of such a role, waits, or where the plan names such an agent, and that round, whose read keeps a pod " +
-		"that holds work, asks each role to push first."},
+		"built with, and every one of them keeps working in it. An agent the issue's plan named since under a " +
+		"name no role has (its slot, PlanSlotsDrift) cannot start in it: a start with a row waits on that row " +
+		"(roleWaitsForItsPod), and a launch with no row is refused with a wait that names the pod and is charged " +
+		"nothing (AwaitsPodUpdate); neither writes anything. So the drift opens a round only where a start or a " +
+		"claim of such an agent waits, or where the plan names such an agent, and that round, whose read keeps a " +
+		"pod that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +
@@ -102,10 +101,9 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftEnrollment, Reason: "The secrets broker's enrollment is the token a role's agent-secrets " +
 		"calls carry, and the shim refuses to start a role without its token file."},
 	{Kind: DriftExchangeIdentity, Reason: "The pod carries no identity the exchange trades while a role " +
-		"launched into it would hold no credential without one: for Dispatch where the deployment " +
-		"sets dispatch_token_broker and names no dispatch_token_transition_file, or for the Envoy " +
-		"listener where the daemon holds no Envoy bearer (no envoy_token_file), whatever transition " +
-		"file Dispatch has. So a launch of a role into it is refused until a round replaces it " +
+		"launched into it would hold no required credential without one. That identity is required " +
+		"for Dispatch without a transition token and for the Envoy listener without a bearer. " +
+		"The affected launch is refused until a round replaces the pod " +
 		"(ErrAwaitingPodRound), and a pod kept for work would leave a claim that waits on it with no " +
 		"way to run again."},
 	{Kind: DriftExchangeIdentityServed, Drains: true, Reason: "Every other drift of the exchange identity leaves each role " +

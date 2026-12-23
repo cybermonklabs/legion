@@ -58,6 +58,11 @@ func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCalle
 	if _, err := normalizeAskKind(input.Kind); err != nil {
 		return nil, err
 	}
+	if sent := step.memberSent("question"); sent {
+		if err := validateAskInputLength(input.Question, "question"); err != nil {
+			return nil, err
+		}
+	}
 	question, options := pmdoc.LineFeeds(input.Question), askLineFed(input.Options)
 	sent := step.memberSent("question")
 	if sent {
@@ -173,7 +178,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 		wording.Urgency = &urgency
 	}
 	var asThePerson *model.Actor
-	if caller.credential.Holds(model.ScopePerson) {
+	if caller.credential.Holds(model.ScopePerson) && !caller.personPod() {
 		person, err := stepActingPerson(caller, step)
 		if err != nil {
 			return nil, err
@@ -191,7 +196,7 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	if err != nil {
 		return nil, err
 	}
-	if _, err := rewordRefusal(ask, writer.actor, asThePerson); err != nil {
+	if _, err := rewordRefusal(ask, writer.actor, caller.credential.Holds(model.ScopePerson), asThePerson); err != nil {
 		return nil, err
 	}
 	edited := wording.applyTo(ask)
@@ -266,6 +271,17 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	writer, err := issueWriterOf(caller, body.Actor)
 	if err != nil {
 		return nil, err
+	}
+	if writer.actor.Kind == "session" && caller.credential.Holds(model.ScopePerson) && !caller.personPod() &&
+		!ask.Author.SameAs(writer.actor) {
+		person, err := stepActingPerson(caller, step)
+		if err != nil {
+			return nil, err
+		}
+		if person, err = actSessionOf(person, body.Actor); err != nil {
+			return nil, err
+		}
+		writer.actor = person
 	}
 	reasonSent := step.memberSent("reason")
 	if reasonSent && resolveChangesNothing(ask, body, writer.actor) {

@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/renew_outage_test.go
 //go:build linux
 
 package helper
@@ -22,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// The rows below run renewLoop on the server's own clock, a fake the row moves, at the
-// production lease, sweep and floor: each renewal goes out on the instant the loop armed it for,
-// and each failure takes its delay on that same clock, so the rig walks the model's own instants
-// and no lateness of the machine can move a verdict.
 
 // outageBroker is a broker that stops serving between gapStart and gapEnd, counted from the
 // renewal that granted the lease, on clock. Each renewal it refuses takes the delay at that
@@ -152,12 +146,6 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 			defer cancel()
 			lapsed := make(chan bool, 1)
 			go func() { lapsed <- srv.renewLoop(ctx, sess, start.Add(c.lease), sess.identity().Generation) }()
-			// Fire each renewal the loop arms, one at a time, until the loop ends (the lease
-			// ran out) or a renewal gets through (the lease outlived the outage). A renewal
-			// that got through is read before the next one is fired, so the rig launches no
-			// renewal the model does not walk. The broker marks such a renewal before the loop
-			// arms the next one, so the mark is read after what is armed: a timer the loop armed
-			// after that renewal is never fired.
 			ended, got := false, false
 			for !ended && !(!c.wantLapse && broker.renewed()) {
 				next := testwait.Until(t, "the renew loop to arm its next renewal, end, or renew", func() (time.Time, bool) {
@@ -177,8 +165,6 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 					return armed[0], true
 				})
 				if !next.IsZero() {
-					// Advance, not Set: the broker advances the fake for a refused renewal while
-					// this move is still running, and Set would take the fake back to next under it.
 					fake.Advance(next.Sub(fake.Now()))
 				}
 			}
@@ -187,8 +173,6 @@ func TestRenewLoopOutlivesAnOutageOnlyAboveTheLeaseBound(t *testing.T) {
 					t.Fatal("the renew loop gave up on the session instead of enrolling it again")
 				}
 			} else {
-				// A loop that ended before a renewal got through has given its answer: the
-				// lease ran out under it, or it gave the session up.
 				if ended {
 					if got {
 						t.Fatal("the renew loop lapsed the session, want it renewed and held")

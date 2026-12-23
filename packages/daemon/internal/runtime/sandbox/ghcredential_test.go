@@ -197,7 +197,7 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		credential := func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			if refuse.Load() {
-				app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+				app, err := appauth.AppRoleFor(role, appauth.Planned{})
 				if err != nil {
 					return ghconfig.Bundle{}, err
 				}
@@ -277,7 +277,7 @@ func TestTheRefresherFollowsAReMintedLeaseIntoEveryRolesSecret(t *testing.T) {
 // with a live read of every page of its App's installations under a fresh JWT
 // (appauth.GitHubCredential), so a six-role issue pod asking for six cost four of those reads
 // for nothing. The memo is the tick's own: the next tick builds afresh, which is what a
-// bundle's directories must rest on (INFRA-2543 R2). A build that fails is kept by nothing, so
+// bundle's directories must rest on. A build that fails is kept by nothing, so
 // the tick's next role of that App asks again and fails naming itself.
 func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	t.Parallel()
@@ -291,7 +291,7 @@ func TestATickBuildsOneBundlePerAppRoleAndRepository(t *testing.T) {
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+			app, err := appauth.AppRoleFor(role, appauth.Planned{})
 			if err != nil {
 				return ghconfig.Bundle{}, err
 			}
@@ -1613,7 +1613,7 @@ func TestTheRefresherServesAPodProjectingNoPairsTheLayoutItWasLaunchedWith(t *te
 	}
 }
 
-// A pod a daemon of before INFRA-2543 launched projects a `<owner>/<repo>` directory for each
+// A pod an earlier daemon launched projects a `<owner>/<repo>` directory for each
 // repository of an owner it served beside the one its role writes to, and its wrappers still read
 // them. No bundle holds such a directory now, so the refresh fills each with the lease that
 // repository routes to (ghconfig.RouteDir) at every tick, where a key left as the launch wrote it
@@ -1675,7 +1675,7 @@ func TestTheRefresherRefusesASecretRecordingAnotherIssuesDefault(t *testing.T) {
 
 // installedOnOwners is a role's App installed on a fixed set of owner accounts, whatever
 // repositories the daemon serves (appauth.OwnerInstallations): the account that installs an App
-// decides where it is installed, and no change of the served names moves that (INFRA-2543), which
+// decides where it is installed, and no change of the served names moves that, which
 // is what a test that moves the served names alone wants.
 type installedOnOwners []string
 

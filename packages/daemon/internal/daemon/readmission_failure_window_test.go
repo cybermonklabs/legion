@@ -17,49 +17,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's re-admission of an issue, a
-// move of it back to todo, is a person's retry: it resets the count of the hour of its claims'
-// failed launches, and the start runs without waiting out the hour. Each test here walks the real
-// path from Dispatch's todo to the claim — the facts admission and the workflow apply, the start
-// rows they queue, and the outbox's run of those rows — against a claim whose launches failed
-// launch_failure_limit times within the hour (newOutboxSupervisor's limit is 2), and reads the
-// runtime's spawns:
-//
-//   - the start the re-admission queued, attempted three times by the outbox as it attempts a row
-//     its launch's refusal failed, launches the claim once and not once an attempt, and a later
-//     re-admission launches it again;
-//   - the start reaches a claim the workflow's retry already holds out of the pacing, its launch
-//     waiting out the hour, and releases it;
-//   - the root's own phase worker, which the re-admission's first phase starts, is launched at once;
-//   - a child moved back to todo under its live tree launches its claims at once;
-//   - a held root moved back to todo, which goes back to its held phase in its own generation,
-//     launches that phase's worker at once, and a second such move launches it at once again;
-//   - so does a held root moved back to todo whose open Dispatch children hold the release, once
-//     the return out of awaiting_children starts that worker on a later fact, and one whose child
-//     opens before the outbox runs the release's start, which admission's pass then holds;
-//   - and one whose task was stopped before its first step, once admission starts that step;
-//   - a claim that took a child's re-admission and then its root's does not take the child's again;
-//   - a running child moved back to todo: its architect, running when the re-admission's start
-//     reached it, takes the re-admission there, and the workflow's own revive of it later in the
-//     generation, which names the same re-admission, leaves the hour it filled after the move.
-//
-// Each builds the rows through the daemon's own code and names no field of a start row, so each
-// runs against the release before this one as well, where each fails.
-
-// todoMoveRig is one tree on its own database: its records, the supervisor with
-// newOutboxSupervisor's limit of two failed launches, the workflow and admission that apply the
-// facts of Dispatch, and the outbox runner that runs the rows they queue.
 type todoMoveRig struct {
 	t         *testing.T
 	ctx       context.Context
@@ -98,8 +68,6 @@ func newTodoMoveRig(t *testing.T, root record.Issue, members ...record.Issue) *t
 		runner: runner, root: root, seq: root.LastDispatchSeq}
 }
 
-// failedWithinTheHour creates role's claim on issue and has its two launches refused, which fails
-// it with its hour of failed launches full.
 func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	token := mustClaimToken(r.t, issue, role)
@@ -111,15 +79,13 @@ func (r *todoMoveRig) failedWithinTheHour(issue string, role claim.Role) (claim.
 	refused := errors.New("the cluster refused the Sandbox")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
 	_ = machine.Handle(r.ctx, supervise.RequestSpawn{Claim: token})
-	machine.Wait()
+	testwait.Returns(r.t, "the decisions in flight of "+string(token)+"'s machine to end", machine.Wait)
 	if c := machine.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		r.t.Fatalf("%s is %s counting the failed launches %v, want failed with its hour full", token, c.State, c.LaunchFailureTimes)
 	}
 	return token, machine
 }
 
-// moved applies Dispatch's move of key to status, as a person's move in the dashboard reaches the
-// daemon, through the workflow, admission and the separate delivery-rank read.
 func (r *todoMoveRig) moved(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
@@ -128,9 +94,6 @@ func (r *todoMoveRig) moved(key, parent, status string) {
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
-// readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
-// next generation, Dispatch's rank answers the waiting line's ask (drainFixtureRank), and the
-// promotion that answer lets queues its architect's start.
 func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
 	r.moved(r.root.Key, "", "backlog")
@@ -138,11 +101,6 @@ func (r *todoMoveRig) readmitRoot() {
 	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
 }
 
-// onTheStore has the rig's machines write their claims through the daemon's own claim store, in
-// the rig's database, where the workflow reads them (record.Store.RoleRun): the return of a
-// re-admitted tree's members starts each role of a member whose claim the store holds (admit's
-// startMidPhaseMembers). It opens the root's tree as admission does, and is called before any claim
-// is made.
 func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	r.t.Helper()
 	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
@@ -157,9 +115,6 @@ func (r *todoMoveRig) onTheStore() *todoMoveRig {
 	return r
 }
 
-// mirrored applies Dispatch's event of key under parent at status as the daemon applies one, through
-// its copy of Dispatch's issues first (blockers.Mirror), then the workflow and admission, whose pass
-// reads the copy this very event wrote.
 func (r *todoMoveRig) mirrored(key, parent, status string) {
 	r.t.Helper()
 	r.seq++
@@ -169,10 +124,6 @@ func (r *todoMoveRig) mirrored(key, parent, status string) {
 		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission)
 }
 
-// plannedAndStopped gives the root a plan of one task, a, whose steps are the implementer's and the
-// reviewer's, as its architect gives one, waiting at no act, and has the architect stop the task
-// there (stop_task), before its first step went out. It fails unless the root then stands held from
-// admitted for the stopped task.
 func (r *todoMoveRig) plannedAndStopped() {
 	r.t.Helper()
 	key, generation := r.root.Key, r.root.Generation
@@ -197,9 +148,6 @@ func (r *todoMoveRig) plannedAndStopped() {
 	}
 }
 
-// failed applies the failure of machine's claim as the daemon applies a claim's terminal state
-// (workflowRuntime.applyTerminal), through the workflow and admission: the failure of the worker
-// of its issue's phase holds that phase (workflow's claimFailed).
 func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	r.t.Helper()
 	c := machine.Claim()
@@ -210,8 +158,6 @@ func (r *todoMoveRig) failed(machine *supervise.Machine) {
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
-// shown applies Dispatch's event of the daemon's own write of key's status, as the outbox's write
-// of a status the workflow queued comes back to the daemon.
 func (r *todoMoveRig) shown(key, status string) {
 	r.t.Helper()
 	r.seq++
@@ -223,7 +169,6 @@ func (r *todoMoveRig) shown(key, status string) {
 	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
-// wantHeldFrom fails unless key stands held from from at generation.
 func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint64) {
 	r.t.Helper()
 	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != from || got.Generation != generation {
@@ -231,8 +176,22 @@ func (r *todoMoveRig) wantHeldFrom(key string, from phase.Phase, generation uint
 	}
 }
 
-// startFirstPhase starts issue's first phase as the waiting line's promotion does
-// (workflow.Engine.StartFirstPhase), under the project barrier held exclusive.
+func (r *todoMoveRig) heldAsAnEarlierReleaseLeft(key string) {
+	r.t.Helper()
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		stored, err := records.Issue(ctx, tx, key)
+		if err != nil || stored == nil {
+			return errors.Join(err, errors.New("no issue "+key))
+		}
+		stored.Hold = &record.Hold{From: stored.Phase}
+		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
+		return err
+	}); err != nil {
+		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", key, err)
+	}
+}
+
 func (r *todoMoveRig) startFirstPhase(key string) {
 	r.t.Helper()
 	issue := readIssue(r.t, r.pool, key)
@@ -249,7 +208,6 @@ func (r *todoMoveRig) startFirstPhase(key string) {
 	}
 }
 
-// startRow is the newest start row queued on issue for role, as the outbox's lane reads it.
 func (r *todoMoveRig) startRow(issue string, role claim.Role) record.OutboxRow {
 	r.t.Helper()
 	var id int64
@@ -267,18 +225,15 @@ func (r *todoMoveRig) startRow(issue string, role claim.Role) record.OutboxRow {
 	return row
 }
 
-// run is the outbox's attempt of row, its attempt'th, whatever it answers: a launch the runtime
-// refused fails the attempt, which the outbox meets by attempting the row again.
 func (r *todoMoveRig) run(row record.OutboxRow, attempt int, machine *supervise.Machine) {
 	r.t.Helper()
 	row.Attempts = attempt
 	err := r.runner.execute(r.ctx, row)
-	machine.Wait()
+	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 	r.t.Logf("attempt %d of row %d: spawns=%d state=%s failures=%d err=%v", attempt, row.ID, len(r.rt.CallsOf("Spawn")),
 		machine.Claim().State, len(machine.Claim().LaunchFailureTimes), err)
 }
 
-// wantHeld fails unless machine's launch waits out the hour of its failed launches.
 func wantHeld(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
 	if wake := machine.View().WakeWaiting; wake == nil || wake.Kind != supervise.WakeLaunchHeld {
@@ -286,8 +241,6 @@ func wantHeld(t *testing.T, machine *supervise.Machine) {
 	}
 }
 
-// wantLaunchedAfresh fails unless machine runs a process its hour of failed launches no longer
-// holds.
 func wantLaunchedAfresh(t *testing.T, machine *supervise.Machine) {
 	t.Helper()
 	c := machine.Claim()
@@ -347,7 +300,7 @@ func TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches(t *testing.T
 	if err := machine.Handle(r.ctx, supervise.RequestRetry{Claim: token}); err != nil {
 		t.Fatalf("the workflow's retry of the failed architect: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	wantHeld(t, machine)
 
 	r.readmitRoot()
@@ -418,10 +371,10 @@ func TestAChildMovedBackToTodoResetsItsClaims(t *testing.T) {
 
 // A person's move back to todo of a held root whose tree does not linger releases the hold in the
 // root's own generation (workflow's releaseHeldRoot): the held phase's worker is started again, and
-// no new generation opens. The move is a re-admission all the same, and its own: the planner whose
-// failed launches held the root is launched at once. Its launches fail again and hold the root
-// again, and a second move back to todo, in the same generation and within the same hour, launches
-// it at once again.
+// no new generation opens. Re-admission launches the planner at once even though it reached its
+// one-hour launch failure limit. After the launches fail again, the test seeds another failure
+// hold (heldAsAnEarlierReleaseLeft). A second move back to todo in the same generation and hour
+// launches the planner at once again.
 func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	t.Parallel()
 	root := heldRoot()
@@ -429,6 +382,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	refused := errors.New("the cluster refused the Sandbox again")
 	r.rt.ScriptSpawn(fake.SpawnResult{Err: refused}, fake.SpawnResult{Err: refused})
@@ -448,6 +402,7 @@ func TestAHeldRootMovedBackToTodoLaunchesItsHeldWorkerEachTime(t *testing.T) {
 
 	r.shown(r.root.Key, "in_progress")
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.moved(r.root.Key, "", "todo")
 	r.run(r.startRow(r.root.Key, claim.RolePlanner), 0, machine)
@@ -471,6 +426,7 @@ func TestAHeldRootMovedBackToTodoUnderOpenChildrenLaunchesItsWorkerAtTheReturn(t
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 	r.mirrored(child, r.root.Key, "backlog")
 
@@ -505,6 +461,7 @@ func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTh
 	r := newTodoMoveRig(t, root)
 	_, machine := r.failedWithinTheHour(r.root.Key, claim.RolePlanner)
 	r.failed(machine)
+	r.heldAsAnEarlierReleaseLeft(r.root.Key)
 	r.wantHeldFrom(r.root.Key, phase.Planning, 1)
 
 	r.moved(r.root.Key, "", "todo")
@@ -621,7 +578,6 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")
 	rig.drain()
 
-	// The daemon's own in_progress reaches Dispatch, and a person then moves the child back to todo.
 	rig.apply("in-progress-shown", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
 		Status: "in_progress", Title: doorChild, Parent: doorRoot, Rank: "V", HandedOver: true, DaemonActor: true})
 	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
@@ -640,7 +596,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 
 	rig.rt.ScriptResume(fake.SpawnResult{Err: errors.New("the pod did not start")})
 	_ = architect.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}})
-	architect.Wait()
+	testwait.Returns(t, "the child's architect's machine's decisions in flight to end", architect.Wait)
 	if c := architect.Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
 		t.Fatalf("the child's architect after its death and the refused relaunch is %s counting the failed launches %v, want failed with its hour full",
 			c.State, c.LaunchFailureTimes)

@@ -7,10 +7,7 @@ import (
 
 // The spec's R7 and R24: a task that merges and whose own pull request merged to main stands as merged
 // at its merge's gate, so its merge moves the issue to verifying also where the read of its own head
-// lacks an input; a merge into another issue's branch is no merge of the task's work. Each case is
-// field for field the Lean theorem of the same name in Cores/Workflow/Witnesses/MergedGate.lean, on
-// Step at a Settle; the cases of row 7b of Main9982.lean, no read is asked at a merged gate, are those
-// of Cores/Workflow/Witnesses/Main9982.lean.
+// lacks an input; a merge into another issue's branch is no merge of the task's work.
 
 var (
 	mergedGateLacking = []Input{{Key: "head:m", Head: "h"}}
@@ -82,12 +79,12 @@ func TestMergedGateTable(t *testing.T) {
 			start: mergedGateAt(mergedGateLacking, PullRequestMerged, true, mergedGatePull(PullRequestMerged, true)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
-		// Row 7b of Main9982.lean: m's own pull request merged, so its gate asks no read of its head; its
+		// m's own pull request merged, so its gate asks no read of its head; its
 		// merge takes the merge already made.
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
-		// Row 7b of Main9982.lean: m's own pull request merged to main, no read of h, and o runs, so the gate
+		// m's own pull request merged to main, no read of h, and o runs, so the gate
 		// stays shut, and no read of h is asked: no read of its head can send merged work back.
 		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
 			want: mergedGateM(nil, PullRequestMerged, false), whole: true, kinds: []EffectKind{}},
@@ -99,7 +96,7 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("the settle asked the read %+v, want %+v", effects[0].Inputs, want)
 				}
 			}},
-		// Witnesses/MergedGateUnloaded.lean unloaded_takes_merge: no pull request loaded in the state for
+		// No pull request loaded in the state for
 		// m at its merge gate; the move reads m's own pull request, so it still takes m's merge, #7.
 		{name: "unloaded_takes_merge", start: mergedGateAt(mergedGateLacking, PullRequestMerged, false, PullRequest{}),
 			task: 1, want: Task{State: TaskVerifying, At: 2},

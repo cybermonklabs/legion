@@ -119,31 +119,29 @@ func (r *reader) table() {
 		}
 	}
 	r.result.Table.JudgeUnread = len(faults) > 0
-	r.result.Table.BoundUnread = true
-	if literal, ok := ast.Unparen(astread.Value(files, "goingToolRoutesV2")).(*ast.CompositeLit); ok {
-		bindings, unread := ReadBindings(r.pass, literal)
-		for _, each := range bindings {
-			r.result.Table.Bound = append(r.result.Table.Bound, each.Route)
-		}
-		r.result.Table.BoundUnread = len(unread) > 0
+	r.result.Table.Bindings = importedGoingBindings(r.pass)
+	for _, binding := range r.result.Table.Bindings.Rows {
+		r.result.Table.Bound = append(r.result.Table.Bound, binding.Route)
 	}
+	r.result.Table.BoundUnread = len(r.result.Table.Bindings.Faults) > 0
 }
 
-// Binding is one /api/v2 row of goingToolRoutesV2, the going catalogue's table: the tool, the
-// route it writes ("<METHOD> <pattern>"), and where.
+// Binding is one route of the going catalogue: its tool, route name, and declaration.
 type Binding struct {
 	Tool, Route string
 	At          token.Pos
+	Site        report.Site
 }
 
-// BindingFault is a part of goingToolRoutesV2 its reader cannot read, and where.
+// BindingFault names a part of the going catalogue its reader cannot read.
 type BindingFault struct {
 	At   token.Pos
 	What string
+	Site report.Site
 }
 
-// ReadBindings reads literal, the value of goingToolRoutesV2, into its rows, with each part it
-// cannot read; a tool whose rows are nil binds no route.
+// ReadBindings reads literal into its tool bindings, with each part it cannot read.
+// A tool whose rows are nil binds no route.
 func ReadBindings(pass *analysis.Pass, literal *ast.CompositeLit) ([]Binding, []BindingFault) {
 	var bindings []Binding
 	var faults []BindingFault

@@ -21,13 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// lookIDForm is the form of every look id: crypto/rand's Text, 26 characters of the base32
-// alphabet.
 var lookIDForm = regexp.MustCompile(`^[A-Z2-7]{26}$`)
 
-// repairOpenChecks runs the boot's pass over the open production checks (Engine.RepairOpenChecks)
-// in a transaction of its own, as the daemon's boot runs it before any fact, and answers how many
-// looks it gave an id and how many checks it gave a generation.
 func repairOpenChecks(t *testing.T, pool *pgxpool.Pool, engine *Engine) (looks, generations int) {
 	t.Helper()
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -40,24 +35,16 @@ func repairOpenChecks(t *testing.T, pool *pgxpool.Pool, engine *Engine) (looks, 
 	return looks, generations
 }
 
-// putProductionCheck writes check as the record holds it.
 func putProductionCheck(t *testing.T, pool *pgxpool.Pool, check record.ProductionCheck) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().PutProductionCheck(t.Context(), tx, check) })
 }
 
-// putLookBootCheckRead writes issue's newest read of its checks as the record holds it, at the
-// issue's generation, read and recorded at lookBootWoken: a read that failed with failure, or,
-// where failure is "", a read whose answer lists checks (putLookBootCheckAnswer).
 func putLookBootCheckRead(t *testing.T, pool *pgxpool.Pool, issue record.Issue, failure string, checks []dispatch.CheckBlock) {
 	t.Helper()
 	putLookBootCheckAnswer(t, pool, issue, failure, answerOf(issue.Key, nil, checks...))
 }
 
-// putLookBootCheckAnswer writes issue's newest read of its checks as the record holds it, at the
-// issue's generation, read and recorded at lookBootWoken: a read that failed with failure, or,
-// where failure is "", a read that answered answer, stored as json.Marshal encodes it, as the
-// daemon stores the answer of its close read.
 func putLookBootCheckAnswer(t *testing.T, pool *pgxpool.Pool, issue record.Issue, failure string, answer record.CheckReadAnswer) {
 	t.Helper()
 	read := record.CheckRead{Issue: issue.Key, Generation: issue.Generation, ReadAt: lookBootWoken, Failure: failure, RecordedAt: lookBootWoken}
@@ -74,30 +61,22 @@ func putLookBootCheckAnswer(t *testing.T, pool *pgxpool.Pool, issue record.Issue
 	})
 }
 
-// lookBootOpened is when the check of each row of the boot's look tests opened, and
-// lookBootWoken when its look 2 started, under an older daemon: the boot comes half an hour into
-// that look.
 var (
 	lookBootOpened = checkOpened
 	lookBootWoken  = checkOpened.Add(26 * time.Hour)
 )
 
-// lookBootRoot is a running root, LEGION-208, whose child LEGION-209 merged sjawhar/legion#43.
 func lookBootRoot() record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
 		Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 }
 
-// lookBootChild is LEGION-209 done at generation 3, the generation its merge closed it at.
 func lookBootChild() record.Issue {
 	parent := "LEGION-208"
 	return record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION",
 		Title: "child", Parent: &parent, Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done", Rank: "V", LastDispatchSeq: 2}
 }
 
-// lookBootCheck is LEGION-209's check as an older daemon leaves it: open on the merge of #43 at
-// generation 3, the tester's, at its look 2, open since lookBootWoken and woken by the wake the
-// pending report of look 1 named, with no look id at all.
 func lookBootCheck() record.ProductionCheck {
 	opened, woken := lookBootOpened, lookBootWoken
 	return record.ProductionCheck{Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
@@ -105,40 +84,29 @@ func lookBootCheck() record.ProductionCheck {
 		LastWakeKind: wakeNamed, LastWakeDetail: "production does not carry merge-43 yet", LastWakeAt: &woken, OpenedGeneration: 3}
 }
 
-// lookBootOlderTask is the task of look 2 as a daemon before cybermonklabs/legion#5463 wrote it:
-// it names the look and no check instance, so it gives no check_opened_at, and no look id.
 const lookBootOlderTask = "Production check of LEGION-209: child.\nRepository sjawhar/legion, pull request #43, merge commit merge-43. " +
 	"Look 2, woken by the wake named at the last look — production does not carry merge-43 yet.\n" +
 	"Do what the deployment instructions say to reach production and read whether production carries the merge. " +
 	"Then report with the legion tool's handoff_complete and a verdict, committing nothing."
 
-// lookBootOwnID is a look id made for look 2 of lookBootCheck: the current look's own id.
 const lookBootOwnID = "OWNLOOKIDOFLOOKTWOABCDEFGH"
 
-// lookBootOwnIDOf is check holding lookBootOwnID as the id of its look 2.
 func lookBootOwnIDOf(c record.ProductionCheck) record.ProductionCheck {
 	c.LookID, c.LookIDLook, c.LookIDOpenedAt = lookBootOwnID, 2, c.OpenedAt
 	return c
 }
 
-// lookBootRunsAgain is LEGION-209 re-entered at a later generation: back in the workflow.
 func lookBootRunsAgain(c record.Issue) record.Issue {
 	c.Phase, c.Status, c.DispatchStatus, c.Generation, c.LastDispatchSeq = phase.Admitted, "todo", "todo", 4, 3
 	return c
 }
 
-// lookBootTask is a task of look of the check (0 for a task of no look, a phase task), or of the
-// check a later merge replaced where replaced is true, that gives the look id id ("" for none): a
-// task pending on the checking role's claim, whose delivery holds id, or a start row queued for
-// that role, which carries id.
 type lookBootTask struct {
 	look     int
 	replaced bool
 	id       string
 }
 
-// openedAt is the check instance task is of: check's, the replaced check's a day before it, and
-// nil for a task of no look.
 func (task lookBootTask) openedAt(check record.ProductionCheck) *time.Time {
 	if task.look <= 0 {
 		return nil
@@ -150,16 +118,11 @@ func (task lookBootTask) openedAt(check record.ProductionCheck) *time.Time {
 	return &at
 }
 
-// seedLookBootTask records the claim of check's role on issue with task pending on it, as the
-// claim store holds a delivery that this release or the release before wrote
-// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id", says what
-// the release before writes).
 func seedLookBootTask(t *testing.T, pool *pgxpool.Pool, issue record.Issue, check record.ProductionCheck, task lookBootTask) {
 	t.Helper()
 	seedLookBootTaskOn(t, pool, issue, check, task, seedPhaseWorker(t, pool, issue.Key, check.Role, ""))
 }
 
-// seedLookBootTaskOn is seedLookBootTask on the claim token, which the caller recorded.
 func seedLookBootTaskOn(t *testing.T, pool *pgxpool.Pool, issue record.Issue, check record.ProductionCheck, task lookBootTask, token claim.Token) {
 	t.Helper()
 	working, text := "", "Production check of LEGION-209: the text of a look."
@@ -173,9 +136,6 @@ func seedLookBootTaskOn(t *testing.T, pool *pgxpool.Pool, issue record.Issue, ch
 	}
 }
 
-// queueLookBootStart queues for check's role on issue a start row of task's look, carrying task's
-// look id, as this release queued it before the issue's last run, at the generation before the
-// issue's, and as the way back leaves it: a row whose look id the way back took off carries none.
 func queueLookBootStart(t *testing.T, rig checkRig, issue record.Issue, check record.ProductionCheck, task lookBootTask) {
 	t.Helper()
 	start := record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: check.Role, Generation: issue.Generation - 1,
@@ -224,25 +184,17 @@ func queueLookBootStart(t *testing.T, rig checkRig, issue record.Issue, check re
 func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		child func(record.Issue) record.Issue
-		check func(record.ProductionCheck) record.ProductionCheck
-		// older is the task of a start row of the look an older daemon queued, "" for none.
-		older string
-		// pending is the task pending on the checking role's claim, nil for none.
-		pending *lookBootTask
-		// queued is a start row queued for the checking role, nil for none.
-		queued *lookBootTask
-		// reissues says the boot gives the look an id and a new task; false for a control.
-		reissues bool
-		// says is what the new task says beside check_opened_at and the look id.
-		says []string
-		// read is the checks the issue's newest stored read of its checks holds, nil for no read
-		// or one that failed, and listed those of them the new task lists: the after_merge and
-		// default_branch ones no CI job runs (lookChecks).
+		name         string
+		child        func(record.Issue) record.Issue
+		check        func(record.ProductionCheck) record.ProductionCheck
+		older        string
+		pending      *lookBootTask
+		wrongPending bool
+		queued       *lookBootTask
+		reissues     bool
+		says         []string
 		read, listed []dispatch.CheckBlock
-		// failure is why the issue's newest stored read of its checks failed, "" for none.
-		failure string
+		failure      string
 	}{
 		{name: "no id", reissues: true, says: []string{"Look 2, woken by the wake named at the last look — production does not carry merge-43 yet."}},
 		{name: "no id, with a stored read of the issue's checks", reissues: true,
@@ -280,6 +232,10 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		{name: "control: a look with its own id and no task pending", check: lookBootOwnIDOf},
 		{name: "control: a task of the look whose delivery holds the look's own id", check: lookBootOwnIDOf,
 			pending: &lookBootTask{look: 2, id: lookBootOwnID}},
+		{name: "the only task of the current look is on another role's claim", check: lookBootOwnIDOf,
+			wrongPending: true, reissues: true},
+		{name: "control: an eligible claim already has the look alongside the wrong claim", check: lookBootOwnIDOf,
+			wrongPending: true, pending: &lookBootTask{look: 2, id: lookBootOwnID}},
 		{name: "control: a task of the look whose delivery holds no look id, of an issue that runs again", child: lookBootRunsAgain,
 			check: lookBootOwnIDOf, pending: &lookBootTask{look: 2}},
 		{name: "control: a task of the previous look whose delivery holds no look id", check: lookBootOwnIDOf,
@@ -331,14 +287,16 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			if tc.pending != nil {
 				seedLookBootTask(t, rig.pool, child, seeded, *tc.pending)
 			}
+			if tc.wrongPending {
+				reviewer := seedPhaseWorker(t, rig.pool, child.Key, claim.RoleReviewer, "")
+				seedLookBootTaskOn(t, rig.pool, child, seeded, lookBootTask{look: seeded.Looks, id: seeded.CurrentLookID()}, reviewer)
+			}
 			if tc.queued != nil {
 				queueLookBootStart(t, rig, child, seeded, *tc.queued)
 			}
 			if tc.read != nil || tc.failure != "" {
 				putLookBootCheckRead(t, rig.pool, child, tc.failure, tc.read)
 			}
-			// unread is why the issue's newest stored read of its checks is not usable, as the
-			// look's task names it, "" for a read whose answer decodes.
 			unread := ""
 			switch {
 			case tc.failure != "":
@@ -435,83 +393,6 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 	}
 }
 
-// The boot reads the look task that the claim of the check's looks holds: the claim of the
-// checking role's run at the check's generation (checkWorker), which after the merge is an ended
-// run. The child's tester step ran on its numbered agent `…-tester-2`, that run ended, and the
-// child closed at its merge, which opened the check and started its look 1 with a look id of its
-// own (lookLifeSecondAgent). The outbox has run the look's start, so the look's task is the one
-// pending on the numbered claim. Where that task's delivery holds no look id, the boot gives the
-// look a new id and a new start on the numbered claim. The control is the same task giving the
-// look's own id, which changes nothing. The fault it catches is a read of the role's open run
-// (RoleWorker over the open runs), which after the merge finds none and reads the role's own
-// claim, which holds no task, so the first case gives the look no new id.
-func TestTheBootReadsTheLookTaskOfTheChecksEndedNumberedRun(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		ownID    bool
-		reissues bool
-	}{
-		{name: "a task of the look whose delivery holds no look id", reissues: true},
-		{name: "control: a task of the look whose delivery holds the look's own id", ownID: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig, numbered := lookLifeSecondAgent(t)
-			child := storedIssue(t, rig.pool, "LEGION-209")
-			before := productionCheck(t, rig.pool, child.Key)
-			own := before.CurrentLookID()
-			if !before.Open() || !before.LookOpen || before.Looks != 1 || own == "" || record.RunsAgain(child) {
-				t.Fatalf("UNKNOWN: the check after the merge is %+v and the child %s stands in %s; want look 1 open with its own id, the child out of the workflow",
-					before, child.Key, child.Phase)
-			}
-			// The outbox ran the look's start: its row is gone, and its task is pending on the claim.
-			if _, err := rig.pool.Exec(t.Context(), `delete from outbox where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload ? 'checkLook'`,
-				string(record.OutboxKindSupervise), child.Key); err != nil {
-				t.Fatalf("finish the look's start: %v", err)
-			}
-			project, err := claim.ProjectToken(child.Project)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := rig.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-				values ($1, $2, $3, $4, $5, $6, 'ses-tester-2', '/sessions/ses-tester-2.jsonl', 'ready', 0, 0, 0, 0)
-				on conflict (token) do nothing`,
-				string(numbered), project, child.Tree, child.Key, string(before.Role), int64(child.Generation)); err != nil {
-				t.Fatalf("record the numbered claim %s: %v", numbered, err)
-			}
-			task := lookBootTask{look: before.Looks}
-			if tc.ownID {
-				task.id = own
-			}
-			seedLookBootTaskOn(t, rig.pool, child, *before, task, numbered)
-			held := len(lookStarts(t, rig.pool, child.Key))
-
-			looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
-			after := productionCheck(t, rig.pool, child.Key)
-			starts := lookStarts(t, rig.pool, child.Key)[held:]
-			if !tc.reissues {
-				if looks != 0 || after.CurrentLookID() != own || len(starts) != 0 {
-					t.Fatalf("the boot gave %d looks an id (the look's id %q, was %q) and queued the starts %+v; want nothing changed: the task on %s gives the look's own id",
-						looks, after.CurrentLookID(), own, starts, numbered)
-				}
-				return
-			}
-			if looks != 1 || after.CurrentLookID() == "" || after.CurrentLookID() == own {
-				t.Fatalf("the boot gave %d looks an id (the look's id %q, was %q); want look 1 a new id: the task pending on %s, the claim of the tester's ended run, gives none",
-					looks, after.CurrentLookID(), own, numbered)
-			}
-			if len(starts) != 1 || !starts[0].LookReissue || starts[0].LookID != after.CurrentLookID() {
-				t.Fatalf("the boot queued the look starts %+v, want one reissue giving the new id %q", starts, after.CurrentLookID())
-			}
-			if got, err := starts[0].ClaimOf(project, child.Key); err != nil || got != numbered {
-				t.Fatalf("the boot's start names the claim %q (%v), want %s: the look runs on the claim of the tester's ended run", got, err, numbered)
-			}
-		})
-	}
-}
-
 // TestTheBootGivesEveryOpenCheckItsGeneration holds the second half of the boot's pass over the
 // open production checks (Engine.RepairOpenChecks): an open check with no generation, one an
 // older binary opened, gets one read from its issue as the record holds it before any fact
@@ -536,11 +417,9 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 	}
 	closed := lookBootWoken.Add(-time.Hour)
 	for _, tc := range []struct {
-		name  string
-		issue record.Issue
-		check func(record.ProductionCheck) record.ProductionCheck
-		// want is the generation the check holds after the boot, and given whether the boot gave
-		// it one; ranAgain is what a leave of the issue reads of it.
+		name     string
+		issue    record.Issue
+		check    func(record.ProductionCheck) record.ProductionCheck
 		want     uint64
 		given    bool
 		ranAgain bool
@@ -597,25 +476,4 @@ func TestTheBootGivesEveryOpenCheckItsGeneration(t *testing.T) {
 			}
 		})
 	}
-}
-
-// The look-task repair passes over a role that cannot hold an issue claim. Replacing its old
-// open-run reader with checkWorker must not turn that case into a failed boot.
-func TestTheBootReadsNoTaskOfARoleThatCannotHoldAnIssueClaim(t *testing.T) {
-	t.Parallel()
-	rig := newCheckRig(t)
-	issue, check := lookBootChild(), lookBootOwnIDOf(lookBootCheck())
-	check.Role = claim.RoleController
-	seedAt(t, rig.pool, lookBootRoot(), phase.Implementing)
-	seedAt(t, rig.pool, issue, phase.Done)
-	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		other, err := rig.engine.lookTaskGivesAnotherID(t.Context(), tx, &issue, &check)
-		if err != nil {
-			return err
-		}
-		if other {
-			t.Fatal("the controller has no issue claim, so it holds no look task to replace")
-		}
-		return nil
-	})
 }

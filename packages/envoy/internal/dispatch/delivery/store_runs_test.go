@@ -6,17 +6,12 @@ import (
 	"time"
 )
 
-// TestListRunsStartedInIsHalfOpenAndOrderedByStart seeds four deploy runs started one second
-// before from, at from, one second before to and at to, every head commit before from: the
-// measures count the middle two, oldest start first. listRuns, which filters on a run's creation
-// (its start here, since none carries created_at), would return the three started at or after from.
 func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	from := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
 	to := time.Date(2026, 9, 8, 0, 0, 0, 0, time.UTC)
 	headCommit := from.Add(-time.Hour)
-	// Seeded newest start first, so the order the query returns is its own.
 	for i, started := range []time.Time{to, to.Add(-time.Second), from, from.Add(-time.Second)} {
 		if err := UpsertRun(ctx, pool, DeliveryRun{
 			Repo: "acme/widgets", RunID: int64(900 + i), Kind: DeliveryRunKindDeploy, HeadSHA: "abc",
@@ -25,8 +20,6 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 			t.Fatalf("seed run %d: %v", 900+i, err)
 		}
 	}
-	// A PR-checks run inside the window and a deploy run of another repository are not this
-	// query's.
 	prNumber := 7
 	if err := UpsertRun(ctx, pool, DeliveryRun{
 		Repo: "acme/widgets", RunID: 950, Kind: DeliveryRunKindPRChecks, PRNumber: &prNumber, HeadSHA: "def",
@@ -58,10 +51,6 @@ func TestListRunsStartedInIsHalfOpenAndOrderedByStart(t *testing.T) {
 	}
 }
 
-// TestUpsertRunRoundTripsBranchAndEvent writes runs carrying GitHub's head_branch and event and
-// reads them back through listRunsStartedIn's two filters: a non-empty filter matches only that
-// value, an empty one matches anything, and a run stored with neither (one the backfill has not
-// reached) matches only when both filters are empty.
 func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -114,8 +103,6 @@ func TestUpsertRunRoundTripsBranchAndEvent(t *testing.T) {
 	}
 }
 
-// TestListRunsNarrowsContainmentToOneBranch: the creation-time listing containment reads passes
-// "main", so a successful deploy on another branch never ships a pull request.
 func TestListRunsNarrowsContainmentToOneBranch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

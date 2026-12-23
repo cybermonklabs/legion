@@ -38,7 +38,6 @@ func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *tes
 	if err := svc.Store.Pool.QueryRow(ctx, `select key_thumbprint from launcher_credentials where id = $1`, cred.ID).Scan(&thumbprint); err != nil {
 		t.Fatalf("read the credential's key: %v", err)
 	}
-	// The subject a sign-in's own trades mint its credential under (oauth.Provider.personCredential).
 	if _, err := svc.Store.Pool.Exec(ctx, `update launcher_credentials set subject = $1 where id = $2`,
 		google.PersonSubject(person, "fleet@example.iam.gserviceaccount.com", thumbprint), cred.ID); err != nil {
 		t.Fatalf("key the credential by the sign-in's subject: %v", err)

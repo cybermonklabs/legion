@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pubsubStandin is a stand-in for Pub/Sub's REST API: it keeps the data of each message a publish
-// carries, decoded, and refuses each publish while refusing is set.
 type pubsubStandin struct {
 	mu       sync.Mutex
 	refusing bool
@@ -68,7 +66,6 @@ func (a *pubsubStandin) state() (int, []map[string]string) {
 	return a.attempts, append([]map[string]string(nil), a.messages...)
 }
 
-// alertRouteTo is LEGION's alert route publishing to topic's stand-in, logging to logged.
 func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *alertline.Route {
 	t.Helper()
 	server := httptest.NewServer(topic)
@@ -81,11 +78,6 @@ func alertRouteTo(t *testing.T, logged *bytes.Buffer, topic *pubsubStandin) *ale
 	return route
 }
 
-// A controller notice of an alert kind goes to the daemon's alert route: published once to the
-// deployment's alert topic as the alert sink's program notification, keyed by its outbox row, and
-// never to the controller. A topic that refuses the publish leaves the row to its retry, so the
-// alert is not lost while the deployment's grant or topic is wrong; once the topic takes it, the
-// row finishes. The control is the first run, whose refused publish finishes no row.
 func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *testing.T) {
 	t.Parallel()
 	clock := time.Date(2026, 11, 30, 4, 0, 0, 0, time.UTC)
@@ -140,9 +132,6 @@ func TestAnAlertIsPublishedToTheAlertTopicAndRetriedUntilTheTopicTakesIt(t *test
 	}
 }
 
-// The daemon's alert route takes its topic from LEGION_ALERT_TOPIC: unset is a route with no topic,
-// a topic's full name is the route's topic, and any other value stops the boot naming the variable,
-// so a wrong value loses no alert to a publish that cannot succeed.
 func TestTheAlertRouteTakesItsTopicFromTheEnvironment(t *testing.T) {
 	// Not parallel: it sets an environment variable of the whole process.
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))

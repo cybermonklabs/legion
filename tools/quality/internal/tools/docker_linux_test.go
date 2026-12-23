@@ -6,36 +6,18 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"os"
 	"strings"
 	"testing"
 	"time"
 )
 
-// This case is deliberately independent of QUALITY_REQUIRE_TOOLS. A test leg of ci.yaml runs it
-// on GitHub Actions as //tools/quality/internal/tools:tools_test, which needs
-// no-sandbox/requires-network.
-// Real Docker proof runs only there, not in local pods or external compilation Jobs.
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
-		t.Skip("real Docker cancellation proof runs only on GitHub Actions")
-	}
-	if !onPath("docker") {
-		t.Fatal("GitHub Actions must provide Docker for the owned-container cancellation proof")
-	}
+	image := dockerTestImage(t)
 	root := t.TempDir()
 	ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer stop()
-	info, err := command(ctx, root, nil, "docker", "info", "--format", "{{.ServerVersion}}")
-	if err != nil || info.Exit != 0 || strings.TrimSpace(string(info.Stdout)) == "" {
-		t.Fatalf("Docker daemon is unavailable on the required CI surface: %+v, %v", info, err)
-	}
-	pull, err := command(ctx, root, nil, "docker", "pull", ShellCheckImage)
-	if err != nil || pull.Exit != 0 {
-		t.Fatalf("pull the pinned cancellation fixture image: %+v, %v", pull, err)
-	}
-	target := startDockerContainer(t, ctx, root)
-	sibling := startDockerContainer(t, ctx, root)
+	target := startDockerContainer(t, ctx, root, image)
+	sibling := startDockerContainer(t, ctx, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -66,14 +48,13 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent context.Context, root string) *dockerContainer {
+func startDockerContainer(t *testing.T, parent context.Context, root, image string) *dockerContainer {
 	t.Helper()
 	ctx, cancel := context.WithCancel(parent)
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()
 		c.wait(t)
-		// Exact owned name only, including a failure before readiness could record its ID.
 		cleanup, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		out, err := command(cleanup, root, nil, "docker", "rm", "-f", "-v", c.name)
@@ -82,7 +63,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--pull=never", "--network=none", "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", image,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
@@ -127,10 +108,6 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
-// requireDockerContainerRemoved waits for Docker to report the container absent. A cancellation's
-// `docker rm -f` can outlast the cleanup's allowance (dockerCleanupWait) on a loaded machine, and
-// the daemon finishes the removal it began after the client gave up, so a single read right after
-// the run returns finds a container that is on its way out.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
@@ -144,8 +121,6 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		if dockerInspectReportsContainerAbsent(out, err, id) {
 			return
 		}
-		// An inspect the bound cut off says nothing of the container, so the failure below names
-		// the last one that finished.
 		if ctx.Err() == nil {
 			last, lastErr = out, err
 		}
@@ -159,9 +134,6 @@ func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, i
 		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
 
-// dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found
-// diagnostic for exactly id on a line of its own: plain, after "Error: ", or after
-// "Error response from daemon: ", in any letter case.
 func dockerInspectReportsContainerAbsent(out output, err error, id string) bool {
 	if err != nil || out.Exit == 0 {
 		return false

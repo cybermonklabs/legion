@@ -1,0 +1,5 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+ackprogress_test.go 1 pending
+cutcontext_test.go 1 pending
+durable_names_reader_close_test.go 1 convertible INFRA-7828: the held create passing SettleAge: The names' clock is the Spec's Now (consumernames.Config.Now), so give the rig a clock the test moves past the 2 s SettleAge while the create is held, instead of sleeping 2.5 s of wall clock before the first reader's info.
+kept_hold_delivery_test.go 1 pending

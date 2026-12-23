@@ -154,6 +154,7 @@ type recorder struct {
 	// names a session (which is text the caller wrote), so the line still says whose credential
 	// acted. Empty when the caller is that credential itself, a person, or the shared token.
 	credential            string
+	logID                 string
 	messageID             string
 	envoyEnvelopeID       string
 	envoyStoredAt         time.Time
@@ -235,9 +236,10 @@ func (rec *recorder) log() *slog.Logger {
 // adds nothing to the line. That work is the listener fetch behind roster_wait_ms and its write of
 // the stored copy (api's readRouteRoster), the work a request hands to the background, which is a
 // broadcast's delivery, a question's answering run and the store of display trees (api's
-// detachedFrom, each on a context that masks the request's line), and a websocket's heartbeat
-// checks of its caller (api's whileCallerResolves). Each add is atomic: statements a request runs
-// side by side each add their own time, so db_ms can pass elapsed_ms.
+// detachedFrom, each on a context that masks the request's line), and a websocket's credential
+// checks of its caller, once a second (api's whileCallerResolves, api.Deps.CredentialCheck). Each
+// add is atomic: statements a request runs side by side each add their own time, so db_ms can
+// pass elapsed_ms.
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
@@ -654,6 +656,21 @@ func RouteOf(ctx context.Context) string {
 	return rec.route
 }
 
+// LogID names the request on internal diagnostic lines. It is assigned only when the
+// request needs it, and is shared by its concurrent reads.
+func LogID(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.logID == "" {
+		rec.logID = uuid.NewString()
+	}
+	return rec.logID
+}
+
 // MarkedClosedByClient reports whether ctx's request was marked closed by its client
 // (MarkClosedByClient, which ClosedByClient calls), so its line names StatusClientClosed. A
 // search's record reads it, so the record of a search and the line of its request name one
@@ -665,10 +682,10 @@ func MarkedClosedByClient(ctx context.Context) bool {
 }
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
-// one on the line. A connection that resolves its caller again on every heartbeat
-// (api.whileCallerResolves: the document socket and the live socket) does so on it: the line
-// names the caller the request was admitted as, and a heartbeat that resolves only the bearer's
-// credential would otherwise replace the session the request named.
+// one on the line. A connection that resolves its caller again on its credential check
+// (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
+// does so on it: the line names the caller the request was admitted as, and a check that resolves
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
@@ -1294,6 +1311,7 @@ const (
 func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
+	logID := rec.logID
 	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
@@ -1378,6 +1396,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if rec.browserTimingID != "" && kind == KindUser && !aborted && !rec.closedByClient && rec.request.Err() == nil {
 		attrs = append(attrs, fieldRequestID, rec.browserTimingID)
+	}
+	if logID != "" {
+		attrs = append(attrs, "log_id", logID)
 	}
 	if kind == KindUser && status == http.StatusCreated && !aborted {
 		if uploadArtifactID != "" {

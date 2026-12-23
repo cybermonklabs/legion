@@ -30,9 +30,6 @@ const (
 	delegationResolve         delegationWrite = "resolve"
 )
 
-// A route file's declaration grants its operation to its successor too. A row grants a computation
-// read to each version that mounts it, unless a route file answers for the row: that file's
-// declaration grants the read then, so both versions of one operation admit alike.
 func applyDelegationPolicy(table []apiRoute, declared []routeDecl) []string {
 	position := make(map[string]int, len(table))
 	answered := map[string]bool{}
@@ -174,22 +171,12 @@ func delegationMembers(operation delegationWrite) []string {
 	return nil
 }
 
-// A comment's handler delivers to each session or role its body names outside code
-// (validateCommentMentions). A delegated write sends to no agent, so its body may name none.
 func bodyNamesDeliveredParty(body []text.Located) bool {
 	var parties commentParties
 	_, unroutable := readBodyParties(&parties, map[string]struct{}{}, body)
 	return unroutable || len(parties.targets) > 0
 }
 
-// delegatedWriteRefusal is the delegation's check of a delegated token's write to route's text
-// answer operation at path, whose JSON body is data, for a token naming the one project covers and
-// proving the session subject, read on q, in the order of the write's layer (gateDelegatedWrite),
-// which calls it as judgeStep does: the body's members and state (delegationBodyRefusal), the
-// decoder's read of the body (decodeV2Body), whose refusal it answers as decodeErr, then what the
-// body names (delegatedTargetRefusal), whose refusal it answers as refusal. It answers the body
-// as the decoder read it, and, for a conversation reply whose delivery names another session, that
-// delivery, which only the Envoy listener decides (delegatedReplierRefusal).
 func (s *server) delegatedWriteRefusal(ctx context.Context, q queryer, covers, subject string, route *apiRoute, path pathValues, data []byte) (decoded *v2Request, delivery *delegatedDelivery, decodeErr, refusal error) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(data, &members) == nil {
@@ -204,8 +191,6 @@ func (s *server) delegatedWriteRefusal(ctx context.Context, q queryer, covers, s
 	return decoded, delivery, nil, refusal
 }
 
-// Presence, not the last decoded value, decides whether a request attempts another operation.
-// In particular, a duplicate suggestion followed by null is not silently discarded.
 func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, data []byte) error {
 	allowed := delegationMembers(route.Delegation)
 	for name := range members {
@@ -219,8 +204,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	if route.DelegationState == "" {
 		return nil
 	}
-	// A map loses identically spelled duplicate states. Read only this discriminator's
-	// occurrences so an earlier forbidden state cannot disappear before the policy sees it.
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return delegationRefusal("a thread resolution requires the resolved state")
@@ -249,14 +232,6 @@ func delegationBodyRefusal(route apiRoute, members map[string]json.RawMessage, d
 	return nil
 }
 
-// gateDelegatedWrite holds a delegated token's write of route's text answer operation to the
-// delegation: on /api/v2 the body as the decoder reads it (v2Decoder.readJSONBytes) and the
-// delegation's check of it (delegatedWriteRefusal), which carries the decoded body on for the
-// layers behind; on /api/v1 the body it reads itself (readDelegatedV1Body) and its targets
-// (delegatedTargetRefusal); then the Envoy listener's word on a conversation reply whose delivery
-// names another session (listenedReplierRefusal).
-// The run-header layer can look up a key without entering keyedWrites, so this gate must
-// precede it too. V2's later body layer reuses this decoded request rather than reading twice.
 func (s *server) gateDelegatedWrite(route apiRoute, decoder *v2Decoder, next http.HandlerFunc) http.HandlerFunc {
 	if route.Delegation == "" {
 		return next

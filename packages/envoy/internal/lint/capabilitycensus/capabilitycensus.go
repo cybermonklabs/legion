@@ -1,6 +1,6 @@
 // Package capabilitycensus holds the capability route (POST /api/v2/me/capability-checks) to every
 // rule a write it answers for runs. It covers each route a step can be planned for: each binding of
-// the going catalogue's goingToolRoutesV2, and each mounted /api/v2 route other than a GET with a
+// the going catalogue's goingtools.WritesV2, and each mounted /api/v2 route other than a GET with a
 // CLI binding (a GET binding plans a NO_DECLARATION gap). For each, every rule the walk reaches
 // from the route's handler (inventory says what a rule and the walk are) must be reached from the
 // judge declareCapabilityJudge names for that route, and every rule it reaches from routeLayers
@@ -72,7 +72,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
@@ -532,9 +531,8 @@ type judge struct {
 	at   token.Pos
 }
 
-// rows is the table's row of each route the census covers: each /api/v2 binding of
-// goingToolRoutesV2, and each mounted non-GET /api/v2 route with a CLI binding; with the faults of
-// a binding or a declaration the census cannot read.
+// rows is the table's row of each route the census covers: each going binding, and each mounted
+// non-GET /api/v2 route with a CLI binding; with the faults of an unread declaration or binding.
 func (c *checker) rows() ([]row, []finding) {
 	var findings []finding
 	for unread := range c.read.Table.Unread(routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldVersions, routes.FieldTestHook, routes.FieldOfINFRA979) {
@@ -546,12 +544,12 @@ func (c *checker) rows() ([]row, []finding) {
 		findings = append(findings, finding{at: unread.Pos(), check: checkRoute, subject: unreadRoutes,
 			message: "the route reader cannot read the " + unread.Field + " of a route of package api (" + unread.Why + "), so the census cannot tell whether a step can be planned for the route or what serves it"})
 	}
-	covered := map[string]token.Pos{}
+	covered := map[string]routes.Binding{}
 	bindings, faults := c.bindings()
 	findings = append(findings, faults...)
 	for _, each := range bindings {
 		if _, held := covered[each.Route]; !held {
-			covered[each.Route] = each.At
+			covered[each.Route] = each
 		}
 	}
 	commands := map[*routes.Declaration]bool{}
@@ -582,7 +580,7 @@ func (c *checker) rows() ([]row, []finding) {
 		name := route.Name()
 		if route.Method != "GET" && strings.HasPrefix(route.Pattern, "/api/v2/") && commands[route.Declaration] {
 			if _, held := covered[name]; !held {
-				covered[name] = calls[route.Declaration]
+				covered[name] = routes.Binding{Route: name, At: calls[route.Declaration]}
 			}
 		}
 	}
@@ -600,30 +598,26 @@ func (c *checker) rows() ([]row, []finding) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(covered)) {
 		if !read[name] {
-			findings = append(findings, finding{at: covered[name], check: checkRoute, subject: name, message: "the census reads no row off the route table for it, which a step can be planned for"})
+			binding := covered[name]
+			findings = append(findings, finding{at: binding.At, site: binding.Site, check: checkRoute, subject: name, message: "the census reads no row off the route table for it, which a step can be planned for"})
 		}
 	}
 	return rows, findings
 }
 
-// bindings reads goingToolRoutesV2, the going catalogue's /api/v2 rows (routes.ReadBindings), and
-// the faults of a row the census cannot read.
+// bindings reads the catalogue fact produced from the declarations WritesV2 returns.
 func (c *checker) bindings() ([]routes.Binding, []finding) {
-	value := astread.Value(c.files, "goingToolRoutesV2")
-	if value == nil {
-		return nil, []finding{{check: checkInput, subject: goingRoutesName, message: "the census finds no goingToolRoutesV2, the going catalogue's /api/v2 rows: point it at the table a step is planned from"}}
+	table := c.read.Table.Bindings
+	if table == nil {
+		return nil, []finding{{check: checkInput, subject: goingRoutesName,
+			message: "the census finds no goingtools.WritesV2 mappings, so it cannot tell the routes a step can be planned for"}}
 	}
-	literal, ok := ast.Unparen(value).(*ast.CompositeLit)
-	if !ok {
-		return nil, []finding{{at: value.Pos(), check: checkInput, subject: goingRoutesName, message: "goingToolRoutesV2 is no composite literal, so the census cannot read the routes a step can be planned for"}}
+	faults := make([]finding, 0, len(table.Faults))
+	for _, each := range table.Faults {
+		faults = append(faults, finding{at: each.At, site: each.Site, check: checkInput, subject: goingRoutesName,
+			message: "the census cannot read " + each.What + ", so it cannot tell the routes a step can be planned for"})
 	}
-	bindings, unread := routes.ReadBindings(c.pass, literal)
-	faults := make([]finding, 0, len(unread))
-	for _, each := range unread {
-		faults = append(faults, finding{at: each.At, check: checkInput, subject: goingRoutesName,
-			message: "the census cannot read " + each.What + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
-	}
-	return bindings, faults
+	return table.Rows, faults
 }
 
 // judges is the judge of each route a declareCapabilityJudge call of package api's non-test files

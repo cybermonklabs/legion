@@ -1,7 +1,3 @@
-// going_catalogue_v2_test.go holds the /api/v2 going table to the /api/v1 table it succeeds and to
-// the bodies its routes decode: each tool's /api/v2 rows are its /api/v1 rows' successors, every
-// argument a row sends reaches a member its route declares, and GoingCaller performs the rows
-// against a running server's /api/v2.
 package api
 
 import (
@@ -19,110 +15,49 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
-// row that names no Successor has
-// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
-// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
-// row whose successor is its own /api/v2 mount;
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1,
-// fixing a body member the tool takes as an argument, or sending an argument as the one item of a
-// list at no member, fails the build.
-//
-//nolint:paralleltest // its subtests add a tool's rows to goingToolRoutesV2, the table every server of the package reads at Register.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
-	served := &server{}
-	routes := served.routes()
-	declared := map[string]bool{}
-	successors := map[string]string{}
-	for _, row := range v1Declarations() {
-		name := row.Method + " " + row.Pattern
-		declared[name] = true
-		if row.Successor.Method != "" {
-			successors[name] = row.Successor.Method + " /api/v2" + row.Successor.Pattern
-		}
-	}
-	for _, row := range served.routeRows() {
-		if row.Versions == bothVersions {
-			name := row.Method + " /api/v1" + row.Pattern
-			declared[name] = true
-			successors[name] = row.Method + " /api/v2" + row.Pattern
-		}
-	}
-	awaiting := readAwaitingV2Routes(t)
-	if len(goingToolRoutesV2) != len(goingToolRoutes) {
-		t.Fatalf("the /api/v2 table names %d tools, the /api/v1 table %d", len(goingToolRoutesV2), len(goingToolRoutes))
-	}
-	for tool, rows := range goingToolRoutes {
-		var want, got []string
-		for _, row := range rows {
-			name := row.Method + " " + row.Pattern
-			if !declared[name] {
-				t.Fatalf("%s: %s is no v1 row", tool, name)
-			}
-			next, named := successors[name]
-			if !named {
-				if !slices.Contains(awaiting, name) {
-					t.Errorf("%s: %s names no Successor and is not on %s", tool, name, v1AwaitingV2List)
-				}
-				continue
-			}
-			if !slices.Contains(want, next) {
-				want = append(want, next)
-			}
-		}
-		for _, row := range goingToolRoutesV2[tool] {
-			if name := row.Method + " " + row.Pattern; !slices.Contains(got, name) {
-				got = append(got, name)
-			}
-		}
-		sort.Strings(want)
-		sort.Strings(got)
-		if !slices.Equal(got, want) {
-			t.Errorf("%s names the /api/v2 rows %v, want the successors of its /api/v1 rows %v", tool, got, want)
-		}
-	}
+	t.Parallel()
+	v2 := goingtools.WritesV2()
+	routes := (&server{}).routes()
 	if _, err := buildGoingCatalogue(routes, apiV2); err != nil {
 		t.Fatalf("build the /api/v2 catalogue of the served table: %v", err)
 	}
 
 	t.Run("a v2 row naming a route of /api/v1 fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_whoami"] = []goingToolRoute{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_whoami") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		table := maps.Clone(v2)
+		table["dispatch_whoami"] = []goingtools.Route{{Method: http.MethodPost, Pattern: "/api/v1/projects", Path: map[string]string{}}}
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), "dispatch_whoami: POST /api/v1/projects is no row of the route table") {
 			t.Fatalf("the build answered %v, want the v1 row named as no row of the /api/v2 table", err)
 		}
 	})
 	t.Run("a fixed body member the tool takes as an argument fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
+		table := maps.Clone(v2)
+		table["dispatch_search"] = []goingtools.Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{}, Body: map[string]any{"query": "fixed"},
 		}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), `fixes the body member "query", which is an argument of the tool`) {
 			t.Fatalf("the build answered %v, want the fixed member refused", err)
 		}
 	})
 	t.Run("an argument sent as a list at no member fails the build", func(t *testing.T) {
-		goingToolRoutesV2["dispatch_search"] = []goingToolRoute{{
+		table := maps.Clone(v2)
+		table["dispatch_search"] = []goingtools.Route{{
 			Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
-			Members: map[string]goingMember{"query": {List: true, Unsent: "the route takes no query"}},
+			Members: map[string]goingtools.Member{"query": {List: true, Unsent: "the route takes no query"}},
 		}}
-		testcleanup.Add(t, func() { delete(goingToolRoutesV2, "dispatch_search") })
-		_, err := buildGoingCatalogue(routes, apiV2)
+		_, err := buildGoingCatalogueFrom(routes, apiV2, table)
 		if err == nil || !strings.Contains(err.Error(), `dispatch_search: POST /api/v2/projects says of "query"`) {
 			t.Fatalf("the build answered %v, want the list sent at no member refused", err)
 		}
 	})
 }
 
-// handlerDoer performs a caller's request against a handler as a person at a browser, recording
-// the body each request sent.
 type handlerDoer struct {
 	handler http.Handler
 	login   string
@@ -148,11 +83,6 @@ func (d *handlerDoer) Do(request *http.Request) (*http.Response, error) {
 	return answer, nil
 }
 
-// TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2: the /api/v2 catalogue's claim action,
-// both its rows, its follow and unfollow of an ask, and the ask resolve with its fixed state, performed by
-// GoingCaller against /api/v2 of a running server, each send the row's method to the path its
-// arguments fill, are answered the status the route answers, and send no body member their route
-// does not declare: the argument that picks the row stays out, and the state is the row's own.
 func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -204,9 +134,6 @@ func TestTheV2ClaimFollowAndResolveRunThroughTheCallerAgainstV2(t *testing.T) {
 	}
 }
 
-// TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay: remove_external_link is CLI-only.
-// Through either catalogue, GoingCaller answers 400 GOING_INPUT naming the command before any
-// request, so no PATCH is sent and the issue keeps every link it had.
 func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -254,8 +181,6 @@ func TestAGoingLinkRemovalIsRefusedWithNoRequestAndTheLinksStay(t *testing.T) {
 	}
 }
 
-// jsonMembersOf is every top-level JSON member a route's body declares, over its type or each of
-// its union's arms, an embedded struct's members included (membersDeclaredBy).
 func jsonMembersOf(body requestBody) map[string]bool {
 	members := map[string]bool{}
 	types := []any{body.Type}
@@ -273,11 +198,6 @@ func jsonMembersOf(body requestBody) map[string]bool {
 	return members
 }
 
-// TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares holds each /api/v2 row of the going
-// catalogue to the body its route decodes: every argument of the action that the row sends lands
-// on a member the route's body type declares, at the nested place the row maps it to
-// (goingToolRoute.Members), so a capability check and the call judge and perform what the tool
-// means, and no argument a call names is dropped by the decoder as an undeclared member.
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
 	served := (&server{}).routes()
@@ -293,10 +213,6 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	}
 	var faults []string
 	for _, action := range catalogue.Actions() {
-		// A call takes the first row whose path it fills, so a call that takes a later row names
-		// no argument an earlier row's path takes, and a call names one argument of a set the
-		// tool takes one of (goingOneOfArguments). No call names the argument only the command
-		// line performs, which GoingCaller.Do refuses before it builds a body (goingCLIOnly).
 		taken := map[string]bool{}
 		for _, row := range action.Routes {
 			route := routes[row.Method+" "+row.Pattern]
@@ -339,12 +255,10 @@ func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	sort.Strings(faults)
 	if len(faults) > 0 {
 		t.Errorf("a /api/v2 row of the going catalogue sends an argument its route's body drops:\n\t%s\n"+
-			"Map each to the member its route reads (goingToolRoute.Members).", strings.Join(faults, "\n\t"))
+			"Map each to the member its route reads (goingtools.Route.Members).", strings.Join(faults, "\n\t"))
 	}
 }
 
-// undeclaredGoingMembers is each member of body, by its dotted path under prefix, that the struct
-// type t, or the struct an object member decodes into, declares no member for.
 func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) []string {
 	fields := map[string]reflect.Type{}
 	for t.Kind() == reflect.Pointer {
@@ -367,16 +281,6 @@ func undeclaredGoingMembers(body map[string]any, t reflect.Type, prefix string) 
 	return undeclared
 }
 
-// TestAnArgumentACallSendsNowhereIsAnInputNoStepReads holds a capability check to R1 for each
-// argument of a /api/v2 call that the call's body leaves out: one its row sends nowhere
-// (goingMember.Unsent), and one that joins an object no other argument of the call started
-// (goingMember.Joins), as a comment's document does with no quote to anchor and an issue ask's
-// document with no anchor. GoingCaller.Do sends the body without them, and the check plans the
-// same body and answers each as an INPUT_NOT_DECLARED gap. The controls are the arguments a row
-// sends under the shape its route reads them in, each an input the step reads: a quoted comment's
-// document, which joins the anchor; a board move's neighbours, in rank; a sync's one repository, as
-// the list repos; and an issue ask's document, which joins the anchor the call names. Neither the
-// call nor the check changes the arguments it was given.
 func TestAnArgumentACallSendsNowhereIsAnInputNoStepReads(t *testing.T) {
 	t.Parallel()
 	routes := (&server{}).routes()

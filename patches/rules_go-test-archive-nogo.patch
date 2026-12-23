@@ -1,0 +1,57 @@
+Reuse the Go test rule's archive and external-import handling for compile-only vet inputs.
+
+diff --git a/go/def.bzl b/go/def.bzl
+--- a/go/def.bzl
++++ b/go/def.bzl
+@@ -69,6 +69,7 @@
+ load(
+     "//go/private/rules:test.bzl",
+     _go_test = "go_test",
++    _go_test_nogo_rule = "go_test_nogo_rule",
+ )
+ load(
+     "//go/private/rules:transition.bzl",
+@@ -183,6 +184,7 @@
+ go_binary = _go_binary_macro
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+ go_test = _go_test
++go_test_nogo_rule = _go_test_nogo_rule
+ 
+ # See docs/go/core/rules.md#go_test for full documentation.
+diff --git a/go/private/rules/test.bzl b/go/private/rules/test.bzl
+--- a/go/private/rules/test.bzl
++++ b/go/private/rules/test.bzl
+@@ -107,6 +107,9 @@
+         validation_outputs.append(external_archive.data._validation_output)
+     if external_archive.data._nogo_diagnostics:
+         nogo_diagnosticss.append(external_archive.data._nogo_diagnostics)
++
++    if getattr(ctx.attr, "_nogo_only", False):
++        return [OutputGroupInfo(nogo_fix = nogo_diagnosticss)]
+ 
+     # now generate the main function
+     repo_relative_rundir = ctx.attr.rundir or ctx.label.package or "."
+@@ -543,3 +546,22 @@
+ go_test = go_rule(**_go_test_kwargs)
+ 
++def go_test_nogo_rule():
++    """Declares a rule that emits nogo findings for test archives without linking a test."""
++    runtime_attrs = [
++        "env",
++        "env_inherit",
++        "gc_linkopts",
++        "rundir",
++        "_collect_cc_coverage",
++        "_lcov_merger",
++        "_testmain_additional_deps",
++    ]
++    attrs = {k: v for k, v in _go_test_kwargs["attrs"].items() if k not in runtime_attrs}
++    attrs["_nogo_only"] = attr.bool(default = True)
++    return go_rule(
++        implementation = _go_test_impl,
++        attrs = attrs,
++        cfg = go_transition,
++    )
++
+ def _recompile_external_deps(go, external_go_info, internal_archive, library_labels):

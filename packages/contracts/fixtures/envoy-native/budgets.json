@@ -31,6 +31,13 @@
   "republish_header_growth_bytes": 4206,
   "session_service_frame_header_base_bytes": 6742,
   "role_service_frame_header_max_bytes": 10526,
+  "role_service_frame_max_bytes": 101821,
+  "role_service_frame_terms": {
+    "header_block_bytes": 10526,
+    "body_bytes": 87197,
+    "control_line_bytes": 4096,
+    "payload_crlf_bytes": 2
+  },
   "jetstream_header_max_bytes": 65535,
   "stored_read_page_metadata_max_bytes": 224,
   "header_blocks": [

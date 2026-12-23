@@ -233,7 +233,7 @@ func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
 		reported(file, 329, checkRule, "api.server.answerHeldKey", early),
 		reported(file, 359, checkRule, "api.server.editAskV2", operand+"!isServiceAccount(r), skips the check where it is false"),
 		reported(file, 4, checkInput, "access.CredentialCovers", ""),
-		reported(file, 4, checkInput, "api.goingToolRoutesV2", ""),
+		reported(file, 4, checkInput, "goingtools.WritesV2", ""),
 		reported(file, 4, checkInput, "api.handlerErrorWriters", ""),
 		reported(file, 4, checkInput, "api.refuseMissingScope", ""),
 		reported(file, 4, checkInput, "api.server.judgeStep", ""),

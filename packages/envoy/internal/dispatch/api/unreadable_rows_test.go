@@ -310,12 +310,6 @@ func TestAWriteToARowOfAProjectItsCallerMayNotReadAnswersAsAnIDNoRowHolds(t *tes
 			sender.pair(t, fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.refusedBody, rows[index].private)
 		})
 	}
-	// A short id names, among the rows of its kind, only those the caller's read admits
-	// (resolveIDPrefixes, refs.Viewer.Conversations on a route that sets routeRow.HidesRow). The
-	// eight-character one that both rows carry names the readable row alone, so it answers as that
-	// row's whole id does, and never with the hidden row's id; one that only the hidden row carries
-	// answers as a short id of the same length that no row carries, the same but for the short id:
-	// the route's version's not-found.
 	const absentPrefix = "0bad1d00"
 	for _, each := range shortWrites {
 		write, rows := each.write, each.rows

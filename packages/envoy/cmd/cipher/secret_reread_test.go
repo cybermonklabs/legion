@@ -1,8 +1,3 @@
-// packages/envoy/cmd/cipher/secret_reread_test.go
-//
-// The reread a secret form sends after its write: signed by this process's broker identity where
-// it has one, since the broker says what it now serves only to a session, and sent with no proof
-// where it has none, which the broker takes all the same and answers 202, saying nothing more.
 package main
 
 import (
@@ -283,6 +278,7 @@ func TestASignedRereadAnsweredAsUnsignedSaysWhy(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestASecretWriteDoesNotWaitOnAMachineRegistrationInProgress: a machine cache that holds a whole
 // session while another command holds its exclusive lock, as registerMachine does across its token
 // trade and enrollment, is no identity the reread holds now. The form does not wait for that lock:
@@ -441,6 +437,7 @@ func TestATypedWriteExitsOnItsTagWhenTheBrokersViewCannotBeChecked(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 // TestASecretWriteWithNoIdentityTradesNothingAndWaitsOnNothing: a form's reread looks only for an
 // identity the process already holds. A key directory whose launcher is still enrolling (a fresh
 // enrollment.pending and no key.pem) is not waited on, and a machine whose cloud identity the

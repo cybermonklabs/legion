@@ -107,16 +107,9 @@ func ReportUnread(pass *analysis.Pass, table *routes.Table, cannot string, field
 
 // Result is what the summary gives the rules of one pass.
 type Result struct {
-	// Root is IsRoot of the pass.
-	Root bool
-	// Summary is the pass's package and every package of the module its closure holds: the
-	// fact the pass exports, or, for a pass that holds no non-test file of the module (an
-	// external test package), the packages its imports carry. It is empty for a package of
-	// another module.
+	Root    bool
 	Summary *Summary
-	// Routes is the route table of package api the pass sees (routes.Result.Table); nil where
-	// the pass's closure holds no api.
-	Routes *routes.Table
+	Routes  *routes.Table
 
 	once    sync.Once
 	program *Program
@@ -134,7 +127,6 @@ func (r *Result) Program() *Program {
 // same bytes on every run, which the vet driver's cached fact files and the analysis checker's
 // check of a fact's encoding both need.
 type Summary struct {
-	// Packages is each package, sorted by path.
 	Packages []*Package
 }
 
@@ -149,54 +141,21 @@ func (s *Summary) String() string {
 
 // Package is the summary of one package of the module, read from its non-test files.
 type Package struct {
-	// Path and Name are the package's import path and its name.
-	Path string
-	Name string
-	// Files are the paths, relative to the module directory, of the files a Pos names.
-	Files []string
-	// Refs are the functions of other packages, and the functions of this one the summary does
-	// not keep, that a Value names.
-	Refs []Ref
-	// Strings are the keys of the variables and fields a call or a store names, what each census
-	// site names, and the signatures of the methods of Types and Interfaces, each once.
-	Strings []string
-	// Imports is each import of a package of the module by the package's non-test files, in the
-	// order of its files.
-	Imports []Import
-	// Declared is the number of function bodies the package's non-test files declare: its
-	// functions and methods with a body, and every function literal.
-	Declared int
-	// Clause is the package clause of the package's first non-test file by name, where a rule
-	// reports something the package lacks whose own declaration is gone too.
-	Clause Pos
-	// CopyLock is the statement the copy lock is taken with, the value of docs'
-	// projectCopiesLock, lower-cased with its whitespace collapsed, in the summary of package
-	// docs; empty in every other. CopyLockAt is that constant's declaration.
+	Path       string
+	Name       string
+	Files      []string
+	Refs       []Ref
+	Strings    []string
+	Imports    []Import
+	Declared   int
+	Clause     Pos
 	CopyLock   string
 	CopyLockAt Pos
-	// Bodies are, in the summary of package api, the request types and union arms of its route
-	// table that carry a JSON member body of type string or *string, each as types.TypeString
-	// writes it, sorted: what the decision-block rule reads a route's body off, since the table
-	// names each type alone. Empty in every other summary.
-	Bodies []string
-	// Codes are, in the summary of CodePackage, the package-level variables its non-test files
-	// declare with a call of a function of the package, in the order of the files and of each
-	// file's source: what the capability census reads each API code's names and status off.
-	// Empty in every other summary.
-	Codes []Code
-	// Functions is each function the summary keeps, in the order of the files and of each
-	// file's source, a function literal after the function whose body holds it.
-	Functions []Function
-	// Types is the method set of each package-level named type that is no interface and has no
-	// type parameter, and whose method set holds a function the summaries keep: the candidates
-	// an interface method call is resolved to.
-	Types []Type
-	// Generics is the same for each such type with type parameters, by its origin, where a method
-	// whose signature names a type parameter has an empty signature, which matches any: a call of
-	// an interface method is resolved to such a type's method too where an instantiation can match
-	// the interface's method set.
-	Generics []Type
-	// Interfaces are the interfaces whose methods a Value names.
+	Bodies     []string
+	Codes      []Code
+	Functions  []Function
+	Types      []Type
+	Generics   []Type
 	Interfaces []Interface
 	// Conversions is each conversion the package's non-test files make to a named interface of the
 	// module (refactor/satisfy's constraints, and each type assertion and type switch case to one):
@@ -307,85 +266,26 @@ type Import struct {
 // Function is one function the summary keeps: a function or method with a body, or a function
 // literal.
 type Function struct {
-	// Name is a declared function's name in its package, "F" or "Recv.M" (astread.FuncName);
-	// empty for a literal.
-	Name string
-	// Receiver is a method's receiver: its base type's name (astread.Receiver), with a '*' before
-	// it for a pointer receiver, "*server" or "Service"; empty for a function and a literal.
-	Receiver string
-	// Declaring is, for a literal, the index + 1 in Functions of the declared function whose body
-	// holds it, which the summary keeps with it; 0 for a literal of a package-level declaration
-	// and for a declared function.
-	Declaring int
-	// Ordinal is, for a literal, its place among every function literal of its declaring
-	// function, at any depth and in source order, counted from 1; for a literal of a
-	// package-level declaration, its place among the package-level literals of its file. The
-	// summary keeps only some literals, so the capability census names a literal by this place
-	// ("the function literal #2 in docs.Service.Join"), which no edit above the literal moves. 0
-	// for a declared function.
-	Ordinal int
-	// Code is, for a literal, the hash of its code (LiteralCode), which an entry of the capability
-	// census that names the literal by its place pins, so another literal an edit moves to that
-	// place fails the entry; empty for a declared function.
-	Code string
-	// At is the declaration's func keyword, or the literal's.
-	At Pos
-	// Calls is each call of the function's own body (not of a literal inside it, a function of
-	// its own) that can run a function the summaries keep: first the calls the path walk reads,
-	// in the order it first reads them, then the calls of go and defer statements and any other
-	// it does not read, in source order.
-	Calls []Call
-	// Statements is each statement of the body whose text an effect is read from.
-	Statements []Statement
-	// Pools is each call of a statement method on a pool or a connection: a method Exec, Query,
-	// QueryRow, SendBatch, CopyFrom, Begin, BeginTx or BeginFunc of a named type that is no
-	// interface, whose first parameter is a context.Context.
-	Pools []Pool
-	// Interfaces is each statement sent through an interface that may hold a bare pool
-	// (mayHoldPool): a call of a method Exec, Query or QueryRow of such an interface whose second
-	// parameter is a string, a pool's own statement methods being Pools'.
-	Interfaces []InterfaceStatement
-	// Assigned is each parameter, by its index, a declared function's body assigns or takes the
-	// address of anywhere, its function literals' bodies included: a statement sent on it, or SQL
-	// read from it, there may not be what the caller passed.
-	Assigned []int
-	// Uses is how a declared function's body uses each of its parameters of a function type, but
-	// a variadic one: the parameter by its index, the calls of it and the calls it is handed on
-	// to, and whether those are its every use.
-	Uses []ParameterUse
-	// Value is, for a literal, how the function whose own body holds it (Within) uses it as a value
-	// (ValueUse); a literal of a package-level declaration follows none. Results is how the body
-	// uses each func result of its calls of a function or an interface method of the module
-	// (ResultUse). The capability census reads a literal's parameter at each call of it that these
-	// lead to, through each function it is returned from and handed to (ParameterUse).
-	Value   ValueUse
-	Results []ResultUse
-	// Carries is each parameter, by its index, whose value may be the SQL of a statement the
-	// function sends: a pool's or an interface's statement whose SQL is the parameter, or a call
-	// that hands it on as an argument whose value its callee carries, or to an interface method of
-	// the module or a variable or field, whose callees only a root knows.
-	Carries []int
-	// RawQueries is each read of the raw query: the URL's Query method or RawQuery field, or the
-	// http.Request's FormValue, Form and ParseForm.
-	RawQueries []Selector
-	// Builds is each composite literal of a response writer of the package (a named type whose
-	// pointer has methods Header, Write and WriteHeader, net/http's ResponseWriter's), by the
-	// name its type is written with.
-	Builds []Selector
-	// Projections is each string literal that writes a projected table: an insert into, a
-	// delete from or an update of one of the tables censustest.ProjectedColumns names. A
-	// function of a package-level declaration has none, since the scan of those writes read
-	// function declarations alone.
-	Projections []Literal
-	// RuntimeWrites is each write whose table is built at run time: the part of a + chain after
-	// a literal ending at a write's head, or the argument of a fmt.Sprintf format verb at one. A
-	// function of a package-level declaration has none.
-	RuntimeWrites []RuntimeWrite
-	// StoreWrites is each call of one of graphstore's writers (graphstoretest.WriteFunctions),
-	// by the writer's name.
-	StoreWrites []Selector
-	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
-	// shared check of a body's decision block.
+	Name           string
+	Receiver       string
+	Declaring      int
+	Ordinal        int
+	Code           string
+	At             Pos
+	Calls          []Call
+	Statements     []Statement
+	Pools          []Pool
+	Interfaces     []InterfaceStatement
+	Assigned       []int
+	Uses           []ParameterUse
+	Value          ValueUse
+	Results        []ResultUse
+	Carries        []int
+	RawQueries     []Selector
+	Builds         []Selector
+	Projections    []Literal
+	RuntimeWrites  []RuntimeWrite
+	StoreWrites    []Selector
 	DecisionChecks []Pos
 	// Census is each place of the body the capability census reads a refusal, a test of one, a
 	// read of the stored rows or a status written at (CensusSite), in the order of the body's
@@ -527,10 +427,7 @@ type Code struct {
 // Value is what a call names or a value is: a function (Func), or an interface method
 // (Interface and Method).
 type Value struct {
-	// Func > 0 is Functions[Func-1] of the package; Func < 0 is Refs[-Func-1]; 0 is none.
-	Func int
-	// Interface > 0 is Interfaces[Interface-1], and Method the index of the method in its
-	// Methods.
+	Func      int
 	Interface int
 	Method    int
 }
@@ -539,47 +436,21 @@ type Value struct {
 // over among them (RangeCall): at the range keyword, with one argument, the loop body as its
 // yield, which Funcs reads as inert.
 type Call struct {
-	At Pos
-	// Names is the function or the interface method the call names, or the literal it calls in
-	// place; zero for a call through a variable or a field, a conversion, a builtin.
-	Names Value
-	// Var > 0 is the variable or field the call runs, Strings[Var-1] its key.
-	Var int
-	// Expr is the call's function as the source writes it, where Names names no function or
-	// method (a call through a variable or a field, a literal called in place).
-	Expr string
-	// Passed is each function passed as an argument, which the call may run, and PassedAt the
-	// index of the argument that passes each.
+	At       Pos
+	Names    Value
+	Var      int
+	Expr     string
 	Passed   []Value
 	PassedAt []int
-	// Handed is each variable or field of a function type passed as an argument, Strings[v-1]
-	// its key for each v, and HandedAt the index of the argument that passes each: the call is
-	// handed every function the closure stores in it.
 	Handed   []int
 	HandedAt []int
-	// Field is, for a call of a method through a struct field (s.detached.Go(…)), the field,
-	// Strings[Field-1] its key; 0 for any other call.
-	Field int
-	// Flags mark a call of a go or a defer statement, a call the path walk does not read, and a
-	// call whose arguments Args reads.
-	Flags Flags
-	// After is each call of the function that can come before this one on some path, as the
-	// path walk reads the body: runs [After[0], After[1]), [After[2], After[3]) … of indices
-	// into the function's Calls.
-	After []int
-	// Args is each string argument whose text a statement may be read from: on a call of a
-	// function that may send a statement whose SQL is one of its parameters, or that is passed
-	// one, of a method of an interface of the module, or through a variable or field. Such a call
-	// is marked ReadArgs.
-	Args []Arg
-	// Arity is the number of arguments the call passes.
-	Arity int
-	// Inside is each argument, named by a variable or a field, of a type that runs a statement
-	// inside a transaction (runsInside); Holds each argument that is one of the calling
-	// function's own parameters, of an interface that may hold a bare pool (mayHoldPool), that
-	// the function never assigns.
-	Inside []int
-	Holds  []Held
+	Field    int
+	Flags    Flags
+	After    []int
+	Args     []Arg
+	Arity    int
+	Inside   []int
+	Holds    []Held
 	// Rows is each argument of type pgx.Row whose origin the capability census reads: Param -1 for
 	// a row a QueryRow on a DatabaseReceivers type or a pgx.BatchResults answers, -2 for such a row
 	// whose statement answers exactly one row (Sink.RowOrigin), and otherwise the calling
@@ -659,26 +530,17 @@ type RowStatement struct {
 
 // InterfaceStatement is one statement sent through an interface that may hold a bare pool.
 type InterfaceStatement struct {
-	At Pos
-	// Method is the method as the interface names it, Strings[Method]:
-	// "<interface as types.TypeString writes it>.<method>".
-	Method int
-	// Receiver is the function's own parameter the statement is sent on, one it never assigns;
-	// -1 where the statement is sent on any other value.
+	At       Pos
+	Method   int
 	Receiver int
-	// SQL is the statement's SQL, its second argument.
-	SQL SQL
+	SQL      SQL
 }
 
 // ParameterUse is how a declared function's body uses its parameter Param.
 type ParameterUse struct {
-	Param int
-	// Calls are the calls of the parameter, by their indices in the function's Calls; Hands each
-	// call that is handed the parameter as an argument.
-	Calls []int
-	Hands []Hand
-	// Followed is whether those are the parameter's every use in the body: one stored, returned,
-	// or read in a function literal is none of them.
+	Param    int
+	Calls    []int
+	Hands    []Hand
 	Followed bool
 	// Answers is whether a result of the parameter's function type can hold an error
 	// (HoldsError), so the function a caller passes there can answer a refusal.
@@ -759,22 +621,16 @@ const (
 type Statement struct {
 	At    Pos
 	Kinds StatementKind
-	// Text is the statement's text for an advisory lock, lower-cased with its whitespace
-	// collapsed; empty for any other.
-	Text string
+	Text  string
 }
 
 // Pool is one call of a statement method on a pool or a connection.
 type Pool struct {
-	At Pos
-	// Receiver is the method's receiver type, "github.com/jackc/pgx/v5/pgxpool.Pool".
+	At       Pos
 	Receiver string
 	Method   string
-	// ReadOnly marks a Begin, BeginTx or BeginFunc whose arguments name ReadOnly.
 	ReadOnly bool
-	// SQL is the statement of an Exec, a Query or a QueryRow that has one, its second argument;
-	// nil for any other call.
-	SQL *SQL
+	SQL      *SQL
 }
 
 // SQL is the statement a call runs: one of its function's parameters that the function never
@@ -835,16 +691,9 @@ type Method struct {
 
 // Interface is one interface whose methods a Value names.
 type Interface struct {
-	// Key is the interface type as types.TypeString writes it, each package by its path.
-	Key string
-	// Name is a named interface's name, "<package name>.<type name>"; empty for an interface
-	// literal.
-	Name string
-	// Within is the named interface a call's operand has where that embeds this one, as
-	// types.TypeString writes it, and empty where the operand has this one: only a type that
-	// implements Within runs the call, so a call of hash.Hash's Write reaches no other io.Writer.
-	Within string
-	// Methods is its method set, sorted by ID, or Within's where Within is set.
+	Key     string
+	Name    string
+	Within  string
 	Methods []Method
 }
 
@@ -929,7 +778,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return result, nil
 }
 
-// carried is every package the facts of the pass's imports carry, by path.
 func carried(pass *analysis.Pass) map[string]*Package {
 	closure := map[string]*Package{}
 	for _, imported := range pass.Pkg.Imports() {

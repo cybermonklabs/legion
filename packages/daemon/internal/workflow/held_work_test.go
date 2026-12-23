@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// heldWork is one issue a path that resumes work is read against: a task its owner stopped, held
-// from testing (record.HoldTaskStopped), a parent whose plan has no acceptance step, held for the
-// open issue beneath it in place of its retro (record.HoldForChildren), and the twin of each, an
-// issue on today's plan (seedAt) standing in the phase that hold is from, which each path resumes
-// as today. The twins are the control: a path that gave no issue work would pass the held ones
-// too.
 type heldWork struct {
 	name   string
 	from   phase.Phase
@@ -34,21 +28,12 @@ var heldWorks = []heldWork{
 	{name: "an issue on today's plan in retro, as today", from: phase.Retro},
 }
 
-// heldBeneath is the open issue beneath a parent held for its children: the transition writes
-// that hold only while a hold on the parent's acceptance holds it (retroHeld), here an issue
-// beneath it in the workflow, and the last one's leave starts the retro.
 const heldBeneath = "LEGION-210"
 
 func (h heldWork) held() bool { return h.reason != "" }
 
-// role is the role whose work the hold keeps from the issue, the role of its phase on today's line
-// for a twin (recordtest.LineRole).
 func (h heldWork) role() claim.Role { return recordtest.LineRole(h.from) }
 
-// stand writes issue as h stands: a twin in h.from on today's plan (seedAt); a held issue with the
-// plan `implementer tester` of task a, its task stopped at step 2 by its owner or held for its
-// children at its retro, which the hold stands in place of, with heldBeneath in implementing
-// beneath it (seedAt over that plan).
 func (h heldWork) stand(t *testing.T, pool *pgxpool.Pool, issue record.Issue) record.Issue {
 	t.Helper()
 	issue.Phase, issue.Hold = h.from, nil
@@ -179,15 +164,14 @@ func TestAStoppedTaskAndAHeldParentGetNoWork(t *testing.T) {
 	})
 }
 
-// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate,
-// both of its decisions, and the operator's restart of the role (restartPhase; `legion claims
-// retry` sends a held issue's retry as the architect's, api's retryClaim) refuse a stopped task
-// 409 TASK_STOPPED and a parent held for its children 409 HELD_FOR_CHILDREN, each naming why and
-// what starts the work again, and change nothing: the hold stays with its reason, no role starts
-// and no notice is written. An escalation is refused the same way, since it would overwrite the
-// reason. The twin of each is a hold of an issue on today's plan (seedAt), a failed claim's
-// (reason none), which each release resumes as today: the retry and the restart give back the
-// phase and start its role, and the escalation records `escalated` and tells the controller.
+// No release of a hold resumes a hold of an owner's plan: the architect's retry_or_escalate, both
+// of its decisions (and the operator's retry of a held claim, which `legion claims retry` sends as
+// the architect's, api's restartWorkedPhase), refuse a stopped task 409 TASK_STOPPED and a parent
+// held for its children 409 HELD_FOR_CHILDREN, each naming why and what starts the work again, and
+// change nothing: the hold stays with its reason, no role starts and no notice is written. An
+// escalation is refused the same way, since it would overwrite the reason. Each case has a
+// control with a stored failed-claim hold and no reason: retry restores the phase and starts
+// its role, and escalation records `escalated` and tells the controller.
 func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	t.Parallel()
 	const beneath = heldBeneath
@@ -205,7 +189,6 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 			{"escalate", func(claim.Role) intake.Fact {
 				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
 			}},
-			{"restart", func(role claim.Role) intake.Fact { return intake.RestartPhase{Issue: "LEGION-208", Role: role} }},
 		} {
 			t.Run(h.name+"/"+release.name, func(t *testing.T) {
 				pool := migratedPool(t)
@@ -257,11 +240,6 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 	}
 }
 
-// seedSilentWorker records role's claim of issue as the silence repair finds a worker it would
-// prompt (aSilentTester, for any role): the admission slot the issue's phase keeps, or its open
-// tree, the role's phase row, the run of its step naming the entry the claim was last given
-// (seedEntry), and the claim up and between turns, holding no task, its agent's last step two
-// hours before the clock.
 func seedSilentWorker(t *testing.T, pool *pgxpool.Pool, issue record.Issue, role claim.Role) {
 	t.Helper()
 	if record.KeepsSlot(issue) {

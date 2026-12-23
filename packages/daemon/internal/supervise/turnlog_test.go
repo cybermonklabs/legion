@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The two turn messages as an operator and a production check read them: whole, and not as the
@@ -189,10 +190,10 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		h.mustQuiet(StreamTurnEnd{Claim: testToken})
 
 		release()
-		if err := <-compacted; err != nil {
+		if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 			t.Fatalf("compact: %v", err)
 		}
-		h.m.Wait()
+		testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 		if starts, ends := h.records.of(startedLine), h.records.of(endedLine); len(starts) != len(ends) {
 			t.Fatalf("the turn under the compaction wrote %d start lines and %d end lines, want them paired",
 				len(starts), len(ends))
@@ -346,10 +347,10 @@ func TestASecondRunUnderACompactionClosesTheFirstInTheLog(t *testing.T) {
 	h.must(StreamTurnStart{Claim: h.token})
 	s, e := turnLines(h)
 	release()
-	if err := <-compacted; err != nil {
+	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	h.m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	if s-startsBefore != 2 || e-endsBefore != 1 {
 		t.Errorf("two runs under a compaction with no agent_end between wrote %d start lines and %d end lines, want 2 and 1", s-startsBefore, e-endsBefore)
 	}

@@ -3290,7 +3290,7 @@ func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
 		}
 		paths = append(paths, resolved)
 	}
-	if err := eachReplaced(roleCoverFor(rolesDir), func(_ roleReplacement, replaced string) error {
+	if err := eachReplaced(roleCoverFor(rolesDir, false), func(_ roleReplacement, replaced string) error {
 		for _, p := range paths {
 			if p == replaced || strings.HasPrefix(p, replaced+"/") {
 				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)

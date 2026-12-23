@@ -17,7 +17,7 @@ go_library(
 
 go_analysis_test(
     name = "routes_test",
-    srcs = ["routes_test.go"],
+    srcs = ["capability_reader_test.go"],
     data = glob(["testdata/**"]),
     deps = [
         ":routes",

@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// browserOrigin tags the updates this file applies as a browser peer's, as the room's sync applies
-// them. It must not be zero sized, since ygo compares origins by interface equality.
 type browserOrigin struct{ _ byte }
 
 // Each copy of a room replays the room's own commits to the room's markdown: the fold of its
@@ -36,8 +34,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 	seedServiceText(t, service, artifactID, "seed")
 	ctx := context.Background()
 
-	// The room's own commits, each a transaction of the room's: emphasis written, then partly
-	// overwritten and deleted, leaving markers a remote apply's cleanup removes.
 	var text *crdt.YXmlText
 	roomCommit := func(change func(*crdt.Transaction)) {
 		t.Helper()
@@ -60,8 +56,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 		roomCommit(func(txn *crdt.Transaction) { change(text, txn) })
 	})
 
-	// A browser's commits, the same edits in a paragraph of its own, each cleaned locally before it
-	// reaches the room as its sync applies a peer's update.
 	browser := crdt.New()
 	if err := crdt.ApplyUpdateV1(browser, encodedRoom(t, service, artifactID), nil); err != nil {
 		t.Fatalf("open the document in the browser: %v", err)
@@ -76,8 +70,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 		browser.Transact(change)
 		update := crdt.EncodeStateAsUpdateV1(browser, before)
 		origin := &browserOrigin{}
-		// The update reaches the room outside Apply's own transact, as a peer's sync applies it,
-		// so Apply reports no changes of its own.
 		err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
 			unsubscribe := doc.OnUpdate(func(_ []byte, committed any) {
 				if committed != origin {
@@ -129,9 +121,6 @@ func TestEveryCopyOfARoomReplaysItsFormattedCommitsToItsMarkdown(t *testing.T) {
 		t.Fatalf("the reloaded room renders %q, want the room's %q", got, want)
 	}
 
-	// The reloaded room loaded its history with the cleanup off and turned it back on once that
-	// apply returned (bootstrapLoadedState). The browser has already cleaned these local deletes,
-	// so the room still makes no cleanup commit.
 	cleanups = 0
 	localCleanups = 0
 	browserCommit(func(txn *crdt.Transaction) {
@@ -168,7 +157,6 @@ func TestARoomLoadsItsStoredHistoryAsItWasStored(t *testing.T) {
 		t.Fatalf("evict the room: %v", err)
 	}
 
-	// Two peers that do not clean up: one writes a paragraph, both then bold it at once.
 	first := newDocumentCopy(crdt.WithClientID(1001))
 	second := newDocumentCopy(crdt.WithClientID(1002))
 	for _, peer := range []*crdt.Doc{first, second} {
@@ -243,9 +231,6 @@ func formattingChurnRound(t *testing.T, seed uint64) {
 	peer := newRoomPeer(t, service, artifactID, 1, reuseBob, nil)
 	rng := rand.New(rand.NewPCG(644, seed))
 	kinds := map[string]int{}
-	// roomWrite is one of the service's own writes in the room, on the text node at index among
-	// the markable ones: a whole marked run deleted, which strands the markers that opened and
-	// closed it in one gap, or a short run marked or unmarked.
 	roomWrite := func(index int) {
 		writeInRoom(t, service, artifactID, "the churn's local write", serviceWrite, func(fragment *crdt.YXmlFragment) func(*crdt.Transaction) {
 			written := textsUnder(fragment, true)
@@ -294,8 +279,6 @@ func formattingChurnRound(t *testing.T, seed uint64) {
 		}
 		if round%7 == 6 {
 			find := fmt.Sprintf("Churn paragraph %d holds", round/7)
-			// The churn's own deletes can take the words the replace looks for, which is no
-			// failure of the room's: the round writes nothing then.
 			if strings.Count(roomMarkdown(t, service, artifactID), find) == 1 {
 				if err := joinedWrite(service, applyOps(service, artifactID, reuseAgent, model.EditOp{
 					Op:   "replace",
@@ -316,13 +299,6 @@ func formattingChurnRound(t *testing.T, seed uint64) {
 		}
 	}
 
-	// The room's own writes close the churn, at the marked runs the browser left: a character
-	// typed at a run's head carrying that run's own mark with a marker of its own, the run's
-	// first character deleted after it, and that position unmarked - the editing that leaves two
-	// markers of one key in one gap and a plain run behind them, which is where a cleanup calls
-	// the first marker redundant. A browser update to the same text afterwards would have the
-	// room clean the gap up and store the cleanup, which leaves the fold nothing to disagree
-	// about, so the room's own writes come last.
 	peer.sync()
 	for range 6 {
 		index, closingAt, typed := 0, 0, false
@@ -334,10 +310,6 @@ func formattingChurnRound(t *testing.T, seed uint64) {
 				if !ok || target.Len() < at+2 {
 					continue
 				}
-				// A mark the run carries with a marker of its own, which the seeded markdown
-				// wrote: the write marks the character it types with that key and no marker, so
-				// the two markers differ and ygo writes the write's own rather than letting the
-				// run's stand for it.
 				mark := markWithAMarker(marksAt(target, at))
 				if mark == "" {
 					continue
@@ -403,10 +375,6 @@ func excerptAround(text string, at int) string {
 	return text[max(0, at-80):min(len(text), at+80)]
 }
 
-// markWithAMarker is the first of marks, in name order, whose value carries attributes of its
-// own - the marker the seeded markdown wrote the mark with - or "" where no mark does. A mark
-// written with another value is a marker of its own, where a mark written with the value held
-// restates what the text carries and writes none.
 func markWithAMarker(marks crdt.Attributes) string {
 	for _, mark := range slices.Sorted(maps.Keys(marks)) {
 		switch value := marks[mark].(type) {
@@ -423,8 +391,6 @@ func markWithAMarker(marks crdt.Attributes) string {
 	return ""
 }
 
-// formattingChurnDocument is a document of marked and plain runs a browser can mark over, with
-// paragraphs an agent rewrites.
 func formattingChurnDocument() string {
 	source := "# Formatting churn\n\n"
 	for section := range 6 {
@@ -434,9 +400,6 @@ func formattingChurnDocument() string {
 	return source
 }
 
-// writeItalicLeavingMarkers makes, as four commits, emphasised text whose last two commits leave
-// format markers that a remote apply's cleanup removes: the room renders *x*y, and a copy that
-// cleaned up renders *xy*.
 func writeItalicLeavingMarkers(commit func(func(*crdt.YXmlText, *crdt.Transaction))) {
 	emphasis := crdt.Attributes{"emphasis": crdt.Attributes{"marker": "*"}}
 	plain := crdt.Attributes{"emphasis": nil}
@@ -446,7 +409,6 @@ func writeItalicLeavingMarkers(commit func(func(*crdt.YXmlText, *crdt.Transactio
 	commit(func(text *crdt.YXmlText, txn *crdt.Transaction) { text.Format(txn, 1, 1, plain) })
 }
 
-// encodedRoom is the room's whole state, encoded under its lock.
 func encodedRoom(t *testing.T, service *Service, artifactID string) []byte {
 	t.Helper()
 	var state []byte
@@ -459,8 +421,6 @@ func encodedRoom(t *testing.T, service *Service, artifactID string) []byte {
 	return state
 }
 
-// roomMarkdown renders the room's own tree directly. Nothing else writes
-// the room while this test reads it.
 func roomMarkdown(t *testing.T, service *Service, artifactID string) string {
 	t.Helper()
 	var markdown string

@@ -62,23 +62,25 @@ const (
 // IP address, the address in netaddr.Canonical's form. It repeats nothing else of h, since a
 // rules file's text is any text.
 func Refusal(h string) string {
-	// A scheme's refusal and an IP address's carry their own advice. proxyrules.HostShapeOK accepts
-	// neither, as it takes no ':' and no last label of digits alone, so reading them first
-	// changes no host it accepts.
+	text, _ := refusal(h)
+	return text
+}
+
+func refusal(h string) (text, form string) {
 	if strings.Contains(h, "://") {
-		return "holds a scheme, and a host is a name alone, so it binds nothing; write the service's host name with no scheme, path or port"
+		return "holds a scheme, and a host is a name alone, so it binds nothing; write the service's host name with no scheme, path or port", ""
 	}
 	if addr, ok := ipLiteral(h); ok {
 		return ipHostRefusal(h, addr)
 	}
 	reason := why(h)
 	if reason == "" {
-		return ""
+		return "", ""
 	}
 	if form := canonicalForm(h); form != "" {
-		return reason + "; write it as " + form
+		return reason + "; write it as " + form, form
 	}
-	return reason + "; " + writeAHostName
+	return reason + "; " + writeAHostName, ""
 }
 
 // why is the reason h is refused with no form after it, or "" for a host the grammar reads. It
@@ -106,8 +108,6 @@ func shapeReason(h string) string {
 	case strings.HasSuffix(h, "."):
 		return dotReason(h)
 	}
-	// A port is digits: in https:/slack.com, user:pw@slack.com or mailto:ops@slack.com what
-	// follows the colon is no port, and the colon is no DNS name's.
 	if _, port, err := net.SplitHostPort(h); err == nil && port != "" && strings.Trim(port, "0123456789") == "" {
 		return "holds a port, and the proxy compares a CONNECT's host without its port, so the host binds nothing"
 	}
@@ -274,20 +274,20 @@ func ipLiteral(h string) (netip.Addr, bool) {
 // CONNECT's host, so it binds nothing and a CONNECT to the address is tunnelled unread. Either way
 // the entry carries no secret. It names the address in netaddr.Canonical's form when h writes it
 // another way, which holds no zone, so it repeats nothing of h.
-func ipHostRefusal(h string, addr netip.Addr) string {
+func ipHostRefusal(h string, addr netip.Addr) (text, form string) {
 	const rename = "; name the service by its host name"
 	canonical := netaddr.Canonical(addr).String()
 	written := "is an IP address, and "
 	if canonical != h {
-		written = "is an IP address, " + canonical + " in its canonical form, and "
+		written, form = "is an IP address, "+canonical+" in its canonical form, and ", canonical
 	}
 	switch {
 	case fold.ASCII(h) == canonical:
-		return written + "a client sends no TLS server name for an address, so the proxy decrypts a CONNECT to it and airlock.Decide refuses every request it carries (\"sni mismatch\"): the entry carries no secret there" + rename
+		return written + "a client sends no TLS server name for an address, so the proxy decrypts a CONNECT to it and airlock.Decide refuses every request it carries (\"sni mismatch\"): the entry carries no secret there" + rename, form
 	case strings.HasSuffix(strings.TrimSuffix(h, "]"), "."):
-		return written + "with a trailing dot it is a name of numbers alone, which the resolver refuses, so a CONNECT to it is refused before anything is bound: the entry carries no secret there" + rename
+		return written + "with a trailing dot it is a name of numbers alone, which the resolver refuses, so a CONNECT to it is refused before anything is bound: the entry carries no secret there" + rename, form
 	}
-	return written + "this spelling is no CONNECT's host, since the proxy reads the address a CONNECT names in its canonical form, so it binds nothing and a CONNECT to the address is tunnelled unread: the entry carries no secret there" + rename
+	return written + "this spelling is no CONNECT's host, since the proxy reads the address a CONNECT names in its canonical form, so it binds nothing and a CONNECT to the address is tunnelled unread: the entry carries no secret there" + rename, form
 }
 
 // canonicalForm is the spelling of h the grammar reads, when h is that host written another way:

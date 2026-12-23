@@ -55,21 +55,44 @@ var LogArgs = []string{"-c", "core.quotePath=false", "log", "--reverse", "--firs
 // ParseDiff reads every file of one commit's patch: its part of `git log -p -U0 -M`, or the text
 // GitHub's diff media type serves for the commit or compare route. It refuses a hunk header it
 // cannot read and a hunk whose lines its counts do not hold. No path it answers shares memory with
-// text, so a caller can drop text once it has the files.
+// text, so a caller can drop text once it has the files. It is a DiffStream fed text's lines.
 func ParseDiff(text []byte) ([]FileDiff, error) {
-	var reader diffReader
-	// The text after the last newline is no line: a text that ends with one ends there.
-	for number := 1; len(text) > 0; number++ {
+	var stream DiffStream
+	for len(text) > 0 {
 		line, rest, _ := bytes.Cut(text, []byte{'\n'})
-		if err := reader.line(line); err != nil {
-			return nil, fmt.Errorf("codesurvival: line %d of the patch: %w", number, err)
+		if err := stream.Line(line); err != nil {
+			return nil, err
 		}
 		text = rest
 	}
-	if err := reader.flush(); err != nil {
+	return stream.Files()
+}
+
+// DiffStream reads one commit's patch as ParseDiff does, a line at a time, so its caller holds no
+// more of the patch than the line it hands over. Its zero value is ready to read a patch.
+type DiffStream struct {
+	reader diffReader
+	lines  int
+}
+
+// Line reads the patch's next line, its newline left off. It keeps nothing of line, so the caller
+// may reuse line's memory once Line returns. Of a line too long to hold, the caller may hand its
+// first part alone: the first byte of a hunk's line tells what the line is, and a header line's
+// path or mode is far shorter than any buffer that part fills.
+func (s *DiffStream) Line(line []byte) error {
+	s.lines++
+	if err := s.reader.line(line); err != nil {
+		return fmt.Errorf("codesurvival: line %d of the patch: %w", s.lines, err)
+	}
+	return nil
+}
+
+// Files ends the patch and answers its files. The stream reads no line after it.
+func (s *DiffStream) Files() ([]FileDiff, error) {
+	if err := s.reader.flush(); err != nil {
 		return nil, fmt.Errorf("codesurvival: the end of the patch: %w", err)
 	}
-	return reader.files, nil
+	return s.reader.files, nil
 }
 
 type diffReader struct {
@@ -90,8 +113,6 @@ func (r *diffReader) line(line []byte) error {
 		r.file.OldPath, r.file.NewPath = gitLinePaths(line[len(diffGitPrefix):])
 		return nil
 	}
-	// Header lines are read only before a file's first hunk, so a removed line whose own text
-	// starts "-- " is never read as a --- header.
 	switch {
 	case !r.open:
 		return nil
@@ -128,8 +149,6 @@ func (r *diffReader) header(line []byte) {
 	case is("deleted file mode"):
 		r.file.Status, r.file.NewPath = StatusRemoved, ""
 	}
-	// git writes a submodule's mode on whichever of these lines the change has, and its body is a
-	// `Subproject commit` line that is no line of a file.
 	if bytes.HasSuffix(line, []byte(" 160000")) && (is("new file mode") || is("deleted file mode") ||
 		is("old mode") || is("new mode") || is("index ")) {
 		r.file.Submodule = true
@@ -144,14 +163,15 @@ func (r *diffReader) flush() error {
 	if err != nil {
 		return err
 	}
-	r.file.Hunks = hunks
+	if len(hunks) > 0 {
+		r.file.Hunks = make([]Hunk, len(hunks))
+		copy(r.file.Hunks, hunks)
+	}
 	r.files = append(r.files, r.file)
-	r.open, r.hunks = false, hunkReader{}
+	r.open, r.hunks = false, hunkReader{hunks: hunks[:0]}
 	return nil
 }
 
-// hunkReader reads one file's body a line at a time: a run of removed and added lines is a Hunk,
-// and a context line ends a run. It counts each hunk's lines against its header's counts.
 type hunkReader struct {
 	hunks            []Hunk
 	started          bool
@@ -177,7 +197,7 @@ func (h *hunkReader) line(line []byte) error {
 	if !h.started {
 		return errors.New("a line of a hunk before its header")
 	}
-	if len(line) > 0 && line[0] == '\\' { // \ No newline at end of file
+	if len(line) > 0 && line[0] == '\\' {
 		return nil
 	}
 	switch {
@@ -198,13 +218,10 @@ func (h *hunkReader) line(line []byte) error {
 		h.run.Added++
 		h.newLine++
 	case h.oldLeft == 0 && h.newLeft == 0 && len(line) == 0:
-		// An empty line after a hunk's last line, before the next header: the end of a file's
-		// body, not a line of it.
 		h.emit()
 	case h.oldLeft == 0 || h.newLeft == 0:
 		return errors.New("a context line past its hunk's counts")
 	default:
-		// A context line, or the bare empty line some writers give a blank context line.
 		h.oldLeft--
 		h.newLeft--
 		h.emit()
@@ -242,7 +259,6 @@ func (h *hunkReader) end() ([]Hunk, error) {
 	return h.hunks, nil
 }
 
-// hunkHeader reads `@@ -a,b +c,d @@`; a count left out is 1.
 func hunkHeader(line []byte) (oldStart, oldCount, newStart, newCount int, err error) {
 	part := line[len(hunkPrefix):]
 	if end := bytes.Index(part, hunkPrefix); end >= 0 {
@@ -263,9 +279,6 @@ func hunkHeader(line []byte) (oldStart, oldCount, newStart, newCount int, err er
 	return oldStart, oldCount, newStart, newCount, nil
 }
 
-// hunkSide reads `start,count` or `start`. git writes an empty side's start as the line before
-// the run, where the same change inside a GitHub hunk leaves it on the line after, so an empty
-// side is shifted by one and both sources name the line the run inserts before.
 func hunkSide(side []byte) (start, count int, err error) {
 	first, second, hasCount := bytes.Cut(side, []byte{','})
 	if start, err = strconv.Atoi(string(first)); err != nil {
@@ -286,9 +299,6 @@ func hunkSide(side []byte) (start, count int, err error) {
 	return start, count, nil
 }
 
-// gitLinePaths is the two paths of a `diff --git` line, after its "diff --git ", each stripped
-// of its a/ or b/ prefix. An unquoted pair is cut at its one " b/", or at the middle where both
-// halves are one path; it is "" where it cannot tell, and a later header line names the path.
 func gitLinePaths(rest []byte) (oldPath, newPath string) {
 	if len(rest) > 0 && rest[0] == '"' {
 		first, after, ok := cQuoted(rest)
@@ -323,9 +333,6 @@ func gitLinePaths(rest []byte) (oldPath, newPath string) {
 	return "", ""
 }
 
-// headerPath is the path of a --- or +++ line: "" for /dev/null, and otherwise unquoted before its
-// prefix is stripped, since git quotes the prefix with the path. git writes a TAB after a path
-// that holds a space.
 func headerPath(raw []byte) string {
 	raw = bytes.TrimSuffix(raw, []byte{'\t'})
 	if string(raw) == "/dev/null" {
@@ -334,7 +341,6 @@ func headerPath(raw []byte) string {
 	return stripPrefix(namePath(raw))
 }
 
-// namePath is a path git writes alone on a line, as a rename's or a copy's.
 func namePath(raw []byte) string {
 	if len(raw) > 0 && raw[0] == '"' {
 		if path, rest, ok := cQuoted(raw); ok && len(rest) == 0 {
@@ -351,10 +357,6 @@ func stripPrefix(path string) string {
 	return path
 }
 
-// cQuoted reads the C-style quoted string git writes for a path that holds a quote, a backslash,
-// a control character or (unless core.quotePath is off) a byte above 0x7f, with git's escapes
-// (\a \b \t \n \v \f \r \" \\ and three octal digits). It answers the path, what follows the
-// closing quote, and whether raw starts with such a string.
 func cQuoted(raw []byte) (string, []byte, bool) {
 	out := make([]byte, 0, len(raw))
 	for index := 1; index < len(raw); index++ {

@@ -73,6 +73,9 @@
 #     else an `inputs.` term is refused: in a step's `if:`, in a workflow without
 #     `workflow_call` or whose `workflow_call` does not declare that input as such a string,
 #     and in any shape but `== ''`.
+#     The production release's tested-source output is not a changed-path condition. It
+#     keeps untested commits from publishing; the same-commit read-only intake and the
+#     push path into the release are still checked below.
 #     One gate of one job is admitted as DATA rather than as a shape, the way
 #     NOT_A_BUILD_STEPS admits one run step: PINNED_IMAGE_GATES below lists a gate by
 #     (workflow, job, the term's exact text) with the argument that makes it sound, and a
@@ -243,11 +246,10 @@ RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
-def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
-    """The lines `bazel query --output=<output>` prints for expression, or None and the last line
-    of its error."""
+def bazel_query(expression: str, output: str = "label", *, flags: tuple[str, ...] = ()) -> tuple[list[str] | None, str]:
+    """The lines the Bazel query prints, or None and the last line of its error."""
     try:
-        return bazel_patterns.query(expression, output=output), ""
+        return bazel_patterns.query(expression, output=output, flags=flags), ""
     except bazel_patterns.QueryFailed as error:
         return None, error.reason
 
@@ -366,8 +368,10 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        # A Go analyzer reached through an implicit edge is not image data.
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))',
+            flags=("--noimplicit_deps",),
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -713,13 +717,10 @@ PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
         "worker_image_attest",
         "needs.worker_image.outputs.digest != ''",
         "the term reads the digest release.yaml's build-only call, worker_image, hands on; "
-        "worker-image.yaml's Record digest step writes one only where that call's publish input "
-        "is true, and fails the call on an empty one. Where the term is false and worker_image "
-        "succeeded, the first call already built and probed this commit under the same triggers "
-        "without pushing, because its publish input was false. Without the guard, the second "
-        "call would receive an empty attest_digest, repeat that build and default to publish true. "
-        "With a digest, the second call sets attest_digest, so its build job skips. worker_image's "
-        "build, which this check reads under the same triggers, catches a change that breaks it.",
+        "the production build publishes or keeps the pinned source's image and fails on an "
+        "empty digest. With a digest the attest-only call skips its build job; without one "
+        "it would repeat the build and default to publish true. The build-only call and CI's "
+        "image target cover the image's inputs.",
     ),
 ]
 gate_excusals: list[str] = []
@@ -1111,6 +1112,7 @@ def gate_terms(
     condition: str,
     modes: dict[str, str | None],
     excused_terms: dict[str, tuple[str, str, str, str]],
+    verified_release: bool = False,
 ) -> tuple[set[str], bool, list[tuple[str, str, str, str]]]:
     """The trigger events an `if:` admits, whether it skips a draft, and the PINNED_IMAGE_GATES
     entries it carries.
@@ -1138,6 +1140,8 @@ def gate_terms(
     if not condition.strip():
         return admitted, skips_draft, taken
     for part in [unwrap(part) for part in split_top(unwrap(condition), "&&")]:
+        if verified_release and part == "needs.tree_tested.outputs.release_sha != ''":
+            continue
         entry = excused_terms.get(" ".join(part.split()))
         if entry is not None:
             taken.append(entry)
@@ -1208,8 +1212,22 @@ def gate_events(
     no default, because every caller has both to hand and a gate read without the job it is in
     could excuse no term at all."""
     condition = str(holder.get("if", ""))
+    jobs = documents[workflow].get("jobs") or {}
+    gate = jobs.get("tree_tested") or {}
+    gate_path = ".github/workflows/release-tree-tested.yaml"
+    needs = holder.get("needs") or []
+    verified_release = (
+        str(workflow) == ".github/workflows/release.yaml"
+        and holder is jobs.get(job_name)
+        and "tree_tested" in ([needs] if isinstance(needs, str) else needs)
+        and gate.get("uses") == f"./{gate_path}"
+        and gate.get("permissions") == {"actions": "read", "checks": "read", "contents": "read"}
+        and Path(gate_path) in documents
+    )
     try:
-        admitted, skips_draft, taken = gate_terms(condition, modes or {}, excused_gate_terms(workflow, job_name))
+        admitted, skips_draft, taken = gate_terms(
+            condition, modes or {}, excused_gate_terms(workflow, job_name), verified_release
+        )
     except Unreadable as error:
         problems.append(f"::error::{describe} builds or calls an image, and its if: {error}")
         return set(PATH_EVENTS)

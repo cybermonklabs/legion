@@ -25,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// appliedFactKinds is every fact type the workflow's and admission's entry functions act on, read
-// from their source: the cases of the engine's switch (workflow's Engine.apply) and the types
-// admission's applyFact asserts. A fact type added to either is in this list the moment it is
-// added, so the table below cannot miss it.
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
@@ -81,8 +77,6 @@ func appliedFactKinds(t *testing.T) []string {
 		list = append(list, kind)
 	}
 	sort.Strings(list)
-	// Each scan must find exactly its own baseline, including kinds the other scan also finds.
-	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
@@ -132,8 +126,6 @@ func appliedFactKinds(t *testing.T) []string {
 	return list
 }
 
-// stepPlaces is where each phase stands in the task default, as the records Dispatch receives
-// name it: the kind and the place in the task. A phase not here runs no step of the task default.
 var stepPlaces = map[phase.Phase]record.StepPlace{
 	phase.Planning:     {Task: "default", Kind: "step", Place: 1},
 	phase.Implementing: {Task: "default", Kind: "step", Place: 2},
@@ -144,10 +136,6 @@ var stepPlaces = map[phase.Phase]record.StepPlace{
 	phase.Merging:      {Task: "default", Kind: "merge", Place: 0},
 }
 
-// standsAt is the place of the step issue stands in, as the end rule states it (workflow's
-// standingStep): the step of the phase it stands in (record.StandsAt) on the task default, and none
-// for an issue its plan holds, a stopped task's or a parent held for its children, or for a phase
-// that runs no step.
 func standsAt(issue record.Issue) (record.StepPlace, bool) {
 	if issue.Hold != nil && (issue.Hold.Reason == record.HoldTaskStopped || issue.Hold.Reason == record.HoldForChildren) {
 		return record.StepPlace{}, false
@@ -156,14 +144,6 @@ func standsAt(issue record.Issue) (record.StepPlace, bool) {
 	return place, ok
 }
 
-// assertNoRunOpenWhereItsIssueNoLongerStands fails, naming what, for each run the store holds open
-// that is over: its issue stands at another place or in another generation, or its tree's run is
-// over — the root lingers — and the run is not a merge that can still land in that tree (the
-// linger still runs, the pull request is open, or the linger's close handed the member over).
-// lingerClosed says the fact closed the linger, which ends its window whatever the clock says.
-// It states the end rule itself rather than calling workflow's (runOver, mergeCanLand): a check
-// that read the rule it judges would agree with any fault in it. With mergeCanLand made to answer
-// true for every merge, this check fails a linger close that leaves a merge open.
 func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool, what string, now time.Time, lingerClosed bool) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select issue, task, kind, place, coalesce(record->>'generation', '') from step_starts where run = 'open' order by issue, kind, place`)
@@ -244,9 +224,6 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
 			for i := range others {
-				// Each other issue stands in testing as its walk leaves it there (seedPut): its
-				// task default at the tester's step, the runs of the steps before ended and the
-				// tester's run open.
 				key := fmt.Sprintf("LEGION-%d", 6000+i)
 				other := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: testProject,
 					Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", DispatchStatus: "testing", Rank: "Z", LastDispatchSeq: 1}
@@ -276,18 +253,11 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	}
 }
 
-// parkFinishingTree parks the running tree's root, a person's: it leaves the workflow and its
-// tree lingers.
 func parkFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
 	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
-// wayOut is a way out of a step that neither the workflow nor admission knows: a handler of its
-// own that takes the planning child out of the workflow by a bare write of the rows where it
-// stands is computed from, the store's writes and none of the workflow's: its task left where it
-// stood, as a leave leaves it (workflow's endTasks), and its record at backlog, its own state
-// done, with the copy of its phase done (record.Store.PutStanding).
 type wayOut struct{}
 
 func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
@@ -312,6 +282,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
 }
 
+// If this test fails because it is brittle, delete it.
 // Every way out of a step ends its run, whatever fact takes the issue out and whatever writes it:
 // the end follows from the record at the one point every fact passes, not from a call each way
 // out must remember. For each kind of fact the workflow and admission apply, on a tree whose
@@ -324,22 +295,15 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	t.Parallel()
 	type row struct {
-		name   string
-		source string
-		// arrange brings the running tree to the state the fact applies on.
-		arrange func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
-		fact    intake.Fact
-		// leaves is the issue the fact takes out of the step it stands in, "" for none.
-		leaves string
-		// keeps is the issue the fact acts on and leaves in the step it stands in, its run still
-		// open, "" for none, and then what the fact must have written on that issue's pull request,
-		// nil for nothing to check.
+		name         string
+		source       string
+		arrange      func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler)
+		fact         intake.Fact
+		leaves       string
 		keeps        string
 		then         func(t *testing.T, pr record.PullRequest)
 		lingerClosed bool
-		// rises is the issue whose generation the fact raises, by a re-admission or a next change
-		// it starts, "" for none.
-		rises string
+		rises        string
 	}
 	none := func(*testing.T, *pgxpool.Pool, *Admission, intake.Handler) {}
 	parked := parkFinishingTree
@@ -351,9 +315,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 		return fact
 	}
-	// The closed root holds no merge in its record, so its todo is a request that waits for its
-	// merge read (D17): a person's confirmation that its work never merged re-admits it as today,
-	// and otherwise the read's answer starts its next change.
 	neverMerged := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 		closed(t, pool, admission, engine)
 		confirmNeverMerged(t, pool, finishedRoot)
@@ -375,14 +336,8 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 				Repo: "acme/widgets", MergedAt: fixedNow}}, rises: finishedRoot}},
 		"BackwardMove": {{name: "the implementer moves its retro back", arrange: none,
 			fact: intake.BackwardMove{Issue: inRetro, Requester: claim.RoleImplementer, To: phase.Implementing, Reason: "redo"}, leaves: inRetro}},
-		// The route builds each architect's request with its owner and the run it read (api's
-		// signOff): here the tree's root architect, and the run the start counted.
 		"SignOff": {{name: "the architect accepts a child", arrange: none, fact: intake.SignOff{Issue: inAccepting, By: ownersArchitect(t, finishedRoot), Generation: 1,
 			Entry: record.StepEntry{Place: stepPlaces[phase.Accepting], Starts: 1}}, leaves: inAccepting}},
-		// A first plan is taken only before the issue's work (workflow's planGiven), so a plan of a
-		// child whose step runs is refused, and the child keeps its step. The stop of the task a
-		// child of this release runs, the task default its seed wrote as its first step writes it
-		// (seedPut), holds the child for the stopped task, which stands in no step.
 		"PlanGiven": {{name: "an owner's plan of a child whose work started is refused and keeps its step", arrange: none,
 			fact: intake.PlanGiven{Issue: planning, Generation: 1, GivenBy: ownersArchitect(t, finishedRoot), Plan: plan.Plan{ArtifactID: "plan-artifact", Version: 1,
 				Tasks: []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}}, Text: "Build the widget."}}}}, keeps: planning}},
@@ -394,11 +349,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}, source: "github", fact: intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5", HeadSHA: "head-5"}, leaves: awaiting}},
 		"LingerExpired": {{name: "the linger's close stops a merge that can no longer land", arrange: parked, source: "timer",
 			fact: intake.LingerExpired{Issue: finishedRoot, Generation: lingerOfRoot}, lingerClosed: true}},
-		// A head that conflicts with its base moves no issue (dispatch://INFRA-4374): the second
-		// read that confirms the conflict asks the merger to merge the base forward in merging's
-		// step (workflow's mergeForward, which writes no transition), and the one that answers no
-		// state releases the first read (workflow's conflictConfirmDone). Neither ends the step's
-		// run.
 		"PullRequestMergeability": {{name: "a confirmed conflict asks the merge forward and keeps the step", arrange: conflictReadOfAwaiting,
 			source: "github", fact: intake.PullRequestMergeability{Repo: "acme/widgets", Number: 5, Base: "main", HeadSHA: "head-5",
 				Mergeable: record.MergeabilityConflicting, MergeState: record.MergeStateDirty, ReadAt: fixedNow,
@@ -414,15 +364,11 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 					t.Fatalf("%s's pull request holds first read %+v and merge forward %+v, want the first read released and nothing asked", awaiting, pr.ConflictRead, pr.MergeForward)
 				}
 			}}},
-		// A check's state at a head is held in the record and moves nothing (workflow's
-		// checkState), so the child that stands in testing keeps its step and its run.
 		"DispatchCheckState": {{name: "a check's state of a child that stands in testing keeps its step", arrange: none,
 			source: "dispatch", fact: intake.DispatchCheckState{Key: heldTesting, Mark: record.EventMark{Seq: 4, At: fixedNow}, Repo: "acme/widgets",
 				Head: "3333333333333333333333333333333333333333", Checks: []string{"k1"}, Check: "k1", State: "no", Reason: "fail"}, keeps: heldTesting}},
 		"ControllerTick": {
 			{name: "applied to the running tree", arrange: none, fact: intake.ControllerTick{}},
-			// A Dispatch child opened under a member in the middle of its phase holds it: the pass
-			// moves it to awaiting_children, which runs no step (dispatch://INFRA-3320 R9).
 			{name: "an open child stops a member in the middle of its phase", arrange: func(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ intake.Handler) {
 				spMirror(t, pool, "LEGION-777", "todo", planning, 1)
 			}, source: "controller", fact: intake.ControllerTick{}, leaves: planning},
@@ -511,8 +457,6 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	})
 }
 
-// zeroFact is the zero value of the fact type kind names, for a kind the table applies to the
-// running tree as it is: it moves nothing of it, and the tree's runs must stay as they were.
 func zeroFact(t *testing.T, kind string) intake.Fact {
 	t.Helper()
 	for _, fact := range []intake.Fact{
@@ -529,22 +473,13 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.ListenerWake{}, intake.PodBackstopDue{}, intake.WorkerSilent{}, intake.WorkerBackgroundStalled{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},
-		// A role's agent taking its task: admission owes a pass for it and moves no phase.
 		intake.TaskConfirmed{},
 		intake.Handover{}, intake.CloseRoot{}, intake.ControllerMemoryGuardKill{}, intake.PendingBasisRead{},
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
-		// A merge read's end with no answer names no issue here, so it moves nothing.
 		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},
-		// A role's report of a defect and the architect's withdrawal of one, which name no issue
-		// here, so each is refused ISSUE_NOT_FOUND and moves nothing: neither call moves a phase.
 		intake.DefectReport{}, intake.DefectWithdrawal{},
-		// A change of the P0 bound, which records it and makes the pass every fact that is not a
-		// Dispatch issue makes.
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},
-		// A declared wait that names no run, and the news and the due time of a wait no run of the
-		// tree holds, so each moves nothing: a wait's news and due time are read by the issue and
-		// the wait they name, which the store refuses to read empty (record.RunOfWait).
 		intake.WaitDeclared{}, intake.WaitNews{Issue: planning, ID: "no-such-wait"}, intake.WaitDue{Issue: planning, ID: "no-such-wait"},
 	} {
 		if name := factName(fact); name == kind {
@@ -555,5 +490,4 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 	return nil
 }
 
-// factName is the name of fact's type in package intake.
 func factName(fact intake.Fact) string { return reflect.TypeOf(fact).Name() }

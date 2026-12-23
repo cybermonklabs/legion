@@ -128,8 +128,6 @@
 # Its test: scripts/daemon-contract-convert.test.sh.
 set -euo pipefail
 
-# The test whose `-update` writes the fixture of each entry that has none, and whose
-# `-update-entry=<id>` writes that entry's again (entry_fixtures_test.go).
 UPDATE_RUN='^TestEntryFixtures$'
 
 die() {
@@ -1343,8 +1341,6 @@ command -v go >/dev/null || die "go is not on PATH: step 5 runs go test ./intern
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 state=$work/state.json
-# Each entry's request part (step 4), kept in the git directory: the `-update` an author runs after
-# moving a row or merging main by hand reads it too, after this run's own files are gone.
 requests_at=daemon-contract-convert/$branch/entry-requests.json
 requests=$(git rev-parse --path-format=absolute --git-path "$requests_at")
 
@@ -1392,8 +1388,6 @@ if [ "$update_ok" = 0 ]; then
   grep -E '^(---|FAIL|ok|panic)|_test.go:[0-9]+:' "$work/update.txt" | head -40 >&2 || true
   rows=$(cat "$state.rows")
   if [ "$rows" -gt 0 ]; then
-    # A row of a frozen table that names an entry is the entry's, so the fixture written now would
-    # be wrong: TestEntryFixtures refuses to write it, and the author writes it once the rows move.
     echo "== no entry fixture yet: $rows row(s) of a frozen table above name an entry, and the entry's fixture records them;"
     echo "   move each into its entry file, then run go test ./internal/api -run '$UPDATE_RUN' -update -entry-requests=$requests in packages/daemon"
     exit 0

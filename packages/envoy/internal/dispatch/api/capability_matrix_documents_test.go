@@ -13,18 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The projects of the documents family's states: matrixDocuments, public, and
-// matrixDocumentsPrivate, private and owned by brokerTestPerson.
 const (
 	matrixDocuments        = "MXDOC"
 	matrixDocumentsPrivate = "MXDOCP"
 )
 
-// The issues the documents family's fill files in matrixDocuments, by their number there:
-// matrixDocumentsOpen holds every document the cases write but the closed issue's, its spec among
-// them; matrixDocumentsClosed is closed with a document and a plan; matrixDocumentsSpecRoot is the
-// root of The Spec on this family's servers, and matrixDocumentsBrokenSpec, its child, holds a
-// spec that breaks the form of The Spec.
 const (
 	matrixDocumentsOpen = iota + 1
 	matrixDocumentsClosed
@@ -32,48 +25,41 @@ const (
 	matrixDocumentsBrokenSpec
 )
 
-// matrixDocumentIssue is the key of the issue numbered number in matrixDocuments.
 func matrixDocumentIssue(number int) string {
 	return matrixDocuments + "-" + strconv.Itoa(number)
 }
 
-// The documents the documents family's fill makes, by their names.
 const (
-	matrixEdited          = "edited.md"
-	matrixRetired         = "retired.md"
-	matrixRetiredDecision = "decisions.md"
-	matrixAttachment      = "attachment.txt"
-	matrixApproved        = "approved.md"
-	matrixApprovedByActor = "approved-by-an-actor.md"
-	matrixWaiting         = "waiting.md"
-	matrixPlan            = "plan.md"
-	matrixUntouched       = "untouched.md"
-	matrixWritten         = "written.md"
-	matrixMarked          = "marked.md"
-	matrixClosedDocument  = "closed.md"
-	matrixProjectDocument = "project.md"
-	matrixPrivateDocument = "private.md"
+	matrixEdited               = "edited.md"
+	matrixRetired              = "retired.md"
+	matrixRetiredDecision      = "decisions.md"
+	matrixAttachment           = "attachment.txt"
+	matrixApproved             = "approved.md"
+	matrixApprovedByActor      = "approved-by-an-actor.md"
+	matrixApprovedAtInputBound = "approved-at-input-bound.md"
+	matrixWaiting              = "waiting.md"
+	matrixPlan                 = "plan.md"
+	matrixUntouched            = "untouched.md"
+	matrixWritten              = "written.md"
+	matrixMarked               = "marked.md"
+	matrixClosedDocument       = "closed.md"
+	matrixProjectDocument      = "project.md"
+	matrixPrivateDocument      = "private.md"
 )
 
-// matrixDocumentOf is the lookup of a case naming, as its artifact, the document the fill made as
-// name for owner, an issue or a project, whose id the database drew.
 func matrixDocumentOf(owner, name string) map[string]string {
 	return map[string]string{"artifact": fmt.Sprintf(
 		`select id::text from artifacts where coalesce(issue_key, project_key) = '%s' and slug = '%s'`, owner, model.ArtifactSlug(name))}
 }
 
-// matrixDocument is matrixDocumentOf the open issue, which holds most documents the cases name.
 func matrixDocument(name string) map[string]string {
 	return matrixDocumentOf(matrixDocumentIssue(matrixDocumentsOpen), name)
 }
 
-// matrixSpecOf is the lookup of a case naming, as its artifact, the spec of the issue key.
 func matrixSpecOf(key string) map[string]string {
 	return map[string]string{"artifact": fmt.Sprintf(`select id::text from artifacts where issue_key = '%s' and is_primary`, key)}
 }
 
-// matrixWaitingSummary is the summary of the approval request the fill opens over matrixWaiting,
-// which waits on the human.
 const matrixWaitingSummary = "The matrix's first summary of what the human approves."
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
@@ -92,12 +78,6 @@ func TestCapabilityMatrixDocuments(t *testing.T) {
 	runCapabilityMatrix(t, "documents")
 }
 
-// fillCapabilityMatrixDocuments files the documents family's states: the issues of
-// matrixDocuments in the order of their constants, their documents, the project's document, the
-// private project's issue and document, then the open approval request over matrixWaiting, the
-// deleted mark of matrixMarked, the two retired documents, the closed issue, and the private
-// project made private. Then it reads each case's lookup, so one that finds no row fails the fill
-// naming its case.
 func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixDocuments, matrixDocumentsPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -141,6 +121,7 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 		{"decisions-draft.md", "# Decisions\n\nWords an earlier build's decisions document held.\n"},
 		{matrixApproved, "# Approved\n\nWhat the matrix asks the human to approve.\n"},
 		{matrixApprovedByActor, "# Approved by an actor\n\nWhat a session asks the human to approve.\n"},
+		{matrixApprovedAtInputBound, "# Summary boundary\n\nThe summary reaches exactly 1,000 UTF-16 units.\n"},
 		{matrixWaiting, "# Waiting\n\nWhat the human reads now.\n"},
 		{matrixPlan, "# Plan\n\nThe matrix's plan.\n"},
 		{matrixUntouched, ""},
@@ -200,16 +181,11 @@ func fillCapabilityMatrixDocuments(t *testing.T, fill capabilityMatrixFill) erro
 	return nil
 }
 
-// matrixPersonScopeRequired is the refusal of each class whose credential does not hold the person
-// scope, which the removal's row requires (OAuthScopes).
 var matrixPersonScopeRequired = map[string]matrixWant{
 	"project-scoped": wantDenied("OAUTH_SCOPE_REQUIRED"), "service-broker": wantDenied("OAUTH_SCOPE_REQUIRED"),
 	"shared-agent": wantDenied("OAUTH_SCOPE_REQUIRED"), "service-token": wantDenied("OAUTH_SCOPE_REQUIRED"),
 }
 
-// matrixRemovalWant is want for a removal: its row's person scope is checked by a layer before the
-// signed-in person, so each class whose credential does not hold it, a service's broker token
-// among them, is refused there.
 func matrixRemovalWant(want func(credentialClass) matrixWant) func(credentialClass) matrixWant {
 	return func(class credentialClass) matrixWant {
 		if refusal, refused := matrixPersonScopeRequired[class.name]; refused {
@@ -219,20 +195,12 @@ func matrixRemovalWant(want func(credentialClass) matrixWant) func(credentialCla
 	}
 }
 
-// matrixPrivateDocumentWant is the want of each class of a step naming the private project's
-// document: the project-scoped token's credential names another project, which the project scope
-// refuses, and each class that does not read the project cannot read the document; reader is the
-// want of the browser, the one class that reads it.
 func matrixPrivateDocumentWant(reader matrixWant) func(credentialClass) matrixWant {
 	return matrixIssuesWant(wantTargetNotReadable(), map[string]matrixWant{"browser": reader, "project-scoped": wantDenied("PROJECT_SCOPE")})
 }
 
-// matrixEditOps is an edit's one op, which appends a paragraph to the document.
 var matrixEditOps = []any{map[string]any{"op": "insert", "after": "end", "markdown": "A paragraph the matrix adds."}}
 
-// capabilityMatrixDocumentsCases are the documents family's cases: an edit, an approval request,
-// a plan review, a restore and a removal of a document, each on the states the census's rules of
-// their routes refuse on.
 var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_doc_edit", state: "anchored-in-the-live-document",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": matrixEditOps},
@@ -270,6 +238,18 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_request_approval", state: "opens-a-request",
 		lookup: matrixDocument(matrixApproved), policy: map[string]any{"summary": "The matrix asks the human to approve this."},
 		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_request_approval", state: "summary-at-the-input-bound",
+		lookup: matrixDocument(matrixApprovedAtInputBound), policy: map[string]any{"summary": strings.Repeat("x", 998) + "\U0001F600"},
+		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_request_approval", state: "summary-past-the-input-bound",
+		lookup: matrixDocument(matrixApproved), policy: map[string]any{"summary": strings.Repeat("x", 999) + "\U0001F600"},
+		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
+	{tool: "dispatch_request_approval", state: "raw-summary-past-the-input-bound",
+		lookup: matrixDocument(matrixApproved), policy: map[string]any{"summary": strings.Repeat("\r\n", 500) + "x"},
+		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
+	{tool: "dispatch_request_approval", state: "blank-summary-past-the-input-bound",
+		lookup: matrixDocument(matrixApproved), policy: map[string]any{"summary": strings.Repeat(" ", 1001)},
+		want: matrixIssuesWant(wantDenied("CAP_EXCEEDED"), nil)},
 	{tool: "dispatch_request_approval", state: "blank-summary",
 		lookup: matrixDocument(matrixApproved), policy: map[string]any{"summary": "   "},
 		want: matrixIssuesWant(wantDenied("SUMMARY_INPUT"), nil)},
@@ -304,8 +284,6 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 		lookup: matrixDocument(matrixApprovedByActor), policy: map[string]any{"summary": "A session asks for this approval.", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession),
-		// The approval request reads its document before its actor, and answers a document its
-		// caller does not see 404 ARTIFACT_NOT_FOUND.
 		restricted: new(wantTargetNotReadable())},
 	{tool: "dispatch_request_approval", state: "private-project",
 		lookup: matrixPrivateProjectDocument, policy: map[string]any{"summary": "A private document's approval."},
@@ -378,19 +356,14 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 		want:   matrixRemovalWant(matrixPrivateDocumentWant(wantDenied("ARTIFACT_NOT_UNTOUCHED")))},
 }
 
-// matrixPrivateIssue is the one issue the fill files in matrixDocumentsPrivate.
 var matrixPrivateIssue = matrixDocumentsPrivate + "-1"
 
-// matrixPrivateProjectDocument is the lookup of the document of matrixPrivateIssue.
 var matrixPrivateProjectDocument = matrixDocumentOf(matrixPrivateIssue, matrixPrivateDocument)
 
-// matrixClosedIssueDocument is matrixDocumentOf the closed issue.
 func matrixClosedIssueDocument(name string) map[string]string {
 	return matrixDocumentOf(matrixDocumentIssue(matrixDocumentsClosed), name)
 }
 
-// matrixOpenIssueArgument is the issue a plan review's call names beside the document, which the
-// tool requires and the step's body does not declare.
 var matrixOpenIssueArgument = map[string]any{"issue": matrixDocumentIssue(matrixDocumentsOpen)}
 
 var _ = capabilityMatrixStates{
@@ -410,7 +383,13 @@ var _ = capabilityMatrixStates{
 	"api.server.verificationDocumentFor":  {cases: []string{"dispatch_request_approval/spec-with-no-verification"}},
 	"api.readApprovalRenewal":             {cases: []string{"dispatch_request_approval/waits-on-the-human"}},
 	"api.specFormResult.refusal":          {cases: []string{"dispatch_request_approval/breaks-the-form"}},
-	"api.approvalQuestion":                {cases: []string{"dispatch_request_approval/summary-past-the-bound"}},
+	"api.validateAskInputLength": {cases: []string{
+		"dispatch_request_approval/summary-past-the-input-bound", "dispatch_request_approval/raw-summary-past-the-input-bound",
+		"dispatch_request_approval/blank-summary-past-the-input-bound", "dispatch_request_approval/summary-past-the-bound",
+	}},
+	"api.approvalQuestion": {noInput: "approvalSummaryOf limits the raw summary to 1,000 UTF-16 units before approvalQuestion runs. " +
+		"approvalRequestDocuments names at most two documents, each with a name bounded to 2,692 bytes by create and rename. " +
+		"Their question and options cannot reach the 32,000-unit bound with an accepted summary"},
 	"api.askWaitingOn": {noFixture: "it reads, by its id and state open, the request docs.OpenApprovalAskForDocuments found open in " +
 		"the same transaction, under the owner's lock every close of an ask takes, and the check reads both on one snapshot, " +
 		"so the request is open when it reads it"},

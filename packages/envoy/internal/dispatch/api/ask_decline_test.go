@@ -1,7 +1,3 @@
-// ask_decline_test.go proves what POST /api/v1/asks/{id}/decline is: the one act a person
-// closes a question with when they will not answer it. Only a credential acting as a person
-// reaches it, an approval request is answered and never declined, and the record it writes keeps
-// the person's note apart from the words Dispatch writes beside it.
 package api
 
 import (
@@ -20,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// declineBody is one decline request's body: the note where the person wrote one, and nothing
-// at all where they wrote none.
 func declineBody(note *string) map[string]any {
 	if note == nil {
 		return map[string]any{}
@@ -29,7 +23,6 @@ func declineBody(note *string) map[string]any {
 	return map[string]any{"note": *note}
 }
 
-// storedAskResolution is the resolution the ask's row holds, as every reader of it decodes it.
 func storedAskResolution(t *testing.T, database *store.Store, askID string) model.AskResolution {
 	t.Helper()
 	var raw []byte
@@ -43,7 +36,6 @@ func storedAskResolution(t *testing.T, database *store.Store, askID string) mode
 	return resolution
 }
 
-// requireAskState fails t unless the ask's row stands in state.
 func requireAskState(t *testing.T, database *store.Store, what, askID, state string) {
 	t.Helper()
 	var stored string
@@ -55,8 +47,6 @@ func requireAskState(t *testing.T, database *store.Store, what, askID, state str
 	}
 }
 
-// requireNotDeclinable fails t unless response is the refusal an approval request answers a
-// decline with.
 func requireNotDeclinable(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	if response.Code != http.StatusConflict {
@@ -72,7 +62,6 @@ func requireNotDeclinable(t *testing.T, what string, response *httptest.Response
 	}
 }
 
-// openApprovalAsk requests approval of a document and answers the approval ask that opens.
 func openApprovalAsk(t *testing.T, handler http.Handler, artifactID string) string {
 	t.Helper()
 	requested := sessionRequest(t, handler, http.MethodPost,
@@ -87,20 +76,12 @@ func openApprovalAsk(t *testing.T, handler http.Handler, artifactID string) stri
 	}](t, requested).Ask.ID
 }
 
-// A decline is a person's word that they will not answer, so the route is theirs: a credential
-// that acts for nobody is refused it and the question stays open, the person at their browser
-// makes it, and so does an agent holding that person's own credential, whose act is recorded
-// beside them exactly as an answer by the same credential records it. An approval request is no
-// question to decline: it is refused whoever sends it and keeps the two review options. The
-// resolve route is unchanged beside it, so the room a decline makes for a person who writes
-// nothing is the decline's alone.
 func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "DEC", "Declining a question", "A spec")
 	note := "I have no view on this."
 
-	// The deployment's shared token holds no scope at all, so it acts for nobody.
 	scopeless := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a scopeless caller?")
 	refused := sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+scopeless+"/decline", declineBody(&note))
 	if refused.Code != http.StatusForbidden || decodeBody[refusalAnswer](t, refused).Code != apicode.OAuthScopeRequired.V1Name() {
@@ -108,7 +89,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	}
 	requireAskState(t, database, "after the shared token's decline", scopeless, "open")
 
-	// A person at a browser: the act Dispatch was built for.
 	browser := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of a browser?")
 	if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+browser+"/decline",
 		declineBody(&note), "alice"); declined.Code != http.StatusOK {
@@ -116,7 +96,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	}
 	requireAskState(t, database, "after the person's decline", browser, "resolved")
 
-	// That person's own credential, presented by an agent naming its session.
 	token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
 	byAgent := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, asked of an agent?")
 	if declined := agentRequest(t, handler, http.MethodPost,
@@ -128,8 +107,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	requireActingToken(t, "the stored resolution's", resolution.Actor.Act, actingSession, token, model.ScopePerson, model.ScopeApprove)
 	requirePersonActor(t, "the ask.resolved event's", latestAskEventActor(t, database, byAgent, "ask.resolved"), "alice")
 
-	// An approval request is answered with its two options, by whoever may answer it, on either
-	// version: PUT /api/v2/asks/{id}/state with the state declined is the same decline.
 	approval := openApprovalAsk(t, handler, issue.PrimaryArtifactID)
 	requireNotDeclinable(t, "a person's decline of an approval request",
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approval+"/decline", declineBody(&note), "alice"))
@@ -152,8 +129,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 			options, docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
 	}
 
-	// The resolve route still requires a reason of both its kinds, so nothing a decline allows
-	// has leaked into it.
 	for _, kind := range []string{"retracted", "resolved"} {
 		ask := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, "+kind+" with no reason?")
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve",
@@ -165,9 +140,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 		requireAskState(t, database, "after the blank-reason "+kind, ask, "open")
 	}
 
-	// A credential the broker scoped to one project holds no scope of the person's either, so
-	// it too acts for nobody here. It runs on its own server, the one this package drives the
-	// broker's tokens through.
 	t.Run("a token scoped to one project", func(t *testing.T) {
 		rig := newBrokerTokenRig(t)
 		caller := newBrokerCaller(t)
@@ -185,21 +157,8 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 	})
 }
 
-// declineWordsFromTheVerification is R4's four sentences as the Verification document of
-// dispatch://INFRA-1282 writes them out in check c-record, word for word and taken from no
-// constant of the code. This test is the one c-record runs, and it is the one check of this
-// issue that may not read model.DeclineDispatchWords: every other check compares the words the
-// server served with that constant on both sides, so a sentence dropped from it would leave
-// them all green. Written out here, this check fails the moment the words Dispatch sends
-// change, which is the whole of what it is for.
 const declineWordsFromTheVerification = "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed."
 
-// What a decline writes: the kind declined, the person who declined, the time, Dispatch's four
-// sentences word for word, and the person's note on its own beside them. A decline with no note
-// still carries the sentences. The note takes the bound every event body takes, and one unit
-// over is refused by name with nothing written. Neither declined ask holds an answer, neither
-// is on the person's answers page, each has one ask.resolved event, and a declined block ask
-// reads resolved in its document.
 func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -207,8 +166,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	note := "The team decides this one, not me."
 
 	withNote := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined with a note?")
-	// WriteAskResolution stamps the resolution with the writing process's own clock, which is
-	// this test's clock too.
 	before := time.Now().UTC()
 	if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+withNote+"/decline",
 		declineBody(&note), "alice"); declined.Code != http.StatusOK {
@@ -232,7 +189,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	if strings.Contains(resolution.Reason, "The person chose not to answer") {
 		t.Fatalf("the resolution's reason = %q, want it free of the words Dispatch writes", resolution.Reason)
 	}
-	// The wire carries the two apart under their own names, which is what every reader reads.
 	served := map[string]any{}
 	if err := json.Unmarshal([]byte(declinedAskJSON(t, handler, withNote)), &served); err != nil {
 		t.Fatalf("decode the served ask: %v", err)
@@ -251,7 +207,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		t.Fatalf("the resolution of a decline with no note = %+v, want the kind declined, the sentences and no reason", bare)
 	}
 
-	// The note rides the ask.resolved event, so it takes that event's bound and no more.
 	atTheBound := openAskAs(t, handler, issue.Key, "session-asking", "Which transport, declined at the bound?")
 	longest := strings.Repeat("a", contracts.DispatchEventBodyMax)
 	if declined := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+atTheBound+"/decline",
@@ -269,8 +224,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		contracts.DispatchEventBodyMax+1, contracts.DispatchEventBodyMax, "")
 	requireAskState(t, database, "after the note over the bound", overTheBound, "open")
 
-	// A decline is no answer: neither ask holds one, and neither is on the person's page of
-	// what she has answered.
 	for _, ask := range []string{withNote, withoutNote} {
 		if read := readBlockAsk(t, handler, ask); read.State != "resolved" || read.Answer != nil {
 			t.Fatalf("the declined ask reads state %q with answer %+v, want resolved and no answer", read.State, read.Answer)
@@ -282,7 +235,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		}
 	}
 
-	// One ask.resolved event for each decline, and none for the ask the bound refused.
 	resolved := map[string]int{}
 	for _, payload := range eventPayloads(t, handler, issue.Key, "ask.resolved") {
 		id, _ := payload["id"].(string)
@@ -297,11 +249,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		t.Fatalf("the ask the bound refused has %d ask.resolved events, want none", resolved[overTheBound])
 	}
 
-	// A declined ask whose question is a document's ask block leaves that block closed, as
-	// every other resolution leaves it: the asks member of the document's text, as an agent reads
-	// it, shows the block resolved, read from the ask's node, and the decline writes one version,
-	// which changes only the server-owned attributes of the ask's block: `state` (R3). It runs on
-	// a server whose documents settle fast enough to watch.
 	t.Run("a declined block ask reads resolved in its document", func(t *testing.T) {
 		handler, database := blockAskHandler(t)
 		issue, askID := seedBlockAsk(t, handler, "Declined block", "decision", transportAsk, "Which transport?")
@@ -313,7 +260,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 		}
 		awaitTextShows(t, handler, issue.PrimaryArtifactID, `the block reading state="resolved"`,
 			contains(`#decision state="resolved"`), nil)
-		// The decline writes one version, the block's kept state (R3): state="resolved" and nothing more.
 		latest := requireStateVersionsPast(t, handler, database, issue.PrimaryArtifactID, before[len(before)-1].Number, 1)
 		if stored := versionMarkdown(t, handler, issue.PrimaryArtifactID, latest); !strings.Contains(stored, ` state="resolved"}`) {
 			t.Fatalf("the decline's version = %s, want the block's opener showing it resolved", stored)
@@ -321,7 +267,6 @@ func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	})
 }
 
-// declinedAskJSON is the resolution the served ask carries, as the wire writes it.
 func declinedAskJSON(t *testing.T, handler http.Handler, askID string) string {
 	t.Helper()
 	read := dispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+askID, nil, "alice")

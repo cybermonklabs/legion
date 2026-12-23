@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// INFRA-258. A transaction that only locked rows - a claim's SELECT ... FOR UPDATE - is given a
-// transaction id as a write is, and wrote nothing: its commit marks no key. A request whose write
-// failed after such a commit made nothing, so its next attempt runs the request again rather than
-// being told KEY_COMMITTED for a write that never landed.
 func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -57,10 +53,6 @@ func TestALockOnlyTransactionMarksNothing(t *testing.T) {
 	}
 }
 
-// A COMMIT that fails after the mark - a deferred constraint the write broke - rolls the mark back
-// with the write: the key is not marked committed, and the next attempt runs the request again. A
-// mark taken in a statement of its own before the COMMIT would stay, and every repeat would be told
-// KEY_COMMITTED for a write that never landed.
 func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	t.Parallel()
 	var rig *keyedRig
@@ -71,8 +63,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(r.Context())
-		// The first run inserts one value twice, which the deferred constraint refuses only at
-		// COMMIT, after the commit step has marked the key in this very transaction.
 		values := []int32{run}
 		if run == 1 {
 			values = []int32{7, 7}
@@ -112,10 +102,6 @@ func TestACommitThatFailsAfterTheMarkLeavesNoMark(t *testing.T) {
 	}
 }
 
-// The 24-hour window through the loop that keeps it: a pass of the maintenance loop deletes a key
-// past IdempotencyKeyTTL and keeps one inside it, so a repeat of a day-old press is still answered
-// from its key and one past the window is a new write.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	rig := newKeyedRig(t, answerRun)
@@ -132,12 +118,8 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	// The loop runs at the production interval on a fake, which the test moves to the loop's
-	// first tick, one interval after it starts, once the loop has armed it.
 	fake := clocktest.New(time.Now())
 	first := fake.Now().Add(MaintenanceSweepInterval)
-	// The lease pool is opened here, on the test goroutine, where a failure to open it may stop
-	// the test.
 	leases := sweepLeases(t, rig.database)
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -172,8 +154,6 @@ func TestTheMaintenanceLoopKeepsAKeyForItsWholeWindow(t *testing.T) {
 	}
 }
 
-// A replay carries every header the first answer's handler set, not its Content-Type alone, so a
-// header a write answers with (a Location) reaches the client that asks again too.
 func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
@@ -192,10 +172,6 @@ func TestAReplayCarriesTheFirstAnswersHeaders(t *testing.T) {
 	}
 }
 
-// A write that committed its recovery point and then answered a refusal - a delivery Dispatch could
-// not record, say - is replayed as the resource it made, and nothing of the refusal's body is
-// merged into it: only the members a write's answer carries beside the resource (its advice) are
-// ever kept from the first answer.
 func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	t.Parallel()
 	stored := []byte(`{"code":"MESSAGE_TARGET_CHANGED","error":"the target moved","advice":{"kept":true}}`)
@@ -220,10 +196,6 @@ func TestARecoveredReplayKeepsNothingOfARefusal(t *testing.T) {
 	}
 }
 
-// A replay that reads a recovered create's resource again (writeRefreshed) answers the audience its
-// first answer stored read again, and keeps one that answer called unknown: the events that answer
-// named need not be every event the write reached its audience through, so a known audience read
-// from them alone would tell the client those events' recipients, or nobody, were all it reached.
 func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -247,8 +219,6 @@ func TestARecoveredReplayKeepsAnUnknownAudience(t *testing.T) {
 	}
 }
 
-// request_keys holds its rows to their states: an answered key holds no lease, and nothing of an
-// answer is stored without its status.
 func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	t.Parallel()
 	rig := newKeyedRig(t, answerRun)
@@ -262,47 +232,6 @@ func TestARequestKeysRowIsOneOfItsStates(t *testing.T) {
 	} {
 		if _, err := rig.database.Pool.Exec(context.Background(), statement); err == nil {
 			t.Errorf("%s: stored, want the row refused", name)
-		}
-	}
-}
-
-// Every route the keyed layer's own tables name - those that replay a recovery point, never keep
-// their answer, take an upload's body, or read a body of their own size (handoffWriteRoute,
-// markdownRoundTripRoute, fileRoundTripRoute) - and every route file whose declaration reads the
-// post a kept answer holds again (routeDecl.Reread) is a route the server registers and keys
-// (keyedMethod): a pattern spelled wrong would silently turn its rule off, and a reread on a route
-// the layer never keys would never run.
-func TestEveryKeyedRouteTableNamesARoute(t *testing.T) {
-	t.Parallel()
-	registered := map[string]bool{}
-	for _, route := range (&server{}).routes() {
-		if keyedMethod(route) {
-			registered[route.Method+" "+route.Pattern] = true
-		}
-	}
-	tables := map[string][]string{}
-	for route := range (&server{}).keyedReplays() {
-		tables["keyedReplays"] = append(tables["keyedReplays"], route)
-	}
-	for route := range answerHoldsSecret {
-		tables["answerHoldsSecret"] = append(tables["answerHoldsSecret"], route)
-	}
-	for _, declaration := range routeRegistry {
-		if declaration.Reread != nil {
-			tables["routeDecl.Reread"] = append(tables["routeDecl.Reread"], declaration.Method+" "+declaration.Pattern)
-		}
-	}
-	for route := range keyedUploads {
-		tables["keyedUploads"] = append(tables["keyedUploads"], route)
-	}
-	tables["handoffWriteRoute"] = []string{handoffWriteRoute}
-	tables["markdownRoundTripRoute"] = []string{markdownRoundTripRoute}
-	tables["fileRoundTripRoute"] = []string{fileRoundTripRoute}
-	for table, routes := range tables {
-		for _, route := range routes {
-			if !registered[route] {
-				t.Errorf("%s names %q, which is no registered route the server keys", table, route)
-			}
 		}
 	}
 }

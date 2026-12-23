@@ -1,6 +1,10 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	_ "github.com/sjawhar/envoy/internal/dispatch/goingtools"
+)
 
 type routeVersions int
 
@@ -42,13 +46,3 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/holds/other", Handler: s.handleOther, Versions: onlyV2}
 })
-
-type goingToolRoute struct {
-	Method, Pattern string
-}
-
-var goingToolRoutesV2 = map[string][]goingToolRoute{
-	"dispatch_holds_main":   {{Method: http.MethodPost, Pattern: "/api/v2/holds/main"}},
-	"dispatch_holds_shared": {{Method: http.MethodPost, Pattern: "/api/v2/holds/shared"}},
-	"dispatch_holds_other":  {{Method: http.MethodPost, Pattern: "/api/v2/holds/other"}},
-}

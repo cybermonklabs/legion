@@ -44,6 +44,7 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
     ],
 )
 
@@ -54,6 +55,7 @@ go_test(
         "claude_agent_test.go",
         "claude_test.go",
         "controller_test.go",
+        "credential_refresh_caller_test.go",
         "environment_inventory_test.go",
         "environment_test.go",
         "experiments_test.go",
@@ -120,6 +122,8 @@ go_test(
     # without it: under Bazel (testdb.RequireUnderBazel) and on GitHub Actions (testdb.ServerDSN).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    # The real-tmux tests run the tmux PATH answers (requireTmux): the tmux tool's pinned build.
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -152,9 +156,11 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/githubrate",
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
@@ -168,15 +174,5 @@ go_binary(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )
