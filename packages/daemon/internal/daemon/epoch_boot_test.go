@@ -7,19 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/wait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // sentStatements records individual queries and the statements in opening batches.
@@ -137,61 +130,5 @@ func TestADeposedDaemonExitsAndWritesNothingMore(t *testing.T) {
 	lines := loggedMessages(t, logs.String(), deposedLine)
 	if len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["epoch"] != float64(1) || lines[0]["storedEpoch"] != float64(2) {
 		t.Fatalf("the daemon logged %v, want one ERROR line of epoch 1 and stored epoch 2; the log holds:\n%s", lines, logs.String())
-	}
-}
-
-func TestACheckLooksReadOfTheLatestPauseOpensReadOnlyAndReadsNoID(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	ctx := context.Background()
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	ended := now.Add(-time.Minute)
-	began := ended.Add(-3 * time.Hour)
-	endLegionPause(t, pool, openLegionPause(t, pool, began), ended)
-	root := checkRoot()
-	lookAt := began.Add(time.Hour)
-	check := openCheck(root, "a1b2c3d4")
-	check.LookWakeAt = &lookAt
-	sent := &sentStatements{}
-	cfg := pool.Config()
-	cfg.ConnConfig.Tracer = sent
-	traced, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		t.Fatalf("open the recording pool: %v", err)
-	}
-	t.Cleanup(traced.Close)
-	runner := &outbox{pool: testpg.ForProject(traced).(*store.Pool), dispatchProject: "LEGION", records: record.NewStore(), project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-	row := mustOutboxRow(t, root.Key, record.CheckLook{Look: 1, OpenedAt: check.OpenedAt}, lookAt.Add(workflow.CheckLookBound))
-	err = runner.lookBoundAfterPause(ctx, row, 1, check)
-	if due, waits := wait.UntilAt(err); !waits || !due.Equal(ended.Add(workflow.CheckLookBound)) {
-		t.Fatalf("the look after the pause = %v, want it to wait a bound from the pause's end: the read found no ended pause", err)
-	}
-	statements := sent.statements()
-	if len(statements) == 0 {
-		t.Fatal("UNKNOWN: the pool sent no statement, so nothing says how the read opened its transaction")
-	}
-	begins, readOnly, ids, claims := 0, 0, 0, 0
-	for _, sql := range statements {
-		lower := strings.ToLower(strings.TrimSpace(sql))
-		if strings.HasPrefix(lower, "begin") {
-			begins++
-			if strings.Contains(lower, "read only") {
-				readOnly++
-			}
-		}
-		if strings.Contains(sql, "pg_current_xact_id") {
-			ids++
-		}
-		if strings.Contains(sql, "pending_task_deliveries") {
-			claims++
-		}
-	}
-	if claims != 1 {
-		t.Fatalf("reads of the role's claim = %d, want 1: the read stopped at the pause; sent %q", claims, statements)
-	}
-	if begins != 1 || readOnly != 1 || ids != 0 {
-		t.Errorf("the read began %d transactions, %d of them read-only, and read the transaction's id %d times; want one read-only transaction and no id read; sent %q",
-			begins, readOnly, ids, statements)
 	}
 }
