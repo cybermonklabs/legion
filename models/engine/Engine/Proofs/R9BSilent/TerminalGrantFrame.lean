@@ -1,7 +1,7 @@
 import Engine.Proofs.Outbox.GrantStamp
 import Engine.Proofs.Outbox.GrantHeld
 import Engine.Proofs.Ownership.ReservationOrigin
-import Engine.Proofs.R9.WakeLedgerFrame
+import Engine.Proofs.R9.OutboxFrames
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 

@@ -97,7 +97,7 @@ theorem repeatedAbortRetiresWithinLastRestoredGeneration (r : Runner Original) (
   have noFence : ∀ m, abort+1 ≤ m → m < j → ∀ next,
       ¬ IssueFenceAt r key.issue ((r.state (abort+1)).native.drain.ledger (timed (r.state (abort+1))) key.issue).epoch m .a2 next := by
     intro m afterFirst beforeJ next fenced
-    obtain ⟨phase, generation⟩ := R9ADelivery.fenceStartsAndAdvances (config m) fenced
+    obtain ⟨phase, generation⟩ := R9ADelivery.fenceStartsAndAdvances r (config m) fenced
     have kept := Outbox.keepsDrainingThrough r limits (config 0) (m+1) key.issue _ .a2 next phase generation k (by omega)
       (fun h lo hi => last h (by omega) (by omega))
     obtain ⟨_, _, _, _, active, _⟩ := owns

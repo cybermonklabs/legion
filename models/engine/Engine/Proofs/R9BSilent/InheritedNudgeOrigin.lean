@@ -109,6 +109,7 @@ theorem inheritedWorkerNudgeSeedOrigin (r : Runner Original) (boot : Boots r) (l
       r.event m = .drain (.cancelWorkerReservation issue attempt record.source (some owed)) ∧
       record.fence = ((r.state m).native.drain.ledger (timed (r.state m)) issue).epoch ∧
       NativeDrain.InDrain (r.state m).native.drain (timed (r.state m)) issue ∧
+      (world (r.state (m+1))).dispatch.obligations owed = some record.source.clock ∧
       (r.state (m+1)).native.dutyDrain.workerNudges (issue, owed) =
         some ⟨attempt, record.source, record.fence, none⟩ := by
   induction n with
@@ -127,10 +128,10 @@ theorem inheritedWorkerNudgeSeedOrigin (r : Runner Original) (boot : Boots r) (l
         rw [sender] at actual
         have edge : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n+1)) :=
           by simpa only [Runner.policy, ite_self] using actual.1
-        obtain ⟨_, issue, label, epoch, scope, draining⟩ := sourceOfCancellationStep edge attempt record old saved
+        obtain ⟨origin, issue, label, epoch, scope, draining⟩ := sourceOfCancellationStep edge attempt record old saved
         subst issue
         rw [successor] at label
-        refine ⟨n, Nat.lt_succ_self _, label, epoch, draining, ?_⟩
+        refine ⟨n, Nat.lt_succ_self _, label, epoch, draining, origin.2 owed successor, ?_⟩
         have selected := r.nativeStepAt n _ label (by intro _ impossible; cases impossible)
         have pinned : r.policy n = Original := by simp [Runner.policy]
         rw [pinned] at selected
@@ -143,7 +144,7 @@ theorem inheritedWorkerNudgeSeedOrigin (r : Runner Original) (boot : Boots r) (l
           expose_names
           have scope : query = issue := Option.some.inj identified
           subst issue
-          simp [RuleRunner.Rules.afterNativeDutyDrain, Original, config, NativeDutyDrain.State.seedWorkerNudge,
+          simp [RuleRunner.Rules.afterNativeDutyDrain, config, NativeDutyDrain.State.seedWorkerNudge,
             NativeDutyDrain.State.inherit, nudged, exactEpoch, put]
         exact seed selected (configured n) epoch
 

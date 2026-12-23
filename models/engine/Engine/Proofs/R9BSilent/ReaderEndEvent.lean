@@ -1,6 +1,8 @@
 import Engine.Proofs.R9BSilent.TimedReaderEnd
 import Engine.Proofs.R9BSilent.ReaderStopOrigin
 import Engine.Proofs.R9BSilent.ArchitectSlot
+import Engine.Proofs.R9BSilent.ReplayRunEpoch
+import Engine.Proofs.R9BSilent.SilentReaderWindow
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
@@ -11,7 +13,7 @@ turn stopping, retirement, or another duty's replacement into an ordinary end. -
 def ReaderEndEvent (e : RuleRunner.Event) (id : SessionId) : Prop :=
   timedEvent e = some (.base (.engine (.engine (.attemptEnded id)))) ∨
     (∃ other, e = .replaceSilent other id) ∨ e = .retireOlder id ∨
-    ∃ receipt, e = .applyStop receipt
+    e = .gap (.endObsolete id) ∨ ∃ receipt, e = .applyStop receipt
 
 private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
     (move : RuleRunner.Step Original s p event t) (key : EscalationKey) (id : SessionId)
@@ -22,7 +24,8 @@ private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
     rw [same, running] at wrote
     cases wrote
   have timedEnd {f : TimedFleet.State} {owner label} (step : TimedFleet.Step s.fleet owner label f)
-      (wrote : (NativeDrain.world f).daemon.attempts id = some ⟨key, .architect, .ended⟩) :=
+      (wrote : (NativeDrain.world f).daemon.attempts id = some ⟨key, .architect, .ended⟩) :
+      label = .base (.engine (.engine (.attemptEnded id))) :=
     timedReaderEndHasOrdinaryLabel step id key running wrote
   have observation {f : TimedFleet.State} {label} (step : AdmissionControls.DispatchObservation s.fleet label f)
       (wrote : (NativeDrain.world f).daemon.attempts id = some ⟨key, .architect, .ended⟩) : False := by
@@ -32,7 +35,8 @@ private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
     cases step
     simp only [put] at wrote
     split at wrote
-    · cases wrote
+    · have phase := congrArg Attempt.phase (Option.some.inj wrote)
+      cases phase
     · exact impossible rfl wrote
   have finalized {ds dt : NativeFinalization.State} {f p label flag}
       (step : NativeFinalization.StepWith flag ds s.fleet p label dt f)
@@ -45,31 +49,41 @@ private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
       (wrote : (NativeDrain.world f).daemon.attempts id = some ⟨key, .architect, .ended⟩) : False := by
     cases step <;> try exact impossible rfl wrote
     case delivery => cases ‹NativeDuties.Duty› <;> exact impossible rfl wrote
-    case finalized => exact finalized (by assumption) wrote
+    case finalized =>
+      expose_names
+      have frame := finalized recorded
+      exact frame wrote
   unfold ReaderEndEvent
   cases move <;> try exact (impossible rfl ended).elim
-  case fleet => exact Or.inl (timedEnd (Audit.originalStep (by assumption)) ended)
+  case fleet =>
+    expose_names
+    exact Or.inl (congrArg some (timedEnd (Audit.originalStep move) ended))
   case admission =>
-    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
-    | exact Or.inl (timedEnd (by assumption) ended)
-    | exact (observation (by assumption) ended).elim
-    | contradiction
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› with
+    | native actual => exact Or.inl (congrArg some (timedEnd actual ended))
+    | observed actual => exact (observation actual ended).elim
+    | _ => expose_names; cases mutant
   case parent =>
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, observed⟩
-    · exact Or.inl (timedEnd actual ended)
+    · exact Or.inl (congrArg some (timedEnd actual ended))
     · exact (observation observed ended).elim
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> first
-    | exact (impossible rfl ended).elim
-    | exact Or.inl (timedEnd (by assumption) ended)
-    | contradiction
-  case acceptReady =>
+    cases ‹GapControls.Step _ _ _ _ _› <;> try exact (impossible rfl ended).elim
+    case native =>
+      expose_names
+      exact Or.inl (congrArg some (timedEnd actual ended))
+    case retire =>
+      expose_names
+      have label := timedEnd actual ended
+      have same := V6.Event.attemptEnded.inj (V7.Action.engine.inj (Fleet.Action.engine.inj (TimedFleet.Event.base.inj label)))
+      subst id
+      exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
+  case acceptReady | recoverReady =>
+    expose_names
+    have noEnd := ready receives
     unfold world NativeTiming.acceptReady at ended
-    split at ended <;> exact (ready (by assumption) ended).elim
-  case recoverReady =>
-    unfold world NativeTiming.acceptReady at ended
-    split at ended <;> exact (ready (by assumption) ended).elim
-  case applyStop => exact Or.inr (Or.inr (Or.inr ⟨_, rfl⟩))
+    split at ended <;> exact (noEnd ended).elim
+  case applyStop => exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, rfl⟩)))
   case expireQueue =>
     expose_names
     by_cases same : id = id_1
@@ -85,7 +99,8 @@ private theorem scopedEndWrite {s t : RuleRunner.State} {p event}
       by_cases same : id = id_1
       · subst id
         simp_all
-      · exact (impossible rfl (by simpa [RuleRunner.Rules.afterWorkerClock, put, same] using ended)).elim
+      · change put (world s).daemon.attempts id_1 (some ⟨key_1, .worker, .ended⟩) id = _ at ended
+        exact (impossible rfl (by simpa [put, same] using ended)).elim
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _› <;> exact (impossible rfl ended).elim
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try solve | exact (impossible rfl ended).elim | contradiction
@@ -183,10 +198,11 @@ theorem firstSilentReaderInterruption (r : Runner Original) (input : InputTrace)
   have lost : ¬ (world (r.state (m+1))).currentArchitect key id := by
     intro same
     cases ended.symm.trans same.2
-  rcases exactReaderLossNamesActualEvent r boot m key id running.1 lost with ordinary | replaced | retired | ⟨receipt, stop⟩
+  rcases exactReaderLossNamesActualEvent r boot m key id running.1 lost with ordinary | replaced | retired | obsolete | ⟨receipt, stop⟩
   · exact Or.inr (Or.inr (Or.inl ordinary))
   · exact Or.inr (Or.inr (Or.inr replaced))
   · exact (stampedReaderCannotRetireOlder r m key id present running retired).elim
+  · exact (currentReaderCannotBeReplayRetired r boot m key id present running.1 obsolete).elim
   · exact (lost (currentReaderCannotEndByCausalStop r input boot causal m key id receipt present running.1 stop)).elim
 
 #print axioms firstSilentReaderInterruption
