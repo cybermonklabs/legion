@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -1393,7 +1394,11 @@ func requireLapsedLines(t *testing.T, lines *eventlinetest.Lines, sessionID, wha
 
 // A session whose record lapsed with no delete has its lapsed end line written once, by the delete
 // of its consumer that lands: the sweep pass's, or the retry's by name after the pass's delete
-// failed. A second delete of the same consumer writes none, even one that carries the lapse again.
+// failed, or, once the retry failed too, the pass's that lists the consumer in the retry's interval
+// and carries no lapse of its own. A second delete of the same consumer writes none, even one that
+// carries the lapse again. A delete that wrote the line and then failed, as a fresh-mode delete
+// whose selection clear the bucket refused does, keeps the name with no lapse, so the delete of
+// the consumer a later registration of the session made writes none.
 // A lapse the sweep hears while a pass runs, after the pass passed the session over as live, keeps
 // its cause for the next pass, whose delete writes the line; so does a lapse that a pass over a copy
 // not to be trusted passed over.
@@ -1442,6 +1447,95 @@ func TestALapsedSessionsEndLineIsWrittenOnceByTheDeleteThatTakesItsConsumer(t *t
 		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
 		rig.sweep.pass(ctx)
 		requireLapsedLines(t, lines, lapsing, "after another retry and a pass", 1)
+	})
+	t.Run("two failed deletes, then the pass in the second's interval", func(t *testing.T) {
+		rig, lines := newRig(t)
+		ctx := testwait.Context(t)
+		const lapsing, other = "ses_sweep_lapse_failed_twice", "ses_sweep_lapse_other"
+		rig.register(t, lapsing)
+		rig.lapse(t, lapsing)
+		var deletes atomic.Int32
+		rig.deps.consumers.consumers.SetDeleteSendFault(func(string) error {
+			if deletes.Add(1) > 2 {
+				return nil
+			}
+			return errors.New("the delete never reached the server")
+		})
+		rig.sweep.pass(ctx)
+		rig.requireConsumer(t, lapsing)
+		// The next interval, as the sweep's loop runs it: the retry by name fails again, and the
+		// pass after it lists, here for another session's lapse, as a pass of the fresh mode lists
+		// with no cause at all.
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.requireConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "after the pass's and the retry's failed deletes", 0)
+		rig.sweep.lapsed(other)
+		rig.sweep.pass(ctx)
+		rig.requireNoConsumer(t, lapsing)
+		requireLapsedLines(t, lines, lapsing, "once the second pass deleted the consumer", 1)
+		rig.deps.consumers.retryFailedDeletes(ctx, rig.deps)
+		rig.sweep.pass(ctx)
+		requireLapsedLines(t, lines, lapsing, "after another retry and a pass", 1)
+	})
+	t.Run("a delete that failed after its line", func(t *testing.T) {
+		lines := eventlinetest.Install(t, eventline.Listener, "sweep-lapses", time.Hour)
+		uri, admin := selectionHub(t)
+		client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(client.Close)
+		rig := newSessionConsumerRigOn(t, client, uri)
+		freezeRegistrationBudgets(rig.deps)
+		ctx := testwait.Context(t)
+		const lapsing = "ses_sweep_lapse_clear_refused"
+		rig.subscribe(t, consumerRegistration(lapsing, "epoch-1"))
+		current, _ := freshSessionRecord(t, admin, lapsing)
+		if err := rig.harness.sessions.Delete(ctx, lapsing); err != nil {
+			t.Fatal(err)
+		}
+		js, err := admin.JetStream()
+		if err != nil {
+			t.Fatal(err)
+		}
+		selection, err := js.StreamInfo("KV_"+consumernames.SessionBucket, natsgo.Context(ctx))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The fresh mode clears the record's current once the server deleted it
+		// (consumernames.Names.Delete), and a bucket that takes no message refuses that clear.
+		consumers := rig.deps.consumers
+		consumers.consumers.SetDeleteAnswerFault(func(name string) error {
+			if name != current.Current {
+				return nil
+			}
+			refusing := selection.Config
+			refusing.MaxMsgSize = 1
+			_, err := js.UpdateStream(&refusing, natsgo.Context(ctx))
+			return err
+		})
+		if got := consumers.tryDelete(ctx, rig.deps, lapsing, nil, true); got != consumerFailed {
+			t.Fatalf("the delete of %s whose clear the bucket refused came to %d, want it failed", lapsing, got)
+		}
+		requireLapsedLines(t, lines, lapsing, "once the delete took the consumer and its clear was refused", 1)
+		consumers.consumers.SetDeleteAnswerFault(nil)
+		if _, err := js.UpdateStream(&selection.Config, natsgo.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+		// The session registers again and ends by a delete of its record, as its delete route ends
+		// it, before any retry by name has run.
+		rig.subscribe(t, consumerRegistration(lapsing, "epoch-2"))
+		if held := consumersOf(t, admin, lapsing); len(held) != 1 {
+			t.Fatalf("UNKNOWN: after its registration again the stream holds %v of %s, want its one new current", held, lapsing)
+		}
+		if err := rig.harness.sessions.Delete(ctx, lapsing); err != nil {
+			t.Fatal(err)
+		}
+		consumers.deleteConsumer(ctx, rig.deps, lapsing, nil)
+		if held := consumersOf(t, admin, lapsing); len(held) != 0 {
+			t.Fatalf("UNKNOWN: after the delete of its new current the stream holds %v of %s, want none", held, lapsing)
+		}
+		requireLapsedLines(t, lines, lapsing, "once the delete of the session's new current landed", 1)
 	})
 	t.Run("a lapse heard while a pass runs", func(t *testing.T) {
 		rig, lines := newRig(t)

@@ -114,6 +114,18 @@ func (f *failedDeletes) forget(sessionID string) {
 	delete(f.ids, sessionID)
 }
 
+// spendLapse reports whether sessionID's name is kept with its record's lapse, and drops that
+// cause from the name, which stays kept: the delete that writes the session's end line spends it.
+func (f *failedDeletes) spendLapse(sessionID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	lapsed := f.ids[sessionID]
+	if lapsed {
+		f.ids[sessionID] = false
+	}
+	return lapsed
+}
+
 // take removes and returns at most n of the names kept, nil when none is.
 func (f *failedDeletes) take(n int) []keptDelete {
 	f.mu.Lock()
@@ -335,8 +347,9 @@ func (m *sessionDelivery) deleteConsumer(ctx context.Context, d *listenerDeps, s
 // the name of one it deleted, of one whose session's record stands, and of one the server refused
 // to delete for want of a grant. lapsed says the session's record lapsed with no delete
 // (session.SessionRegistry.OnLapse), which reaches every listener: the delete that takes the
-// consumer writes the session's end line, how lapsed, once, and a name kept keeps the cause for
-// the retry. A session the delete route or the reaper ended has its end line already.
+// consumer writes the session's end line, how lapsed, once, for lapsed or for the lapse a name
+// kept for the retry holds (failedDeletes), whichever caller's delete it is, and a name kept keeps
+// the cause for the retry. A session the delete route or the reaper ended has its end line already.
 func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessionID string, listed *jetstream.ConsumerInfo, lapsed bool) consumerDelete {
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
@@ -394,8 +407,12 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		// hand-over.
 		if deleted.Deleted {
 			m.outcomes.expired(sessionID, expirySessionGone, deleted.Owed)
-			if lapsed {
+			// A pass carries no lapse for a session whose name the same interval's retry kept again
+			// after the pass before took the lapse (retryFailedDeletes), so the name's cause writes
+			// the line too. The line spends both: a name this delete keeps again keeps no cause.
+			if m.failed.spendLapse(sessionID) || lapsed {
 				eventline.NewSessionEnd(sessionID, eventline.SessionEndLapsed).Write()
+				lapsed = false
 			}
 		}
 		if m.relockAfterReconnect(ctx, sessionID, &unlock, err) {
