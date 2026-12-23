@@ -431,7 +431,9 @@ func stepOverheadPaired(t *testing.T, m mode) {
 		t.Logf("REPORT: the driver's median grew from %s in the first tenth to %s in the last; limit %s", fresh.driverFirst, fresh.driverLast, limit)
 	}
 	r.measureReadSteps(c)
-	r.measureDeepSteps(c)
+	pairBarrier(t, "fixture")
+	long, _ := r.fixture(200)
+	r.measureDeepSteps(c, long)
 }
 
 func stepOverheadReads(t *testing.T, m mode) {
@@ -454,16 +456,17 @@ func (r *rig) measureReadSteps(c *client) {
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
+	// Seed before the driver subscribes to avoid waking it for every fixture
+	// commit. Compress only the history the checkpoint already covered.
+	long, _ := r.fixture(200, "--compressible-prefix")
 	r.startAll()
-	r.measureDeepSteps(r.dial())
+	r.measureDeepSteps(r.dial(), long)
 }
 
-func (r *rig) measureDeepSteps(c *client) {
+func (r *rig) measureDeepSteps(c *client, long uuid.UUID) {
 	t := r.t
 	t.Helper()
 	freshID := r.session(c)
-	pairBarrier(t, "fixture")
-	long, _ := r.fixture(200)
 	if loaded := c.load(t, long, r.workDir); !loaded.FromCheckpoint {
 		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
 	}
@@ -814,12 +817,13 @@ func (r *rig) sampleBusyMemory(p *proc) int64 {
 
 // fixture writes a session with size MiB of history with the historyfixture command, and answers
 // its id and the bytes of history it wrote.
-func (r *rig) fixture(size int) (uuid.UUID, int64) {
+func (r *rig) fixture(size int, extra ...string) (uuid.UUID, int64) {
 	t := r.t
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), "--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
-		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir)
+	args := []string{"--dsn-file", r.dsnFile, "--mib", strconv.Itoa(size),
+		"--owner", rigOwnerActor, "--executor-id", executorID, "--dir", r.workDir}
+	cmd := exec.CommandContext(r.ctx, binary(t, "historyfixture"), append(args, extra...)...)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("historyfixture --mib %d: %v\n%s", size, err, stderr.String())
