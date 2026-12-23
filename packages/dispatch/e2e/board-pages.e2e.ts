@@ -1,0 +1,53 @@
+import { TIMING_MARK } from "../web/src/lib/timing-contract";
+import { createIssue, createProject, patchIssue } from "./api";
+import { expect, test } from "./test";
+import { asUser } from "./users";
+
+test("the Board's first load reads pages and counts, not the entire project", async ({ browser }, info) => {
+  await createProject({ key: "BOARD", name: "Board page proof" });
+  const first = await createIssue({ project: "BOARD", title: "First visible card" });
+  for (let index = 0; index < 52; index += 1) {
+    await createIssue({ project: "BOARD", title: `Visible card ${index + 2}` });
+  }
+  for (let index = 0; index < 12; index += 1) {
+    const issue = await createIssue({ project: "BOARD", title: `Historical card ${index + 1}` });
+    await patchIssue(issue.key, { status: "done" });
+  }
+
+  const context = await asUser(browser, "alice");
+  try {
+    await context.addInitScript(() => {
+      localStorage.setItem("dispatch.project.issue-view:alice", "board");
+    });
+    const page = await context.newPage();
+    const lists: { path: string; bytes: Promise<number> }[] = [];
+    page.on("response", (response) => {
+      const url = new URL(response.url());
+      if (
+        (url.pathname === "/api/v1/issues" || url.pathname === "/api/v2/issues") &&
+        url.searchParams.getAll("project").includes("BOARD")
+      ) {
+        lists.push({ path: url.pathname + url.search, bytes: response.body().then((body) => body.length) });
+      }
+    });
+    await page.goto("/projects/BOARD/issues");
+    const board = page.getByRole("region", { name: "Project board" });
+    const triage = board.getByRole("region", { name: "Triage", exact: true });
+    await expect(triage.getByRole("article", { name: `${first.key} First visible card` })).toBeVisible();
+    await expect(board.getByRole("region", { name: "Done (collapsed)" })).toContainText("12");
+    const mark = await page.waitForFunction((name) => {
+      const entries = performance.getEntriesByName(name, "mark") as PerformanceMark[];
+      return entries.find(({ detail }) => detail?.view === "board")?.detail;
+    }, TIMING_MARK.firstLoad);
+    const reads = await Promise.all(lists.map(async (list) => ({ path: list.path, bytes: await list.bytes })));
+    await info.attach("board-first-load", {
+      body: JSON.stringify({ firstLoad: await mark.jsonValue(), issueLists: reads }, null, 2),
+      contentType: "application/json",
+    });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(({ path }) => new URL(path, "https://board.test").searchParams.has("limit"))).toBe(true);
+    await expect(triage.getByRole("article")).toHaveCount(50);
+  } finally {
+    await context.close();
+  }
+});
