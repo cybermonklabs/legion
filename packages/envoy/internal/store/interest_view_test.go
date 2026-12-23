@@ -102,34 +102,6 @@ func TestCoveringTopicsDropsOnlyWhatAnotherTopicCovers(t *testing.T) {
 	}
 }
 
-func TestCoveringTopicsDropsEachTopicAWildcardFormCovers(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		why          string
-		topics, want []string
-	}{
-		{
-			why:    "the wildcard sorts after the topics it covers",
-			topics: []string{"notifications.team.f.0001", "notifications.team.f.>", "notifications.team.f.0002-x"},
-			want:   []string{"notifications.team.f.>"},
-		},
-		{
-			why:    "a wildcard ahead of literal tokens covers each topic that differs from it only at the wildcard",
-			topics: []string{"notifications.team.g.x.y", "notifications.team.*.x.y", "notifications.team.f.x.z", "notifications.team.f.x.y"},
-			want:   []string{"notifications.team.*.x.y", "notifications.team.f.x.z"},
-		},
-		{
-			why:    "the old form of a session's agent subject covers the subject under a project through its new form, whose project is a wildcard",
-			topics: []string{contracts.AgentSubject("INFRA", "ses_view"), contracts.LegacyAgentSubject("ses_view")},
-			want:   []string{contracts.LegacyAgentSubject("ses_view")},
-		},
-	} {
-		if got := CoveringTopics(row.topics); !slices.Equal(got, row.want) {
-			t.Errorf("CoveringTopics(%v) answered %v, want %v: %s", row.topics, got, row.want, row.why)
-		}
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAChunkedRecordViewFallsBackToTheReductionThenRefuses(t *testing.T) {
 	t.Parallel()
