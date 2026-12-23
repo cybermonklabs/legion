@@ -439,7 +439,7 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 	spec.reader = nil
 	viewer := reader.Viewer
-	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
+	if viewer == nil {
 		return
 	}
 	// The key names grants, not credentials. The viewer contains only scalar
