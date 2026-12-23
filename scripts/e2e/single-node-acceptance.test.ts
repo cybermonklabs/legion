@@ -267,7 +267,7 @@ describe("engine-only startup credentials", () => {
       writeFileSync(join(work, "webhook-secret"), "");
       writeFileSync(
         join(work, "render"),
-        '#!/bin/sh\n[ "$1" = render ] || exit 1\n: >"$2/nats-daemon.seed"\nprintf "{}\\n"\n',
+        '#!/bin/sh\n[ "$1" = render ] || exit 1\nprintf "{}\\n"\n',
         { mode: 0o755 }
       );
       const run = Bun.spawnSync(
@@ -318,6 +318,9 @@ start_daemon`,
       const engine = scenario === "engine-events";
       expect(compose).toContain("--port=50000");
       expect(compose.includes("--config=/etc/nats/engine-nats.json")).toBe(engine);
+      expect(compose.includes(`"${work}/engine-nats.json:/etc/nats/engine-nats.json:ro"`)).toBe(
+        engine
+      );
       expect(args.filter((arg) => arg.startsWith("NATS_DAEMON_NKEY_SEED_FILE="))).toEqual(
         engine ? [`NATS_DAEMON_NKEY_SEED_FILE=${work}/nats-daemon.seed`] : []
       );
