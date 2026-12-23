@@ -220,7 +220,7 @@ func TestACookieSignedWithAKeyOutsideTheSetIsRefused(t *testing.T) {
 // hex, one per key in the set's order, so processes holding the same keys in any order can tell.
 func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
 	t.Parallel()
-	const first = "b06efe65282223b6807818e6fc5ecb579"
+	const first = "b06efe65282223b6807818e6fc5ecb57"
 	const second = "bd835cc9563c4d6c9d29d628b96d72a7"
 	for _, tc := range []struct {
 		keys string
