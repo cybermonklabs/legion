@@ -208,7 +208,8 @@ for (const [name, labels] of [
 // that starts after it posts the cannot-tell reply: the reply waits for the wait for a row of the
 // Send's words, which a pass ends as it starts. Each order stops it at another point: before any
 // frame, with a pass after the bound, and while a pass that began before the Stop still asks
-// Dispatch, whose answer posts nothing. Control: a reference whose Stop withdraws such a Send.
+// Dispatch, whose answer posts nothing. Control: a Stop that withdraws such a Send by its record
+// once no process is handing it over.
 for (const [name, labels] of [
   ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
@@ -256,8 +257,8 @@ for (const [name, labels] of [
 // it then asks nothing, and once the bound has passed a pass posts its cannot-tell reply, a pass
 // that began before the Stop too, since no wait for a row of its words holds it. The row never
 // comes, so the transcript's row sync finds nothing to supersede the reply with. Controls: a
-// reference whose Stop withdraws such a Send, and a driver whose turn state syncs no row, which
-// takes the unread row as written.
+// Stop that withdraws such a Send by its record once no process is handing it over, and a driver
+// whose turn state syncs no row, which takes the unread row as written.
 for (const [name, labels] of [
   ["before any frame of it", ["stop@1.1", "stop-answer@1.1", "clock@1.1"]],
   [
@@ -444,8 +445,8 @@ for (const [name, handed, labels, observed] of [
 // it. Where Claude Code takes the line, the Send is written and gets its receipt. Where its save
 // fails, the Stop answers once a save lands; a restart then cuts the line short, which leaves the
 // Send unknown, so a redelivery hands nothing over and the cannot-tell reply posts once the bound
-// has passed. Controls: a Stop that leaves such a Send uncovered, and a restart that drops its
-// cover.
+// has passed. Controls: a Stop that withdraws such a Send by its record while this process still
+// holds its line, and a restart that drops its cover.
 for (const [name, labels, observed] of [
   [
     "and Claude Code takes the line: the Send is written",
@@ -771,8 +772,12 @@ test("in a pane, a Stop after a restart within the bound leaves a Send whose wri
 // gets its write receipt at the bridge's settled line. The bridge keeps a line queued whatever
 // becomes of the connection it came on, and outlives the plugin, so a line whose connection ended
 // unanswered is still the bridge's after a restart, and a Stop then withdraws it untaken and names
-// it. Control: a restart that leaves that line's Send unknown, as beside a bridge that keeps no
-// queue.
+// it. A line out of a Stop's reach when the process restarts is the bridge's too, and may still be
+// taken, so a Stop then withdraws and names nothing of it and leaves it unknown: its cannot-tell
+// reply waits for the Send's bound from the wait start its hand-over saved, so a pass within the
+// bound posts nothing. Controls: a restart that leaves the queued line's Send unknown, as beside a
+// bridge that keeps no queue, and a restart that loses the saved wait start, whose cannot-tell
+// reply then posts at the first pass.
 for (const [name, labels, observed] of [
   [
     "a Send the bridge answers taken gets its write receipt at the settled line",
@@ -783,6 +788,22 @@ for (const [name, labels, observed] of [
     "a Stop after a restart withdraws a line the bridge still holds from before it, and names it",
     ["write-unanswered@0.1", "restart-within-bound@0.1", "stop@1.1", "stop-answer@1.1", "pass@1.1"],
     { written: 0, replyPosts: 0, dispatch: { stored: "withdrawn" } },
+  ],
+  [
+    "a Stop after a restart leaves a line out of its reach unknown, and the Send gets the cannot-tell reply at the bound its hand-over saved",
+    [
+      "line-unreached@0.1",
+      "restart-within-bound@0.1",
+      "stop@1.1",
+      "stop-answer@1.1",
+      "pass@1.1",
+      "recover(1/recover/1)",
+      "clock@1.1",
+      "pass@1.2",
+      "recover(1/recover/2)",
+      "reply(1/reply/1)",
+    ],
+    { written: 0, replyPosts: 1, dispatch: { writeReceipt: "none", stored: "stop-error" } },
   ],
 ] as const) {
   test(`beside a bridge that takes receipts, ${name}`, async () => {
