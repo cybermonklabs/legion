@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -135,17 +136,36 @@ import (
 // urgent share. Run alone, the 300 seeds took 39.9 s at 00405eb3, and the first 200 26.8 s before
 // the burst seeds were added.
 func TestMemoryGuardKeepsTheRulesOfR1WhereGrowersStepAtRandomInstants(t *testing.T) {
+	var mu sync.Mutex
 	failed := map[string][]uint64{}
 	ran, orphaned := 0, 0
+	t.Cleanup(func() {
+		for _, key := range slices.Sorted(maps.Keys(failed)) {
+			slices.Sort(failed[key])
+			t.Logf("%s: %d seeds %v", key, len(failed[key]), failed[key])
+		}
+		t.Logf("the guard ended the probe's parent while its sleeping forks lived in %d of %d seeds", orphaned, ran)
+		if ran == simSeeds+simBurstSeeds && orphaned == 0 {
+			t.Errorf("no seed ended the probe's parent while its sleeping forks lived, so rule orphan checked nothing")
+		}
+	})
 	for seed := uint64(1); seed <= simSeeds+simBurstSeeds; seed++ {
-		var found []simFailure
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
 			run := newSimRun(t, seed).run()
-			found = run.check()
+			found := run.check()
+			mu.Lock()
 			ran++
 			if run.orphaned() {
 				orphaned++
 			}
+			for _, f := range found {
+				key := "rule " + f.rule + ", case " + f.cause
+				if seeds := failed[key]; len(seeds) == 0 || seeds[len(seeds)-1] != seed {
+					failed[key] = append(seeds, seed)
+				}
+			}
+			mu.Unlock()
 			for i, f := range found {
 				if i == simFailuresShown {
 					t.Errorf("seed %d: %d more failures", seed, len(found)-i)
@@ -154,19 +174,6 @@ func TestMemoryGuardKeepsTheRulesOfR1WhereGrowersStepAtRandomInstants(t *testing
 				t.Errorf("seed %d: %s", seed, f)
 			}
 		})
-		for _, f := range found {
-			key := "rule " + f.rule + ", case " + f.cause
-			if seeds := failed[key]; len(seeds) == 0 || seeds[len(seeds)-1] != seed {
-				failed[key] = append(seeds, seed)
-			}
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(failed)) {
-		t.Logf("%s: %d seeds %v", key, len(failed[key]), failed[key])
-	}
-	t.Logf("the guard ended the probe's parent while its sleeping forks lived in %d of %d seeds", orphaned, ran)
-	if ran == simSeeds+simBurstSeeds && orphaned == 0 {
-		t.Errorf("no seed ended the probe's parent while its sleeping forks lived, so rule orphan checked nothing")
 	}
 }
 
