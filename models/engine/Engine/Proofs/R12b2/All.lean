@@ -12,6 +12,7 @@ import Engine.Proofs.R12b2.Notice
 import Engine.Proofs.R12b2.NoticeFair
 import Engine.Proofs.R12a.StopArrival
 import Engine.Proofs.R12b2.Report
+import Engine.Proofs.R12b2.RetainedHistory
 import Engine.Proofs.R12b2.StaleStart
 import Engine.Proofs.R12b2.Violations
 import Engine.Proofs.R12b2.WorkCommit
