@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   A fan-out owner renews its partition's liveness key on a goroutine of its own beside its writes,
   and reads its stop without the owner's lock (`store.Owner.Err`), so a state batch or control
-  record that waits for its answer no longer holds a renewal back past the key's ten-second age and
+  record that waits for its answer no longer holds a renewal back past the key's seven-second age and
   lets another replica take a live owner's partition. Each renewal is a compare-and-set on the
   revision the owner's last renewal stored, so a renewal that arrives late, after another replica
   took the partition over, is refused; an owner whose renewal is refused while the key holds another

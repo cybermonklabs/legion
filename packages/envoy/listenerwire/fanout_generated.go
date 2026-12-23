@@ -394,7 +394,7 @@ type FanoutAuthorityState struct {
 }
 
 // FanoutLiveness is the value of the liveness bucket's key <partition>: the owner that renews it
-// every five seconds, under the bucket's ten-second age, so a readiness report knows each
+// every two seconds, under the bucket's seven-second age, so a readiness report knows each
 // partition's owner is alive. Compatibility: a field added later is optional; a reader keeps each
 // field it does not know in Unknown and writes it back unchanged after its own fields when it
 // writes the record again, and refuses a record that lacks a required field.

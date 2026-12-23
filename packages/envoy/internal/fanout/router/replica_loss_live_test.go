@@ -3,6 +3,7 @@
 package router_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,17 +28,18 @@ import (
 // renews its liveness, leaving both keys to age out, and a direct message to the partition's
 // session is stored once the replica has gone. A second replica starts fanouttest.SurvivorStart
 // after the later of the partition's and the router's last renewals, so that its read finds the
-// later key gone as late as its read interval allows: 10.9 s after that renewal with reads each
-// second, its default, and 14.9 s with reads every five seconds, as a five-second default would
-// read. Its storage connection is traced, and its
-// proxy adds 45 ms to each round trip, as the benchmark rig's link does
-// (fanouttest.TakeoverRoundTrip). The takeovers delete no copy-fence version. Its proxy drops the
+// later key gone as late as its read interval allows: 7.9 s after that renewal with reads each
+// second, its default, and 13.9 s with reads once each seven seconds, the key's age. Its storage
+// connection is traced, and its proxy adds 45 ms to each round trip, as the benchmark rig's link
+// does (fanouttest.TakeoverRoundTrip). The takeovers delete no copy-fence version. Its proxy drops the
 // answers to some of its deletes of the crashed owner's mailbox-fence versions of the partition and
 // holds each other answer 0.6 s, just under the delete timeout (fanouttest.AnsweredDeleteLate);
 // every delete reaches the stream. The partition's first copy waits for both takeovers, so it is
 // timed from the later of the last renewals of the partition's key and the router's.
 //
-// With reads each second, the second replica takes the router over, and its partition takeover
+// With reads each second, the survivor's reads of each key come a second apart up to the one that
+// finds it gone (fanouttest.RequireLivenessReadsEvery), the second replica takes the router over,
+// and its partition takeover
 // leaves the crashed owner's newest mailbox-fence version, which its store replaced, until its first
 // copy is stored, and copies the message within 15 s of the renewals; its cleanup then deletes that
 // version, and where the answer to that delete is lost, its next attempt reads the version at
@@ -51,7 +53,7 @@ import (
 // (fanouttest.SlowDeleteAnswer): both slow answers count as lost. The deletes are then answered at
 // once, and a later round takes the partition over within 120 s of the renewals
 // (fanouttest.RetryBound) and copies the message and one stored after the report, each once. With
-// reads every five seconds, the copy lands past the 15 s. In each row the survivor's trace shows
+// reads once each seven seconds, the copy lands past the 15 s. In each row the survivor's trace shows
 // when it found each key gone and when each takeover started, the delete of the replaced version is
 // sent only once the first copy is answered, and once where its answer is lost, the mailbox fence
 // holds at most two versions at every read and the new owner's alone once the cleanup has ended,
@@ -81,7 +83,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		{name: "reads each second, a leftover, one answer lost", leftover: true, lostLeftover: 1, want: resumes},
 		{name: "reads each second, a leftover, two answers lost", leftover: true, lostLeftover: 2, want: unavailable},
 		{name: "reads each second, a leftover, two slow answers", leftover: true, slowLeftover: 2, want: unavailable},
-		{name: "reads every five seconds, one answer lost", contendEvery: 5 * time.Second, lostReplaced: 1, want: late},
+		{name: "reads once each seven seconds, one answer lost", contendEvery: livenessAge, lostReplaced: 1, want: late},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -109,7 +111,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			if row.leftover {
 				leftover, mailboxFence = fanouttest.StoreLeftover(t, mailboxes, w.ops.JetStream(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(0))
 			}
-			testwait.Pause(time.Until(from.Add(fanouttest.SurvivorStart)))
+			testwait.Pause(time.Until(from.Add(fanouttest.SurvivorStart(cmp.Or(row.contendEvery, store.LivenessReadEvery)))))
 
 			cfg := w.config("replica-b")
 			cfg.ContendEvery = row.contendEvery
@@ -180,6 +182,11 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			}
 			exchanges := trace.Exchanges()
 			fanouttest.LogTakeovers(t, exchanges, renewed)
+			if row.contendEvery == 0 {
+				for _, slot := range []uint32{0, store.RouterSlot} {
+					fanouttest.RequireLivenessReadsEvery(t, exchanges, slot, store.LivenessReadEvery)
+				}
+			}
 			t.Logf("the partition resumed %v after the later of the lost owners' renewals", took)
 			window := fanouttest.TakeoverWindow(t, exchanges, 0, mailbox, src)
 			fanouttest.LogTakeoverCopy(t, window, from, took)
@@ -202,7 +209,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			case row.want == unavailable && took > fanouttest.RetryBound:
 				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, past %v", took, fanouttest.RetryBound)
 			case row.want == late && took <= fanouttest.ReplicaLossBound:
-				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, within %v: a contender that reads every 5 s cannot see the loss in time", took, fanouttest.ReplicaLossBound)
+				t.Fatalf("the partition resumed %v after the later of the lost owners' renewals, within %v: a contender that reads once each %v cannot see the loss in time", took, fanouttest.ReplicaLossBound, row.contendEvery)
 			}
 
 			if sent := fanouttest.Deletes(exchanges, bus.Stream); len(sent) != 0 {
@@ -399,7 +406,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 
 // heldFor is how long a renewal test holds back the answers to an owner's writes: three times the
 // liveness key's age, so a renewal those writes held back would let the key age out within it.
-const heldFor = 30 * time.Second
+const heldFor = 21 * time.Second
 
 // livenessAge is how long after its last write the liveness bucket keeps a key.
 var livenessAge = topology.FanoutLivenessFixedSettings().Bucket.TTL

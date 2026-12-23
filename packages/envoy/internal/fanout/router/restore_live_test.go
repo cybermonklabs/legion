@@ -229,8 +229,9 @@ func TestARouterStopsAtARestoreThatTakesItsOwnerKeyBack(t *testing.T) {
 
 // routerHoldFor is how long the router's in-place row holds its storage connection: long enough
 // for several turns of the router's run, each of which reads what a writer hold may have changed,
-// and short enough that, begun at a renewal of the router's liveness, it ends before the router's
-// next renewal is due (store.LivenessEvery) and so well within the liveness bucket's age.
+// and to cover the router's next renewal, due store.LivenessEvery after the one the hold begins at,
+// which it makes again once the connection is back, and short enough to end well within the
+// liveness bucket's age.
 const routerHoldFor = 3 * time.Second
 
 // A writer hold released within the liveness bucket's age of the router's last renewal leaves the

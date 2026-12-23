@@ -130,15 +130,15 @@ func TestFanoutBucketValuesFitTheServersMaxPayload(t *testing.T) {
 	}
 }
 
-// The liveness bucket is a three-copy bucket on file storage keeping one version of each key for ten
-// seconds after its last write, whose largest value is the liveness record's encoded maximum.
+// The liveness bucket is a three-copy bucket on file storage keeping one version of each key for
+// seven seconds after its last write, whose largest value is the liveness record's encoded maximum.
 func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	store := topology.FanoutLivenessFixedSettings()
 	bucket := nats.KeyValueConfig{
 		Bucket:       "envoy_fanout_liveness",
 		History:      1,
-		TTL:          10 * time.Second,
+		TTL:          7 * time.Second,
 		MaxValueSize: listenerwire.FanoutLivenessMaxBytes,
 		Storage:      nats.FileStorage,
 		Replicas:     3,
@@ -147,7 +147,7 @@ func TestFanoutLivenessFixedSettingsContract(t *testing.T) {
 		t.Fatalf("the liveness bucket's fixed settings are %+v with consumers %+v and atomic publishes %t, want %+v, none and false",
 			store.Bucket, store.Consumers, store.AllowAtomic, bucket)
 	}
-	if got := store.Config(); got.MaxAge != 10*time.Second || got.Duplicates != 10*time.Second || got.MaxMsgSize != listenerwire.FanoutLivenessMaxBytes {
-		t.Fatalf("the liveness bucket's stream is %+v, want an age and a duplicate window of 10s and values of at most %d bytes", got, listenerwire.FanoutLivenessMaxBytes)
+	if got := store.Config(); got.MaxAge != 7*time.Second || got.Duplicates != 7*time.Second || got.MaxMsgSize != listenerwire.FanoutLivenessMaxBytes {
+		t.Fatalf("the liveness bucket's stream is %+v, want an age and a duplicate window of 7s and values of at most %d bytes", got, listenerwire.FanoutLivenessMaxBytes)
 	}
 }

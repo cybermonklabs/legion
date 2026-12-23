@@ -106,7 +106,7 @@ func (w *world) awaitRenewedAfter(t *testing.T, arm *router.Arm, held uint64) {
 // renewalSpread is the most the test lets the router's and the partition owner's last liveness
 // renewals lie apart when its hold starts, just after the newest of them, so the hold's release
 // comes within the liveness bucket's age of the oldest. Two owners that renew each
-// store.LivenessEvery always have a newest renewal within half of it, 2.5 s, of an oldest one
+// store.LivenessEvery always have a newest renewal within half of it, 1 s, of an oldest one
 // (alignRenewals); the rest is room for a renewal a loaded machine makes late.
 const renewalSpread = 3 * time.Second
 

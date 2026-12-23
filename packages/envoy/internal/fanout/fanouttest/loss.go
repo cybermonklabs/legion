@@ -41,10 +41,13 @@ const ReplicaLossBound = 15 * time.Second
 const RetryBound = 120 * time.Second
 
 // SurvivorStart is how long after a lost owner's last liveness renewal a replica-loss test starts
-// the surviving replica, so that its read finds the key past the bucket's ten-second age as late as
-// its read interval allows: reading each second, at its seventh read, 10.9 s after the renewal;
-// reading every five seconds, at its third, 14.9 s after it.
-const SurvivorStart = 4900 * time.Millisecond
+// a surviving replica that reads the liveness keys once each every, so that its read finds the key
+// past the bucket's age as late as that interval allows, 0.1 s short of a whole interval past the
+// age: reading each second, at its eighth read, 7.9 s after the renewal; reading once each seven
+// seconds, the age, at its second, 13.9 s after it.
+func SurvivorStart(every time.Duration) time.Duration {
+	return (topology.FanoutLivenessFixedSettings().Bucket.TTL - 100*time.Millisecond) % every
+}
 
 // AnsweredDeleteLate is how long a replica-loss test holds each fence delete, or its answer, that
 // it does not drop: 0.6 s, just under store.DeleteTimeout, about the slowest an answered delete can
@@ -57,9 +60,10 @@ const AnsweredDeleteLate = 600 * time.Millisecond
 const SlowDeleteAnswer = 750 * time.Millisecond
 
 // TakeoverRoundTrip is the round trip a replica-loss test's surviving replica has its proxy add
-// (testnats.Proxy.SetLatency) in a row that must resume within ReplicaLossBound: 45 ms, near the
-// largest request round trip with which the takeover's sum of waits and round trips still fits 15
-// seconds (52 ms), so the row weighs the takeover's round trips as well as its delete waits.
+// (testnats.Proxy.SetLatency) in a row that must resume within ReplicaLossBound: 45 ms, as the
+// benchmark rig's link adds. After the read that finds the key gone 8 s after the renewal, the
+// takeover's delete waits and its about 51 round trips one after another still fit 15 seconds up to
+// about 110 ms each, so the row's bound weighs its delete waits more than its round trips.
 const TakeoverRoundTrip = 45 * time.Millisecond
 
 // ReplicaLossStoreRoom is the room under /dev/shm that each cluster of a row bounded by
@@ -99,7 +103,7 @@ func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
 // round is to be written, read from the pace of those three, less the bucket's age. A replica-loss
 // test that crashes the owners next leaves every key to age out together, just after that round's
 // read and well before the next round's, so the survivor finds each gone at the same liveness read
-// (RequireGoneAtOneRead) about 10.9 s after the burst.
+// (RequireGoneAtOneRead) about 7.9 s after the burst.
 func RenewTogether(t testing.TB, ops Operators, proxy *testnats.Proxy, trace *SocketTrace, slots ...uint32) {
 	t.Helper()
 	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
@@ -181,6 +185,35 @@ func RequireGoneAtOneRead(t testing.TB, exchanges []Exchange, slots ...uint32) {
 	if slices.Contains(reads, 0) || slices.Min(reads) != slices.Max(reads) {
 		t.Fatalf("the survivor first found the crashed owners' liveness keys gone at different liveness reads (0 for none): %s; each must age out before the same read",
 			strings.Join(named, ", "))
+	}
+}
+
+// RequireLivenessReadsEvery fails t unless exchanges, a surviving replica's trace of its storage
+// connection, holds liveness reads of slot's key up to the first that found it gone, each written
+// within every and half of it after the one before. A crashed owner's loss is seen within the
+// bucket's age and one read only at that pace; the time of the read that sees it also depends on
+// when the server removes the aged-out key, which the test does not set.
+func RequireLivenessReadsEvery(t testing.TB, exchanges []Exchange, slot uint32, every time.Duration) {
+	t.Helper()
+	read := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot)))
+	var at []time.Time
+	for _, e := range exchanges {
+		if e.Subject != read {
+			continue
+		}
+		at = append(at, e.WroteAt)
+		if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
+			break
+		}
+	}
+	if len(at) < 2 {
+		t.Fatalf("the survivor's trace holds %d liveness reads of the key %s up to the first that found it gone, want at least two", len(at), store.LivenessKey(slot))
+	}
+	for i := 1; i < len(at); i++ {
+		if gap := at[i].Sub(at[i-1]); gap > every+every/2 {
+			t.Fatalf("the survivor wrote its liveness reads %d and %d of the key %s %v apart, past %v: it reads the key less often than each %v",
+				i, i+1, store.LivenessKey(slot), gap, every+every/2, every)
+		}
 	}
 }
 

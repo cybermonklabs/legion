@@ -662,7 +662,7 @@ export const FANOUT_SHAPES = {
   },
   FanoutLiveness: {
     kind: "record",
-    doc: "The value of the liveness bucket's key <partition>: the owner that renews it every five seconds, under the bucket's ten-second age, so a readiness report knows each partition's owner is alive.",
+    doc: "The value of the liveness bucket's key <partition>: the owner that renews it every two seconds, under the bucket's seven-second age, so a readiness report knows each partition's owner is alive.",
     fields: [holder, term],
   },
 } as const satisfies Record<string, FanoutShape>;

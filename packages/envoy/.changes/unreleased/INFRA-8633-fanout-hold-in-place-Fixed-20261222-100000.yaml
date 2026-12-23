@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   A fan-out owner keeps its partition through a writer hold released within the liveness bucket's
-  10 s age of its last renewal. A read its turn makes after a possible hold (ENVOY_CONTROL's
+  7 s age of its last renewal. A read its turn makes after a possible hold (ENVOY_CONTROL's
   identity, the copy writer's chains of recovery records and ENVOY_MAILBOXES' identity, the context
   epoch) that the storage connection refuses while it reconnects, or loses to the drop, no longer
   ends the owner's run: the owner writes nothing until the connection is back, then makes those

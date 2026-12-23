@@ -39,10 +39,10 @@ const fanoutStateMaxValueBytes = max(
 	listenerwire.FanoutAuthorityStateMaxBytes,
 )
 
-// fanoutLivenessAge is FanoutLivenessBucket's age: twice the five seconds at which an owner renews
-// its partition's key, so one late renewal costs nothing and an owner silent for ten seconds no
-// longer reads as alive.
-const fanoutLivenessAge = 10 * time.Second
+// fanoutLivenessAge is FanoutLivenessBucket's age: three and a half times the two seconds at which
+// an owner renews its partition's key, so a renewal that lands up to five seconds late keeps the
+// key, and an owner silent for seven seconds no longer reads as alive.
+const fanoutLivenessAge = 7 * time.Second
 
 // FanoutStateFixedSettings declares FanoutStateBucket without capacity: one version of each key on
 // file storage at three replicas, no age limit, values up to the largest record's encoded maximum,
@@ -85,7 +85,7 @@ func FanoutLivenessFixedSettings() Store {
 			Replicas:     3,
 		},
 		Owner:  "INFRA-8633",
-		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the five-second liveness renewal and ten-second age) and task f-wire; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
+		Source: "dispatch://INFRA-8633/spec#b-fanout-ops-replay (R7: readiness while every partition has an active owner); dispatch://INFRA-8633/artifact/plan-md, Names (the two-second liveness renewal and seven-second age) and task f-wire; capacity is the provisioning table's row, from dispatch://INFRA-7052/spec#b-storage-bytes",
 	}
 }
 
