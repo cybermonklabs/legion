@@ -64,7 +64,7 @@ theorem noArchitectAfterExactEnd (r : Runner Original) (input : InputTrace) (boo
   have exactPhase := congrArg Attempt.phase (Option.some.inj (ended.symm.trans live))
   exact notEnded exactPhase.symm
 
-private theorem pendingExitIsNotLaunch {r : Runner Original} {n id : Nat} {ticket : StartClock}
+theorem pendingExitIsNotLaunch {r : Runner Original} {n id : Nat} {ticket : StartClock}
     (exit : R9A.PendingExit id ticket (r.event n)) (key : EscalationKey) (other : Nat) :
     ¬ Seen r n (.start key other) ∧ ¬ Seen r n (.worker key other) := by
   change (timedEvent (r.event n) ≠ some (.start key other)) ∧
@@ -100,6 +100,7 @@ theorem endedWakeSettlementRestoresNativeOwed (r : Runner Original) (input : Inp
     exact Or.inl ⟨⟨row, res, occupied, same, known, epoch.symm, active, waiting, paid⟩, noArchitect, owns⟩
 
 #print axioms endedWakeSettlementRestoresNativeOwed
+#print axioms pendingExitIsNotLaunch
 #print axioms noArchitectAfterExactEnd
 
 end Engine.V7.Contracts.Proofs.R9
