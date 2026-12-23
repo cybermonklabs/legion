@@ -170,9 +170,9 @@ const dispatchCredentialLine = "legion daemon's Dispatch credential"
 // release is the build the whoami's client names itself by (dispatch.Release), as openWorkflow's
 // client does; empty names none.
 //
-// Neither dispatch_token_file, the panes' bearer under tmux, nor the transition token
-// dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition) is ever this
-// credential.
+// Neither dispatch_token_file, the bearer each Claude Code pane presents under tmux, nor an Oh My
+// Pi pane's own traded session, nor the transition token dispatch_token_transition_file holds
+// (sandbox.DispatchCredential.Transition) is ever this credential.
 func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, *dispatch.HTTPClient, error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil, nil

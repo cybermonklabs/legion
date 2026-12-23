@@ -6,7 +6,9 @@
 // launcher proof signed by the key. Revoke tears the enrollment down when the pod is gone. The two
 // routes it calls with a bearer are the pod-session registration (RegisterPodSession) and its
 // release (ReleasePodSessions), whose class authenticates a service by that same ServiceAccount
-// token. No key, no token, no launcher credential id, and no grant or brokered secret value ever
+// token; the tmux runtime's pane-session registration and release (RegisterPaneSession,
+// ReleasePaneSession) present the box's machine identity instead (pane.go). No key, no token, no
+// launcher credential id, and no grant or brokered secret value ever
 // goes into an error, a log line, or the daemon's state; the pod's own `agent-secrets` client
 // handles brokered secret values with the pod's own key. A broker that cannot check a token
 // because the key set of its issuer could not be read answers 503 with a Retry-After, and no
@@ -86,9 +88,10 @@ const maxRetryAfter = time.Minute
 
 // The routes this client calls whose token the broker checks against the key set of the token's
 // issuer: the token login's ServiceAccount token, the pod enrolment's pod token (the renewal of a
-// live enrolment included), and the pod-session registration's and its release's bearer. A broker
-// that cannot read that key set answers 503 with a Retry-After, and each of these routes keeps its
-// own moment before which no request goes to it (gatedRoute, awaitRoute).
+// live enrolment included), the pod-session registration's and its release's bearer, and the
+// pane-session registration's and its release's machine identity (paneSessionsPath,
+// paneReleasePath). A broker that cannot read that key set answers 503 with a Retry-After, and each
+// of these routes keeps its own moment before which no request goes to it (gatedRoute, awaitRoute).
 const (
 	tokenLoginPath  = "/v1/launcher-credentials/token"
 	enrollmentsPath = "/v1/enrollments"
@@ -96,7 +99,8 @@ const (
 	releasePath     = "/v1/oauth/exchange/pod-sessions/release"
 )
 
-// Client speaks the broker's token-login and enrollment routes. URL is the broker's base URL with
+// Client speaks the broker's token-login, enrollment and session-registration routes. URL is the
+// broker's base URL with
 // no path (also the request object's audience); HTTP is the client every call goes through, nil
 // for http.DefaultClient; TokenFile is the path of the daemon's projected ServiceAccount token,
 // read at every login so the kubelet's rotation is always picked up; Log is where each login's
@@ -119,6 +123,9 @@ type Client struct {
 	HTTP      *http.Client
 	TokenFile string
 	Log       *slog.Logger
+	// Machine is the box's own machine identity, which the pane-session routes present as their
+	// bearer (RegisterPaneSession, ReleasePaneSession); nil for a client that calls neither.
+	Machine MachineIdentity
 
 	state             atomic.Pointer[loginState]
 	changed           chan struct{}
@@ -221,15 +228,22 @@ func (e *APIError) Error() string {
 }
 
 // Permanent is a refusal a retry cannot change: every 4xx but an outage (httpoutage.Is: a 408 or a
-// 429), POD_TOKEN_EXPIRED and POD_REGISTRAR_NOT_LISTED. A client-side NO_MACHINE_CREDENTIAL
+// 429), POD_TOKEN_EXPIRED and MACHINE_TOKEN_EXPIRED, and POD_REGISTRAR_NOT_LISTED and
+// PANE_REGISTRAR_NOT_LISTED (RegistrarNotListed). A client-side NO_MACHINE_CREDENTIAL
 // (Status 0) is never permanent — the caller retries once the daemon's next token login wins a
 // credential — and neither is an expired pod token, which the pod's current token replaces under
-// the same key (TokenExpired), nor a registrar the broker does not yet list (RegistrarNotListed).
-// A 404 or a 405 is permanent here; RouteUnserved tells it apart for a caller that reads it
-// otherwise.
+// the same key (TokenExpired), an expired machine token, which the box's identity reads afresh at
+// the next write (MachineTokenExpired), nor a registrar the broker does not yet list
+// (RegistrarNotListed). A 404 or a 405 is permanent here; RouteUnserved tells it apart for a
+// caller that reads it otherwise.
 func (e *APIError) Permanent() bool {
-	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.RegistrarNotListed()
+	return e.Status >= 400 && e.Status < 500 && !httpoutage.Is(e.Status) && !e.TokenExpired() && !e.MachineTokenExpired() && !e.RegistrarNotListed()
 }
+
+// MachineTokenExpired is the broker refusing the box's machine subject token a pane route's
+// caller presented because it has expired (401 MACHINE_TOKEN_EXPIRED): the box's identity reads its
+// current token at the next write, so a renewal writes again rather than ending.
+func (e *APIError) MachineTokenExpired() bool { return e.Code == "MACHINE_TOKEN_EXPIRED" }
 
 // RouteUnserved is the broker answering 404 or 405: it serves no route of that path and method,
 // which a broker of a build before the route answers, and so does one with no OAuth provider,
@@ -244,13 +258,14 @@ func (e *APIError) RouteUnserved() bool {
 // (POD_TOKEN_EXPIRED): the key stands, and the pod's current token enrolls it.
 func (e *APIError) TokenExpired() bool { return e.Code == "POD_TOKEN_EXPIRED" }
 
-// RegistrarNotListed is the broker refusing a pod-session registration with 403
-// POD_REGISTRAR_NOT_LISTED: its BROKER_POD_REGISTRARS does not pair the daemon's account with the
-// pod's. The broker answers it until the deployment's registrar rows are applied, so a later write
-// of the same registration can succeed with nothing about the daemon changed. Every other 403
-// stays permanent.
+// RegistrarNotListed is the broker refusing a session registration because it does not list the
+// daemon as a registrar: a pod session's with 403 POD_REGISTRAR_NOT_LISTED, its
+// BROKER_POD_REGISTRARS not pairing the daemon's account with the pod's, and a tmux pane's with 403
+// PANE_REGISTRAR_NOT_LISTED, its BROKER_PANE_REGISTRARS not naming the box's machine. The broker
+// answers it until the deployment's registrar rows are applied, so a later write of the same
+// registration can succeed with nothing about the daemon changed. Every other 403 stays permanent.
 func (e *APIError) RegistrarNotListed() bool {
-	return e.Status == http.StatusForbidden && e.Code == "POD_REGISTRAR_NOT_LISTED"
+	return e.Status == http.StatusForbidden && (e.Code == "POD_REGISTRAR_NOT_LISTED" || e.Code == "PANE_REGISTRAR_NOT_LISTED")
 }
 
 // IsPermanent reports whether err is a refusal a retry cannot change: a permanent broker refusal
@@ -812,21 +827,31 @@ func (c *Client) registerPodSession(ctx context.Context, podUID, podToken, sessi
 
 // AnswerMismatchError is a registration the broker answered otherwise than the daemon wrote it:
 // for Pod under Session, the answer's Field (pod_uid, the pod the broker read from the token
-// presented, or thumbprint, the key the row is bound to) is Answered where the daemon sent Sent.
-// Its message names the pod, the session and both values, never a token.
+// presented, or thumbprint, the key the row is bound to) is Answered where the daemon sent Sent. A
+// tmux pane's registration (RegisterPaneSession) names no Pod, and its Field is session or
+// thumbprint. Its message names the pod, the session and both values, never a token.
 type AnswerMismatchError struct {
 	Field, Pod, Session, Sent, Answered string
 }
 
 func (e *AnswerMismatchError) Error() string {
-	return fmt.Sprintf("the broker answered the registration of pod %s for session %s with %s %q, where the daemon sent %q", e.Pod, e.Session, e.Field, e.Answered, e.Sent)
+	return fmt.Sprintf("the broker answered %s with %s %q, where the daemon sent %q", registrationOf(e.Pod, e.Session), e.Field, e.Answered, e.Sent)
+}
+
+// registrationOf names the registration of an error: a pod's for session, or, with no pod, a tmux
+// pane's.
+func registrationOf(pod, session string) string {
+	if pod == "" {
+		return "the pane registration of session " + session
+	}
+	return fmt.Sprintf("the registration of pod %s for session %s", pod, session)
 }
 
 // Permanent is true: no later write of the same registration presents another token or key.
 func (*AnswerMismatchError) Permanent() bool { return true }
 
 // MissingThumbprintError is a registration of Session named with no thumbprint, which
-// RegisterPodSession never sends.
+// RegisterPodSession and RegisterPaneSession never send.
 type MissingThumbprintError struct{ Session string }
 
 func (e *MissingThumbprintError) Error() string {
@@ -841,8 +866,9 @@ func (*MissingThumbprintError) Permanent() bool { return true }
 // and kept. Foreign is whether Answered is above Latest, the claim's current generation
 // (PodSessionRenewal.Latest), so that no process of this claim made it — another claim of this
 // daemon registered the session, or another process of the daemon's account wrote the row;
-// otherwise a later process of this claim registered the session since. Its message names the
-// pod, the session and the generations, never a token.
+// otherwise a later process of this claim registered the session since. A tmux pane's registration
+// names no Pod and reads no Latest: a later launch of the pane's claim registered the session. Its
+// message names the pod, the session and the generations, never a token.
 type SupersededError struct {
 	Pod, Session           string
 	Sent, Answered, Latest int64
@@ -851,9 +877,9 @@ type SupersededError struct {
 
 func (e *SupersededError) Error() string {
 	if e.Foreign {
-		return fmt.Sprintf("the broker holds the registration of pod %s for session %s at generation %d, above this claim's generation %d (this write's was generation %d): a registration this daemon never made", e.Pod, e.Session, e.Answered, e.Latest, e.Sent)
+		return fmt.Sprintf("the broker holds %s at generation %d, above this claim's generation %d (this write's was generation %d): a registration this daemon never made", registrationOf(e.Pod, e.Session), e.Answered, e.Latest, e.Sent)
 	}
-	return fmt.Sprintf("the broker holds the registration of pod %s for session %s at generation %d, later than this write's generation %d: a later process of this claim registered the session", e.Pod, e.Session, e.Answered, e.Sent)
+	return fmt.Sprintf("the broker holds %s at generation %d, later than this write's generation %d: a later process of this claim registered the session", registrationOf(e.Pod, e.Session), e.Answered, e.Sent)
 }
 
 // Permanent is true: this process's generation never rises, so no later write of it is taken.
@@ -1209,10 +1235,10 @@ func (c *Client) send(ctx context.Context, method, path string, body []byte, lim
 }
 
 // gatedRoute reports whether path is one of the routes a 503's Retry-After closes: tokenLoginPath,
-// enrollmentsPath, podSessionsPath and releasePath.
+// enrollmentsPath, podSessionsPath, releasePath, paneSessionsPath and paneReleasePath.
 func gatedRoute(path string) bool {
 	switch path {
-	case tokenLoginPath, enrollmentsPath, podSessionsPath, releasePath:
+	case tokenLoginPath, enrollmentsPath, podSessionsPath, releasePath, paneSessionsPath, paneReleasePath:
 		return true
 	}
 	return false
@@ -1296,7 +1322,8 @@ func (c *Client) closeRoute(path string, status int, header http.Header, raw []b
 // nothing and answers a *notBeforeError at once; one whose ctx ends during the wait answers one
 // then. The wait holds no lock, so no other call waits behind it. Each call to a gated route makes
 // it before it signs or builds what it sends (tokenLogin, doProof, RegisterPodSession,
-// ReleasePodSessions), and send only checks the route again, never waiting.
+// ReleasePodSessions, RegisterPaneSession, ReleasePaneSession), and send only checks the route
+// again, never waiting.
 func (c *Client) awaitRoute(ctx context.Context, method, path string) error {
 	clk := c.clockOrReal()
 	for {

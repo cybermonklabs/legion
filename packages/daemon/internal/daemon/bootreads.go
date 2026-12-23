@@ -28,8 +28,9 @@ import (
 // name before it writes anything (readBoot).
 type bootReads struct {
 	project, operatorToken string
-	// paneDispatchToken is the bearer every tmux pane presents to Dispatch, dispatch_token_file's:
-	// never the token the daemon trades for its own session, which is its only Dispatch credential.
+	// paneDispatchToken is the bearer each tmux Claude Code pane presents to Dispatch,
+	// dispatch_token_file's, where each Oh My Pi pane trades a session of its own: never the token
+	// the daemon trades for its own session, which is its only Dispatch credential.
 	paneDispatchToken string
 	// stateToken is the read-only bearer state_token_file holds, "" when the file names none.
 	stateToken          string
@@ -53,7 +54,7 @@ type bootReads struct {
 
 // sharedBearerRefusal is readBoot's refusal of a daemon that configures dispatch_url on the shared
 // dispatch_token_file bearer, naming the setting that fixes it.
-const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the panes' bearer) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
+const sharedBearerRefusal = "dispatch_url is set but dispatch_token_broker is not true: Dispatch takes a step's handoff record only from the issue project's own daemon, proven by the token it trades at the secrets broker, so a daemon on the shared dispatch_token_file bearer can finish no step; set dispatch_token_broker: true, beside dispatch_token_file under runtime tmux (the bearer each Claude Code pane presents, where each Oh My Pi pane trades a session of its own) and beside runtime.kubernetes.agent_secrets.exchange_audience under runtime kubernetes"
 
 // variantInstructions is one declared variant's instructions file as boot read it: the experiment
 // and the arm that name it, and the operator's file verbatim. Boot writes one copy per entry
@@ -233,9 +234,10 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 	// dispatch_token_broker; this refusal is where a loaded configuration and a test's own struct
 	// meet it (run, `legion config check` and probe-image all read here). The loader takes the
 	// transition file only beside the broker under kubernetes: a launch into a pod built before the
-	// setting carries that shared token, and the daemon's own calls never present it. Under tmux a
-	// pane has no identity to trade, so dispatch_token_file stays the panes' bearer, which the loader
-	// requires there, and the daemon's own calls never present it.
+	// setting carries that shared token, and the daemon's own calls never present it. Under tmux the
+	// broker gives each Oh My Pi pane a session of its own to trade (readTmux), and
+	// dispatch_token_file stays the bearer of every other pane, which the loader requires there; the
+	// daemon's own calls never present it.
 	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
 		return bootReads{}, errors.New(sharedBearerRefusal)
 	}
@@ -437,6 +439,14 @@ func readTmux(cfg config.Config, environ []string, getenv func(string) string, h
 	providerKeys := make([]string, 0, len(cfg.ProviderKeys))
 	for _, key := range cfg.ProviderKeys {
 		providerKeys = append(providerKeys, key.Env)
+	}
+	// The runtime tells every Oh My Pi pane how it trades at the secrets broker under
+	// dispatch_token_broker, so a pane variable naming one of those is refused here, where `legion
+	// config check` reads it too, and not first at the runtime's build (tmux.New).
+	if cfg.DispatchTokenBroker {
+		if err := tmux.CheckBrokerPaneEnv(paneEnv); err != nil {
+			return tmuxReads{}, err
+		}
 	}
 	if err := tmux.CheckOperatorNames(environ, account, paneEnv, providerKeys, cfg.DispatchURL != ""); err != nil {
 		return tmuxReads{}, err
