@@ -462,7 +462,12 @@ export default defineConfig({
   reporter: [
     ["list"],
     [fileURLToPath(new URL("./failure-reporter.ts", import.meta.url))],
-    [fileURLToPath(new URL("./shard-reporter.ts", import.meta.url))],
+    [
+      fileURLToPath(new URL("./shard-reporter.ts", import.meta.url)),
+      harnessProcessCount === 2 && harnessSignIn === "oidc"
+        ? { weightsFile: "verified-github-shard-weights.json" }
+        : {},
+    ],
     ...(measuring
       ? [[fileURLToPath(new URL("./measure-reporter.ts", import.meta.url))] as const]
       : []),
