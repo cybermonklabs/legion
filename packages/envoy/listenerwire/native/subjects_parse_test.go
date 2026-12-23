@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Each direct-mail form's parser reads back the tokens its builder writes, and refuses every other
-// subject of its family: one with a token short or over, one whose session or project is not of its
-// form, and one of a sibling form.
 func TestEachDirectMailFormParsesItsBuildersSubjectsAndNoOther(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

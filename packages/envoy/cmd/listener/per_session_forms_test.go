@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// formSubject is Dispatch's form for sid under project (native.DispatchAgentSubject).
 func formSubject(t *testing.T, project, sid string) string {
 	t.Helper()
 	subject, err := native.DispatchAgentSubject(project, sid)
@@ -27,15 +26,6 @@ func formSubject(t *testing.T, project, sid string) string {
 	return subject
 }
 
-// The durable path decides a copy on a per-session form for the session its subject names, as it
-// decides a copy on that session's agent subject, whatever the copy's envelope topic. A copy on
-// Dispatch's form for a stopped Legion agent is handed to the agent's daemon on
-// notifications.legion.<project>.agents.<session>, and so is one whose topic is a role's, as
-// Dispatch's keep-again forward has; a copy for a session that no Legion agent registry names and
-// that has no record reports that session's wake; and one for a session whose consumer holds it is
-// held for that consumer. A subject under the form's prefix that names no session, with a token
-// missing or one too many, is acknowledged unread: no hand-off and no wake, whatever session its
-// envelope topic names.
 func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -65,7 +55,6 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 	}
 	wakes := subscribeWakes(t, harness.client.Conn)
 	handler := durableTestHandler(t, cfg)
-	// The row the stopped agent left behind names this listener; no session entry stands for it.
 	if _, err := harness.registry.Upsert(store.Interest{SessionID: agent, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204"}, nil); err != nil {
 		t.Fatalf("record the interest row the stopped agent left: %v", err)
 	}
@@ -111,11 +100,6 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, malformed)
 }
 
-// A successor's hand-over carries every unread copy on the replaced session's own subjects, not on
-// its agent subject alone: copies on its agent subject, on Dispatch's form and on the broker's lane,
-// stored interleaved once it had stopped, each reach the successor's agent subject once, in the
-// order the stream stored them, each naming as its origin the subject it was stored on. The copy on
-// the broker's lane is stored under its writer's id, on a stream that captures the lane.
 func TestTheTakeoverPassCopiesTheFormsInStreamOrder(t *testing.T) {
 	t.Parallel()
 	rig := newCopiesRig(t)

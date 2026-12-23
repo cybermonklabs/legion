@@ -105,9 +105,8 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 	otherFormSeq, otherFormData := store("notifications.dispatch.agent.PRIV."+other, tooLarge(contracts.AgentSubject("PRIV", other)))
 	projectSeq, projectData := store(contracts.AgentSubject("PRIV", session), tooLarge(contracts.AgentSubject("PRIV", session)))
 	shownForm := bus.RelayFrameHeader(ownForm, formSeq, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
-	// The aimed answer is a direct get of a key of a bucket of the test's own, whose value is past
-	// the max payload, with its reply on the session's notice lane: ENVOY_NOTIFICATIONS allows no
-	// direct get, and the in-process bus holds no grant that refuses the reply.
+	// ENVOY_NOTIFICATIONS allows no direct get, so the aimed answer is one of a key of the test's
+	// own bucket; the in-process bus holds no grant that refuses its reply.
 	lane := noticeLaneOf(t, "PRIV", session)
 	bucket, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: "notice_lane_answers"})
 	if err != nil {

@@ -642,16 +642,11 @@ var streamSubjects = []string{
 
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
-// streamFilterLanes are the two envoy lanes whose copies each address one session: the secrets
-// broker's wake (native.BrokerWakePrefix) and the notice lane (native.NoticePrefix). Every consumer
-// filter over the notification subjects names them, the listener's durable through StreamSubjects
-// and a session's consumer through its own subjects of them (SessionOwnSubjects), whether or not
-// the deployed stream captures them: nats-server takes a filter no stream subject captures
+// streamFilterLanes, the broker's wake and the notice lane, are in every consumer filter whether or
+// not the deployed stream captures them: nats-server takes a filter no stream subject captures
 // (CanFilterOn), and a lane taken into a filter only after its capture would lose the copies stored
-// between the two. No build carries them (streamCarriedSubjects), since a listener's start captures
-// what it carries with no read of the stream's consumers, and the capture is an operator's held
-// update, made after that read. Only each lane's writers store on it, so the publish route refuses a
-// caller's topic under either (StreamFilterLaneOf).
+// between the two. No build carries them: a listener's start captures what it carries with no read
+// of the stream's consumers, and the capture is an operator's held update, made after that read.
 var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -676,24 +671,17 @@ func ListenerOwnLaneOf(topic string) string {
 	return laneOf(listenerOwnStreamLanes, topic)
 }
 
-// StreamFilterLanes reports the envoy lanes every consumer filter names and the stream does not
-// carry (streamFilterLanes), each spelled as ListenerOwnLanes spells a lane: the prefix every
-// topic of it begins with (notifications.envoy.notice.).
+// StreamFilterLanes reports streamFilterLanes, each spelled as ListenerOwnLanes spells a lane.
 func StreamFilterLanes() []string {
 	return lanePrefixes(streamFilterLanes)
 }
 
-// StreamFilterLaneOf is the envoy lane topic lies under (streamFilterLanes), spelled as
-// StreamFilterLanes spells it, and "" for a topic under neither. The publish route refuses a topic
-// under one, whatever the deployed stream captures (cmd/listener/api.go): a copy there reaches the
-// session its subject names as the lane's writer's, so a caller that stored one under an id of its
-// choosing would speak as that writer, or keep the writer's own copy out of the stream under that
-// id.
+// StreamFilterLaneOf is the envoy lane topic lies under, spelled as StreamFilterLanes spells it,
+// and "" for a topic under neither.
 func StreamFilterLaneOf(topic string) string {
 	return laneOf(streamFilterLanes, topic)
 }
 
-// lanePrefixes is each of lanes, subject patterns ending in `>`, as listenerOwnLanePrefix spells it.
 func lanePrefixes(lanes []string) []string {
 	prefixes := make([]string, len(lanes))
 	for i, lane := range lanes {
@@ -702,8 +690,6 @@ func lanePrefixes(lanes []string) []string {
 	return prefixes
 }
 
-// laneOf is the lane of lanes topic lies under, as listenerOwnLanePrefix spells it, and "" for
-// none.
 func laneOf(lanes []string, topic string) string {
 	for _, lane := range lanes {
 		if SubjectContains(lane, topic) {
@@ -721,9 +707,9 @@ var readerOwnStreamLanes = []string{contracts.GithubRateTopicPrefix + ">"}
 
 var streamCarriedSubjects = slices.Concat(streamSubjects, listenerOwnStreamLanes, readerOwnStreamLanes)
 
-// The per-session forms (contracts.PerSessionFormOf) carry one session's payload but are absent on
-// purpose: they lie on lanes a session follows whole, such as notifications.dispatch.>, and the
-// relay withholds a form's copy from every session but the one its subject names.
+// The per-session forms are absent on purpose: they lie on lanes a session follows whole, such as
+// notifications.dispatch.>, and the relay withholds a form's copy from every session but the one
+// its subject names.
 var privateStreamSubjects = []string{
 	contracts.AgentTopicPrefix + ">",
 	contracts.LegionNoticeTopicPrefix + ">",

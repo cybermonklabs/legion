@@ -36,12 +36,9 @@ func retentionFilters(subjects []string) []string {
 	return filters
 }
 
-// compiledRetentionFilters are this build's retention durable's filters, built from the subjects
-// the stream carries (streamCarriedSubjects) and not from the list every consumer filter takes
-// (StreamSubjects): this generation's stream carries neither envoy lane of that list
-// (streamFilterLanes), and no build updates a retention durable, so a lane in its filters would
-// settle how long the stream keeps the lane's copies once a later generation captures it, which is
-// that generation's choice.
+// compiledRetentionFilters come from the subjects the stream carries, not StreamSubjects: no build
+// updates a retention durable, so an envoy lane in its filters would settle how long the stream
+// keeps that lane's copies once a later generation captures it, which is that generation's choice.
 var compiledRetentionFilters = retentionFilters(streamCarriedSubjects)
 
 // RetentionDurableConfig is this build's retention durable as a start creates it; no build

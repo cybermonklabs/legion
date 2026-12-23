@@ -40,11 +40,8 @@ type claimTuple struct {
 // session `part_of` the role it claimed, the role's page under the role, and then - after a
 // resolution that reads the role unclaimed - the retraction that ends the claim, with the
 // earlier claim still readable in the history, in the order the two were written. Nothing here
-// updates a row: both facts are rows of their own. Then a published copy of a comment recorded on
-// Dispatch's form, under no project and under a project, names the session as the node its
-// delivered_to reaches, as one recorded on the session's own subject does. Last, it reads the
-// visibility and the state of every node the store holds, the role and the page the publisher
-// wrote among them.
+// updates a row: both facts are rows of their own. Last, it reads the visibility and the state
+// of every node the store holds, the role and the page the publisher wrote among them.
 func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	t.Parallel()
 	const (
@@ -101,8 +98,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 		t.Fatalf("the role still holds %s after the resolution that read it unclaimed", current)
 	}
 
-	// The fallback pass's record of a copy it published (recordFallbackCopies) reads the session
-	// out of the row's destination (nodeOfSubject).
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	commentID := seedComment(t, database, key, alice, "for two sessions", nil)
@@ -135,7 +130,6 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	// is no node of this write: a holder resolved over the bus is in no table this child
 	// projects, so the record states its tuples alone and leaves its node to the writer that
 	// sees a row naming it (outbox's deliveredGraph), and the loop reads it if any write made it.
-	// A session a published copy reached is a node of the fallback pass's record.
 	requireBaseAttributes(t, database, []graphstore.Node{
 		{Kind: graphstore.KindRole, ID: role},
 		{Kind: graphstore.KindPage, ID: graphstore.RolePageID(role)},

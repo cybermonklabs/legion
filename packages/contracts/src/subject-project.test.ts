@@ -58,9 +58,6 @@ test("each family's message name is read for its project", () => {
   }
 });
 
-// A per-session form names its session only when it is well formed, and every subject under one
-// of the four prefixes, well formed or not, is under a form's prefix. The Go twin,
-// contracts.PerSessionFormOf, reads the same rows through the native parsers.
 test("a per-session form names its session only when it is well formed", () => {
   for (const row of fixture.perSessionForm) {
     expect({ subject: row.subject, prefix: underPerSessionFormPrefix(row.subject) }).toEqual({

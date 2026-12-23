@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// A session's own subjects are its agent subject in either form and the four per-session forms,
-// each under any project or repository, written for that session alone: no subject of the list
-// overlaps another session's, and the consumer's reduction keeps each one as it is.
 func TestSessionOwnSubjectsNamesTheAgentSubjectAndEachForm(t *testing.T) {
 	t.Parallel()
 	want := []string{
@@ -45,8 +42,6 @@ func TestSessionOwnSubjectsNamesTheAgentSubjectAndEachForm(t *testing.T) {
 	}
 }
 
-// laneMessageID is the writer's message id a copy stored on subject carries where subject lies on
-// the broker's lane or the notice lane, each with a fresh nonce, and "" for any other subject.
 func laneMessageID(t *testing.T, subject string) string {
 	t.Helper()
 	var msgID string
@@ -63,8 +58,6 @@ func laneMessageID(t *testing.T, subject string) string {
 	return msgID
 }
 
-// storeOwnCopy stores body on subject through JetStream, under its writer's id where subject lies
-// on an envoy lane (laneMessageID), and returns its stream sequence.
 func storeOwnCopy(t *testing.T, owner *Client, subject, body string) uint64 {
 	t.Helper()
 	msg := natsgo.NewMsg(subject)
@@ -79,8 +72,6 @@ func storeOwnCopy(t *testing.T, owner *Client, subject, body string) uint64 {
 	return ack.Sequence
 }
 
-// captureEnvoyLanes adds the broker's lane and the notice lane to the stream's subjects, as an
-// operator's held update captures them.
 func captureEnvoyLanes(t *testing.T, owner *Client) {
 	t.Helper()
 	info, err := owner.JS().StreamInfo(Stream)
@@ -94,13 +85,9 @@ func captureEnvoyLanes(t *testing.T, owner *Client) {
 	}
 }
 
-// A session's first consumer, made with no position, no resume record and no stopped row, starts at
-// the first copy the stream holds on any of its own subjects, so a copy stored on one of its
-// per-session forms before it registered, and before anything reached its agent subject, is
-// delivered to it rather than passed over. It holds in both naming modes, each of which fixes the
-// start by the same rule (create, freshFirst). The fresh mode starts a key with no record no later
-// than the cutover boundary (consumernames.StoreState.Boundary), so its bucket's boundary lies past
-// every sequence the row stores, leaving the start to that rule.
+// The fresh mode starts a key with no record no later than the cutover boundary
+// (consumernames.StoreState.Boundary), so its bucket's boundary lies past every sequence the row
+// stores, leaving the start to the rule both modes share.
 func TestASessionsFirstConsumerStartsAtTheFirstCopyOnAnyOwnSubject(t *testing.T) {
 	t.Parallel()
 	forms := []struct {

@@ -48,17 +48,15 @@ input:
         processors:
           - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
 
-# clickhouse-notifications takes notifications.dispatch.> and notifications.github.> whole, so it
-# delivers each copy a writer stores for one session on Dispatch's form
-# (notifications.dispatch.agent.<project>.<sid>) or the merge-state form
-# (notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>), and the listener never changes
-# a durable that exists (bus.EnsureClickHouseDurable), so a narrower filter would not reach a
-# deployed one. This mapping drops each such copy before the insert, so the store counts an event
-# from its owner subjects alone. A mapping that answers deleted() filters the message (benthos
-# v4.86.0 internal/bloblang/mapping/executor.go lines 192-195), and the pipeline acknowledges a
-# message it filters out (internal/pipeline/processor.go lines 85-87), so the durable does not
-# deliver it again. The two prefixes are native's DispatchAgentPrefix and GithubMergeStatePrefix,
-# written out since the file is embedded as it is; telemetry_test holds them to native's.
+# clickhouse-notifications takes notifications.dispatch.> and notifications.github.> whole, and the
+# listener never changes a durable that exists (bus.EnsureClickHouseDurable), so a narrower filter
+# would not reach a deployed one. This mapping drops each copy a writer stores for one session on
+# Dispatch's form or the merge-state form, so the store counts an event from its owner subjects
+# alone. A mapping that answers deleted() filters the message (benthos v4.86.0
+# internal/bloblang/mapping/executor.go lines 192-195), and the pipeline acknowledges a message it
+# filters out (internal/pipeline/processor.go lines 85-87), so the durable does not deliver it
+# again. The two prefixes are native's DispatchAgentPrefix and GithubMergeStatePrefix, written out
+# since the file is embedded as it is; telemetry_test holds them to native's.
 pipeline:
   processors:
     - mapping: 'root = if @nats_subject.has_prefix("notifications.dispatch.agent.") || @nats_subject.has_prefix("notifications.github._._.merge_state.") { deleted() }'

@@ -823,9 +823,8 @@ func (s *Store) read(messages []Message) []Message {
 	return read
 }
 
-// keeps reports whether the event store makes a row of a message on subject: a durable reads it
-// (testnatsstream.DurableOf), and it is no copy for one session, which the reader drops though
-// clickhouse-notifications delivers it (contracts.UnderPerSessionFormPrefix).
+// keeps leaves out a copy for one session, which the reader drops though clickhouse-notifications
+// delivers it.
 func (s *Store) keeps(subject string) bool {
 	_, _, read := testnatsstream.DurableOf(s.Carried, subject)
 	return read && !contracts.UnderPerSessionFormPrefix(subject)

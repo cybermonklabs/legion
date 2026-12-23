@@ -880,10 +880,8 @@ func TestCommentsSQLReadsWhomEachPersonsCommentWasOwedAndWhomItReached(t *testin
 	})
 }
 
-// A comment whose delivery the outbox recorded on Dispatch's form, with no project or under a
-// project, addressed the session that form names: its claimant's row reads addressed, and the
-// form adds no target of its own. The script spells the two prefixes out, and the forms here are
-// built from them (native.DispatchAgentSubject).
+// The script spells the two prefixes out, and the forms here are built from them
+// (native.DispatchAgentSubject).
 func TestCommentsSQLReadsADeliveryOnDispatchsFormAsTheSessions(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)

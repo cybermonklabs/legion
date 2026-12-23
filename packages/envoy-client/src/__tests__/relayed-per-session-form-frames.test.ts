@@ -5,10 +5,9 @@ import { type ConsumerFrame, createConsumerDelivery } from "../consumer-delivery
 import { renderInbound } from "../delivery";
 import type { RelayMessage } from "../relay-frame";
 
-// The frames the listener relayed to one session of its copy on each per-session form, recorded
-// by the listener's TestEachPerSessionFormReachesOnlyTheSessionItNames (run 2). This file uses
-// only what the client of the release before the forms has, so it runs, with the fixture, against
-// that release's client too.
+// The listener's TestEachPerSessionFormReachesOnlyTheSessionItNames (run 2) records the fixture.
+// This file uses only what the client of the release before the forms has, so it runs, with the
+// fixture, against that release's client too.
 interface RecordedFrame {
   readonly headers: Readonly<Record<string, string>>;
   readonly data: string;
@@ -89,7 +88,8 @@ describe("the frames of a session's per-session forms", () => {
     const source = member(envelope, "source");
     test(`renders ${String(source)}'s ${String(member(envelope, "event_id"))} as a card to the session`, () => {
       const frame = handed.find((taken) => taken.data === recorded.data);
-      if (frame === undefined) throw new Error("the consumer delivery did not hand the frame to the host");
+      if (frame === undefined)
+        throw new Error("the consumer delivery did not hand the frame to the host");
       const rendered = renderInbound(frame.data, fixture.session, frame.subject);
       expect(rendered.skip).toBe(false);
       const card = decode(rendered.content) as unknown as Card;

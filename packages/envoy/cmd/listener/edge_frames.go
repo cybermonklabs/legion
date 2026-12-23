@@ -130,8 +130,8 @@ func ownSubjectFrameVerdict(sessionID string, projects []string, topic string, n
 	if !named || !frameIsJSON(data) {
 		return frameDrops(withheldProjectNotHeld)
 	}
-	// The agent subject of no project is the session's own as a topic: Dispatch's copy of no
-	// project and catch-up's dead letter of none name it, and it is no session's private subject.
+	// Dispatch's copy of no project and catch-up's dead letter of none name the session's agent
+	// subject of no project, which is no session's private subject.
 	if ownFrameAgentSubject(sessionID, projects, topic) || ownNoProjectAgentSubject(sessionID, topic) {
 		return framePasses()
 	}

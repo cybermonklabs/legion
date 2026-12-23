@@ -7,12 +7,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The four forms that carry a copy for one session.
-// PerSessionFormOf is the hand-written twin of perSessionForm in packages/contracts'
-// subject-project.ts, which writes the forms' rules from the native constants alone; this one reads
-// them through the native parsers, and packages/contracts/fixtures/subject-project.json holds both
-// to one answer.
-
 // PerSessionFormKind names one of the four per-session forms.
 type PerSessionFormKind string
 
@@ -33,8 +27,6 @@ type PerSessionForm struct {
 	Session string
 }
 
-// perSessionFormRule is one form's prefix and the native parser that reads the session out of a
-// well-formed subject of it.
 type perSessionFormRule struct {
 	kind    PerSessionFormKind
 	prefix  string
@@ -57,9 +49,9 @@ var perSessionForms = []perSessionFormRule{
 	}},
 }
 
-// PerSessionFormOf is the per-session form subject is and the session it names, ok only where
-// subject is well formed, as the form's native builder writes it. Any other subject, one under a
-// form's prefix (UnderPerSessionFormPrefix) among them, answers false.
+// PerSessionFormOf is the hand-written twin of perSessionForm in packages/contracts'
+// subject-project.ts, and packages/contracts/fixtures/subject-project.json holds both to one
+// answer.
 func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	for _, form := range perSessionForms {
 		if sid, ok := form.session(subject); ok {
@@ -69,9 +61,8 @@ func PerSessionFormOf(subject string) (PerSessionForm, bool) {
 	return PerSessionForm{}, false
 }
 
-// UnderPerSessionFormPrefix reports whether subject is under one of the four per-session forms'
-// prefixes, well formed or not. One that PerSessionFormOf answers false for names no session, so no
-// session owns it.
+// UnderPerSessionFormPrefix reports whether subject is under a form's prefix, well formed or not;
+// one that PerSessionFormOf refuses names no session, so no session owns it.
 func UnderPerSessionFormPrefix(subject string) bool {
 	return slices.ContainsFunc(perSessionForms, func(form perSessionFormRule) bool { return strings.HasPrefix(subject, form.prefix) })
 }

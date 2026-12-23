@@ -28,10 +28,7 @@ import (
 // declined). The seed writes declines alone, so on a seeded database the two agree.
 const personWordsEvent = `e.actor->>'kind' = 'user' and e.type in ` + model.PersonWordsEventTypesSQL
 
-// sessionOf is the SQL expression, on the text expression topic, of the session a delivery
-// recorded on topic reached: what follows contracts.AgentTopicPrefix on the session's own subject,
-// and the session token of Dispatch's form of its copy (native.DispatchAgentPrefix, then a project
-// token and the session's); null on every other topic.
+// sessionOf is null on a topic that names no session.
 func sessionOf(topic string) string {
 	return `case
 	            when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, length('` + contracts.AgentTopicPrefix + `') + 1)

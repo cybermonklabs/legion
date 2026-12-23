@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// directGetAnswerOnto sends a direct get of key in bucket, a key-value bucket, whose reply subject is
-// reply: the server publishes its answer there, which a stream capturing reply stores.
 func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply string) {
 	t.Helper()
 	if err := conn.PublishRequest("$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key, reply, nil); err != nil {
@@ -29,7 +27,6 @@ func directGetAnswerOnto(t *testing.T, conn *nats.Conn, bucket, key, reply strin
 	}
 }
 
-// storedAnswerOn is the first message the notification stream holds on subject, once it holds one.
 func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage {
 	t.Helper()
 	return testwait.Until(t, "the stream to hold a message on "+subject, func() (StoredMessage, bool) {
@@ -38,11 +35,10 @@ func storedAnswerOn(t *testing.T, client *Client, subject string) StoredMessage 
 	})
 }
 
-// rawHeaderPublish publishes data under block, a header block of the caller's own bytes, on subject
-// as uri's user, over a plain TCP connection that speaks the NATS protocol itself: nats.go encodes a
-// message's header from its own map, so no client of it writes a block of the caller's choosing.
-// The server takes HPUB only from a client whose CONNECT asks for headers, and answers the closing
-// PING once it has processed the publish before it.
+// rawHeaderPublish speaks the NATS protocol over TCP itself: nats.go encodes a message's header
+// from its own map, so no client of it writes a block of the caller's choosing. The server takes
+// HPUB only from a client whose CONNECT asks for headers, and answers the closing PING once it has
+// processed the publish before it.
 func rawHeaderPublish(t *testing.T, uri, subject string, block, data []byte) {
 	t.Helper()
 	server, err := url.Parse(uri)
@@ -88,13 +84,6 @@ func rawHeaderPublish(t *testing.T, uri, subject string, block, data []byte) {
 	}
 }
 
-// A forger that writes a key of a bucket of its own with a raw HPUB, whose header block holds a
-// writer's id for the broker's lane, an empty line and then another header, and then sends a direct
-// get of that key whose reply subject is on the lane, has the notification stream store an answer
-// whose block holds the four direct-get headers past that empty line, where nats.go's decoder of
-// the block, which stops at the line, sees only the planted id. The rule judges the raw block as
-// stored and refuses the answer as lane_header_block, and so it refuses the answer whose planted
-// block ends its header with a bare \n, which nats.go's decoder reads as the same empty line.
 func TestALaneMessageWhoseHeaderBlockRunsPastItsEndIsRefused(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

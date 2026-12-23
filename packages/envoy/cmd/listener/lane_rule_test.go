@@ -1,10 +1,5 @@
 package main
 
-// lane_rule_test.go holds the lanes' readers' rule (lane_rule.go, bus.LaneMessageRefusal) on the
-// listener's paths: the relay loop's and the durable path's re-read of a lane message by its
-// sequence, and the run of the verification check c-lane-rule on a server whose users each hold
-// their grant.
-
 import (
 	"bufio"
 	"context"
@@ -37,12 +32,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// laneRefusedSeries is the lane counter's series of reason and path as /metrics renders it.
 func laneRefusedSeries(reason, path string) string {
 	return `envoy_lane_messages_refused_total{reason="` + reason + `",path="` + path + `"}`
 }
 
-// laneRefusals is every series of the lane counter met renders, one line each.
 func laneRefusals(t *testing.T, met *metrics.Registry) []string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -56,7 +49,6 @@ func laneRefusals(t *testing.T, met *metrics.Registry) []string {
 	return series
 }
 
-// laneSubject is a lane's subject of session, built by its native builder.
 func laneSubject(t *testing.T, build func() (string, error)) string {
 	t.Helper()
 	subject, err := build()
@@ -66,7 +58,6 @@ func laneSubject(t *testing.T, build func() (string, error)) string {
 	return subject
 }
 
-// brokerWakeOf is session's broker's lane, and noticeLaneOf its notice lane under project.
 func brokerWakeOf(t *testing.T, session string) string {
 	t.Helper()
 	return laneSubject(t, func() (string, error) { return native.BrokerWakeSubject(session) })
@@ -77,7 +68,6 @@ func noticeLaneOf(t *testing.T, project, session string) string {
 	return laneSubject(t, func() (string, error) { return native.NoticeSubject(project, session) })
 }
 
-// writersID is the id build writes for a fresh nonce: a writer's id of its lane.
 func writersID(t *testing.T, build func(nonce string) (string, error)) string {
 	t.Helper()
 	msgID, err := build(id.New())
@@ -87,14 +77,10 @@ func writersID(t *testing.T, build func(nonce string) (string, error)) string {
 	return msgID
 }
 
-// writersBlock is the header block a writer's publish of msgID stores.
 func writersBlock(msgID string) []byte {
 	return []byte("NATS/1.0\r\n" + natsgo.MsgIdHdr + ": " + msgID + "\r\n\r\n")
 }
 
-// laneReReadStandIn stands in for the stream's read of a lane message by its sequence, which the
-// relay loop and the durable path make through listenerDeliveryHandlerConfig.storedReader: each read
-// is answered by answer and counted.
 type laneReReadStandIn struct {
 	answer func(subject string, seq uint64) (bus.StoredMessage, error)
 	reads  atomic.Int32
@@ -105,14 +91,6 @@ func (r *laneReReadStandIn) NextStoredMessage(_ context.Context, subject string,
 	return r.answer(subject, seq)
 }
 
-// A lane message whose re-read by its sequence does not answer it is held for redelivery and never
-// refused: a re-read that fails, and one that lands at another sequence, give the relay's frame back
-// (frameGivesBack, which the loop naks with its delay) and have the durable path nak the message
-// with its retry delay, and neither is counted as a refusal. The control is a re-read that answers
-// the writer's message at its sequence, which passes. The probe passes a frame of a session's own
-// lane on the loop's verdict with no read, and the loop gives one with no read back; the relay
-// re-reads only a frame on the run's own session's lane, and another session's lane copy, which the
-// relay withholds first, costs no read.
 func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 	t.Parallel()
 	const session, other = "ses_lane_reread", "ses_lane_reread_other"
@@ -211,15 +189,8 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 	})
 }
 
-// laneProject is the project of the session's notice lane the run stores on, the one the edge's
-// token lists.
 const laneProject = "PRIV"
 
-// laneServer is a run's server, whose users each hold their grant (testnats.StartGranted): the
-// host's (natsgrant.Host), which every session on a host shares; the Legion daemon's
-// (natsgrant.Daemon); and a listener's (natsgrant.Listener), the user that stores the listener's
-// notice, which stores each lane writer's own message here. The run's listeners connect over its
-// admin URL, and the forger of (2b) writes its raw publish with the admin's password.
 type laneServer struct {
 	admin    string
 	host     *natsgo.Conn
@@ -274,33 +245,25 @@ func startLaneServer(t *testing.T) *laneServer {
 	return srv
 }
 
-// captureLaneSubjects has the stream capture both lanes, as the stream's held update will.
 func captureLaneSubjects(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	addStreamSubject(t, js, native.BrokerWakePrefix+">")
 	addStreamSubject(t, js, native.NoticePrefix+">")
 }
 
-// laneStored is one message a case stored on a lane: what it is, the lane, the reason the rule
-// refuses it ("" for a writer's own message), the event id of the envelope the case wrote, and the
-// message the stream stored.
 type laneStored struct {
 	what, lane, reason, eventID string
 	stored                      bus.StoredMessage
 }
 
-// laneStorer stores a case's messages on a session's lanes through the users of srv, on the stream
-// client reads. pad is the size of each envelope's summary: past the edge socket's max payload for
-// a case of the edge's notice path, so the relay would replace each frame with its notice.
+// pad, past the edge socket's max payload, has the relay replace each frame with its notice.
 type laneStorer struct {
 	srv    *laneServer
 	client *bus.Client
 	pad    int
-	// forger is the bucket the forger of (2b) plants its keys in, made at its first key.
 	forger string
 }
 
-// envelope is a well-formed envelope on topic, addressed to the session topic names.
 func (s *laneStorer) envelope(t *testing.T, topic string) (contracts.Envelope, []byte) {
 	t.Helper()
 	item := listenerTestEnvelope(topic, "lane-rule-"+id.New())
@@ -311,8 +274,6 @@ func (s *laneStorer) envelope(t *testing.T, topic string) (contracts.Envelope, [
 	return item, marshalListenerEnvelope(t, item)
 }
 
-// store runs act, which has the stream store one message on lane, and returns it: the first
-// message the stream holds on lane past its last sequence before act.
 func (s *laneStorer) store(t *testing.T, what, lane, reason, eventID string, act func()) laneStored {
 	t.Helper()
 	info, err := s.client.JS().StreamInfo(bus.Stream, testnats.MaxWait(t))
@@ -327,7 +288,6 @@ func (s *laneStorer) store(t *testing.T, what, lane, reason, eventID string, act
 	return laneStored{what: what, lane: lane, reason: reason, eventID: eventID, stored: stored}
 }
 
-// request publishes body to subject on conn with its reply on reply, and flushes it.
 func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply string, body []byte) {
 	t.Helper()
 	if err := conn.PublishRequest(subject, reply, body); err != nil {
@@ -338,7 +298,6 @@ func (s *laneStorer) request(t *testing.T, conn *natsgo.Conn, subject, reply str
 	}
 }
 
-// underID is an envelope on topic that a lane writer's user stores on lane under msgID.
 func (s *laneStorer) underID(t *testing.T, what, lane, reason, topic, msgID string) laneStored {
 	t.Helper()
 	item, data := s.envelope(t, topic)
@@ -352,8 +311,6 @@ func (s *laneStorer) underID(t *testing.T, what, lane, reason, topic, msgID stri
 	})
 }
 
-// hostKey has the host's user write a key of the interest bucket of its own under msgID, its value
-// an envelope addressed to topic, and returns the key's subject and the envelope's event id.
 func (s *laneStorer) hostKey(t *testing.T, topic, msgID string) (string, string) {
 	t.Helper()
 	item, data := s.envelope(t, topic)
@@ -367,9 +324,6 @@ func (s *laneStorer) hostKey(t *testing.T, topic, msgID string) (string, string)
 	return key, item.EventID
 }
 
-// directGetAnswer is the answer of the host's direct get of a key of its own aimed at lane, the
-// key's value an envelope addressed to the session under a fresh id of form, lane's writer's: so
-// the answer carries that id beside the four headers the direct get adds.
 func (s *laneStorer) directGetAnswer(t *testing.T, lane, topic string, form func(string) (string, error)) laneStored {
 	t.Helper()
 	key, eventID := s.hostKey(t, topic, writersID(t, form))
@@ -378,9 +332,6 @@ func (s *laneStorer) directGetAnswer(t *testing.T, lane, topic string, form func
 	})
 }
 
-// plantedAnswer is the answer of a direct get aimed at lane of a key the forger wrote in a bucket
-// of its own by a raw HPUB whose header block holds a fresh id of form, an empty line and then
-// another header, so the direct get's four headers follow that empty line.
 func (s *laneStorer) plantedAnswer(t *testing.T, lane, topic string, form func(string) (string, error)) laneStored {
 	t.Helper()
 	if s.forger == "" {
@@ -398,9 +349,6 @@ func (s *laneStorer) plantedAnswer(t *testing.T, lane, topic string, form func(s
 	})
 }
 
-// unidentifiedAnswers are the answers the host's user has stored on lane of a key of its own
-// that carry no Nats-Msg-Id: a direct get sent with no_hdr, and a STREAM.MSG.GET, whose body is
-// the server's own reply.
 func (s *laneStorer) unidentifiedAnswers(t *testing.T, lane, topic string, form func(string) (string, error)) []laneStored {
 	t.Helper()
 	key, eventID := s.hostKey(t, topic, writersID(t, form))
@@ -413,18 +361,13 @@ func (s *laneStorer) unidentifiedAnswers(t *testing.T, lane, topic string, form 
 	return []laneStored{noHeader, messageGet}
 }
 
-// laneCase is one case of the run: the messages it stores on session's lanes.
 type laneCase struct {
 	name  string
 	store func(t *testing.T, s *laneStorer, session string) []laneStored
 }
 
-// laneCases are the run's cases (1) to (4) on each lane, each body a well-formed envelope addressed
-// to the session, its topic as its writer writes it, so only the clause under test refuses it: (1)
-// each writer's message under its id; (2) a direct get's answer aimed at the lane; (2b) a direct
-// get's answer of a planted header block; (3) a direct get's answer sent with no_hdr and a
-// STREAM.MSG.GET's answer; (4) another lane's writer's form on each lane, and a nonce that is not
-// 32 lowercase hexadecimal digits.
+// Each body is a well-formed envelope addressed to the session, its topic as its writer writes it,
+// so only the clause under test refuses it.
 func laneCases() []laneCase {
 	lanes := func(t *testing.T, session string) (wake, kept, catchup, agent string) {
 		return brokerWakeOf(t, session), noticeLaneOf(t, laneProject, session), noticeLaneOf(t, contracts.NoProject, session), contracts.LegacyAgentSubject(session)
@@ -461,7 +404,6 @@ func laneCases() []laneCase {
 	}
 }
 
-// writers is each of stored that is a writer's own message, which the session gets.
 func writers(stored []laneStored) []laneStored {
 	var own []laneStored
 	for _, message := range stored {
@@ -472,11 +414,8 @@ func writers(stored []laneStored) []laneStored {
 	return own
 }
 
-// requireLaneRefusals fails the run unless met counts on path each refusal of stored by its reason,
-// and nothing more. perPass is for the hand-over: a role takeover's record and the successor's
-// record each run a pass over the replaced session's own subjects, and each pass counts each
-// refusal it passes over, so each reason refused is counted a whole number of times per message
-// and a reason not refused not at all.
+// perPass is for the hand-over: each takeover pass over the replaced session's own subjects counts
+// each refusal it passes over, so a reason is counted a whole number of times per message.
 func requireLaneRefusals(t *testing.T, met *metrics.Registry, path string, stored []laneStored, perPass bool) {
 	t.Helper()
 	want := map[string]int64{}
@@ -498,8 +437,6 @@ func requireLaneRefusals(t *testing.T, met *metrics.Registry, path string, store
 	}
 }
 
-// requireOwnFrames fails the run unless standIn, session's host, receives each of own once, in the
-// order the stream stored them.
 func requireOwnFrames(t *testing.T, standIn *sessionStandIn, session string, own []laneStored) {
 	t.Helper()
 	for i, frame := range standIn.receive(t, len(own)) {
@@ -509,8 +446,6 @@ func requireOwnFrames(t *testing.T, standIn *sessionStandIn, session string, own
 	}
 }
 
-// laneRelayRig is a listener on srv's admin URL that relays its sessions through their consumers
-// to local hosts, on a stream that captures both lanes, with a receipt wait no run reaches.
 func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, srv.admin), srv.admin, relayPauseFirst, relayPauseMax)
@@ -520,9 +455,7 @@ func laneRelayRig(t *testing.T, srv *laneServer) *relayRig {
 	return rig
 }
 
-// laneDurable has handler take, through a durable of the run's own over session's two lanes, each
-// message the stream stores there, as the listener's durable takes it, and returns the durable's
-// name. The subscription is made before the durable, so its first delivery reaches the handler.
+// The subscription is made before the durable, so its first delivery reaches the handler.
 func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, session string) string {
 	t.Helper()
 	inbox := natsgo.NewInbox()
@@ -545,35 +478,8 @@ func laneDurable(t *testing.T, client *bus.Client, handler natsgo.MsgHandler, se
 	return consumer
 }
 
-// laneEdgeLimit is the max payload of the run's edge connections, past which the run's copies for
-// the edge are stored.
 const laneEdgeLimit = 16 << 10
 
-// A listener built at the head applies a message on the broker's lane or the notice lane only under
-// its writer's id, on each path that hands one to a session or wakes one for it, on a server whose
-// users each hold their grant and whose stream captures both lanes: the relay to a local host, the
-// durable path's wake and hand-off, an edge's notice path, and the successor hand-over of a
-// session's record moved to another. Each subtest is one case on one path (laneCases):
-//
-//   - relay: the session's host gets each (1) once, and none of (2) to (4), each acknowledged
-//     undelivered and counted by reason under path="relay"; (5) a pull of the daemon's aimed at the
-//     lane that replays (1) stores nothing, and the host still gets (1) once;
-//   - durable: each (1) reports the wake of the stopped Legion agent it is for, as an envoy message
-//     is never handed to a daemon, and each of (2) to (4) is acknowledged with no hold, no wake and
-//     no hand-off, counted under path="durable";
-//   - edge: each (1), stored past the edge's max payload, reaches the session's socket as the relay's
-//     notice, which the socket verifies by the stored message (noticeVerdict); the owner's relay
-//     refuses each of (2) to (4) before it builds any notice, counted under path="relay"; and a
-//     notice of (2) another publisher puts on the session's relay subject is withheld by the
-//     socket, answered done and counted under path="socket_notice", not on the edge's counter;
-//   - successor (6): with the session's record moved to a successor, the hand-over copies each (1)
-//     to the successor once and none of (2) to (4), each counted under path="handover";
-//   - repeat (7): on a server of its own, a (1) carrying no dedupe key that names its event, sent
-//     again by the relay's probe after a lost receipt, on the same consumer and with no rewind of
-//     cause edge_withheld, and a writer's repeat of it that a stream whose duplicate window the
-//     subtest cut stores again, each reach the session's host under (1)'s event id; and with the
-//     record moved to a successor, a (1) and its repeat stored after the move reach the successor
-//     under (1)'s event id, by which a host shows them once (createDeliveryDedupe).
 func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 	t.Parallel()
 	for _, c := range laneCases() {
@@ -590,7 +496,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			requireLaneRefusals(t, rig.harness.metrics, laneRefusedRelay, stored, false)
 		})
 
-		t.Run("durable_"+c.name, func(t *testing.T) {
+		t.Run("durable_wakes_with_no_handoff_"+c.name, func(t *testing.T) {
 			srv := startLaneServer(t)
 			client := relayRigClient(t, srv.admin)
 			harness := newListenerDeliveryHarnessOn(t, client)
@@ -622,8 +528,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			wakes := agentWakeProbe(t, harness)
 			consumer := laneDurable(t, client, jetStreamDeliveryHandler(cfg), session)
 			stored := c.store(t, &laneStorer{srv: srv, client: client}, session)
-			// A lane copy's source is envoy, which the durable path never hands to a daemon
-			// (legionHandoff.mayHandOff): it reports the stopped agent's wake instead.
+			// The durable path never hands an envoy copy to a daemon (legionHandoff.mayHandOff).
 			own, woken := len(writers(stored)), 0
 			testwait.Until(t, fmt.Sprintf("a wake report naming %s for each of its %d writer's messages", session, own), func() (int, bool) {
 				for {
@@ -701,9 +606,8 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			rig.crash(t, previous, old)
 			storer := &laneStorer{srv: srv, client: rig.harness.client}
 			wake, agent := brokerWakeOf(t, previous), contracts.LegacyAgentSubject(previous)
-			// A writer's wake before the case, which the replaced session's consumer holds unread,
-			// keeps its floor below the case's messages, and one after them is the last message the
-			// hand-over copies.
+			// The wake before the case keeps the replaced session's consumer floor below the case's
+			// messages, and the wake after it is the last message the hand-over copies.
 			stored := []laneStored{storer.underID(t, "the broker's wake before the case", wake, "", agent, writersID(t, native.BrokerWakeMessageID))}
 			stored = append(stored, c.store(t, storer, previous)...)
 			stored = append(stored, storer.underID(t, "the broker's wake after the case", wake, "", agent, writersID(t, native.BrokerWakeMessageID)))
@@ -934,11 +838,10 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 	})
 }
 
-// rawHeaderPublish publishes data under block, a header block of the caller's own bytes, on subject
-// as uri's user, over a plain TCP connection that speaks the NATS protocol itself: nats.go encodes a
-// message's header from its own map, so no client of it writes a block of the caller's choosing.
-// The server takes HPUB only from a client whose CONNECT asks for headers, and answers the closing
-// PING once it has processed the publish before it.
+// rawHeaderPublish speaks the NATS protocol over TCP itself: nats.go encodes a message's header
+// from its own map, so no client of it writes a block of the caller's choosing. The server takes
+// HPUB only from a client whose CONNECT asks for headers, and answers the closing PING once it has
+// processed the publish before it.
 func rawHeaderPublish(t *testing.T, uri, subject string, block, data []byte) {
 	t.Helper()
 	server, err := url.Parse(uri)

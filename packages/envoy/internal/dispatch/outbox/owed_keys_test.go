@@ -19,12 +19,11 @@ import (
 
 // What an event still owes, as the record writes it to events.owed_keys, for each kind of
 // destination its list can hold: the owner's topic family as model.OwedTopicFamily; a session's
-// own subject as itself, and its copy on Dispatch's form as that same subject, whichever form an
-// earlier batch recorded reaching; a role route as its role topic, whichever holder it resolved
-// to, so a holder that changes before the next record is still asked about; a copy that waits on a
-// mention as its key; and nothing for a destination already reached, by an earlier batch or this
-// one, a destination NATS refused for good, by an earlier batch (refused_destinations, which the
-// batch reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
+// own subject as itself; a role route as its role topic, whichever holder it resolved to, so a
+// holder that changes before the next record is still asked about; a copy that waits on a mention
+// as its key; and nothing for a destination already reached, by an earlier batch or this one, a
+// destination NATS refused for good, by an earlier batch (refused_destinations, which the batch
+// reads into batchEvent.delivered) or this one, a copy a fallback row owns, or a role route
 // reached with nothing to send. An event whose recipient read failed owes model.OwedAnySession
 // besides; one whose row scanned but whose payload does not decode owes nothing, as does a row
 // that did not scan (TestAnEventTheOutboxCannotReadOwesNothing records both). Whether the record

@@ -185,9 +185,8 @@ test("each native builder writes its vector's subject and refuses each refused a
   }
 });
 
-// Every native family and the transfer key subject answer no project, and a notice and a copy on
-// Dispatch's form answer the project they were built under; a presence or position key subject
-// names no row, so a row added for those buckets fails here.
+// Every native family and the transfer key subject answer no project; a presence or position key
+// subject names no row, so a row added for those buckets fails here.
 test("each native family has a row of subjectProject, and each native subject names no project", () => {
   expect(envoyNativeFamilies()).toEqual(subjects.families);
   const rows = subjectProjectFamilies();
@@ -613,11 +612,7 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
   }
 });
 
-// The merge-state parser reads back the tokens mergeStateSubject writes, for a session named ci,
-// stream or pr too, and refuses every other GitHub subject: a token short or over, a number or
-// session not of its form, the superseded spelling, and a subject whose owner and name tokens are _
-// and that is no merge-state copy. Its rows are the shared parser vectors, which
-// native.ParseMergeStateSubject runs too.
+// The rows are the shared parser vectors, which native.ParseMergeStateSubject runs too.
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
   const rows = subjects.parsers.filter((row) => row.fn === "parseMergeStateSubject");
   expect(rows.length).toBeGreaterThanOrEqual(17);

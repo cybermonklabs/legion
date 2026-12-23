@@ -493,10 +493,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		// A message on the previous holder's lanes that the lanes' rule refuses is passed over,
-		// counted and logged, before it is read as a frame, so no role's lane and no successor
-		// gets a copy of it; a successor's copy goes under the listener's own id, which no lane's
-		// rule judges.
+		// A successor's copy goes under the listener's own id, which no lane's rule judges, so the
+		// rule applies here.
 		if reason := bus.LaneMessageRefusal(message); reason != "" {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1

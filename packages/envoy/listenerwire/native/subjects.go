@@ -297,8 +297,8 @@ func Families() []string {
 	}
 }
 
-// BrokerWakeSubject is the secrets broker's wake of session sid, notifications.envoy.brokerwake.<sid>,
-// which only the broker-wake kind publishes.
+// BrokerWakeSubject is the secrets broker's wake of session sid; only the broker-wake kind
+// publishes it.
 func BrokerWakeSubject(sid string) (string, error) {
 	if err := checkNativeSessionID(sid); err != nil {
 		return "", err
@@ -306,8 +306,6 @@ func BrokerWakeSubject(sid string) (string, error) {
 	return BrokerWakePrefix + sid, nil
 }
 
-// ParseBrokerWakeSubject is the session BrokerWakeSubject named in subject, and false for any other
-// subject.
 func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	sid, ok = strings.CutPrefix(subject, BrokerWakePrefix)
 	if !ok || !ValidNativeSessionID(sid) {
@@ -316,8 +314,6 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 	return sid, true
 }
 
-// NoticeSubject is the listener's notice to session sid under project, a project key or the
-// project-less token: notifications.envoy.notice.<project>.<sid>.
 func NoticeSubject(project, sid string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
@@ -328,8 +324,6 @@ func NoticeSubject(project, sid string) (string, error) {
 	return NoticePrefix + project + "." + sid, nil
 }
 
-// ParseNoticeSubject is the project token, a key or the project-less token, and the session
-// NoticeSubject named in subject, and false for any other subject.
 func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, NoticePrefix)
 	if !ok {
@@ -342,8 +336,7 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 	return project, sid, true
 }
 
-// DispatchAgentSubject is Dispatch's copy for session sid under project, a project key or the
-// project-less token: notifications.dispatch.agent.<project>.<sid>.
+// DispatchAgentSubject is Dispatch's copy for session sid under project.
 func DispatchAgentSubject(project, sid string) (string, error) {
 	if project != noProject && !projectKeyPattern.MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
@@ -354,8 +347,6 @@ func DispatchAgentSubject(project, sid string) (string, error) {
 	return DispatchAgentPrefix + project + "." + sid, nil
 }
 
-// ParseDispatchAgentSubject is the project token, a key or the project-less token, and the
-// session DispatchAgentSubject named in subject, and false for any other subject.
 func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, DispatchAgentPrefix)
 	if !ok {
@@ -368,15 +359,11 @@ func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
 	return project, sid, true
 }
 
-// validPullRequestNumber reports whether n is a pull request's number as a subject writes it: a
-// whole number from 1, with no leading zero.
 func validPullRequestNumber(n string) bool {
 	return n != "" && n[0] != '0' && strings.Trim(n, "0123456789") == ""
 }
 
-// githubSegment is part, a GitHub owner or name, as the GitHub producers write it into a subject
-// (each of subjectSegmentReplaced written as '_', as contracts.SanitizeSubjectSegment writes it),
-// refused unless it is then one subject token.
+// githubSegment writes part as the GitHub producers write it (contracts.SanitizeSubjectSegment).
 func githubSegment(part string) (string, error) {
 	token := strings.Map(func(r rune) rune {
 		if strings.ContainsRune(subjectSegmentReplaced, r) {
@@ -390,9 +377,8 @@ func githubSegment(part string) (string, error) {
 	return token, nil
 }
 
-// MergeStateSubject is the merge-state copy of pull request pullRequest of owner/repo that names
-// session sid, notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>, the owner and name
-// written as the GitHub producers write them.
+// MergeStateSubject is the merge-state copy for session sid of pull request pullRequest of
+// owner/repo.
 func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	ownerToken, err := githubSegment(owner)
 	if err != nil {
@@ -411,9 +397,6 @@ func MergeStateSubject(owner, repo, pullRequest, sid string) (string, error) {
 	return bounded(GithubMergeStatePrefix + sid + "." + ownerToken + "." + repoToken + "." + pullRequest)
 }
 
-// ParseMergeStateSubject is the owner and name tokens, the pull request's number and the session
-// MergeStateSubject named in subject, and false for any other subject, every other GitHub subject
-// among them.
 func ParseMergeStateSubject(subject string) (owner, repo, pullRequest, sid string, ok bool) {
 	rest, ok := strings.CutPrefix(subject, GithubMergeStatePrefix)
 	if !ok {

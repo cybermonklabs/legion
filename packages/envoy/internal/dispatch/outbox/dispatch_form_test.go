@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// dispatchForm is Dispatch's form of session's copy under project, a project key or
-// contracts.NoProject (native.DispatchAgentSubject).
 func dispatchForm(t *testing.T, project, session string) string {
 	t.Helper()
 	subject, err := native.DispatchAgentSubject(project, session)
@@ -27,13 +25,6 @@ func dispatchForm(t *testing.T, project, session string) string {
 	return subject
 }
 
-// Each reader of a recorded subject the outbox has reads Dispatch's form of s1's copy, with no
-// project and under a project, as s1's agent subject, and every form of an agent subject that is
-// recorded today as it read it before Dispatch's form: s1's own subject, the project form and the
-// project-less form of the agent subject (contracts.AgentSubject), and a task subagent's address,
-// each its own key, the node of the session its rest names, a routed recipient of that name, and
-// no own topic of s1 but s1's own subject. The owner's topic is the owner's key and a role's topic
-// the role's node.
 func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
@@ -92,11 +83,6 @@ func TestTheOutboxReadsDispatchsFormAsItsSessionAndEveryOtherFormAsBefore(t *tes
 	}
 }
 
-// An earlier event of T-1 is not due, its topic family reached and its copy for s1 on Dispatch's
-// form still owed. That copy is s1's, so it holds s1's chain and nothing else: a later event of
-// T-1 bound for the topic family alone goes on the owner's chain and is published, and an event
-// bound for s1's own subject is held behind the earlier event (the control that the copy holds a
-// chain at all).
 func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 	t.Parallel()
 	const owner = "issue:T-1"
@@ -140,12 +126,6 @@ func TestAPendingCopyOnDispatchsFormHoldsBackNoOwnersChain(t *testing.T) {
 	}
 }
 
-// An event routed to s1 whose published_destinations hold s1's copy on Dispatch's form, under no
-// project and under a project, has delivered it. An earlier event of T-1 owes the topic family
-// alone, and a pass whose topic send fails holds the event's sends behind it: the event is
-// recorded owing the topic family alone. The next pass publishes it and sends nothing to s1's own
-// subject. The control, an event that recorded nothing for s1, owes s1 after the first pass and
-// sends to it on the next.
 func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 	t.Parallel()
 	s1 := contracts.LegacyAgentSubject("s1")
@@ -222,10 +202,6 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 	}
 }
 
-// A comment's mention of s1 reached s1 (its attempt sent, naming s1), so D4 skips the comment's
-// copy bound for s1 on Dispatch's form, under no project and under a project, as it skips the copy
-// on s1's own subject. The project form of an agent subject names the session TT.s1, as it did
-// before Dispatch's form, which no mention of the comment names: that copy goes out.
 func TestTheCopyDecisionReadsDispatchsFormAsItsSession(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0009-000000000002"

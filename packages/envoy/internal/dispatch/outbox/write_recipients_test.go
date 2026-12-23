@@ -80,10 +80,6 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 	}
 }
 
-// A write's answer lists each destination that names a session as that session, routed, whichever
-// form names it: the session's own subject, and Dispatch's form with no project and under a
-// project, which is under notifications.dispatch. and still no owner's topic. The owner's topic
-// alone is among the write's subjects.
 func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
 	topic := "notifications.dispatch.issue.T-1.comment.created"
 	var answer model.WriteEventDestinations

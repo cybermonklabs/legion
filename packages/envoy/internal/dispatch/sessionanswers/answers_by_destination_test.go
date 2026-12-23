@@ -38,10 +38,7 @@ const askPayloadIndex = "events_ask_payload_id"
 // kind of item. Then, over the fixture as written and after each edit of an item, the two
 // statements must answer the same rows, column for column and in the same order, for the reader
 // and for two other sessions, with the window's start 72 hours and 7 days back. A window of 7
-// days holds the reader's deliveries 4 to 6 days old too. Last, the deliveries are recorded on
-// Dispatch's form (recordOnDispatchsForm): query must answer over them the rows main's read
-// answered over the deliveries as they were recorded before, and each list must hold what it held
-// before, each item once.
+// days holds the reader's deliveries 4 to 6 days old too.
 func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
@@ -205,10 +202,6 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	}
 }
 
-// recordOnDispatchsForm queues the rewrite of each delivery the fixture recorded on a session's
-// own subject as a release that records Dispatch's form records it (native.DispatchAgentSubject),
-// by turns over the events' ids: on Dispatch's form with no project, on Dispatch's form under the
-// project AN, and on both the session's own subject and Dispatch's form with no project.
 func recordOnDispatchsForm(f *answersFixture) {
 	f.exec(`
 		update events e set published_destinations = array(
@@ -242,9 +235,6 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 	requireMainsRowsAcross(t, f, step, nil)
 }
 
-// requireMainsRowsAcross is requireMainsRows with main's six reads made first and, where rewrite
-// is not nil, query's six made once rewrite has written the fixture again: query over the fixture
-// rewrite leaves is held to main's rows over the fixture as it was.
 func requireMainsRowsAcross(t *testing.T, f *answersFixture, step string, rewrite func()) {
 	t.Helper()
 	type comparison struct {
@@ -382,11 +372,9 @@ func readAnswerRows(t *testing.T, database *store.Store, statement, session stri
 	return answered
 }
 
-// queryAnswerRows runs statement for session since since, bound as List binds the read: the
-// session, the window's start, the session's own topic and the viewer, and for the read, not main's
-// (mainQuery), Dispatch's forms of the session's copy (readDispatchForms). It answers why where the
-// read fails, for a caller that reads off the test's goroutine, which alone may fail the test
-// (requireMainsRows).
+// queryAnswerRows runs statement for session since since, bound as List binds the read, and
+// answers why where the read fails, for a caller that reads off the test's goroutine, which alone
+// may fail the test (requireMainsRows).
 func queryAnswerRows(database *store.Store, statement, session string, since time.Time, viewer ...string) (answerRows, error) {
 	args := []any{session, since, agentTopic(session)}
 	for _, seen := range viewer {

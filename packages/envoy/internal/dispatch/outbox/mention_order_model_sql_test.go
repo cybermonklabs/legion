@@ -21,11 +21,9 @@ import (
 // event.
 // The earlier events cover every pairing of published or not, every owed_keys shape (null,
 // empty, topic family, s1, s2, or both subjects), and each owed_seq (null, one behind last_seq,
-// or at it). The SQL's answer for s1's copy must match the model's, event for event, and so must
-// the fallback pass's for a row that holds s1's copy on Dispatch's form, with no project and under
-// a project (fallbackCopyHolder), which reads the row as s1's own subject. No role route is owed,
-// and the later event holds nothing. A missing clause, a reversed comparison, or a later event
-// counted fails on the first disagreement.
+// or at it). The SQL's answer for s1's copy must match the model's, event for event. No role
+// route is owed, and the later event holds nothing. A missing clause, a reversed comparison,
+// or a later event counted fails on the first disagreement.
 func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

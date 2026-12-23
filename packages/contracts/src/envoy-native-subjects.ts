@@ -17,9 +17,8 @@ import {
 /**
  * The subjects of Envoy's native delivery: the mailboxes, live subjects, control records and
  * request subjects that fan-out, catch-up, the role service and the client libraries share, the
- * daemon's agent-input family, and the four forms that carry a copy for one session (Dispatch's,
- * the merge-state copy, the broker's wake and the listener's notice), which `perSessionForm` in
- * subject-project.ts classifies. Each constant here is the one source of its words:
+ * daemon's agent-input family, and the four forms that carry a copy for one session. Each constant
+ * here is the one source of its words:
  * `scripts/gen-go-envoy-native-subjects.ts` writes them into
  * `packages/envoy/listenerwire/native/subjects_generated.go`, and the Go builders in that package
  * use the generated names; `PRIVATE_PROJECT_SUBJECT_PREFIX` alone goes to
@@ -82,18 +81,13 @@ export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as c
 /** The catch-up visibility subject, whose one record catch-up writes: one literal subject of
  *  ENVOY_NOTIFICATIONS, with no token after it, a named control family that answers no project. */
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
-/** The secrets broker's wake of one session, `<prefix><sid>`, which only the `broker-wake` kind
- *  publishes: direct mail of that session. */
+/** The secrets broker's wake of one session; only the `broker-wake` kind publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
-/** The listener's notice to a session, the dead letter of a role copy the legacy listener keeps,
- *  sent to the copy's stated sender: `<prefix><project>.<sid>`, the project a key of its own token
- *  or `NO_PROJECT`. It answers that project, so it is no native family. */
+/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
-/** Dispatch's copy for one session: `<prefix><project>.<sid>`, the project a project key or
- *  `NO_PROJECT`. It answers that project, so it is no native family. */
+/** Dispatch's copy for one session. */
 export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
-/** What a merge-state copy for one session begins with: GitHub's prefix, owner and name tokens
- *  that are each `_`, so no follow of a repository's events holds it, and its kind. */
+/** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
 export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 /** The KV buckets of presence, session positions, transfers and context records. */
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
@@ -278,8 +272,6 @@ export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
  */
 export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 
-/** Whether `token` is one NATS subject token that names nothing but itself
- *  (`SUBJECT_TOKEN_PATTERN`). */
 export function isSubjectToken(token: string): boolean {
   return SUBJECT_TOKEN_PATTERN.test(token);
 }
@@ -477,13 +469,10 @@ export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
 }
 
-/** The secrets broker's wake of session `sid`: `notifications.envoy.brokerwake.<sid>`. */
 export function brokerWakeSubject(sid: string): string {
   return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
 }
 
-/** The listener's notice to session `sid` under `project`, a project key or `NO_PROJECT`:
- *  `notifications.envoy.notice.<project>.<sid>`. */
 export function noticeSubject(project: string, sid: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
@@ -491,8 +480,6 @@ export function noticeSubject(project: string, sid: string): string {
   return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
 }
 
-/** Dispatch's copy for session `sid` under `project`, a project key or `NO_PROJECT`:
- *  `notifications.dispatch.agent.<project>.<sid>`. */
 export function dispatchAgentSubject(project: string, sid: string): string {
   if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
     refuse("not a project key", project);
@@ -500,15 +487,9 @@ export function dispatchAgentSubject(project: string, sid: string): string {
   return `${DISPATCH_AGENT_PREFIX}${project}.${nativeSessionId(sid)}`;
 }
 
-/** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */
 export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
-/**
- * The merge-state copy of pull request `pullRequest` of `owner`/`repo` that names session `sid`:
- * `notifications.github._._.merge_state.<sid>.<owner>.<repo>.<n>`, the owner and name written as
- * `githubSubject` writes them. `parseMergeStateSubject`, and its Go twin
- * `native.ParseMergeStateSubject`, read it back.
- */
+/** The owner and name are written as `githubSubject` writes them. */
 export function mergeStateSubject(
   owner: string,
   repo: string,
@@ -528,8 +509,7 @@ export function mergeStateSubject(
   );
 }
 
-/** A merge-state copy's subject read back: the session it names, and the owner and name tokens and
- *  the number of its pull request, the owner and name as the subject writes them. */
+/** A merge-state copy's subject read back, the owner and name as the subject writes them. */
 export interface MergeStateCopy {
   readonly owner: string;
   readonly repo: string;
@@ -537,7 +517,6 @@ export interface MergeStateCopy {
   readonly sid: string;
 }
 
-/** The merge-state copy `subject` names (`mergeStateSubject`), or undefined for any other subject. */
 export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
   if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
   const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject

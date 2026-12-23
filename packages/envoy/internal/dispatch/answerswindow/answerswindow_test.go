@@ -19,7 +19,6 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.Main(m))
 }
 
-// dispatchForm is Dispatch's form of session's copy under project (native.DispatchAgentSubject).
 func dispatchForm(t *testing.T, project, session string) string {
 	t.Helper()
 	subject, err := native.DispatchAgentSubject(project, session)
@@ -29,14 +28,6 @@ func dispatchForm(t *testing.T, project, session string) string {
 	return subject
 }
 
-// A person's comments delivered to two sessions, each recorded on the session's own subject, on
-// Dispatch's form with no project or under a project, or on both forms, beside the owner's topic
-// and a role's topic, which name no session. The newest is recorded on Dispatch's form alone, and
-// one of session-reader's is before the window. The window starts 72 hours before the newest
-// delivery, and SessionsQuery and Read list each session once, each delivery counted once
-// whichever form, or forms, recorded it. A delivery on the project form of an agent subject
-// (contracts.AgentSubject) and one on a task subagent's address are read as before Dispatch's form:
-// each counts for the name after contracts.AgentTopicPrefix.
 func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

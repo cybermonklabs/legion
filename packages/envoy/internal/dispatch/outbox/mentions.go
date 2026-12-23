@@ -1744,11 +1744,8 @@ func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
 }
 
-// fallbackCopyHolder is copyHolder for held's copy, reached through forward where it is a role
-// row's: keyed as planChains keys the row's destination (fallbackCopyKey), so a row on Dispatch's
-// form of a session's copy waits as one on that session's agent subject, with the session after
-// contracts.AgentTopicPrefix asked of the role routes an earlier event still owes. A key that names
-// no session, a role topic, asks no role.
+// fallbackCopyHolder keys held's copy as planChains keys the row's destination, so a row on
+// Dispatch's form of a session's copy waits as one on that session's agent subject.
 func fallbackCopyHolder(ctx context.Context, deps Deps, held fallbackCopy, forward *roleForward) (*model.MentionCopyHolder, error) {
 	key := fallbackCopyKey(held.destination, forward)
 	return copyHolder(ctx, deps, held.eventID, key, strings.TrimPrefix(key, contracts.AgentTopicPrefix))

@@ -2102,8 +2102,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-// publishedDestinationSet is the set of an event's published_destinations, each by its
-// recordedKey (batchEvent.delivered).
 func publishedDestinationSet(subjects []string) map[string]struct{} {
 	delivered := make(map[string]struct{}, len(subjects))
 	for _, subject := range subjects {

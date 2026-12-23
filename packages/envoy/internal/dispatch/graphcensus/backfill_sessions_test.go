@@ -28,9 +28,6 @@ const (
 	preStoreCopiedInAProject = "ses_backfill_copied_in_a_project"
 )
 
-// seedCopiesOnDispatchsForm records a published fallback copy of a comment of cause's owner on
-// Dispatch's form for preStoreCopied, with no project, and for preStoreCopiedInAProject, under
-// CENS, as the fallback pass settles a copy it published.
 func seedCopiesOnDispatchsForm(t *testing.T, database *store.Store, cause model.Event) {
 	t.Helper()
 	for project, session := range map[string]string{contracts.NoProject: preStoreCopied, "CENS": preStoreCopiedInAProject} {
@@ -79,10 +76,9 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 // existing ask names. The store census holds every session a row of the store names, or an
 // ask.follower_added event ever named, to a node (recordedSessions), and a session that only
 // asked or followed before the store existed was recorded by no write of the store, so the census
-// reports each of them before the backfill, as it does a session a published copy on Dispatch's
-// form reached. The backfill's session pass reads the same definition and writes each one's node,
-// so the census reads zero after it, the node of a session an event named carries that event as
-// its cause, and a second run writes nothing.
+// reports each of them before the backfill. The backfill's session pass reads the same definition
+// and writes each one's node, so the census reads zero after it, the node of a session an event
+// named carries that event as its cause, and a second run writes nothing.
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
 	left := seedPreStoreFollowers(t, writes)

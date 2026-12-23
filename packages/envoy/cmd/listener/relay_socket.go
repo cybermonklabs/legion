@@ -464,8 +464,7 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	default:
 		switch {
 		case laneRefusal(verdict.reason):
-			// A notice of a message the lanes' rule refuses is logged by the subject the message
-			// is stored under, which the notice's own Envoy-Subject does not name.
+			// The notice's own Envoy-Subject does not name the lane the refused message is stored on.
 			socket.sockets.laneRefused.Inc([2]string{"reason", verdict.reason}, [2]string{"path", laneRefusedSocketNotice})
 			subject = verdict.storedSubject
 		case socket.repositories != nil:

@@ -15,17 +15,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// readerDrop is the one shape of the reader's pipeline this test reads: a mapping that deletes a
-// message whose subject has any of the prefixes it names, and keeps every other.
 var readerDrop = regexp.MustCompile(`^root = if @nats_subject\.has_prefix\("[^"]+"\)(?: \|\| @nats_subject\.has_prefix\("[^"]+"\))* \{ deleted\(\) \}$`)
 
 var readerDropPrefix = regexp.MustCompile(`has_prefix\("([^"]+)"\)`)
 
-// The reader's configuration is embedded as written, so its drop names the prefixes of Dispatch's
-// form and the merge-state form as literals. In each form of the configuration they are exactly
-// native's, so the reader drops each copy native's builders write for one session, of a project
-// and of none, and keeps each owner subject of the same events: Dispatch's issue event on both of
-// its owner subjects, GitHub's pull request event and the pull request's merge-state event.
+// The reader's configuration is embedded as written, so its drop names native's prefixes as
+// literals.
 func TestTheReaderDropsEachPerSessionCopyByNativesPrefixes(t *testing.T) {
 	t.Parallel()
 	var copies []string

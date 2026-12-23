@@ -126,10 +126,6 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	return result, errors.Join(failures...)
 }
 
-// routedTo lists subject, a destination of the write's event that is no role route, in answer:
-// the owner's topic family among its subjects, and the session Dispatch's form of its copy names
-// (dispatchFormSession) or an agent subject names as a routed recipient. A destination that is
-// neither lists nothing.
 func routedTo(answer *model.WriteEventDestinations, subject string) {
 	if destinationKey(subject) == ownerTopicKey {
 		answer.Subjects = append(answer.Subjects, subject)

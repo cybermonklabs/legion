@@ -61,15 +61,11 @@ func destinationTest(since, topic, forms string) string {
 		  and (e.published_destinations @> array[` + topic + `::text] or e.published_destinations && ` + forms + `::text[])`
 }
 
-// destinationArms is query's S1 read of the window as one union of two arms, each a read of its
-// own through events_person_words_destinations: the events, read as columns, whose
-// published_destinations hold the session's own subject, the parameter topic, as the read tested
-// it before Dispatch's form, and those holding one of Dispatch's forms of its copy, the text[]
-// parameter forms (dispatchForms). extra, where it is not empty, is a further condition of each
-// arm. An event recorded on both is one row of the union. The arms are apart so that the first
-// keeps the read and the plan it had: one array of the session's every name, one search entry of
-// the index for each project key, costs the planner enough that on a window of production's shape
-// it reads the window by time instead.
+// destinationArms is query's S1 read of the window as one union of two arms, each read through
+// events_person_words_destinations: one on the session's own subject, the parameter topic, and one
+// on Dispatch's forms of its copy, the text[] parameter forms. The arms are apart because one array
+// of the session's every name, one search entry of the index for each project key, costs the
+// planner enough that on a window of production's shape it reads the window by time instead.
 func destinationArms(columns, since, topic, forms, extra string) string {
 	arm := func(test string) string {
 		return columns + `
@@ -83,14 +79,9 @@ func destinationArms(columns, since, topic, forms, extra string) string {
 		` + arm(`e.published_destinations && `+forms+`::text[]`)
 }
 
-// projectKeysQuery reads the key of every project, under each of which Dispatch's form of a
-// session's copy names the session (dispatchForms).
 const projectKeysQuery = `select key from projects order by key`
 
-// dispatchForms are Dispatch's form of session's copy with no project and under each of projects
-// (native.DispatchAgentSubject), the subjects besides its own the outbox records a delivery to
-// session on. Dispatch's form names no session id outside the native path's, so such a session
-// has none.
+// Dispatch's form names no session id outside the native path's, so such a session has none.
 func dispatchForms(session string, projects []string) []string {
 	forms := []string{}
 	for _, project := range append([]string{contracts.NoProject}, projects...) {
@@ -101,9 +92,8 @@ func dispatchForms(session string, projects []string) []string {
 	return forms
 }
 
-// readDispatchForms reads the project keys (projectKeysQuery) and answers session's forms over
-// them (dispatchForms). The answers read takes them as one parameter rather than reading the keys
-// in its statement, where the scan of projects would have no index condition.
+// The answers read takes the forms as one parameter rather than reading the project keys in its
+// statement, where the scan of projects would have no index condition.
 func readDispatchForms(ctx context.Context, q store.Queryer, session string) ([]string, error) {
 	rows, err := q.Query(ctx, projectKeysQuery)
 	if err != nil {

@@ -1754,17 +1754,10 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 	return start, nil
 }
 
-// SessionOwnSubjects is every filter subject that carries sessionID's own messages, in one order:
-// its agent subject in either form (contracts.TopicForms of contracts.LegacyAgentSubject), then
-// the four per-session forms under any project or repository - Dispatch's
-// (notifications.dispatch.agent.*.<session>), the merge-state form
-// (notifications.github._._.merge_state.<session>.>), the broker's wake
-// (notifications.envoy.brokerwake.<session>) and the notice lane
-// (notifications.envoy.notice.*.<session>) - each written from the form's prefix, since a form's
-// builder refuses the wildcards a filter holds. The two envoy lanes are among them whether or not
-// the deployed stream captures them (streamFilterLanes). It is the listener's one list of them:
-// a session's consumer filter (cmd/listener), the first message its consumer starts at
-// (firstOwnMessage), a takeover pass of the session and the session reaper's count read it.
+// SessionOwnSubjects is every filter subject that carries sessionID's own messages: its agent
+// subject in either form and the four per-session forms under any project or repository. Each form
+// is written from its prefix, since its builder refuses the wildcards a filter holds, and the two
+// envoy lanes are among them whether or not the deployed stream captures them.
 func SessionOwnSubjects(sessionID string) []string {
 	subjects := make([]string, 0, 6)
 	subjects = append(subjects, contracts.TopicForms(contracts.LegacyAgentSubject(sessionID))...)

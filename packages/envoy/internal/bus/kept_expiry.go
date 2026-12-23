@@ -75,9 +75,8 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-// ForwardKeep is keep naming origin as the subject its message was first published on: the one
-// way a listener forward or keep sets Origin, so each of them says where its message came from.
-// The header it writes holds that one value, whatever the message held there before.
+// ForwardKeep is the one way a listener forward or keep sets Origin, so each says where its message
+// was first published.
 func ForwardKeep(origin string, keep Keep) Keep {
 	keep.Origin = origin
 	return keep
@@ -86,9 +85,9 @@ func ForwardKeep(origin string, keep Keep) Keep {
 // KeepOf reads the keep time and original dedupe key from the headers of a message stored on
 // subject, when the message was first kept, whether its sender asked for receipts, the receipt
 // the message owes where the headers name one with all three of its fields, and the subject it
-// was first published on (Keep.Origin): the header's value on a subject only a listener writes it
-// on (originHeaderTrusted), and subject itself everywhere else and wherever the header names
-// none, so a kept copy Dispatch or an earlier release wrote is first published on its kept lane.
+// was first published on: subject itself unless the header names one on a subject
+// originHeaderTrusted holds for, so a kept copy Dispatch or an earlier release wrote is first
+// published on its kept lane.
 // With no usable keep time, it returns the default keep and ignores the key.
 func KeepOf(subject string, header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
@@ -108,12 +107,9 @@ func KeepOf(subject string, header nats.Header) Keep {
 	return keep
 }
 
-// originHeaderTrusted reports whether a message stored on subject is read by its
-// native.HeaderOriginSubject: the three-token agent subject (notifications.agent.<session>) and
-// the listener's own lanes (ListenerOwnLaneOf), the subjects a listener writes the header on and
-// that only listeners and Dispatch publish on once every other publisher is on its own subject.
-// On any other subject the value is its publisher's own claim, and the subject the server stored
-// the message on is where it was first published.
+// originHeaderTrusted holds for the three-token agent subject and the listener's own lanes, which
+// only listeners and Dispatch publish on once every other publisher is on its own subject. On any
+// other subject the header is its publisher's own claim.
 func originHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")

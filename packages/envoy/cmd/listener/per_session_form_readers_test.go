@@ -1,14 +1,5 @@
 package main
 
-// per_session_form_readers_test.go holds the readers of the four per-session forms
-// (contracts.PerSessionFormOf) end to end, one subtest for each run of the verification check
-// c-readers that a listener of this build shows: each copy on a form reaches only the session the
-// form names, under that session's agent subject, which every deployed client takes as its own.
-// Every copy is stored by the user of the writer the form belongs to, each held to its grant on a
-// server of the run's own (testnats.StartGranted): Dispatch's form by natsgrant.Dispatch's user,
-// the merge-state form by natsgrant.WebhookListener's and the two envoy lanes by
-// natsgrant.Listener's.
-
 import (
 	"bytes"
 	"encoding/json"
@@ -39,31 +30,22 @@ import (
 )
 
 const (
-	// formsA is the session each form's copy names, and formsB the session beside it that follows
-	// Dispatch's lane and one pull request, and registers A's forms as interests.
-	formsA = "ses_forms_a"
-	formsB = "ses_forms_b"
-	// formsProject is A's project, which its token holds, and formsPrivate a project it does not.
+	formsA       = "ses_forms_a"
+	formsB       = "ses_forms_b"
 	formsProject = "PRIV"
 	formsPrivate = "VAULT"
-	// formsOwner/formsRepo is formsProject's repository (edgeRepositoryFixture) and formsPull the
-	// pull request B follows and the merge-state copy names.
-	formsOwner = "acme"
-	formsRepo  = "pub"
-	formsPull  = "7"
+	formsOwner   = "acme"
+	formsRepo    = "pub"
+	formsPull    = "7"
 )
 
-// formFramesFixture holds the frames A's host received in run 2, for the envoy-client of the
-// release before the forms (packages/envoy-client/src/__tests__/relayed-per-session-form-frames.test.ts),
-// which takes and renders each as it does. `go test -count=1 -run
-// '^TestEachPerSessionFormReachesOnlyTheSessionItNames$/^2$' ./cmd/listener -update` rewrites it.
+// formFramesFixture holds run 2's frames for the envoy-client of the release before the forms
+// (packages/envoy-client/src/__tests__/relayed-per-session-form-frames.test.ts). `go test -count=1
+// -run '^TestEachPerSessionFormReachesOnlyTheSessionItNames$/^2$' ./cmd/listener -update` rewrites it.
 const formFramesFixture = "../../../contracts/fixtures/relayed-per-session-form-frames.json"
 
-// formFramesVolatile are the frame headers that change from run to run, which the fixture records
-// as one run received them and the comparison leaves out.
 var formFramesVolatile = []string{bus.RelayHeaderStreamSeq, bus.RelayHeaderStreamID, bus.RelayHeaderStoredAt, bus.RelayHeaderDelivered}
 
-// formsWriter is the writer whose user stores a copy.
 type formsWriter int
 
 const (
@@ -76,8 +58,6 @@ func (w formsWriter) String() string {
 	return [...]string{"Dispatch", "the webhook listener", "a listener"}[w]
 }
 
-// formServer is a run's server, which holds the user of each writer to its grant, its admin URL,
-// over which the run's listener connects, and a JetStream context of each writer's own user.
 type formServer struct {
 	url     string
 	writers [3]natsgo.JetStreamContext
@@ -112,8 +92,6 @@ func startFormServer(t *testing.T) *formServer {
 	return forms
 }
 
-// formsCopy is one message a run stores: the subject it is stored on, the writer whose user
-// stores it, its event id and bytes, and, on a lane, the builder of its writer's message id.
 type formsCopy struct {
 	subject string
 	writer  formsWriter
@@ -127,8 +105,6 @@ func newFormsCopy(t *testing.T, subject string, writer formsWriter, item contrac
 	return formsCopy{subject: subject, writer: writer, eventID: item.EventID, data: marshalListenerEnvelope(t, item), laneID: laneID}
 }
 
-// store stores c as its writer's user, under its writer's id with a fresh nonce on a lane, and
-// returns its stream sequence.
 func (s *formServer) store(t *testing.T, c formsCopy) uint64 {
 	t.Helper()
 	msg := natsgo.NewMsg(c.subject)
@@ -156,8 +132,7 @@ func (s *formServer) storeAll(t *testing.T, copies []formsCopy) []uint64 {
 	return seqs
 }
 
-// fixedIDs is item with eventID in place of the ids its builder drew fresh and payloadCreated as
-// its time, so a copy is the same bytes at every run and run 2's frames hold to the fixture whole.
+// fixedIDs makes a copy the same bytes at every run, so run 2's frames hold to the fixture whole.
 func fixedIDs(item contracts.Envelope, eventID string) contracts.Envelope {
 	item.EventID, item.TraceID, item.IssuedAt = eventID, "trace-"+eventID, payloadCreated.UnixMilli()
 	return item
@@ -172,8 +147,6 @@ func envelopeOf(t *testing.T, data []byte) contracts.Envelope {
 	return item
 }
 
-// dispatchFormCopy is the outbox's copy of a comment on project's issue to session, on Dispatch's
-// form of project.
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
 	item := envelopeOf(t, routed(t, issueEvent(project, "comment.created", comment(project+"-1", "The build is green.")),
@@ -181,11 +154,7 @@ func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
-// ownFormCopies is a copy on each per-session form for session, in the order the runs store them,
-// each as its writer builds it today for the session's agent subject: Dispatch's copy of a comment
-// on formsProject's issue, a person's message to the session on Dispatch's form of no project (a
-// Dispatch direct message, the one frame of no project an edge passes), the merge-state writer's
-// conflict of formsPull, the broker's wake and the listener's notice of formsProject.
+// The copy of no project is a Dispatch direct message, the one frame of no project an edge passes.
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
 	direct := envelopeOf(t, withTopic(t, edgeDispatchPayloadTo(t, session,
@@ -224,8 +193,7 @@ func ownFormCopies(t *testing.T, session string) []formsCopy {
 	}
 }
 
-// agentSubjectCopy is a Dispatch send to session on its agent subject, which the listener's send
-// route stores, so as a listener's user.
+// The listener's send route stores a Dispatch send on the agent subject, so a listener's user does.
 func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(session, "forms-agent", contracts.Message{Source: "dispatch", Text: "approved, go ahead"})
@@ -233,8 +201,6 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	return newFormsCopy(t, contracts.LegacyAgentSubject(session), byListener, fixedIDs(item, "forms-agent"), nil)
 }
 
-// issueOfProject is an event of formsProject's issue on its issue subject, which B follows through
-// Dispatch's lane.
 func issueOfProject(t *testing.T) formsCopy {
 	t.Helper()
 	item := envelopeOf(t, routed(t, issueEvent(formsProject, "comment.created", comment(formsProject+"-1", "A comment on the issue.")),
@@ -242,7 +208,6 @@ func issueOfProject(t *testing.T) formsCopy {
 	return newFormsCopy(t, item.Topic, byDispatch, fixedIDs(item, "forms-issue-event"), nil)
 }
 
-// pullRequestEvent is GitHub's event of pull request number of owner/repo, opened, on its subject.
 func pullRequestEvent(t *testing.T, owner, repo, number string) formsCopy {
 	t.Helper()
 	subject := contracts.GithubSubject(owner, repo, "pr."+number+".opened")
@@ -255,8 +220,6 @@ func pullRequestEvent(t *testing.T, owner, repo, number string) formsCopy {
 	return newFormsCopy(t, subject, byWebhook, item, nil)
 }
 
-// followsOfB are B's registered topics: Dispatch's lane and formsPull's subjects as follows, and
-// A's forms, literally and with a wildcard project, as interests.
 func followsOfB(t *testing.T) []string {
 	t.Helper()
 	mergeState, err := native.MergeStateSubject(formsOwner, formsRepo, formsPull, formsA)
@@ -274,16 +237,13 @@ func followsOfB(t *testing.T) []string {
 	}
 }
 
-// captureLanes adds both envoy lanes to the stream, as the deployed stream's own update will.
 func captureLanes(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
 	addStreamSubject(t, js, native.BrokerWakePrefix+">")
 	addStreamSubject(t, js, native.NoticePrefix+">")
 }
 
-// formsRelayRig is a relay rig on the server at url whose relays relay nothing until the run calls
-// relays.setOwned(true) (newRelayRigUnowned), with newRelayRigPatient's receipt wait: the runs read
-// exact frames.
+// The receipt wait never ends: the runs read exact frames.
 func formsRelayRig(t *testing.T, url string) *relayRig {
 	t.Helper()
 	rig := newRelayRigUnownedOnAs(t, relayRigClient(t, url), url, relayPauseFirst, relayPauseMax, nil)
@@ -291,8 +251,6 @@ func formsRelayRig(t *testing.T, url string) *relayRig {
 	return rig
 }
 
-// formsRig is runs 2, 3b and 3c's listener: A registered following nothing and B following
-// followsOfB, each answered by a stand-in of its host.
 type formsRig struct {
 	*relayRig
 	server *formServer
@@ -314,10 +272,8 @@ func newFormsRig(t *testing.T, captured bool) *formsRig {
 	return forms
 }
 
-// requireOwnCopies fails the run unless session's host receives each of copies once, in the order
-// they were stored at seqs, under its agent subject alone and with the bytes the stream stored,
-// and returns the frames. A frame under another subject fails the run with t.Errorf, so run 2
-// still records it under -update.
+// A frame under another subject fails the run with t.Errorf, so run 2 still records it under
+// -update.
 func requireOwnCopies(t *testing.T, standIn *sessionStandIn, session string, copies []formsCopy, seqs []uint64) []relayedFrame {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(session)
@@ -337,7 +293,6 @@ func requireOwnCopies(t *testing.T, standIn *sessionStandIn, session string, cop
 	return frames
 }
 
-// requireEvents fails the run unless frames carry want's events, in that order.
 func requireEvents(t *testing.T, who string, frames []relayedFrame, want ...formsCopy) {
 	t.Helper()
 	for i, frame := range frames {
@@ -347,17 +302,15 @@ func requireEvents(t *testing.T, who string, frames []relayedFrame, want ...form
 	}
 }
 
-// storeMarker stores a message on session's agent subject, which its consumer always takes, after
-// everything a run stored for the session: once the run has read its frames, the session's next
-// frame must be the marker (sessionStandIn.noneBefore). Stored before the frames are read, a frame
-// missing from them is met by the marker in its place, and the run fails at once.
+// Once the run has read its frames, the session's next frame must be the marker
+// (sessionStandIn.noneBefore). Stored before the frames are read, a frame missing from them is met
+// by the marker in its place, and the run fails at once.
 func storeMarker(t *testing.T, rig *relayRig, session string) contracts.Envelope {
 	t.Helper()
 	marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(session))
 	return marker
 }
 
-// filterOf is session's consumer's filter as the server holds it.
 func filterOf(t *testing.T, rig *relayRig, session string) []string {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), session)
@@ -367,21 +320,16 @@ func filterOf(t *testing.T, rig *relayRig, session string) []string {
 	return info.Config.FilterSubjects
 }
 
-// formFrames is the fixture: the session the frames were relayed to and each frame.
 type formFrames struct {
 	Session string      `json:"session"`
 	Frames  []formFrame `json:"frames"`
 }
 
-// formFrame is one frame as the session's host received it: each header, every one of which
-// carries one value, and its body.
 type formFrame struct {
 	Headers map[string]string `json:"headers"`
 	Data    string            `json:"data"`
 }
 
-// holdToFixture writes frames to formFramesFixture under -update, and otherwise fails the run
-// unless the fixture holds the same frames, each header but formFramesVolatile and each body.
 func holdToFixture(t *testing.T, session string, frames []relayedFrame) {
 	t.Helper()
 	received := formFrames{Session: session}
@@ -427,21 +375,9 @@ func holdToFixture(t *testing.T, session string, frames []relayedFrame) {
 	}
 }
 
-// Each per-session form reaches only the session it names, as that session's own message, on every
-// client already deployed (check c-readers). Runs 5 and 5b are the listener-filter tests
-// TestAPublishToALaneTheListenerOwnsIsRefused, TestTheEnvoyLanesAreFilteredAndNotCarried and
-// TestStartListenerSubscriptionMigratesLegacyDurableConsumer, beside run 3b's read of A's consumer.
 func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 	t.Parallel()
 
-	// Run 2: A's host gets each copy once under its agent subject, the frames the client of the
-	// release before the forms takes as A's own (formFramesFixture). B, whose consumer takes A's
-	// copies through Dispatch's lane and its interests in A's forms, gets none of them, and still
-	// gets an issue event of formsProject through its follow of Dispatch's lane and an event of
-	// formsPull through its follow of that pull request. A shared listener that holds formsPrivate
-	// private withholds and counts A's copy of formsPrivate, which A's token does not name; and an
-	// edge listener serving A, whose token holds formsProject, passes A's copies of formsProject
-	// and of no project and withholds the one of formsPrivate.
 	t.Run("2", func(t *testing.T) {
 		t.Parallel()
 		t.Run("shared", func(t *testing.T) {
@@ -496,9 +432,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		})
 	})
 
-	// Run 3: a copy on Dispatch's form for A, stopped as a Legion agent, and one there whose
-	// envelope topic is a role's, as Dispatch's keep-again forward stores it, are each handed to A's
-	// daemon, which is how the listener wakes a Legion agent, as a copy on A's agent subject is.
 	t.Run("3", func(t *testing.T) {
 		t.Parallel()
 		server := startFormServer(t)
@@ -530,7 +463,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 			client: cfg.client, registry: cfg.registry, sessions: cfg.sessions,
 			agents: newLegionAgentRegistry(agents), logger: logging.NewWithWriter("test", harness.logs),
 		}
-		// The row A left when it stopped names this listener; no session entry stands for it.
 		if _, err := harness.registry.Upsert(store.Interest{SessionID: formsA, MachineID: cfg.machineID, Dir: "/legion/workspaces/infra-204"}, nil); err != nil {
 			t.Fatalf("record the interest row A left: %v", err)
 		}
@@ -575,9 +507,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 	})
 
-	// Run 3b: on a stream that captures neither envoy lane, A's consumer names both, and every other
-	// delivery of run 2 holds. Once the stream captures both, A gets the first copy stored on each,
-	// with no new filter on its consumer.
 	t.Run("3b", func(t *testing.T) {
 		t.Parallel()
 		rig := newFormsRig(t, false)
@@ -608,9 +537,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 	})
 
-	// Run 3c: an event of another pull request of formsRepo and one of formsPull of another
-	// repository reach B, which follows formsPull's subjects alone, not at all; its own pull
-	// request's event stored after them does.
 	t.Run("3c", func(t *testing.T) {
 		t.Parallel()
 		rig := newFormsRig(t, true)
@@ -625,9 +551,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		rig.b.noneBefore(t, marker)
 	})
 
-	// Run 4: A's consumer as the release before the forms made it, filtering on A's agent subject
-	// alone (its sessionFilterUnexpanded), while no listener of this build relays it. Copies on each
-	// form are stored; once this build's listener relays, with no registration since, A takes each.
 	t.Run("4", func(t *testing.T) {
 		t.Parallel()
 		server := startFormServer(t)
@@ -657,9 +580,6 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		standIn.noneBefore(t, marker)
 	})
 
-	// Run 6: A takes over B as its successor while B's copy on its agent subject and on each form is
-	// unread: the successor hand-over carries each to A's agent subject once, in stream order, each
-	// naming the subject it was stored on as its origin.
 	t.Run("6", func(t *testing.T) {
 		t.Parallel()
 		server := startFormServer(t)

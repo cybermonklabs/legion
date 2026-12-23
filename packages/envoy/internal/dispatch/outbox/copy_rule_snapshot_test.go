@@ -24,9 +24,7 @@ import (
 // passes K, which owes S a send before the write and after it. Read in one snapshot, the copy
 // waits behind K. The controls in the same run are the rule read alone before the write and after
 // it, each of which holds the copy behind K, and the record the batch left, which shows the write
-// fell where the test put it. The copy is the fallback pass's row, keyed as that pass keys it
-// (fallbackCopyKey): a row on S's own subject, and a row on Dispatch's form with no project and
-// under a project, which the pass reads as S's own subject.
+// fell where the test put it.
 func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 	t.Parallel()
 	const session = "ses_holder"

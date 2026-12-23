@@ -10,12 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The Dispatch and GitHub durables, on the filters OpenConsumers gives them, take Dispatch's event
-// on its owner topic and GitHub's pull request event once each, and none of the copies a writer
-// may store for one session: Dispatch's form with a project and with none, and the merge-state
-// form, whose owner and repository tokens are `_`. The copies are stored first, so a filter that
-// takes one hands it over before the event. The subjects are literals, so a builder that respells
-// a form fails here rather than moving with it.
+// The copies are stored first, so a filter that takes one hands it over before the event. The
+// subjects are literals, so a builder that respells a form fails here rather than moving with it.
 func TestTheIntakeTakesNoPerSessionCopy(t *testing.T) {
 	t.Parallel()
 	js := testnats.InProcessJetStream(t)

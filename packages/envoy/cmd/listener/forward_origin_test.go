@@ -24,23 +24,15 @@ import (
 )
 
 const (
-	// originWire is the header a listener's forward or keep names the subject its message was
-	// first published on in, as another release's listener and relay read it.
-	originWire = "Envoy-Origin-Subject"
-	// originProject is the project of each role subject these rows publish on.
+	// originWire is spelled out as another release's listener and relay read it.
+	originWire    = "Envoy-Origin-Subject"
 	originProject = "ORIGIN"
-	// originForged is the value the publisher of a row's source message writes in originWire
-	// itself, and originCaller the value a route's caller sends in it: neither names a subject the
-	// row's message was first published on.
-	originForged = "notifications.github.forged"
-	originCaller = "envoy.roles.v1.send.dispatch.ses_origin_caller"
-	// originPrincipal is the identity the send route's row names as Dispatch's, the one caller
-	// whose send may carry a role mark.
+	// originForged and originCaller name no subject a row's message was first published on.
+	originForged    = "notifications.github.forged"
+	originCaller    = "envoy.roles.v1.send.dispatch.ses_origin_caller"
 	originPrincipal = "system:serviceaccount:dispatch:origin-dispatch"
 )
 
-// originsOf waits for the stream to hold eventID's message on subject and returns every value of
-// its Envoy-Origin-Subject, as the stream holds the first such message.
 func originsOf(t *testing.T, client *bus.Client, subject, eventID string) []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -64,8 +56,6 @@ func originsOf(t *testing.T, client *bus.Client, subject, eventID string) []stri
 	return raw.Header[originWire]
 }
 
-// requireOrigin fails t unless got, what a stored copy carries in Envoy-Origin-Subject, is want
-// alone.
 func requireOrigin(t *testing.T, what string, got []string, want string) {
 	t.Helper()
 	if !reflect.DeepEqual(got, []string{want}) {
@@ -73,8 +63,6 @@ func requireOrigin(t *testing.T, what string, got []string, want string) {
 	}
 }
 
-// publishOnLane publishes a new role message whose topic is topic on subject over core NATS from
-// conn, carrying origin in Envoy-Origin-Subject as its publisher's own value, and returns it.
 func publishOnLane(t *testing.T, conn *natsgo.Conn, subject, topic, origin, message string) contracts.Envelope {
 	t.Helper()
 	item := newEnvelope("agent", topic, message)
@@ -91,14 +79,11 @@ func publishOnLane(t *testing.T, conn *natsgo.Conn, subject, topic, origin, mess
 	return item
 }
 
-// originAnswer is a route's answer to a send or publish, as these rows read it.
 type originAnswer struct {
 	EventID string `json:"event_id"`
 	Kept    bool   `json:"kept"`
 }
 
-// postWithCallersOrigin sends request through mux with the caller's own Envoy-Origin-Subject
-// (originCaller), and fails t unless the route answers status. It returns the answer.
 func postWithCallersOrigin(t *testing.T, mux http.Handler, request *http.Request, status int) originAnswer {
 	t.Helper()
 	request.Header.Set(originWire, originCaller)
@@ -111,7 +96,6 @@ func postWithCallersOrigin(t *testing.T, mux http.Handler, request *http.Request
 	return answer
 }
 
-// publishBody is the publish route's body of message to role from crashSender.
 func publishBody(t *testing.T, role, message string) string {
 	t.Helper()
 	body, err := json.Marshal(roleMessage(role, crashSender, message))
@@ -121,14 +105,6 @@ func publishBody(t *testing.T, role, message string) string {
 	return string(body)
 }
 
-// TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn: every forward and keep a
-// listener stores carries one Envoy-Origin-Subject of its own, the subject its message was first
-// published on, whatever value the message's publisher or a route's caller wrote there: the role
-// subject a role lane message arrived on, the topic a route's request named, and for a copy the
-// listener kept, took over or handed over, the first-published subject that copy carries, which for
-// a kept copy that carries none is its kept-lane subject. Each row reads the copy back from the
-// stream. A role lane row whose envelope names another role than the subject it arrived on keeps
-// the arrival subject, and the last rows publish on core NATS as a session on its own grant.
 func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *testing.T) {
 	t.Parallel()
 
@@ -257,8 +233,8 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		}
 		item := publishOnLane(t, rig.lane, subject, subject, originForged, "a role message its holder had not read when it let the role go")
 		requireOrigin(t, "the role lane's forward to "+previous, originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(previous), item.EventID), subject)
-		// A release writes no takeover record, so no pass copies the frame: the relay that sends
-		// the previous holder its frames once it is back copies it, since no claim names it.
+		// A release writes no takeover record, so the relay, not a takeover pass, copies the frame
+		// once the previous holder is back.
 		releaseRoleThrough(t, rig.away, rig.harness.registry, previous, role, process)
 		startSessionStandIn(t, rig.url, previous, answerDone)
 		rig.register(rig.mux, previous, "epoch-2")

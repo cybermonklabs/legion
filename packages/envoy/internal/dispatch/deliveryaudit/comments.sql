@@ -132,8 +132,7 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
--- A session's copy is recorded on its own subject, notifications.agent.<id>, or on Dispatch's form,
--- notifications.dispatch.agent.<project>.<id> with _ for no project; both are the session's target.
+-- Dispatch's form of a session's copy addresses that session, as its own subject does.
 addressed as (
     select distinct b.id as comment_id,
            case

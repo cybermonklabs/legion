@@ -20,8 +20,7 @@ const storedMessageWait = 10 * time.Second
 // subject it was published on, when the stream stored it, its body, and the Nats-Msg-Id it was
 // published under (empty for one published under none). Keep holds the requested keep time
 // and the send's dedupe key (KeepOf). Readers use the default window when Keep is zero.
-// HeaderBlock is its raw header block as the stream returned it, empty for a message stored with
-// none, which the lanes' rule judges as stored (LaneMessageRefusal).
+// HeaderBlock is its raw header block as the stream returned it, which the lanes' rule judges.
 type StoredMessage struct {
 	Sequence    uint64
 	Subject     string

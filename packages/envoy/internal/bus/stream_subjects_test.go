@@ -72,12 +72,6 @@ func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	}
 }
 
-// The two envoy lanes, the broker's wake and the notice lane, are in the list every consumer
-// filter over the notification subjects takes (StreamSubjects), the listener's durable's among
-// them, and in nothing the stream carries: not in the stream's own subjects
-// (StreamCarriedSubjects), which a listener's start captures with no read of the consumers, nor in
-// a retention durable's filters, which come from them. So the stream stores nothing on either lane
-// until an operator's held update captures it, and every consumer already names it then.
 func TestTheEnvoyLanesAreFilteredAndNotCarried(t *testing.T) {
 	t.Parallel()
 	lanes := []string{"notifications.envoy.brokerwake.>", "notifications.envoy.notice.>"}

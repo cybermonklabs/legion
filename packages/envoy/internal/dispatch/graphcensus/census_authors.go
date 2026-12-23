@@ -320,9 +320,7 @@ func storedOwners(authors string) string {
 	where owner.asserted`
 }
 
-// dispatchFormSession is the SQL expression, on the text expression destination, of the session
-// Dispatch's form of a session's copy names, native.DispatchAgentPrefix then a project token and
-// the session's, and null on every other destination.
+// dispatchFormSession is null on a destination that is not Dispatch's form of a session's copy.
 func dispatchFormSession(destination string) string {
 	return `substring(` + destination + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) + `[^.]+\.([^.]+)$')`
 }

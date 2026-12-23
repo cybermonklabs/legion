@@ -1439,9 +1439,8 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 }
 
 // sessionConsumerFilter is the subjects sessionID's consumer filters on: its own subjects
-// (bus.SessionOwnSubjects: its agent subject in either form and its per-session forms, the envoy
-// lanes among them), and every one of topics, the topics of the session's interest row, whatever
-// the deployed stream captures. It reads no subjects of the deployed
+// (bus.SessionOwnSubjects), and every one of topics, the topics of the session's interest row,
+// whatever the deployed stream captures. It reads no subjects of the deployed
 // stream, so every build of the filter - a registration's (consumerFor), each rebuild from the
 // stored row (storedRowFilter: storedFilterStep, sessionRelays.storedFilter, registeredTarget)
 // and both passes of a fenced write - builds the same filter from the same row, and a narrowing of

@@ -199,9 +199,8 @@ func (c boundCase) at(fill string, bytes int) (string, error) {
 
 // Every native subject is the one its vector names, each argument a vector refuses is refused,
 // every native family and the transfer key subject answer no project while a presence or position
-// key subject names no row of SubjectProject, a notice and a copy on Dispatch's form answer the
-// project they were built under, a role mailbox holds its project as a token of its own, and a
-// session id is one the vectors take on the native path and on the legacy path. The
+// key subject names no row of SubjectProject, a role mailbox holds its project as a token of its
+// own, and a session id is one the vectors take on the native path and on the legacy path. The
 // session-id bounds and the inputs of the native one are the shared ones (the native libraries'
 // reply suffix of 66 bytes and nats-server's control line of 4,096 among them), and every builder
 // that takes a session id has a case of the session_id_bound section, which
@@ -330,12 +329,8 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 }
 
-// Each per-session form's parser reads back the tokens its builder writes, the GitHub producers'
-// own owner and name among them and a merge-state copy for a session named ci, stream or pr, and
-// refuses every other subject of its family: one with a token short or over, one whose session,
-// project, repository or number is not of its form, and one of a sibling form, the merge-state
-// copy's superseded spelling among them. The rows are the shared parser vectors, whose merge-state
-// rows the TypeScript parseMergeStateSubject runs too.
+// The rows are the shared parser vectors, whose merge-state rows the TypeScript
+// parseMergeStateSubject runs too.
 func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

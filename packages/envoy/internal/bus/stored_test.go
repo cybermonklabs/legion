@@ -60,9 +60,6 @@ func TestNextStoredMessageReadsByFilterAfterASequence(t *testing.T) {
 	}
 }
 
-// A stored-message read keeps the message's raw header block as the stream returns it
-// (StoredMessage.HeaderBlock): of the answer of a direct get the stream stored, the block holds the
-// four headers the direct get added, which the lanes' rule reads (LaneMessageRefusal).
 func TestAStoredMessageKeepsItsDirectGetHeaders(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)})

@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The outbox's fallback pass writes the node of the session each copy it published reached
-// (outbox's nodeOfSubject, fallbackDelivered), and the census holds every such row to that node
-// (recordedSessions): the two read every form of a recorded destination alike. A comment's copies
-// are held as fallback rows on a session's own subject, on Dispatch's form with no project and
-// under a project, on the project form and the project-less form of an agent subject
-// (contracts.AgentSubject), and on a task subagent's address, and the real outbox publishes them.
-// The store then holds the node of exactly the session each names - the session itself on its own
-// subject and on Dispatch's form, and the name after contracts.AgentTopicPrefix on the others, as
-// before Dispatch's form - and the session census reads no difference.
 func TestTheSessionCensusReadsEachPublishedCopyAsTheOutboxNodesIt(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)

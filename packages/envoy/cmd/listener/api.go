@@ -1087,10 +1087,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
 			return
 		}
-		// The broker's lane and the notice lane are refused the same way, by name and whatever the
-		// deployed stream captures (bus.StreamFilterLaneOf): a copy there reaches the session its
-		// subject names as its writer's, so a caller that stored one would speak as that writer, or
-		// keep the writer's own copy out of the stream under an id it chose first.
+		// Refused by name, whatever the deployed stream captures: a copy there reaches its session
+		// as the lane writer's, and one stored first under a writer's id keeps the writer's own out.
 		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
 				"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")

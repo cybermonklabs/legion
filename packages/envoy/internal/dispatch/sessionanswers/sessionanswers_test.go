@@ -585,8 +585,6 @@ func TestTheCutAnswersReadBoundsPublicationEvidenceByTopicAndWindow(t *testing.T
 			t.Fatal(err)
 		}
 		plan, _ := explaintest.AnalyzedPlan(t, ctx, database.Pool, bound, statement.args...)
-		// One scan for each arm of the union (destinationArms): the session's own topic, which
-		// the one qualifying event names, and Dispatch's forms of its copy, which no event names.
 		scans := map[string]int{}
 		ownerRead := false
 		for _, node := range explaintest.Nodes(t, plan) {

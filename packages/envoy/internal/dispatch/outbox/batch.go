@@ -115,11 +115,6 @@ func destinationKey(subject string) string {
 	return subject
 }
 
-// dispatchFormSession is the session Dispatch's form of a session's copy names
-// (contracts.PerSessionFormOf), and false for every other subject. Each other form of an agent
-// subject - the project form, the project-less form, a task subagent's address - keeps the
-// reading every reader here gave it before Dispatch's form: its own spelling, and the name after
-// contracts.AgentTopicPrefix.
 func dispatchFormSession(subject string) (string, bool) {
 	form, ok := contracts.PerSessionFormOf(subject)
 	if !ok || form.Kind != contracts.PerSessionFormDispatch {
@@ -128,11 +123,8 @@ func dispatchFormSession(subject string) (string, bool) {
 	return form.Session, true
 }
 
-// recordedKey is the key a recorded subject is matched by, the subject an event reached or had
-// refused (batchEvent.delivered) and the destination a fallback row owns
-// (mentionDeliveries.held): Dispatch's form of a session's copy as that session's agent subject,
-// so a copy recorded on Dispatch's form and one recorded on the session's agent subject are one
-// copy, and every other subject as itself.
+// recordedKey reads Dispatch's form of a session's copy as that session's agent subject, so a copy
+// recorded on either is one copy.
 func recordedKey(subject string) string {
 	if session, ok := dispatchFormSession(subject); ok {
 		return contracts.LegacyAgentSubject(session)
@@ -204,8 +196,6 @@ type batchEvent struct {
 	outcome outcome
 }
 
-// sendsNothingAgainTo reports whether the event reached subject, or had it refused for good, in
-// whichever form a batch recorded it (recordedKey).
 func (e *batchEvent) sendsNothingAgainTo(subject string) bool {
 	_, ok := e.delivered[recordedKey(subject)]
 	return ok

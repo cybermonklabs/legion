@@ -8,12 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects: a listener's forward
-// or keep names the subject its message was first published on in Envoy-Origin-Subject, one value
-// of the listener's own, and a read of a stored message takes that value only on a subject that no
-// publisher but a listener writes it on: the three-token agent subject and the listener's own
-// lanes. A value on any other subject is its publisher's own claim, so the subject the message was
-// stored on is where it was first published, as it is for a message that stored no value.
 func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t *testing.T) {
 	t.Parallel()
 	const (

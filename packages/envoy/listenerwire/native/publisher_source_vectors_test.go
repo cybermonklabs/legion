@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The publisher-source vectors, packages/contracts/fixtures/envoy-native/publisher-source.json,
-// which src/publisher-source.test.ts runs too.
-
 package native_test
 
 import (
@@ -11,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The shared vectors are written for this table's version, and each publisher source passes on
-// its origin subject exactly when its vector says.
 func TestPublisherSourceVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {

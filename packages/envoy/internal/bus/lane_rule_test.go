@@ -9,12 +9,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// laneMessageIDFixture holds the shared vectors of the lane ids, which the TypeScript declaration
-// and fan-out run too.
+// The TypeScript declaration and fan-out run the same vectors.
 const laneMessageIDFixture = "../../../contracts/fixtures/envoy-native/lane-message-id.json"
 
-// writersBlock is the header block a writer's publish stores: the status line, each of lines, and
-// the empty line that ends the block at its last byte.
 func writersBlock(lines ...string) []byte {
 	block := "NATS/1.0\r\n"
 	for _, line := range lines {
@@ -23,11 +20,6 @@ func writersBlock(lines ...string) []byte {
 	return []byte(block + "\r\n")
 }
 
-// A message stored under the broker's lane or the notice lane is applied only when its raw header
-// block ends at its first empty line, holds none of a direct get's four headers, and carries its
-// writer's id for that lane; every other is refused by the first clause it fails, in the order
-// lane_header_block, lane_direct_get, lane_message_id. The lane ids' shared vectors give the id
-// clause's answers, and a message on neither lane is not judged, whatever its header.
 func TestTheLaneRuleAppliesOnlyAWritersMessageStoredUnderItsLane(t *testing.T) {
 	t.Parallel()
 	const (
