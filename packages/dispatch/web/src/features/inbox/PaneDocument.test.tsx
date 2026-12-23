@@ -1271,21 +1271,31 @@ function outcomesOf(order: readonly OpenEvent[], newest = false): OpenOutcome[] 
     if (event === "R") {
       held = false;
     } else if (event === "C") {
-      if (clocks && (placed() || done())) held = false;
+      if (clocks && done()) held = false;
     } else if (event === "L") {
       left = true;
       read = "answered";
       held = true;
       clocks = documentIs === "drawn";
-      opened = false;
-      turnHeld = false;
+      opened = placed();
+      turnHeld = placed();
       outside = false;
-      if (placed()) moves = "section";
+      if (placed()) moves = "marked";
     } else if (event === "T+" || event === "T-") {
       if (!left) {
         read = event === "T+" ? "answered" : "failed";
-        const over = placed() || (documentIs === "drawn" && block === "slotless" && event === "T-");
-        if (held && over) moves = "section";
+        if (event === "T+" && placed()) {
+          opened = true;
+          if (held) {
+            moves = "marked";
+            turnHeld = true;
+          }
+        } else if (
+          held &&
+          (placed() || (documentIs === "drawn" && block === "slotless" && event === "T-"))
+        ) {
+          moves = "section";
+        }
       }
     } else if (event === "D-+") {
       documentIs = "pending";
@@ -1469,6 +1479,12 @@ for (const { newest, order } of OPEN_ROWS) {
       view.container.querySelector(
         `[data-inbox-thread-turn="${left ? "comment-6" : "comment-2"}"]`
       );
+    const opening = () =>
+      newest
+        ? view.container.querySelector(
+            `[data-inbox-thread-turn="${left ? "comment-5" : "comment-1"}"]`
+          )
+        : reply();
     const fellBack = () => view.container.querySelector("[data-inbox-pane-fallback]") !== null;
     const readDocumentAgain = async () => {
       await act(async () => {
@@ -1591,9 +1607,12 @@ for (const { newest, order } of OPEN_ROWS) {
         if (outcome?.moves === "none") {
           expect(writes.slice(before), step).toEqual(event === "R" ? [readerAt] : []);
         } else if (outcome?.moves === "opens") {
-          expect(reply()?.getBoundingClientRect().top, step).toBe(0);
+          expect(opening()?.getBoundingClientRect().top, step).toBe(0);
         } else if (outcome?.moves === "marked") {
           expect(scroller.scrollTop, step).toBe(MARK_AT);
+          const opensAt = opening()?.getBoundingClientRect().top;
+          expect(opensAt, step).toBeGreaterThanOrEqual(0);
+          expect(opensAt, step).toBeLessThan(COLUMN_HEIGHT);
         } else if (outcome?.moves === "section") {
           expect(scroller.scrollTop, step).toBe(SECTION_AT);
         } else {
@@ -1964,6 +1983,136 @@ test("in a document already drawn, a thread selected with its read held opens at
     for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
     expect(painted, "every commit since").toEqual(painted.map(() => HEADING_AT));
     expect(scroller.scrollTop, "once its passes have run").toBe(HEADING_AT);
+  } finally {
+    view.unmount();
+    layout.restore();
+    realClock();
+  }
+});
+
+const MARK_5_AT = MARK_AT + LIMITS_BELOW;
+const REPLY_UNDER_LIMITS = (PLACED_TURNS["comment-6"] ?? 0) + LIMITS_BELOW;
+
+function readOfTheSecondThreadOut(): ReturnType<
+  typeof Promise.withResolvers<typeof SECOND_THREAD_READ>
+> {
+  const second = Promise.withResolvers<typeof SECOND_THREAD_READ>();
+  getComment.mockImplementation((id) =>
+    id === "comment-5" ? second.promise : Promise.resolve(THREAD_READ)
+  );
+  return second;
+}
+
+const replyUnderLimits = (container: HTMLElement) =>
+  container.querySelector(
+    '[data-dispatch-thread-anchor="limits"] [data-inbox-thread-turn="comment-6"]'
+  );
+
+test.each([
+  {
+    band: 0,
+    height: COLUMN_HEIGHT,
+    name: "the whole mark at the column's top with the first unread reply's start under it, where both fit",
+    opensAt: MARK_5_AT,
+    waits: 0,
+  },
+  {
+    band: 0,
+    height: 120,
+    name: "the first unread reply at the column's top, where no scroll shows the whole mark with the reply's start",
+    opensAt: REPLY_UNDER_LIMITS,
+    waits: 0,
+  },
+  {
+    band: STRIP_BAND,
+    height: COLUMN_HEIGHT,
+    name: "the whole mark at the foot of the band the column keeps clear at its top, with the first unread reply's start under it",
+    opensAt: MARK_5_AT - STRIP_BAND,
+    waits: 0,
+  },
+  {
+    band: 0,
+    height: COLUMN_HEIGHT,
+    name: "the whole mark at the column's top with the first unread reply's start under it, though the read lands after the column's limit",
+    opensAt: MARK_5_AT,
+    waits: COLUMN_LIMIT_MS,
+  },
+  {
+    band: 0,
+    height: REPLY_UNDER_LIMITS + TURN_HEIGHT - HEADING_AT,
+    name: "its section, writing nothing, where the section shows the first unread reply's start",
+    opensAt: HEADING_AT,
+    waits: 0,
+  },
+])(
+  "in a document already drawn and placed, a thread selected with its read still out opens, once the read lands, at $name",
+  async ({ band, height, opensAt, waits }) => {
+    jest.useFakeTimers();
+    const second = readOfTheSecondThreadOut();
+    const { rerender, runtime, view } = renderPane(issueThread(), drawTwoMarkedBlocks);
+    const layout = layOutThread(height);
+    try {
+      const scroller = screen.getByTestId("inbox-pane-scroller");
+      const writes = recordScrollWrites(scroller);
+      scroller.style.scrollPaddingTop = `${band}px`;
+      await placeThread(runtime, view.container);
+      rerender(THREAD_UNDER_LIMITS);
+      for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+      if (waits > 0) await tick(waits);
+      const sectionAt = Math.max(HEADING_AT - band, MARK_5_AT + MARK_HEIGHT - height);
+      expect(scroller.scrollTop, "the section placed before the read lands").toBe(sectionAt);
+      expect(replyUnderLimits(view.container), "the reply before the read lands").toBeNull();
+      const before = writes.length;
+      await act(async () => second.resolve(SECOND_THREAD_READ));
+      await onRealTurns(
+        () => replyUnderLimits(view.container) !== null,
+        "the second thread drawn under its block"
+      );
+      for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+      expect(scroller.scrollTop, "once its passes have run").toBe(opensAt);
+      const replyTop = replyUnderLimits(view.container)?.getBoundingClientRect().top ?? -1;
+      expect(replyTop, "the reply's start under the column's visible top").toBeGreaterThanOrEqual(
+        band
+      );
+      expect(replyTop, "the reply's start above the column's foot").toBeLessThan(height);
+      expect(screen.getByText("Only while it renews.")).toHaveAttribute("elementtiming");
+      if (opensAt === sectionAt) {
+        expect(writes.slice(before), "writes once the read lands").toEqual([]);
+      }
+    } finally {
+      view.unmount();
+      layout.restore();
+      realClock();
+    }
+  }
+);
+
+test("in a document already drawn and placed, a thread selected with its read still out moves nothing once the read lands after the reader has scrolled", async () => {
+  jest.useFakeTimers();
+  const second = readOfTheSecondThreadOut();
+  const { rerender, runtime, view } = renderPane(issueThread(), drawTwoMarkedBlocks);
+  const layout = layOutThread(COLUMN_HEIGHT);
+  try {
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    const writes = recordScrollWrites(scroller);
+    await placeThread(runtime, view.container);
+    rerender(THREAD_UNDER_LIMITS);
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    const readerAt = scroller.scrollTop + 30;
+    const before = writes.length;
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 30 }));
+      scroller.scrollTop = readerAt;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => second.resolve(SECOND_THREAD_READ));
+    await onRealTurns(
+      () => replyUnderLimits(view.container) !== null,
+      "the second thread drawn under its block"
+    );
+    for (let frame = 0; frame < 4; frame += 1) await act(nextFrame);
+    expect(writes.slice(before)).toEqual([readerAt]);
+    expect(scroller.scrollTop).toBe(readerAt);
   } finally {
     view.unmount();
     layout.restore();
