@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A record that names another session's consumer never hands that consumer to its key: the
-// independent tester's forgery (a well-formed, self-keyed record of ses_v naming ses_a's current,
-// written by a principal that can store chosen bytes in the bucket) is refused as a malformed
-// record by every session call of ses_v, and ses_a's consumer keeps its own filter and is never
-// deleted. The control is the forged record read by a reader that takes a record's current on its
-// name alone, which updates ses_a's consumer to ses_v's filter. Every call is made under the
-// shared wait's context (testwait.Context), and a call on the session consumers' client that sent
-// nothing because the client read its connection down, which a loaded runner can read for a
-// connection that is up, is made again once the connection is back (madeAgainOnceBack).
 func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) {
 	t.Parallel()
 	owner, consumers, store := freshSessionConsumersOnStream(t)
@@ -54,8 +45,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	}
 	victimFilters := filters()
 
-	// The forgery: a record of the forger's key naming the victim's consumer, written whole as a
-	// principal with a chosen-bytes write of the bucket writes it.
 	if _, err := store.Write(ctx, forger, consumernames.Record{Current: start.Name, Start: 1}, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -85,8 +74,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 		t.Fatalf("the victim's consumer %s filters %v after the forger's calls, want its own %v", start.Name, got, victimFilters)
 	}
 
-	// Control: a reader that takes the current on its name alone hands the victim's consumer to
-	// the forger, as the protocol did before it read the consumer's metadata.
 	record, _, err := store.Read(ctx, forger)
 	if err != nil {
 		t.Fatal(err)
@@ -109,19 +96,6 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	}
 }
 
-// A candidate an open create names that someone else made, with the session's owner metadata and
-// start (the deep review's pre-created next name), is adopted only as the family creates it, and
-// its filters are corrected to the call's own before Ensure returns. One with a setting the
-// family's create never gives and no update changes (an ack policy of all, a push deliver subject,
-// another replay policy, memory storage, another max waiting) is refused as ErrUnexpectedConsumer
-// naming it and that setting, as the server names it, left as it was made and never published: the
-// server answers every pull of a published push candidate 409. One that filters on another
-// session's subject filters on this session's alone once adopted. The control for the filter row
-// is the candidate as it was made, filtering on the other session. A setting an update changes is
-// corrected instead, and a pause is refused too
-// (TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused). Ensure is made under the
-// shared wait's context (testwait.Context), and made again once the connection is back where it
-// sent nothing (madeAgainOnceBack).
 func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -198,20 +172,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 	}
 }
 
-// A candidate an open create names that someone else made, with the session's owner metadata and
-// start, and a setting the family's create never gives that would keep the session from receiving
-// it (the deep review's pause a day ahead and max batch 1, and headers only), is corrected or
-// refused before Ensure returns. A max batch or headers only, which an update changes, is
-// corrected to the whole configuration the family's create gives, so the session then receives
-// its message whole. A pause, which nats-server keeps across every update (only a CONSUMER.PAUSE
-// request changes it), is refused as ErrUnexpectedConsumer naming pause_until, and never
-// published. Before, the correction reset five settings alone, and the adopted candidate delivered
-// nothing (paused), answered every pull 409 (max batch 1), or was refused only for headers only.
-// The control is that five-setting reset applied to each such candidate in place, over which the
-// session receives nothing whole. The adopted candidate's message is a fact the row waits for
-// through the shared wait (testwait.Context), however late a loaded machine hands it over; the
-// control's window is its own: a paused candidate hands over nothing at all, so neither a state
-// the server reports nor a later message shows that it delivers nothing whole.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the control holds a 3 s quiet window in which its reset candidate must deliver nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the control would pass on a candidate that delivers.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {

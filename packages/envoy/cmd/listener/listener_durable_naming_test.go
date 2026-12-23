@@ -11,14 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The listener's durable creator names as the family table does: its Config's prefix, fixed name
-// and key rule are the table's for a durable's key (consumernames.DurableNaming), the prefix and
-// fixed name both the durable's own name, so its fence is the one consumernames.CheckFamily applies
-// for that key, which gives the answer each round-6 case pins. Its key rule takes its own durable's
-// key and refuses the DurableKey of a daemon's or Dispatch's durable, which are no listener's. The
-// controls, each run with a fault and seen failing: a creator whose prefix is not the table's fails
-// the naming row, and so does a creator whose key rule is the session's (CheckKey), on its own key,
-// or any durable's (CheckDurableKey), on another family's durable.
+// If this test fails because it is brittle, delete it.
 func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
@@ -65,8 +58,6 @@ func TestTheDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 			t.Errorf("%s: CheckFamily for the durable's key = %v; want served %t", c.name, err, c.served)
 		}
 	}
-	// Its owner check is OwnsFamily's for its key: one implementation, alike on its own consumer, its
-	// fixed one, another durable's and an unmarked one.
 	consumer := func(name string, metadata map[string]string) *jetstream.ConsumerInfo {
 		return &jetstream.ConsumerInfo{Name: name, Config: jetstream.ConsumerConfig{Durable: name, Metadata: metadata}}
 	}

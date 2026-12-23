@@ -2,25 +2,16 @@ package session
 
 import "sync/atomic"
 
-// storedByWriterSeam is a test's per-session override of the leader read StoredByWriter makes
-// (bus.KeyValue.NewestFromLeader). Its zero value, the production value, overrides nothing: every
-// StoredByWriter call reads the session bucket's stream leader. The overrides pointer is nil until
-// a test installs one through SessionRegistry.SetStoredByWriterSeamForTest; nothing else writes it.
-// StoredByWriter is called only from a request goroutine, never from the registry's own watcher or
-// reaper, but the pointer is atomic so an install and a concurrent read never race under -race.
 type storedByWriterSeam struct {
 	overrides atomic.Pointer[map[string]storedByWriterResult]
 }
 
-// storedByWriterResult is one session id's seamed answer: the (entry, written, error) triple
-// StoredByWriter returns for that id without reading the bucket.
 type storedByWriterResult struct {
 	entry   SessionEntry
 	written bool
 	err     error
 }
 
-// lookup returns sessionID's installed override and whether one is installed.
 func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, bool) {
 	installed := s.overrides.Load()
 	if installed == nil {
@@ -30,8 +21,6 @@ func (s *storedByWriterSeam) lookup(sessionID string) (storedByWriterResult, boo
 	return res, ok
 }
 
-// set installs res for sessionID, or removes sessionID's override when res is nil, leaving every
-// other session's override as it is. It swaps a fresh map in, so a lookup reads a map no set mutates.
 func (s *storedByWriterSeam) set(sessionID string, res *storedByWriterResult) {
 	for {
 		current := s.overrides.Load()

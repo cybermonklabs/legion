@@ -159,6 +159,12 @@ func (s *server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
 // makes is one read-only, repeatable-read transaction, as the board's readSampled is, so
 // `configured`, the state and the read answer one moment:
 //
+//   - for a request, first, what its caller sees, read in that snapshot (snapshotViewerOf), which
+//     the state is held to (holdLegionIssueToSight): the sight gate read it before the request's
+//     handler ran, and a project the caller lost since then names it no blocker, no place in the
+//     line and no ask, whenever the daemon recorded them. The live view's read carries no
+//     caller's read, so it reads none here and holds nothing back, as it always has: its body is
+//     every subscriber's;
 //   - the issue's row, for its project. A key Dispatch holds no issue of is 404 NOT_FOUND in the
 //     code and the words writeHandlerError answers pgx.ErrNoRows with, which is GET
 //     /api/v1/issues/{key}'s refusal of that key (readIssue), so a mistyped key never reads as an
@@ -177,6 +183,11 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
+	if _, carried := viewerFrom(ctx); carried {
+		if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+			return legionIssueResponse{}, err
+		}
+	}
 	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

@@ -115,7 +115,6 @@ func formerNameNotice(t *testing.T, current string) {
 	if more, err := consumer.Fetch(1, nats.MaxWait(100*time.Millisecond)); len(more) != 0 || err != nats.ErrTimeout {
 		t.Fatalf("notice repeated: messages=%d err=%v", len(more), err)
 	}
-	// Following both names must remain one session and one discovery target.
 	if _, err := registry.Upsert(store.Interest{SessionID: "ses_rename", MachineID: "machine-1"}, []string{oldTopic, mergestate.Topic(canonical)}); err != nil {
 		t.Fatal(err)
 	}
