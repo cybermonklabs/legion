@@ -16,6 +16,7 @@ import Engine.Proofs.R12b.WorkerRequest
 import Engine.Proofs.R12b.WorkerLaunch
 import Engine.Proofs.R9
 import Engine.Proofs.R12b.EarlyAnswerHistory
-import Engine.Proofs.R12b.WorkerInvariant
 import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.ParentHistory
+import Engine.Proofs.R9A.Reports
+import Engine.Proofs.R12a.ParentCurrency

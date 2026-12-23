@@ -70,7 +70,7 @@ private theorem typedAuthor (merge : OpaqueMerge.State) (v : RequestTransport.Va
       · subst i; subst id
         have eq : stamp = effect := Option.some.inj captured
         subst effect
-        exact ⟨rfl, rfl, issue, rfl, by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, issue, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
       all_goals
         change (if (decide (4 = id ∧ (none : Option AuthoredDecision) = none) &&
           ((put (fun _ => none) 4 (some decision) id).any (fun d => decide (d.key.issue = i))))
@@ -124,7 +124,7 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
         intro effect found
         have same : stamp = effect := Option.some.inj found
         subst effect
-        exact ⟨issue, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+        exact ⟨issue, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       · change (match put (fun _ => none) 4 (some decision) id with
           | none => false
           | some d => _) = true at fired
@@ -297,6 +297,48 @@ theorem lostPrefixSameTrace (merge : OpaqueMerge.State) :
       (lostPrefix merge .original).event n = (lostPrefix merge .dropsTimedOutRetry).event n := by
   intro n
   exact ⟨rfl, rfl, rfl, rfl⟩
+
+def prefixEntries : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility RuleRunner.grantLaunchVerdict)
+  | 6 => some (.ready 3)
+  | 8 => (timedEvent (EarlyAnswerTrace.event 0)).map .agent
+  | 10 => (timedEvent (EarlyAnswerTrace.event 2)).map .agent
+  | 11 => some (.personAnswer 2 0)
+  | 12 => some (.agent authorEvent)
+  | 16 => some (.wireLoss 5)
+  | _ => none
+
+def prefixInput : InputTrace :=
+  FairContinuation.sampleScript prefixEntries (fun _ => true) {}
+
+theorem prefixMatches : MatchedArrivals prefixInput prefixInput 17 true :=
+  FairContinuation.sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
+
+/-- The common script contains the actual source labels of this prefix;
+neither arm can take a retained-reply replay from it. -/
+theorem prefixNativeInputs (merge : OpaqueMerge.State) (v : RequestTransport.Variant) :
+    (∀ n < 17, ∀ entry, nativeInputAt ((lostPrefix merge v).event n) = some entry →
+      prefixInput.at n = some entry) ∧
+    (∀ n < 17, ∀ entry, entry.isNativeIntake → prefixInput.at n = some entry →
+      nativeInputAt ((lostPrefix merge v).event n) = some entry) ∧
+    (∀ n id reply, prefixInput.at n ≠ some (.workReplyReplay id reply)) := by
+  have atPrefix n : prefixInput.at n = prefixEntries n := by simp [prefixInput]
+  refine ⟨?_, ?_, ?_⟩
+  · intro n within entry taken
+    rw [atPrefix]
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | (cases taken <;> rfl) | omega
+  · intro n within entry native arrived
+    rw [atPrefix] at arrived
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+      first | (cases arrived <;> first | rfl | cases native) | omega
+  · intro n id reply arrived
+    rw [atPrefix] at arrived
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> cases arrived
+
+#print axioms prefixMatches
+#print axioms prefixNativeInputs
 
 #print axioms lostPrefixSameTrace
 #print axioms lostPrefix

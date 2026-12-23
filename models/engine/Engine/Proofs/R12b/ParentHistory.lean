@@ -127,7 +127,7 @@ private theorem declareWait (merge : OpaqueMerge.State) (v : ParentCapacityContr
     · subst i; subst id; subst deadline
       have equal : stamp = effect := Option.some.inj captured
       subst effect
-      exact ⟨rfl, rfl, parent, rfl, by intro h; cases h, rfl, rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, parent, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
     all_goals
       change (if (decide (0 = i ∧ (none : Option WaitDeclaration) ≠ put (fun _ => none) 0 (some wait) i) &&
         ((put (fun _ => none) 0 (some wait) i).any
@@ -155,7 +155,7 @@ private theorem acceptWait (merge : OpaqueMerge.State) (v : ParentCapacityContro
       intro effect found
       have equal : stamp = effect := Option.some.inj found
       subst effect
-      exact ⟨parent, rfl, Or.inl ⟨by intro h; cases h, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+      exact ⟨parent, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
     all_goals
       change (decide (0 = i ∧ (none : Option WaitDeclaration) ≠ put (fun _ => none) 0 (some wait) i) &&
         ((put (fun _ => none) 0 (some wait) i).any

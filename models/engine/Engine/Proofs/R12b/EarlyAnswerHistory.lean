@@ -68,7 +68,7 @@ private theorem liftFleet (faulty : Bool) {s : RuleRunner.State} {p e t}
     RuleRunner.Step (rules faulty) s p (.fleet e) (capture s e t) := by
   have configured : (rules faulty).permitsDrainFleet s e t := by
     cases limits : s.native.limits with
-    | none => simp only [RuleRunner.Rules.permitsDrainFleet, limits]; trivial
+    | none => simp only [RuleRunner.Rules.permitsDrainFleet, limits]
     | some bound =>
       simp only [RuleRunner.Rules.permitsDrainFleet, limits]
       cases faulty <;> exact drain
@@ -99,7 +99,7 @@ private theorem author (merge : OpaqueMerge.State) (faulty : Bool) :
       · subst i; subst id
         have exact : stamp = effect := Option.some.inj captured
         subst effect
-        exact ⟨rfl, rfl, issue, rfl, by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, issue, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
       all_goals
         change (if (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
           ((put (fun _ => none) 2 (some ask) id).any (fun a => decide (a.key.issue = i))))
@@ -128,7 +128,7 @@ private theorem commit (merge : OpaqueMerge.State) (faulty : Bool) :
         intro effect present
         have exact : stamp = effect := Option.some.inj present
         subst effect
-        exact ⟨issue, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+        exact ⟨issue, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       all_goals
         change (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
           ((put (fun _ => none) 2 (some ask) id).any (fun a => decide (a.key.issue = i)))) = true at captured
