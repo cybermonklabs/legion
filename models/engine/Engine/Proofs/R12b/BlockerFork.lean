@@ -450,6 +450,7 @@ record of the request or Dispatch's reply to it. -/
 theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
     (res : Admission.Reservation) (reason : Admission.Refusal)
     (held : res ∈ (fleet s).occupied) (refused : (fleet s).grantReplies res.id = some (.refused reason))
+    (releaseEnabled : rules.admission ≠ .dropsStoppedSlotRelease)
     (unattached : s.modeIssue = none) (ungapped : s.gap = none) (unbuffered : s.native.pendingInput = none) :
     ∃ t, RuleRunner.Step rules s .daemon (.fleet (.base (.admission (.release res.id)))) t ∧
       res ∉ (fleet t).occupied ∧ (fleet t).grants = (fleet s).grants ∧
@@ -462,7 +463,7 @@ theorem releaseRefusedReservation (rules : Rules) (s : RuleRunner.State)
       trivial trivial
   have native : rules.permitsNativeFleet s e f := by
     cases configured : s.native.limits <;>
-      simp [RuleRunner.Rules.permitsNativeFleet, configured, e, RuleRunner.Rules.allowsNormal, unbuffered]
+      simp [RuleRunner.Rules.permitsNativeFleet, configured, e, RuleRunner.Rules.allowsNormal, unbuffered, releaseEnabled]
   have drain : rules.permitsDrainFleet s e f := by
     cases configured : s.native.limits with
     | none => simp [RuleRunner.Rules.permitsDrainFleet, configured]
@@ -509,7 +510,7 @@ theorem blockerArmsReachSettlement :
     rw [holds, stillHeld, occupied]
     exact List.mem_cons_self ..
   obtain ⟨bad, release, absent, retained, receipt, _⟩ :=
-    releaseRefusedReservation mutant answered reservation reason listed refused attached' tracked' pending'
+    releaseRefusedReservation mutant answered reservation reason listed refused (by decide) attached' tracked' pending'
   have records : (fleet answered).grants 3 = some reservation := (congrFun grantUnchanged 3).trans sent
   exact ⟨good, bad, reason, .next .initial stopGood,
     .next (.next (.next (.next .initial reserve) stopBad) reply) release,
@@ -668,7 +669,8 @@ private theorem refuseBad : RuleRunner.Step (rules true) parkedBad .dispatch (.f
 
 private theorem releaseBad : RuleRunner.Step (rules true) denied .daemon (.fleet (.base (.admission (.release 3)))) released := by
   obtain ⟨_, edge, _, _, _, rfl⟩ :=
-    releaseRefusedReservation (rules true) denied reservation .noCurrentEligibility (List.mem_cons_self ..) rfl rfl rfl rfl
+    releaseRefusedReservation (rules true) denied reservation .noCurrentEligibility (List.mem_cons_self ..)
+      rfl (by decide) rfl rfl rfl
   exact edge
 
 private theorem excludesWork (id : Nat) : askGrant ≠ .work id := by

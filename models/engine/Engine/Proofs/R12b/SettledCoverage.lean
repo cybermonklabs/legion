@@ -205,12 +205,13 @@ private theorem noNativeTimed {s mail p e t rules} (q : CutQuiet s mail)
 /-- The same tail proof serves the ordinary, stale-blocker, and unsolicited
 worker arms. Only the isolated authorized fault gate differs. -/
 inductive Profile where
-  | original | staleBlocker | unsolicited
+  | original | staleBlocker | unsolicited | lostSlot
 
 def Profile.rules : Profile → Rules
   | .original => Original
   | .staleBlocker => { admission := .usesStaleBlockerVerdict }
   | .unsolicited => { fleet := .startsUnrequestedWorker }
+  | .lostSlot => { admission := .dropsStoppedSlotRelease }
 
 private theorem noTimedOffer {s mail p e event t} {profile : Profile} (q : CutQuiet s mail)
     (move : RuleRunner.Step profile.rules s p event t) (label : timedEvent event = some e)
