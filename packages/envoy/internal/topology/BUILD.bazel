@@ -7,8 +7,6 @@ _DRIFT_CASES = [
     "TestCheckNamesEachDifferenceAndSendsNoWrite",
 ]
 
-# A part of their own, so that each part ends well inside its deadline: the calloutd isolation
-# tests, the longest of the package, and enough of the others to even the two parts.
 _SECOND_PART_CASES = [
     "TestAFullRevisionsStreamRefusesARevisionAndKeepsTheStoredOnes",
     "TestARevisionPublishedBeforeDispatchReadsIsKept",
@@ -21,9 +19,6 @@ _SECOND_PART_CASES = [
     "TestTheFreshModeChecksAnExistingFixedNameDurable",
 ]
 
-# The tests wait far more than they compute: a hub's start waits for its routes to settle, and each
-# three-copy stream for its copies to elect a leader. So more of them run at once than Go's default,
-# one per CPU.
 _PARALLEL = "-test.parallel=8"
 
 go_library(

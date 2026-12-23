@@ -66,9 +66,6 @@ type hubRow struct {
 	run  func(t *testing.T, h *hub)
 }
 
-// A cluster start waits for its routes to settle.
-// Reusing a hub avoids that wait for each row; separate lanes keep independent rows concurrent.
-// Each row needs its own hub value so a wrapped requester cannot affect the next row.
 func onHubs(t *testing.T, lanes int, rows []hubRow) {
 	t.Helper()
 	rows = shuffled(t, rows)
@@ -88,8 +85,6 @@ func onHubs(t *testing.T, lanes int, rows []hubRow) {
 	}
 }
 
-// Rows share hubs, so shuffled runs must also vary row order to expose leftover state.
-// A numeric -test.shuffle seed reproduces that order.
 func shuffled(t *testing.T, rows []hubRow) []hubRow {
 	t.Helper()
 	mode := flag.Lookup("test.shuffle").Value.String()
@@ -106,9 +101,6 @@ func shuffled(t *testing.T, rows []hubRow) []hubRow {
 	return rows
 }
 
-// Reused hubs must carry no streams or consumers from an earlier row.
-// Every client uses the same account; waiting for the deletes to apply on every member prevents
-// the next row from reading a stale replica.
 func (h *hub) clear(t *testing.T) {
 	t.Helper()
 	names := h.streamNames(t)
