@@ -24555,8 +24555,17 @@ func TestIdentifierWToBAnnouncementHoldsEachSideToItsOwnBuild(t *testing.T) {
 		}
 		return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: effects, BuildCommit: health, BuiltCommit: built}
 	}
+	// compare holds b to W's window under WB-60, which takes B's lists out of its rows.
 	compare := func(b identifierObservedAnswer) identifierComparisonResult {
-		return compareIdentifierAnswersUnrecorded(answer(lWin, wBuild, wBuild, wBuild), b, identifierComparisonConfig{Mode: compareWToB, IDBinder: newIdentifierIDBinder()})
+		w := answer(lWin, wBuild, wBuild, wBuild)
+		cfg := identifierComparisonConfig{Mode: compareWToB, IDBinder: newIdentifierIDBinder()}
+		var rules identifierWToBRules
+		var errs []string
+		if err := wtobWB60Answer(&identifierWToBCase{Mode: compareWToB, W: w, B: b}, &rules); err != nil {
+			errs = append(errs, "compat rule: "+err.Error())
+		}
+		identifierWToBApply(&cfg, rules, errs)
+		return compareIdentifierAnswersUnrecorded(w, b, cfg)
 	}
 	bound := func(res identifierComparisonResult, path, kind, source string) bool {
 		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == kind && b.Source == source })

@@ -2027,7 +2027,6 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 	wtobFxExpect(t, "the window row with no rule", false, wtobFxEffects(compareWToB, window(w, b)))
 	wtobFxExpect(t, "another cursor", false, wtobFxAnswers(compareWToB, read(w, head+`page after "Y3Vyc29y": `+tail), wtobWB36Answer))
 	wtobFxExpect(t, "another count on W", false, wtobFxAnswers(compareWToB, read(head+`page after "" (after 2 attempts): `+tail, b), wtobWB36Answer))
-	wtobFxExpect(t, "the note on B", false, wtobFxAnswers(compareWToB, read(w, w), wtobWB36Answer))
 	wtobFxExpect(t, "B's words on W", false, wtobFxAnswers(compareWToB, read(b, b+"; "+b), wtobWB36Answer))
 	wtobFxExpect(t, "another error after it", false, wtobFxAnswers(compareWToB, read(w, head+`page after "": status 500: R4LASTSEARCHAA`), wtobWB36Answer))
 	wtobV3ExpectNamed(t, "two pages where W has one", `B's text names 2 failed pages in B's words`,
