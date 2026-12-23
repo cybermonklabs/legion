@@ -488,7 +488,8 @@ An acceptance write of `PATCH /api/v1/issues/{key}` (`refuse_open_foreign_childr
 The sight gate (`internal/dispatch/api/sight.go`) holds each route to the sight class the route states, except a write of a project's row by a broker token that names a project, which the project check holds (below).
 Under `sightUntilPrivate`, `sightOwn` and `sightDeployment`, the gate holds no row to what its caller sees; the list below says what each class holds.
 Every route states a sight class, and the server refuses to start with a route that states none.
-It resolves the caller's viewer once a request (`access.Resolve`) and carries it to the prefix layer, the gate and the handler.
+It resolves the caller's viewer in front of the handler (`access.Resolve`, `requestViewerOf`) and carries that read to the prefix layer, the gate and the handler.
+A handler that reads in a snapshot of its own resolves the viewer again inside that snapshot, as the asks list (`GET /api/v2/asks`) and an agent's conversations (`conversationVisibility`) do.
 Every class but `sightOwn` and `sightDeployment` reads that viewer, but for a browser's request on a `sightPath` route that admits a bearer alone, which that route refuses whatever row its path names (below).
 The gate refuses a caller whose credential does not resolve or whose lookup fails, such as `503 SIGNIN_UNAVAILABLE` while the identity service cannot answer, with that refusal, so no request whose viewer read failed reaches a handler.
 `GET /ws/doc/{room}` with no Authorization header, or a blank one, refuses a sign-in it could not read as the API refuses one: `401 NO_IDENTITY`, `503 SIGNIN_UNAVAILABLE` where the sign-in issuer cannot be reached, or `500 IDENTITY_ERROR` with no identity configured.

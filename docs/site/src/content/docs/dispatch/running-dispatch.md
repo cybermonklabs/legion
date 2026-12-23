@@ -767,8 +767,10 @@ its first reading, and after GitHub no longer has the repository it read before.
   `installations`, how many installations the list held, suspended ones included. The App's id and
   slug come from the
   fresh installation list, which names both for each installation, so a renamed App does not keep
-  its old slug until the server restarts. The server asks GitHub's `GET /app` only when, after
-  reading the list, it still holds no App id or no slug, and a failure there fails no reading.
+  its old slug until the server restarts. The reading asks GitHub's `GET /app` only when, after
+  reading the list, it still holds no App id or no slug, and a failure there fails no reading
+  (`rateReading.app`). Other parts of the server, such as the merge bot and the merge window, read
+  `GET /app` for their own needs (`githubapp.Client.AppIdentity`).
 - `permissions`: each permission the installation grants the App, with its access, as the
   installation list named them. It is `{}` when the list named none, and it is on the line of a
   reading that failed too. A permission the list names with a value that is not text is left out.
