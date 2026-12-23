@@ -247,11 +247,8 @@ func pwSeedCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.Re
 }
 
 const (
-	// pwCommitAndPush is what the plain form tells the worker of the phase that ended (%s).
-	pwCommitAndPush = "Stop work on %s. Push deliverable work to your task's branch only if your role permits it. Save the rest of your own work on a new recovery branch."
-	// pwFinishStarted is the branch instruction for the role that was asked for the merge.
-	pwFinishStarted = "Commit and push what you have to your task's branch, and do no more work on %s."
-	// pwWriteNothing protects the shared copy and assigned branch from other roles.
+	pwCommitAndPush    = "Stop work on %s. Push deliverable work to your task's branch only if your role permits it. Save the rest of your own work on a new recovery branch."
+	pwFinishStarted    = "Commit and push what you have to your task's branch, and do no more work on %s."
 	pwWriteNothing     = "Do not write to the shared working copy or push the assigned branch while the implementer may be merging. You can save your own existing work in a separate recovery copy. Put what you found on the Dispatch issue, and do no more work on %s."
 	pwDroppedForward   = "The daemon dropped the merge forward of %[2]s onto head %[3]s that it asked of you for %[1]s: if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none."
 	pwNoAskAgain       = "The daemon does not ask for that merge forward again: in a later task of the issue, merge %s forward only once GitHub reads its pull request CONFLICTING."

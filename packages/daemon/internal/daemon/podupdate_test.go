@@ -1149,7 +1149,6 @@ func keptWorkMovedTo(unpushed, to string) string {
 		"Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a new recovery branch. Ask it to record the repository, branch and commit."
 }
 
-// pushedMovedTo is the message telling the architect where to find pushed work after a repository move.
 func pushedMovedTo(to string) string {
 	return "In the new pod, origin is the repository `" + to + "`. " +
 		"To find pushed work in the repository `" + podUpdateRepo + "`, fetch each task's assigned branch and any recovery branch its worker recorded on the Dispatch task."

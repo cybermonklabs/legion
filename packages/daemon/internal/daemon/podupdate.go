@@ -3263,8 +3263,6 @@ The daemon starts each role again, in the same session, on a new pod. %s`,
 
 const pushedWorkBranches = "each task's assigned branch and any recovery branch its worker recorded on the Dispatch task"
 
-// pushedWorkMessage tells the architect where to find the roles' pushed work.
-// A repository change leaves their pushes in the old repository.
 func pushedWorkMessage(moved repositoryMove) string {
 	switch {
 	case moved == (repositoryMove{}):
