@@ -2854,7 +2854,7 @@ test("in a Legion pane beside a released bridge, a Send its bridge refused, rest
     const stop = stopChannel(restarted, true).markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([{ id: MESSAGE, attempt: 1 }])
     const named = await stop.finish([MESSAGE])
-    expect([...named].sort((a, b) => (a.attempt ?? 0) - (b.attempt ?? 0))).toEqual([
+    expect([...(named ?? [])].sort((a, b) => (a.attempt ?? 0) - (b.attempt ?? 0))).toEqual([
       { id: MESSAGE, attempt: 1 },
       { id: MESSAGE, attempt: 2 },
     ])

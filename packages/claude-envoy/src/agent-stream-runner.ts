@@ -607,9 +607,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
   }
 
+  /** The answer to Dispatch's stop request `request`, or undefined where none goes out: a Stop
+   *  whose records were on disk only past its switch point (`ClaudeStopOutcome`'s `late`). */
   async function answerInterrupt(
     request: AgentStreamInterrupt,
-  ): Promise<AgentStreamInterruptAnswer> {
+  ): Promise<AgentStreamInterruptAnswer | undefined> {
     const v = AGENT_STREAM_PROTOCOL
     const began = performance.now()
     // A press answered here reaches no stop path, so its stop line is written here, in the
@@ -636,6 +638,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       switch (result.outcome) {
         case "nothing":
           return { v, outcome: "nothing_to_stop" }
+        case "late":
+          return undefined
         case "cannot_stop":
           return { v, outcome: "cannot_stop", reason: stopReason(result.reason) }
         case "stopped": {

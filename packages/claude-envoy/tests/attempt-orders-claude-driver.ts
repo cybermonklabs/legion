@@ -751,6 +751,9 @@ export class ClaudeOrderDriver implements HostDriver {
       byBridge.push(line.messageId)
     }
     const withdrawals = await marked.finish(byBridge)
+    if (withdrawals === undefined) {
+      throw new Error("the Stop's records were on disk only past its switch point")
+    }
     return stoppedAnswer(
       withdrawals.map(({ id }) => id),
       withdrawals.map(({ attempt }) => {
