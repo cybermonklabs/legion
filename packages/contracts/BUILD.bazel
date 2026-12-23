@@ -164,6 +164,12 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# keep
+exports_files(
+    ["fixtures/daemon-api/task-dirs.json"],
+    visibility = ["//packages/daemon/internal/workspace:__pkg__"],
+)
+
 filegroup(
     name = "reads_claude_envoy",
     srcs = [

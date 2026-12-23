@@ -131,10 +131,11 @@ go_test(
         "workspace_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:daemon_api_fixtures",  # keep
+        "//packages/contracts:fixtures/daemon-api/task-dirs.json",  # keep
         "//packages/daemon:docker/git",  # keep
     ],
     embed = [":workspace"],
+    package_test_files = False,  # keep
     shards = 4,  # keep
     tags = ["x86_64"],
     tools = [
