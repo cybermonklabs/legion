@@ -124,9 +124,6 @@ func (s projectRecords) Issue(ctx context.Context, tx pgx.Tx, key string) (*reco
 	return issue, nil
 }
 
-// Issues is every record of the daemon's project, by key. It reads only those records
-// (record.Store.ProjectIssues), so the daemon decodes none of another project's records in the same
-// database, however many there are.
 func (s projectRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
 	return s.Store.ProjectIssues(ctx, tx, s.project)
 }
