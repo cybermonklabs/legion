@@ -28,6 +28,15 @@ func (s *server) judgeHelpers(input string) (*ruleAtCall, error) {
 	if atCall != nil {
 		return atCall, nil
 	}
+	if err := movedAtCall(claimRefusal(input)); err != nil {
+		return nil, err
+	}
+	if err := movedJoinedClaim(input); err != nil {
+		return nil, err
+	}
+	if err := recoveredClaim(input); err != nil {
+		return nil, err
+	}
 	return ownerAtCall(ownerRefusal(input), "who owns the issue")
 }
 
@@ -67,4 +76,34 @@ func ownerAtCall(err error, detail string) (*ruleAtCall, error) {
 		return nil, nil
 	}
 	return nil, err
+}
+
+// movedAtCall answers the claim rule's error as it stands: a carry helper the tree's census table
+// names with a pin of its code from before an edit that moved it.
+// corpus: judgecarry/carry-helper-code-moved
+func movedAtCall(err error) error {
+	return err
+}
+
+// movedJoinedClaim returns the claim rule's error joined with its own, at an errors.Join the tree's
+// census table names with a pin of its code from before an edit that moved it.
+// corpus: judgecarry/join-code-moved
+func movedJoinedClaim(state string) error {
+	if err := claimRefusal(state); err != nil {
+		return errors.Join(err, errStepUnplanned)
+	}
+	return nil
+}
+
+// recoveredClaim answers the claim rule's error, and errClaimUnread where the rule panics, through
+// a deferred literal the tree's census table names with a pin of its code from before an edit that
+// moved it.
+// corpus: judgecarry/rewrite-code-moved
+func recoveredClaim(state string) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errClaimUnread
+		}
+	}()
+	return claimRefusal(state)
 }

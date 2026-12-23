@@ -8,14 +8,15 @@ import (
 )
 
 // A result bound to a local of the body's own is carried by the statements after the binding
-// (keepReader.bind): the tests that return it (checks), or, for an at-call, every later return
-// that answers no refusal (held). An error those statements only test and log is dropped as
-// logged (DropLogged).
+// (keepReader.bind): the tests that return it (checks), for an error, a check further on that
+// returns it while nothing before it uses it or answers no error (heldError), or, for an at-call,
+// every later return that answers no refusal (held). An error those statements only test and log
+// is dropped as logged (DropLogged).
 
 // bind reads results bound by stmt, an assignment or a var declaration of lhs from rhs, where
 // value is the call's expression among rhs: each must be bound to a local of the body's own,
-// tested by the statements after stmt (checks), or, for an at-call, returned by every later
-// return that answers no refusal (held).
+// tested by the statements after stmt (checks), for an error alone, held to a check further on
+// (heldError), or, for an at-call, returned by every later return that answers no refusal (held).
 func (k *keepReader) bind(stmt ast.Node, lhs, rhs []ast.Expr, value ast.Expr, results []*keptResult) {
 	targets := lhs
 	if len(rhs) > 1 {
@@ -78,6 +79,14 @@ func (k *keepReader) bind(stmt ast.Node, lhs, rhs []ast.Expr, value ast.Expr, re
 	for _, variable := range pending {
 		result := byVar[variable]
 		got := outcome[variable]
+		if len(pending) == 1 && types.Identical(variable.Type(), errorType) && (!got.ok || len(got.needs) > 0) {
+			if needs, why := k.heldError(statement, variable); why == "" {
+				result.read.Needs = append(result.read.Needs, needs...)
+				continue
+			} else if !got.ok {
+				got.why = why
+			}
+		}
 		if got.ok {
 			result.read.Needs = append(result.read.Needs, got.needs...)
 			continue
@@ -247,6 +256,7 @@ func (k *keepReader) checks(sequence []ast.Stmt, pending []*types.Var, primary *
 							settledHere = append(settledHere, other)
 						}
 					}
+					k.claimOrTests(clause.cond, settledHere)
 				} else {
 					for _, variable := range open {
 						acc[variable] = append(acc[variable], site)
@@ -294,6 +304,215 @@ func leftmost(cond ast.Expr) ast.Expr {
 		}
 		cond = binary.X
 	}
+}
+
+// claimOrTests claims each operand of cond's || chain past the leftmost that tests one of carried
+// for a value (nilTest): the clause's return answers each of them, so that test is one of its
+// tests.
+func (k *keepReader) claimOrTests(cond ast.Expr, carried []*types.Var) {
+	for {
+		binary, ok := ast.Unparen(cond).(*ast.BinaryExpr)
+		if !ok || binary.Op != token.LOR {
+			return
+		}
+		if k.nilTest(binary.Y, carried) != nil {
+			k.claimTest(binary.Y)
+		}
+		cond = binary.X
+	}
+}
+
+// heldError reads variable, an error bound at statement that the statements right after it do not
+// carry by themselves, as held to a check further on: a statement `if variable != nil { return
+// variable }` (heldCheck) of the statement list that holds statement, or of one that holds that
+// list through an if, a block or a switch's case (heldEnclosing), that returns it. Before that
+// check variable has no use but an if right after statement that returns at once the failure a
+// call splits off it (failsAtOnce), no assignment and no check in a branch, every return answers
+// an error, and no jump can go past the check (leavesBefore). It claims the identifiers of
+// variable it reads, and answers the needs of the check's return; why says what fails.
+func (k *keepReader) heldError(statement ast.Node, variable *types.Var) ([]NeedRead, string) {
+	open := []*types.Var{variable}
+	rest, ok := k.heldAfter(statement)
+	if !ok {
+		return nil, "it is bound outside the statements of a block or a clause, where no check after it can hold it"
+	}
+	var claims []*ast.Ident
+	if len(rest) > 0 {
+		if at, ok := rest[0].(*ast.IfStmt); ok {
+			if idents := k.failsAtOnce(at, variable); len(idents) > 0 {
+				claims, rest = idents, rest[1:]
+			}
+		}
+	}
+	for held := statement; ; {
+		for _, each := range rest {
+			if check, ret := k.heldCheck(each, variable); check != nil {
+				if carried, needs := k.returned(ret.Results, variable, nil); carried {
+					k.claimTest(check.Cond)
+					for _, ident := range claims {
+						k.claimed[ident] = true
+					}
+					return needs, ""
+				}
+			}
+			if k.uses(each, open) {
+				return nil, "it is used or assigned before a check that returns it, or checked only in a branch"
+			}
+			if why := k.leavesBefore(each); why != "" {
+				return nil, why
+			}
+		}
+		if held = k.heldEnclosing(held); held == nil {
+			return nil, "no check `if " + variable.Name() + " != nil` that returns it follows it in its block, or in one that holds that block outside a loop"
+		}
+		rest, _ = k.heldAfter(held)
+	}
+}
+
+// heldAfter is the statements after stmt in the block or the clause whose statement it is; false
+// where it is no statement of one, as an if's init is not.
+func (k *keepReader) heldAfter(stmt ast.Node) ([]ast.Stmt, bool) {
+	switch k.parents[stmt].(type) {
+	case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+		return k.following(stmt)
+	}
+	return nil, false
+}
+
+// heldEnclosing is the statement of an enclosing statement list that holds the list stmt is a
+// statement of, where that list is an if's body or else (the outermost if of an else-if chain), a
+// block of its own, or a switch's case; nil where it is the body's own, a loop's, a select's or a
+// function literal's.
+func (k *keepReader) heldEnclosing(stmt ast.Node) ast.Node {
+	switch list := k.parents[stmt].(type) {
+	case *ast.CaseClause:
+		switch outer := k.parents[k.parents[list]].(type) {
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt:
+			return outer
+		}
+	case *ast.BlockStmt:
+		if list == k.body {
+			return nil
+		}
+		switch outer := k.parents[list].(type) {
+		case *ast.BlockStmt, *ast.CaseClause, *ast.CommClause:
+			return list
+		case *ast.IfStmt:
+			for {
+				parent, ok := k.parents[outer].(*ast.IfStmt)
+				if !ok || parent.Else != outer {
+					return outer
+				}
+				outer = parent
+			}
+		}
+	}
+	return nil
+}
+
+// heldCheck is statement where it is the check that returns a held error: an if with no init and
+// no else whose condition is "variable != nil" and whose body ends in the return it answers
+// (finalReturn); nil otherwise.
+func (k *keepReader) heldCheck(statement ast.Stmt, variable *types.Var) (*ast.IfStmt, *ast.ReturnStmt) {
+	check, ok := statement.(*ast.IfStmt)
+	if !ok || check.Init != nil || check.Else != nil || k.nilTest(check.Cond, []*types.Var{variable}) != variable {
+		return nil, nil
+	}
+	ret, ok := k.finalReturn(check.Body.List, []*types.Var{variable})
+	if !ok {
+		return nil, nil
+	}
+	return check, ret
+}
+
+// failsAtOnce is the identifiers of variable in at, an if right after the binding of variable that
+// returns at once the failure a call splits off it: at's init binds, from one call whose arguments
+// variable is among, a local its condition tests for a value and its final return answers, and at
+// names variable nowhere else; nil where at is no such if.
+func (k *keepReader) failsAtOnce(at *ast.IfStmt, variable *types.Var) []*ast.Ident {
+	assign, ok := at.Init.(*ast.AssignStmt)
+	if !ok || at.Else != nil || assign.Tok != token.DEFINE || len(assign.Rhs) != 1 {
+		return nil
+	}
+	split, ok := ast.Unparen(assign.Rhs[0]).(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	var bound []*types.Var
+	for _, target := range assign.Lhs {
+		if local := k.variable(target); local != nil && local != variable {
+			bound = append(bound, local)
+		}
+	}
+	failure := k.nilTest(at.Cond, bound)
+	if failure == nil {
+		return nil
+	}
+	ret, ok := k.finalReturn(at.Body.List, []*types.Var{failure})
+	if !ok || !slices.ContainsFunc(ret.Results, func(result ast.Expr) bool { return k.variable(result) == failure }) {
+		return nil
+	}
+	var idents []*ast.Ident
+	named := true
+	ast.Inspect(at, func(visited ast.Node) bool {
+		if ident, ok := visited.(*ast.Ident); ok && k.variable(ident) == variable {
+			idents = append(idents, ident)
+			named = named && slices.ContainsFunc(split.Args, func(argument ast.Expr) bool { return ast.Unparen(argument) == ident })
+		}
+		return true
+	})
+	if !named {
+		return nil
+	}
+	return idents
+}
+
+// leavesBefore says how statement, which comes before a held error's check, can leave without
+// answering an error or go past that check: a return of no error, a goto, a labelled break or
+// continue, or a break or a continue that no loop, switch or select inside statement holds; ""
+// for none.
+func (k *keepReader) leavesBefore(statement ast.Stmt) string {
+	why := ""
+	loops, breaks := 0, 0
+	var stack []ast.Node
+	ast.Inspect(statement, func(visited ast.Node) bool {
+		if visited == nil {
+			switch stack[len(stack)-1].(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				loops--
+				breaks--
+			case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+				breaks--
+			}
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if why != "" {
+			return false
+		}
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(x.Results) == 0 || k.isNil(x.Results[len(x.Results)-1]) {
+				why = "a return before its check answers no error"
+			}
+			return false
+		case *ast.BranchStmt:
+			if x.Tok == token.GOTO || x.Label != nil || x.Tok == token.BREAK && breaks == 0 || x.Tok == token.CONTINUE && loops == 0 {
+				why = "a " + x.Tok.String() + " before its check can go past it"
+			}
+			return false
+		case *ast.ForStmt, *ast.RangeStmt:
+			loops++
+			breaks++
+		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+			breaks++
+		}
+		stack = append(stack, visited)
+		return true
+	})
+	return why
 }
 
 // finalReturn is the return that ends body, where each statement before it names no local of open
