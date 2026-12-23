@@ -512,3 +512,32 @@ func TestReadErrEndsTheWaitOfAWaitedReadThatFoundItsBucketRecreated(t *testing.T
 		t.Fatalf("ReadErr past the stale bound after the waited read found its bucket recreated = %v, want nil: the read's wait ended with it", err)
 	}
 }
+
+// A read whose wait for its newest record expires, and whose connection drops while the expiry's
+// stream read is under way (expireWait reads the stream with no lock held), counts for nothing,
+// and its wait ends with it: while the connection is down, ReadErr measures nothing from that wait.
+// The re-read the expiry arms shows it has returned, since it is armed under the same lock as the
+// wait ends.
+func TestReadErrEndsAnExpiredWaitWhoseStreamReadTheConnectionDroppedUnder(t *testing.T) {
+	t.Parallel()
+	_, kv := bucket(t, testnats.URL(t))
+	clock := newClock()
+	streams := &heldStreams{JetStream: kv.Streams()}
+	r := startHeldRead(t, kv, heldReadSetup{
+		options: []kvwatch.Option{kvwatch.WithNow(clock.Now), kvwatch.WithStreamProbeInterval(0)},
+		streams: streams,
+	})
+
+	let, before := streams.hold(t), streams.reads()
+	clock.advance(kvwatch.ScanIdleTimeout)
+	idle := r.timers.lastIdle(t)
+	go idle.fire()
+	eventually(t, "the expired wait's stream read to start", func() bool { return streams.reads() > before })
+	r.w.Disconnected()
+	let()
+	eventually(t, "the expired read's re-read to be armed", func() bool { return len(r.timers.armed(readAgainAfter)) == 1 })
+	clock.advance(pastTheBound)
+	if err := r.w.ReadErr(); err != nil {
+		t.Fatalf("ReadErr past the stale bound after the connection dropped under the expired wait's stream read = %v, want nil: the read counted for nothing and its wait ended with it", err)
+	}
+}
