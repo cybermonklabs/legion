@@ -80,6 +80,10 @@ func FinalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 }
 
 func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int) ([]model.Event, error) {
+	return finalizeObservedPullRequest(ctx, tx, broker, repo, number, false)
+}
+
+func finalizeObservedPullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, unavailable bool) ([]model.Event, error) {
 	var issue *string
 	var task *string
 	var state, base, commit string
@@ -109,6 +113,11 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	default:
 		return nil, nil
 	}
+	var unreadReason *string
+	if state == "merged" && unavailable {
+		outcome, mergedCommit = "unread", nil
+		unreadReason = new("GitHub did not confirm the protected base")
+	}
 	repo = strings.ToLower(repo)
 	var previous string
 	err = tx.QueryRow(ctx, `select outcome from work_pr_finalized where repo=$1 and number=$2`, repo, number).Scan(&previous)
@@ -136,7 +145,7 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	}
 	var obligationID *string
 	var written []model.Event
-	if mode == "a2" {
+	if mode == "a2" && outcome != "unread" {
 		id, event, err := broker.OpenWorkObligation(ctx, tx, finalizedActor, engineevent.EngineWorkObligation{
 			AddressedIssue: *issue, Kind: finalizedObligationKind, SourceKind: engineevent.EngineEventPullRequestFinalized,
 			SourceID: fmt.Sprintf("%s#%d:%s", repo, number, outcome), SubjectIssue: issue, RecordRevision: revision,
@@ -150,15 +159,15 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		obligationID = &id
 	}
 	if _, err := tx.Exec(ctx, `insert into work_pr_finalized
-		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid)
+		(issue_key,repo,number,task_id,outcome,merged_commit,base_ref,protected_base,obligation_id,unread_reason)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::uuid,$10)
 		on conflict (repo,number) do update set issue_key=excluded.issue_key, task_id=excluded.task_id,
 			outcome=excluded.outcome, merged_commit=excluded.merged_commit, base_ref=excluded.base_ref,
-			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id, unread_reason=null`,
-		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID); err != nil {
+			protected_base=excluded.protected_base, obligation_id=excluded.obligation_id, unread_reason=excluded.unread_reason`,
+		*issue, repo, number, task, outcome, mergedCommit, base, protected, obligationID, unreadReason); err != nil {
 		return nil, err
 	}
-	if task != nil {
+	if task != nil && outcome != "unread" {
 		if _, err := tx.Exec(ctx, `update work_tasks set last_movement_at=clock_timestamp()
 			where issue_key=$1 and task_id=$2`, *issue, *task); err != nil {
 			return nil, err
@@ -167,11 +176,13 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	fact := engineevent.EngineWorkFinalized{
 		Repo: repo, Number: int64(number), TaskID: task, Outcome: outcome, MergedCommit: mergedCommit, BaseRef: &base,
 		ProtectedBase: &protected, InDeliverySet: inDeliverySet, ObligationID: obligationID,
+		UnreadReason: unreadReason,
 	}
 	var finalized engineevent.PullRequestFinalizedArchitect
 	finalized.Payload.Repo, finalized.Payload.Number, finalized.Payload.TaskID = fact.Repo, fact.Number, fact.TaskID
 	finalized.Payload.Outcome, finalized.Payload.MergedCommit, finalized.Payload.BaseRef = outcome, mergedCommit, base
 	finalized.Payload.ProtectedBase, finalized.Payload.InDeliverySet, finalized.Payload.ObligationID = protected, inDeliverySet, obligationID
+	finalized.Payload.UnreadReason = unreadReason
 	row, err := events.EngineWorkEvent(model.Event{IssueKey: issue, Type: engineevent.EngineEventPullRequestFinalized,
 		Actor: finalizedActor, Payload: finalized.Payload}, runEpoch, mode, modeEpoch)
 	if err != nil {
@@ -182,6 +193,9 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 		return nil, err
 	}
 	written = append(written, event)
+	if outcome == "unread" {
+		return written, nil
+	}
 	for _, hook := range finalizedHooks {
 		extra, err := hook(ctx, tx, *issue, fact)
 		if err != nil {

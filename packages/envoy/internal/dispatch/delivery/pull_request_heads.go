@@ -87,6 +87,7 @@ type PullRequestHead struct {
 	URL                 string
 	EventAt             *time.Time
 	CheckedAt           *time.Time
+	finalizationUnread  bool
 	// MergeCommitSHA is the commit GitHub made when this pull request merged, and MergedAt the
 	// time it merged. Each is set only for a merged pull request, and only by a writer that read
 	// it; one that did not read it leaves it empty, which keeps what the row holds
@@ -598,7 +599,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	if broker != nil && head.State != "open" {
-		finalized, err := finalizePullRequest(ctx, tx, broker, head.Repo, head.Number)
+		finalized, err := finalizeObservedPullRequest(ctx, tx, broker, head.Repo, head.Number, head.finalizationUnread)
 		if err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -2216,10 +2217,13 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		  and ((state = 'open' and checked_at is null)
 		    or (state = 'merged' and checked_at is null))
 		union
-		select repo, number from work_pr_finalized where outcome = 'unread'
+		select h.repo, h.number from pull_request_heads h
+		join work_pr_finalized f on f.repo=lower(h.repo) and f.number=h.number
+		where f.outcome='unread' and h.read_via is null
+		  and h.checked_at <= now() - $2::bigint * interval '1 second'
 		order by repo, number
 		limit $1
-	`, limit)
+	`, limit, int64(ReconcileInterval.Seconds()))
 	if err != nil {
 		return nil, err
 	}
@@ -3101,7 +3105,7 @@ func (a *Attributor) freshPullRequestHead(
 		}
 		if unread {
 			if err := ensureProtectedBase(ctx, pool, client, head.Repo, head.BaseRef); err != nil {
-				return headRefresh{}, err
+				return headRefresh{}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, head.Repo, head.Number, now))
 			}
 		}
 	}
@@ -3574,16 +3578,15 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 	// (envelopeHeadState), which leaves the row unread for the next pass too. headLaidRules decides
 	// whether this event's stamp can replace the one the row holds.
 	state, stated := envelopeHeadState(payload)
+	unread := false
 	if state == "merged" && payload["action"] == "closed" {
 		if err := ensureProtectedBase(ctx, in.pool, in.github, repoFull, payload["base_ref"]); err != nil {
-			if writeErr := in.recordUnreadFinalization(ctx, repoFull, number, payload["base_ref"], attributed.issueKey); writeErr != nil {
-				return nil, markHeadNotStored(writeErr)
-			}
-			return nil, markHeadNotStored(fmt.Errorf("seed protected default for %s before finalizing: %w", repoFull, err))
+			unread = true
+			in.tuning.log.Warn("dispatch delivery: protected base unread on merged head", "repo", repoFull, "number", number, "error", err)
 		}
 	}
 	var checkedAt *time.Time
-	if attributed.complete && stated && (state != "merged" || (payload["base_ref"] != "" && payload["merge_commit_sha"] != "")) {
+	if !unread && attributed.complete && stated && (state != "merged" || (payload["base_ref"] != "" && payload["merge_commit_sha"] != "")) {
 		now := time.Now()
 		checkedAt = &now
 	}
@@ -3606,7 +3609,8 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
-		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
+		finalizationUnread: unread,
+		MergeCommitSHA:     payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 	})

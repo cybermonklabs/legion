@@ -51,6 +51,12 @@ func testEngineReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProofFile(t, keyFile, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
+	for _, caller := range []func(*http.Request){r.token("worker", "LEGION"), r.token("daemon", "OTHER")} {
+		status, body := dispatchAnswerWith(t, d.base, http.MethodGet, "/api/v2/engine/snapshot?project=LEGION", nil, caller)
+		if status != http.StatusForbidden {
+			t.Fatalf("an unassigned snapshot reader got HTTP %d: %s", status, body)
+		}
+	}
 	read := func(command string, flags ...string) []byte {
 		t.Helper()
 		args := append([]string{"run", "packages/envoy-client/bin/dispatch.ts", "engine", command, "--project", "LEGION"}, flags...)

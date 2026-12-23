@@ -1435,7 +1435,12 @@ const config = {
 };
 
 /** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
-function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
+function run(
+  tool: string,
+  args: Record<string, unknown>,
+  answer: NonNullable<Parameters<typeof fakeDispatchFetch>[0]>["handler"],
+  env: Record<string, string> = {}
+) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
     tool,
@@ -1444,7 +1449,7 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
     host: "omp",
     sessionId: "session-1",
     config,
-    env: {},
+    env,
     exec: async (file, argv) => {
       throw new Error(`unexpected command: ${file} ${argv.join(" ")}`);
     },
@@ -1469,6 +1474,38 @@ test("dispatch engine snapshot reads the project's state and watermark as JSON",
   expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
     "GET /api/v2/engine/snapshot?project=CORE",
   ]);
+});
+
+test("work close uses its start epoch rather than the replacement's epoch", async () => {
+  const { result, requests } = run(
+    "dispatch_work_close",
+    { issue: "CORE-1", result: "verified" },
+    ({ method, url, body }) => {
+      if (method === "POST") {
+        const requested = JSON.parse(body);
+        return Response.json(
+          {
+            request_id: requested.request_id,
+            request_kind: "work_decision",
+            answer: "refused",
+            reason: "authority_stale",
+            current_revision: 21,
+            result: null,
+          },
+          { status: 409 }
+        );
+      }
+      return Response.json(
+        url.pathname.endsWith("work-record")
+          ? { run_epoch: 1, mode_epoch: 1, authority_epoch: 2, record_revision: 1 }
+          : { key: "CORE-1", last_seq: 21 }
+      );
+    },
+    { LEGION_AUTHORITY_EPOCH: "1" }
+  );
+  expect((await result).refused).toBe(true);
+  const sent = requests.find((request) => request.method === "POST");
+  expect(JSON.parse(sent?.body ?? "{}").authority_epoch).toBe(1);
 });
 
 // `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a

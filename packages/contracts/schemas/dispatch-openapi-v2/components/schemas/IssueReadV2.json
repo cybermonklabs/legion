@@ -204,6 +204,12 @@
     "project": {
       "type": "string"
     },
+    "pull_request_heads": {
+      "items": {
+        "$ref": "#/components/schemas/IssuePullRequestHead"
+      },
+      "type": "array"
+    },
     "rank": {
       "type": "string"
     },

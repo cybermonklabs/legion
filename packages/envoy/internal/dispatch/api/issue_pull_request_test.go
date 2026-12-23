@@ -24,10 +24,10 @@ var issueReadKeysWithoutPullRequest = []string{
 	"advances", "advances_revision", "approval_gate", "artifacts", "assignee", "blocked_by", "blocks", "children",
 	"claim", "closed_at", "comment_count", "components", "created_at", "created_by",
 	"decisions_artifact_id", "design_gates", "due_date", "external_links", "holder_state", "key", "labels",
-	"last_seen", "last_seq", "needs", "number", "open_asks", "parent", "plan_artifact_id",
+	"last_seen", "last_seq", "mode", "mode_epoch", "mode_state", "needs", "number", "open_asks", "parent", "plan_artifact_id",
 	"primary_artifact_id", "priority", "priority_from", "progress", "project", "rank", "rank_revision",
 	"referenced_by_count", "repo", "resolved_priority", "resolved_repo", "route", "route_holder",
-	"route_status", "route_status_reason", "status", "takeable_at", "title", "updated_at",
+	"route_status", "route_status_reason", "run_epoch", "status", "takeable_at", "title", "updated_at",
 	"verification_artifact_id",
 }
 
@@ -609,4 +609,46 @@ func blockerEvidenceTime(t *testing.T, database *store.Store, query string, args
 		t.Fatalf("read fixture timestamp: %v", err)
 	}
 	return at.UTC().Format(time.RFC3339Nano)
+}
+
+func TestV2IssuePullRequestHeadsAreOptInAndRespectIssueVisibility(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	issue := rig.issue(t, privateTestProject, "An issue with attributed work", nil)
+	other := rig.issue(t, privateTestProject, "An unrelated issue", nil)
+	empty := rig.issue(t, privateTestProject, "An issue without a known head", nil)
+	rig.makePrivate(t)
+	const repo = "acme/widgets"
+	writePullRequestHeads(t, rig.database,
+		pullRequestHead{repo: repo, number: 41, state: "merged", issue: issue},
+		pullRequestHead{repo: repo, number: 42, state: "open", issue: other},
+	)
+	const branch = "infra-3570/e6-dispatch"
+	const finalHead = "aeb8d5570bb98a1b41dba840a653b5eacd140dee"
+	if _, err := rig.database.Pool.Exec(t.Context(), `update pull_request_heads
+		set head_ref=$2,head_sha=$3,merge_commit_sha=repeat('f',40) where issue_key=$1`, issue, branch, finalHead); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v2/issues/" + issue + "?exclude=artifacts"
+	plain := rig.send(t, namingToken, http.MethodGet, path, nil)
+	requireWorkEngineStatus(t, plain, http.StatusOK)
+	if _, present := decodeBody[map[string]any](t, plain)["pull_request_heads"]; present {
+		t.Fatalf("the ordinary issue read exposed pull request heads: %s", plain.Body)
+	}
+	hidden := rig.send(t, scopedToken, http.MethodGet, path+"&include=pull_request_heads", nil)
+	visible := rig.send(t, namingToken, http.MethodGet, path+"&include=pull_request_heads", nil)
+	requireWorkEngineStatus(t, visible, http.StatusOK)
+	want := []any{map[string]any{
+		"repo": repo, "number": float64(41), "state": "merged", "head_ref": branch, "head_sha": finalHead,
+	}}
+	body := decodeBody[map[string]any](t, visible)
+	if _, present := body["artifacts"]; present || !reflect.DeepEqual(body["pull_request_heads"], want) {
+		t.Fatalf("expected just the attributed pull request head, without artifacts: %s", visible.Body)
+	}
+	requireWorkEngineStatus(t, hidden, http.StatusNotFound)
+	noHeads := rig.send(t, namingToken, http.MethodGet, "/api/v2/issues/"+empty+"?exclude=artifacts&include=pull_request_heads", nil)
+	requireWorkEngineStatus(t, noHeads, http.StatusOK)
+	if got := decodeBody[map[string]any](t, noHeads)["pull_request_heads"]; !reflect.DeepEqual(got, []any{}) {
+		t.Fatalf("an opted-in issue with no attributed heads should return an empty list: %s", noHeads.Body)
+	}
 }

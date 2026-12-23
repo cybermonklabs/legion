@@ -379,7 +379,7 @@ export type ArchitectEngineEvent =
   readonly "basis_revision": number;
   readonly "unmet": ReadonlyArray<EngineCloseCondition>;
   readonly "work_record_revision": number;
-  readonly "verification_version": number;
+  readonly "verification_version": (number | null);
 } }
   | { readonly type: "rank.committed"; readonly payload: {
   readonly "rank_revision": number;
